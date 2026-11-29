@@ -909,11 +909,13 @@
     <string name="second_file_applying">Второй выход: конфиг из файла, сервер %1$s — применяю…</string>
     <string name="second_file_saved">Второй выход: конфиг из файла, сервер %1$s — сохранено, заработает при подключении туннеля</string>
     <!-- Подбор при VPN другого приложения (с 1.10.45, см. ForeignVpn) -->
-    <string name="foreign_vpn_title">Активен другой VPN</string>
-    <string name="foreign_vpn_msg">Сейчас работает VPN другого приложения (интерфейс %1$s). WilyScout не начал подключение или подбор и не отключал его: Android поддерживает один активный VPN.\n\nЧтобы пользоваться WilyScout, сначала отключи другой VPN. Если у него включена «Постоянная VPN» / Always-on, выключи и её в настройках Android — иначе он может запускаться снова. Нажми «Настройки VPN», отключи другой VPN и повтори действие.</string>
+    <string name="foreign_vpn_title">Обнаружен другой VPN</string>
+    <string name="foreign_vpn_msg">Сейчас работает VPN другого приложения (интерфейс %1$s). Если он включился во время поиска или подключения, WilyScout остановил эту работу; чужой VPN не отключался. Android поддерживает один активный VPN.\n\nЧтобы продолжить, отключи другой VPN. Если у него включена «Постоянная VPN» / Always-on, выключи и её в настройках Android — иначе он может запускаться снова. Нажми «Настройки VPN», отключи другой VPN и повтори действие.</string>
     <string name="foreign_vpn_settings">Настройки VPN</string>
     <string name="foreign_vpn_ok">Не сейчас</string>
-    <string name="foreign_vpn_banner">Действие не выполнено: активен другой VPN — открой настройки VPN</string>
+    <string name="foreign_vpn_banner">Поиск или подключение остановлены: активен другой VPN</string>
+    <string name="scan_stopped_foreign_vpn">Поиск остановлен: включился VPN другого приложения</string>
+    <string name="connect_stopped_foreign_vpn">Подключение остановлено: включился VPN другого приложения</string>
     <string name="vpn_conflict_channel">Конфликт VPN</string>
     <string name="vpn_conflict_channel_description">Сообщения, когда автоподключение пропущено из-за другого VPN.</string>
     <string name="vpn_conflict_notice_title">WilyScout не подключился</string>
@@ -980,11 +982,6 @@
     <string name="whitelist_consider_off">Обход белых списков выключен — приложение ведёт себя как раньше.</string>
     <string name="whitelist_consider_on">Обход белых списков включен — новые способы обхода доступны.</string>
 
-    <!-- 1.10.50-beta9: кнопка туннелирования на главном экране — выбор «само» / «второй выход». -->
-    <string name="tunnel_btn_self">Само</string>
-    <string name="tunnel_btn_second">Второй выход</string>
-    <string name="tunnel_btn_frame_title">Туннелирование</string>
-    <string name="tunnel_btn_frame_sub">Куда идёт трафик выбранных приложений</string>
     <string name="group_tg_summary">Найти и проверить прокси MTProto, добавить в Telegram одной кнопкой</string>
     <string name="group_second_title">Второй выход</string>
     <string name="tone_selected">выбран</string>

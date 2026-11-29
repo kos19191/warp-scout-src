@@ -23,6 +23,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Двигатель подбора: бегает [AutoTuner] на отдельном потоке, складывает отчёт и конфиг
@@ -118,6 +120,8 @@ class Engine(private val context: Context) {
         // отдаёт процесс системе на растерзание и скан обрывается молча.
         ScanGuard.start(guard)
         // Прогресс дублируем в уведомление — по нему видно, что подбор жив, когда приложение свёрнуто.
+        val foreignVpnDuringScan = AtomicReference<String?>(null)
+        val lastForeignVpnCheckAt = AtomicLong(0L)
         val watched = object : ProgressSink {
             override fun log(message: String) {
                 ScanGuard.update(guard, message)
@@ -129,8 +133,42 @@ class Engine(private val context: Context) {
                 sink.progress(done, total, current)
             }
 
-            override fun isCancelled(): Boolean = cancelled.get() || sink.isCancelled()
+            override fun isCancelled(): Boolean {
+                if (cancelled.get() || sink.isCancelled()) return true
+                foreignVpnDuringScan.get()?.let { return true }
+                val now = android.os.SystemClock.elapsedRealtime()
+                val previous = lastForeignVpnCheckAt.get()
+                if (now - previous >= 350L && lastForeignVpnCheckAt.compareAndSet(previous, now)) {
+                    val own = runCatching { TunnelStatusBus.snapshot(guard) }.getOrNull()
+                    val iface = ForeignVpn.find(guard, ownUp = own?.let { it.up || it.wanted } == true)
+                    if (iface != null && foreignVpnDuringScan.compareAndSet(null, iface)) {
+                        val line = "подбор остановлен: во время работы включился другой VPN ($iface)"
+                        TunnelDebug.stage(line)
+                        ScanGuard.update(guard, line)
+                        sink.log(line)
+                        VpnConflictNotice.show(
+                            guard,
+                            iface,
+                            guard.getString(R.string.vpn_conflict_reason_service)
+                        )
+                        cancelled.set(true)
+                    }
+                }
+                return cancelled.get() || foreignVpnDuringScan.get() != null
+            }
         }
+        // Скан может сейчас ждать сетевой ответ, поэтому одного опроса из AutoTuner недостаточно.
+        // Отдельный лёгкий сторож замечает Always-on/VPN, включившийся посреди долгой пробы.
+        Thread({
+            while (running && !cancelled.get()) {
+                runCatching { watched.isCancelled() }
+                try {
+                    Thread.sleep(250)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "warpscout-vpn-conflict-watch").apply { isDaemon = true; start() }
         executor.execute {
             // Туннель, который подбор погасил сам (см. runOnce, шаг 1), обязан вернуться к концу
             // подбора — чем бы тот ни кончился. Раньше runOnce поднимал его только при найденной
@@ -525,6 +563,25 @@ class Engine(private val context: Context) {
      */
     private fun restoreTunnel(tunnel: TunnelController, previousText: String, sink: ProgressSink) {
         runCatching {
+            var foreignVpn: String? = null
+            var lastForeignCheckAt = 0L
+            fun foreignVpnActive(): Boolean {
+                if (foreignVpn != null) return true
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastForeignCheckAt >= 300L) {
+                    lastForeignCheckAt = now
+                    val own = runCatching { TunnelStatusBus.snapshot(context) }.getOrNull()
+                    foreignVpn = ForeignVpn.find(context, ownUp = own?.let { it.up || it.wanted } == true)
+                    foreignVpn?.let { iface ->
+                        val line = "возврат туннеля отменён: работает другой VPN ($iface); чужой VPN не отключаю"
+                        TunnelDebug.stage(line)
+                        sink.log(line)
+                        VpnConflictNotice.show(context, iface, context.getString(R.string.vpn_conflict_reason_service))
+                    }
+                }
+                return foreignVpn != null
+            }
+            if (foreignVpnActive()) return
             // Снимок состояния пишет процесс туннеля — перечитываем сами. Сессия, которую проверка
             // «изнутри» только что попросила закрыться, ещё может числиться живой: ждём её конца.
             // Если же туннель и правда работает (человек нажал «Подключить» сам) — не трогаем.
@@ -540,7 +597,12 @@ class Engine(private val context: Context) {
                 return
             }
             sink.log("подбор не оставил туннель — возвращаю прежний: ${cfg.endpoint.render()}")
-            if (tunnel.startAndAwait(cfg, 25000)) {
+            if (tunnel.startAndAwait(cfg, 25000, 0L) {
+                    if (!foreignVpnActive()) false else {
+                        runCatching { tunnel.stop() }
+                        true
+                    }
+                }) {
                 TunnelDebug.ok("туннель снова поднят после подбора: ${cfg.endpoint.render()}")
             } else {
                 val why = tunnel.lastError() ?: tunnel.status
