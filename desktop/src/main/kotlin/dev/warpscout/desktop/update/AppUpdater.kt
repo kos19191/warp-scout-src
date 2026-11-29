@@ -176,8 +176,8 @@ object AppUpdater {
     fun checkForUpdate(
         current: BuildInfo = BuildInfo.current,
         includePrereleases: Boolean = true,
-        fetcher: (String) -> String? = ::httpGetText,
-        previewTag: String = defaultPreviewTag()
+        previewTag: String = defaultPreviewTag(),
+        fetcher: (String) -> String? = ::httpGetText
     ): UpdateCheckResult {
         val tagUrl = "https://api.github.com/repos/${current.githubRepo}/releases/tags/$previewTag"
         val listUrl = "https://api.github.com/repos/${current.githubRepo}/releases?per_page=30"

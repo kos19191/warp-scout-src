@@ -39,7 +39,13 @@ jobs:
           sudo apt-get install -y -qq fakeroot dpkg-dev
 
       - name: "Самопроверка :core и тесты :desktop"
-        run: ./gradlew --no-daemon :cli:selftest :desktop:test --stacktrace
+        run: |
+          set -o pipefail
+          if ! ./gradlew --no-daemon :cli:selftest :desktop:test --stacktrace 2>&1 | tee /tmp/linux-test.log; then
+            ERR=$(grep -E "(e: |FAILURE:|What went wrong:|AssertionError|Exception|FAILED)" /tmp/linux-test.log | tail -n 15 | tr '\n' ' ')
+            echo "::error title=linux-test::$ERR"
+            exit 1
+          fi
 
       - name: "Загрузка и проверка официального ByeDPI v0.17.3 (ciadpi Linux x86_64)"
         run: |
