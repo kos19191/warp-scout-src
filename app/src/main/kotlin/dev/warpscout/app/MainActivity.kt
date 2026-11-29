@@ -2279,6 +2279,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             .show()
     }
 
+    /** Красное предупреждение о другом VPN временное: убираем его, когда системный VPN исчез. */
+    private fun clearForeignVpnWarningIfResolved() {
+        if (!::binding.isInitialized || binding.cardBanner.visibility != View.VISIBLE) return
+        if (!bannerIsError || binding.textBanner.text?.toString() != getString(R.string.foreign_vpn_banner)) return
+        val otherVpn = ForeignVpn.find(this, ownUp = tunnel.supported && (tunnel.isUp || tunnel.active))
+        if (otherVpn == null) hideBanner()
+    }
+
     /** После смерти VPN-процесса даём путь к ограничениям фоновой работы прошивки. */
     private fun showServiceKilledHelp() {
         if (isFinishing || isDestroyed) return
@@ -5060,6 +5068,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private val tunnelPollerTask = object : Runnable {
         override fun run() {
             updateTunnelDiagnostics()
+            clearForeignVpnWarningIfResolved()
             if (!tunnel.supported) return
             runCatching { maybeAskTelegram() }
             // Отметка «сейчас подключён» в списке трёх должна появляться сразу после подъёма

@@ -57,6 +57,15 @@ class Prefs(private val context: Context) {
             }
             edit.apply()
         }
+        // Beta10: новый обход белых списков включён по умолчанию. В beta9 ключ был false по
+        // умолчанию, поэтому один раз включаем его и у обновившихся установок; после миграции
+        // человек может выключить переключатель вручную, и его выбор сохраняется.
+        if (!sp.getBoolean("whitelistConsiderDefaultBeta10", false)) {
+            sp.edit()
+                .putBoolean("whitelistConsiderDefaultBeta10", true)
+                .putBoolean("whitelistConsider", true)
+                .apply()
+        }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
 
@@ -138,7 +147,7 @@ class Prefs(private val context: Context) {
      *  (MASQUE через российские релеи, скан белых списков, WG-over-TCP, AmneziaWG 2.0) начинают
      *  работать; выключено — приложение ведёт себя как раньше. */
     var whitelistConsider: Boolean
-        get() = sp.getBoolean("whitelistConsider", false)
+        get() = sp.getBoolean("whitelistConsider", true)
         set(v) {
             sp.edit().putBoolean("whitelistConsider", v).apply()
             pushToService()
