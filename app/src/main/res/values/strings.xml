@@ -959,8 +959,6 @@
     <!-- «Обход» гармошкой (с 1.10.49-beta8): подписи под заголовками разделов. -->
     <string name="group_avail_summary">Что открывается через туннель и без VPN; проверить сейчас</string>
     <string name="group_dpi_summary">Проверка провайдера, обход DPI в туннеле, свой приём</string>
-<<<<<<< HEAD
-=======
 
     <!-- 1.10.50-beta9: переключатель обхода белых списков на вкладке «Обход» → «Доступность». -->
     <string name="switch_whitelist_consider">Учитывать белые списки</string>
@@ -973,7 +971,6 @@
     <string name="tunnel_btn_second">Второй выход</string>
     <string name="tunnel_btn_frame_title">Туннелирование</string>
     <string name="tunnel_btn_frame_sub">Куда идёт трафик выбранных приложений</string>
->>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
     <string name="group_tg_summary">Найти и проверить прокси MTProto, добавить в Telegram одной кнопкой</string>
     <string name="group_second_title">Второй выход</string>
     <string name="tone_selected">выбран</string>
