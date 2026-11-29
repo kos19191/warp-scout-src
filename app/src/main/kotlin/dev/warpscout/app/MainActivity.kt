@@ -7572,14 +7572,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         s.simpleTunnelValue.setTextSize(sp, 18f)
         s.simpleBackupValue.setTextSize(sp, 18f)
-        s.simpleTunnelChange.setTextSize(sp, 15f)
         s.simpleBackupChange.setTextSize(sp, 15f)
-        ContextCompat.getDrawable(this, R.drawable.ic_pencil)?.mutate()?.let { pencil ->
-            pencil.setBounds(0, 0, dp(18f), dp(18f))
-            pencil.setTint(accent)
-            s.simpleTunnelChange.setCompoundDrawablesRelative(pencil, null, null, null)
-            s.simpleTunnelChange.compoundDrawablePadding = dp(8f)
-        }
         s.simpleModeLine.visibility = View.VISIBLE
         s.simpleModeRow.alpha = 0.85f
         s.simpleModeSwitch.scaleX = 0.9f
