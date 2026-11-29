@@ -2756,7 +2756,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.btnLogClear.setOnClickListener { clearJournal() }
 
         // 1.10.50-beta9: кнопки туннелирования на упрощённом экране — «само» / «второй Ausgang».
-        binding.simpleTunnelBtnSelf.setOnClickListener {
+        binding.simple.simpleTunnelBtnSelf.setOnClickListener {
             if (prefs.routesMode != 0) {
                 prefs.routesMode = 0
                 binding.spinnerRoutes.setSelection(0)
@@ -2766,7 +2766,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 banner(getString(R.string.tunnel_btn_self) + " — выбран")
             }
         }
-        binding.simpleTunnelBtnSecond.setOnClickListener {
+        binding.simple.simpleTunnelBtnSecond.setOnClickListener {
             if (prefs.routesMode != 1) {
                 prefs.routesMode = 1
                 binding.spinnerRoutes.setSelection(1)
