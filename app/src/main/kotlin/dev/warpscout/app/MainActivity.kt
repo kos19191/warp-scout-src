@@ -482,6 +482,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.editSecondConf.setText(prefs.secondConf)
         binding.editSecondDomains.setText(prefs.secondDomains)
         updateSecondState()
+        binding.switchWhitelistConsider.isChecked = prefs.whitelistConsider
         suppressExportListener = false
         binding.editServer.setText(prefs.pinnedEndpoint)
         // Прежний ручной список CIDR (режим «вручную») становится «моими сайтами» (с 1.10.31).
@@ -521,6 +522,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.secondExitOn = binding.switchSecondExit.isChecked
         prefs.secondConf = binding.editSecondConf.text?.toString()?.trim().orEmpty()
         prefs.secondDomains = binding.editSecondDomains.text?.toString()?.trim().orEmpty()
+        prefs.whitelistConsider = binding.switchWhitelistConsider.isChecked
         prefs.pinnedEndpoint = binding.editServer.text?.toString()?.trim().orEmpty()
         // Готовые маршруты (allowedIpsText, адреса своих сайтов) с экрана больше не читаются:
         // их пишут только сборки — «Обновить списки», «Найти адреса сайтов», «Сохранить и применить».
@@ -662,6 +664,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             prefs.featSecondWhole = it
             runCatching { updateTunnelSummary() }
             if (tunnel.supported && tunnel.isUp) banner(getString(R.string.feat_second_whole_apply))
+        })
+        // 1.10.50-beta9: «Учитывать белые списки» — gate для новых способов обхода.
+        bind(binding.switchWhitelistConsider, getString(R.string.switch_whitelist_consider), { prefs.whitelistConsider }, {
+            prefs.whitelistConsider = it
+            runCatching {
+                banner(if (it) getString(R.string.whitelist_consider_on) else getString(R.string.whitelist_consider_off))
+            }
         })
     }
 
@@ -886,6 +895,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             accordion.add(GROUP_UPDATES, binding.groupUpdatesHead, binding.groupUpdatesBody, binding.groupUpdatesArrow)
             accordion.add(GROUP_THEME, binding.groupThemeHead, binding.groupThemeBody, binding.groupThemeArrow)
             accordion.add(GROUP_RESET, binding.groupResetHead, binding.groupResetBody, binding.groupResetArrow)
+            accordion.add(GROUP_ABOUT, binding.groupAboutHead, binding.groupAboutBody, binding.groupAboutArrow)
             settingsGroups = accordion
         }.onFailure { t ->
             runCatching { accordion.showAll() }
@@ -2744,6 +2754,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         binding.btnTunnel.setOnClickListener { toggleTunnel() }
         binding.btnLogClear.setOnClickListener { clearJournal() }
+
+        // 1.10.50-beta9: кнопки туннелирования на упрощённом экране — «само» / «второй Ausgang».
+        binding.simpleTunnelBtnSelf.setOnClickListener {
+            if (prefs.routesMode != 0) {
+                prefs.routesMode = 0
+                binding.spinnerRoutes.setSelection(0)
+                updateTunnelSummary()
+                updateSimple()
+                markSettingsDirty(getString(R.string.dirty_routes_mode))
+                banner(getString(R.string.tunnel_btn_self) + " — выбран")
+            }
+        }
+        binding.simpleTunnelBtnSecond.setOnClickListener {
+            if (prefs.routesMode != 1) {
+                prefs.routesMode = 1
+                binding.spinnerRoutes.setSelection(1)
+                updateTunnelSummary()
+                updateSimple()
+                markSettingsDirty(getString(R.string.dirty_routes_mode))
+                banner(getString(R.string.tunnel_btn_second) + " — выбран")
+            }
+        }
     }
 
     /**
@@ -7636,6 +7668,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.groupUpdatesHead to R.drawable.ic_update,
             binding.groupThemeHead to R.drawable.ic_set_theme,
             binding.groupResetHead to R.drawable.ic_set_reset,
+            binding.groupAboutHead to R.drawable.ic_nav_settings,
             binding.bypassAvailHead to R.drawable.ic_byp_avail,
             binding.bypassDpiHead to R.drawable.ic_byp_dpi,
             binding.bypassTgHead to R.drawable.ic_byp_tg,
@@ -7949,6 +7982,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val GROUP_UPDATES = "updates"
         const val GROUP_THEME = "theme"
         const val GROUP_RESET = "reset"
+        const val GROUP_ABOUT = "about"
 
         /** Список приложений в «Маршрутах» (с 1.10.49-beta6) — тот же Prefs.settingsOpen, не переименовывать. */
         const val GROUP_APPS_LIST = "apps_list"

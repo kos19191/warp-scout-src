@@ -134,6 +134,26 @@ class Prefs(private val context: Context) {
         get() = sp.getBoolean("whitelistForce", false)
         set(v) = sp.edit().putBoolean("whitelistForce", v).apply()
 
+    /** "Учитывать белые списки" на вкладке «Обход» → «Доступность». Включено — новые способы обхода
+     *  (MASQUE через российские релеи, скан белых списков, WG-over-TCP, AmneziaWG 2.0) начинают
+     *  работать; выключено — приложение ведёт себя как раньше. */
+    var whitelistConsider: Boolean
+        get() = sp.getBoolean("whitelistConsider", false)
+        set(v) {
+            sp.edit().putBoolean("whitelistConsider", v).apply()
+            pushToService()
+        }
+
+    /** Отсканированные рабочие SNI-домены белого списка текущего оператора (из WhitelistScanner). */
+    var whitelistWorkingSni: Set<String>
+        get() = sp.getStringSet("whitelistWorkingSni", emptySet()).orEmpty()
+        set(v) = sp.edit().putStringSet("whitelistWorkingSni", v).apply()
+
+    /** Когда последний раз сканировали белые списки (мс). */
+    var whitelistScanAt: Long
+        get() = sp.getLong("whitelistScanAt", 0L)
+        set(v) = sp.edit().putLong("whitelistScanAt", v).apply()
+
     var scheduleOn: Boolean
         get() = sp.getBoolean("schedule", false)
         set(v) = sp.edit().putBoolean("schedule", v).apply()
@@ -1217,6 +1237,10 @@ class Prefs(private val context: Context) {
             dpiStrategy = dpiStrategy,
             dpiOverrides = dpiOverrides,
             dpiCustom = dpiCustom,
+            // Обход белых списков (с 1.10.50-beta9): работает только когда переключатель
+            // «Учитывать белые списки» включён на вкладке «Обход» → «Доступность».
+            whitelistConsider = whitelistConsider,
+            whitelistWorkingSni = whitelistWorkingSni.toList().sorted(),
         )
     }
 
@@ -1237,6 +1261,8 @@ class Prefs(private val context: Context) {
         endpointSpec = endpointSpec(),
         junkProfiles = junkPool,
         whitelistForce = whitelistForce,
+        whitelistConsider = whitelistConsider,
+        whitelistWorkingSni = whitelistWorkingSni,
         net = NetSettings(attempts = attempts, timeoutMs = timeoutMs, concurrency = concurrency),
         // С 1.10.30 — отмеченное в «Что проверять». Проверки без VPN и через туннель включаются
         // отдельно, поэтому список нужен, если включена хоть одна из них.

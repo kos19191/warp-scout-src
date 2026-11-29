@@ -1084,6 +1084,22 @@
                         android:text="@string/services_hint"
                         android:textAppearance="?attr/textAppearanceBodySmall" />
 
+                    <!-- 1.10.50-beta9: переключатель «Учитывать белые списки» — gate для новых способов обхода. -->
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchWhitelistConsider"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/switch_whitelist_consider" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="@string/switch_whitelist_consider_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
                 </LinearLayout>
 
                 <View style="@style/SettingsGroupDivider" />
@@ -2364,6 +2380,82 @@
                         android:text="@string/btn_reset_all"
                         android:textColor="?attr/colorError"
                         app:strokeColor="?attr/colorError" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupAboutHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/group_about_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_about_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/groupAboutArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupAboutBody"
+                    style="@style/SettingsGroupBody">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/about_title"
+                        android:textAppearance="?attr/textAppearanceMedium" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/about_text"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:layout_marginTop="16dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/about_telegram_title"
+                            android:textAppearance="?attr/textAppearanceMedium" />
+
+                        <TextView
+                            android:id="@+id/textTelegramLink"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/about_telegram_link"
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:autoLinks="web"
+                            android:linksClickable="true" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/about_telegram_text"
+                            android:textAppearance="?attr/textAppearanceBodySmall" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="16dp" />
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>
