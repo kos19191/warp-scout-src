@@ -2414,7 +2414,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/about_title"
-                        android:textAppearance="?attr/textAppearanceMedium" />
+                        android:textAppearance="?attr/textAppearanceTitleMedium" />
 
                     <TextView
                         android:layout_width="match_parent"
@@ -2433,7 +2433,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/about_telegram_title"
-                            android:textAppearance="?attr/textAppearanceMedium" />
+                            android:textAppearance="?attr/textAppearanceTitleMedium" />
 
                         <TextView
                             android:id="@+id/textTelegramLink"
