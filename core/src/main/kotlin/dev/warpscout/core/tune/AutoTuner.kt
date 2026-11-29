@@ -202,7 +202,7 @@ class AutoTuner(
         val started = LocalDateTime.now()
         val notes = mutableListOf<String>()
         // Веса скорингов подстраиваются под выбранный пользователем приоритет туннеля.
-        val effectiveWeights = Weights.forPriority(spec.tunnelPriority)
+        val effectiveWeights = Scoring.forPriority(spec.tunnelPriority)
 
         val account = try {
             keySource.account()
@@ -783,7 +783,7 @@ class AutoTuner(
             val udp = wgProber.probe(ep, account, peerPub, null).stats
             val stats = EndpointStats(ep, udp.samples + tls, Verdict.bestOf(udp.bestVerdict, tls.verdict),
                 udp.replies + (if (tls.verdict == Verdict.TLS_OK) 1 else 0), udp.attempts + 1)
-            val parts = Scoring.evaluate(stats, null, 0, 0, Weights.forPriority(spec.tunnelPriority))
+            val parts = Scoring.evaluate(stats, null, 0, 0, Scoring.forPriority(spec.tunnelPriority))
             Candidate(buildConfig(spec, account, ep, JunkLibrary.tlsFixed(), parts.total), stats, parts)
         }.toList().sortedByDescending { it.score }
         // Здесь рукопожатий нет вовсе (нет ключа) — это догадка по TLS/UDP, и годность по ответу
