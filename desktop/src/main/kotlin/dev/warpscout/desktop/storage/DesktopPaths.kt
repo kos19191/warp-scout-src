@@ -49,13 +49,38 @@ class DesktopPaths(val root: File) {
                 }
                 else -> {
                     val xdg = System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
-                    val rootDir = if (xdg != null) File(xdg) else File(System.getProperty("user.home"), ".config")
+                    val userHome = resolveLinuxRealUserHome()
+                    val rootDir = if (xdg != null) File(xdg) else File(userHome, ".config")
                     File(rootDir, "wilyscout") to File(rootDir, "warpscout")
                 }
             }
             val paths = DesktopPaths(base).also { it.ensureDirs() }
             migrateLegacyDataIfNeeded(legacy, paths)
             return paths
+        }
+
+        /**
+         * При запуске через `sudo` или `pkexec` на Linux сохраняем конфиг в домашней папке
+         * исходного пользователя (а не `/root`), чтобы настройки не терялись между запусками.
+         */
+        private fun resolveLinuxRealUserHome(): String {
+            System.getenv("WILY_USER_HOME")?.takeIf { it.isNotBlank() && File(it).isDirectory }?.let { return it }
+            val sudoUser = System.getenv("SUDO_USER")?.takeIf { it.isNotBlank() && it != "root" }
+            if (sudoUser != null) {
+                val home = File("/home", sudoUser)
+                if (home.isDirectory) return home.absolutePath
+            }
+            val pkexecUid = System.getenv("PKEXEC_UID")?.toIntOrNull()?.takeIf { it > 0 }
+            if (pkexecUid != null) {
+                val matchedHome = runCatching {
+                    File("/etc/passwd").readLines().firstNotNullOfOrNull { line ->
+                        val parts = line.split(':')
+                        if (parts.size >= 6 && parts[2].toIntOrNull() == pkexecUid) parts[5] else null
+                    }
+                }.getOrNull()
+                if (!matchedHome.isNullOrBlank() && File(matchedHome).isDirectory) return matchedHome
+            }
+            return System.getProperty("user.home").orEmpty()
         }
 
         /** Мягкий перенос настроек, Топ-3 и аккаунта WARP из старого каталога WarpScout при первом запуске WilyScout. */

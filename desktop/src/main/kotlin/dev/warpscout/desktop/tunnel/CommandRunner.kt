@@ -52,7 +52,25 @@ class ProcessCommandRunner : CommandRunner {
 
     override fun isElevated(): Boolean {
         val os = System.getProperty("os.name").orEmpty().lowercase()
-        if ("win" !in os) return System.getProperty("user.name") == "root"
+        if ("win" !in os) {
+            if (System.getProperty("user.name") == "root") return true
+            if ("linux" in os) {
+                val uid = run(listOf("id", "-u"), timeoutMs = 2000L)
+                if (uid.ok && uid.stdout.trim() == "0") return true
+                // Поддержка запуска без root с выданным CAP_NET_ADMIN (setcap cap_net_admin+ep).
+                val hasNetAdmin = runCatching {
+                    val capHex = File("/proc/self/status").readLines()
+                        .firstOrNull { it.startsWith("CapEff:") }
+                        ?.substringAfter(':')
+                        ?.trim()
+                        ?: return@runCatching false
+                    val mask = capHex.toLongOrNull(16) ?: return@runCatching false
+                    (mask and (1L shl 12)) != 0L
+                }.getOrDefault(false)
+                if (hasNetAdmin) return true
+            }
+            return false
+        }
         // `net session` завершается с кодом 0 только в повышенном (Administrator) процессе.
         val res = run(listOf("cmd.exe", "/c", "net session >nul 2>&1"), timeoutMs = 4000L)
         return res.ok
@@ -86,8 +104,10 @@ object WindowsAutostart {
     private const val LEGACY_VALUE_NAME = "WarpScout"
 
     fun isWindows(): Boolean = "win" in System.getProperty("os.name").orEmpty().lowercase()
+    fun isLinux(): Boolean = "linux" in System.getProperty("os.name").orEmpty().lowercase()
 
     fun setEnabled(enabled: Boolean, runner: CommandRunner = ProcessCommandRunner()): CommandResult {
+        if (isLinux()) return setLinuxAutostart(enabled)
         if (!isWindows()) return CommandResult(0, "не Windows", "")
         return if (enabled) {
             val launchCmd = resolveLaunchCommand()
@@ -112,18 +132,54 @@ object WindowsAutostart {
     }
 
     fun isEnabled(runner: CommandRunner = ProcessCommandRunner()): Boolean {
+        if (isLinux()) return linuxAutostartFile().isFile
         if (!isWindows()) return false
         return runner.run(listOf("reg.exe", "query", REG_KEY, "/v", VALUE_NAME), timeoutMs = 4000L).ok ||
             runner.run(listOf("reg.exe", "query", REG_KEY, "/v", LEGACY_VALUE_NAME), timeoutMs = 4000L).ok
+    }
+
+    private fun linuxAutostartFile(): File {
+        val home = System.getenv("WILY_USER_HOME")?.takeIf { it.isNotBlank() }
+            ?: System.getProperty("user.home").orEmpty()
+        return File(home, ".config/autostart/wilyscout.desktop")
+    }
+
+    private fun setLinuxAutostart(enabled: Boolean): CommandResult {
+        val f = linuxAutostartFile()
+        return runCatching {
+            if (!enabled) {
+                if (f.exists()) f.delete()
+                CommandResult(0, "автозапуск Linux отключён", "")
+            } else {
+                val exe = resolveLaunchCommand()
+                    ?: return CommandResult(-1, "", "не удалось определить путь к WilyScout")
+                f.parentFile?.mkdirs()
+                f.writeText(
+                    """
+                    [Desktop Entry]
+                    Type=Application
+                    Name=WilyScout
+                    Comment=WilyScout Desktop — WARP, AmneziaWG & ByeDPI
+                    Exec="$exe" --minimized
+                    Terminal=false
+                    X-GNOME-Autostart-enabled=true
+                    """.trimIndent() + "\n",
+                    Charsets.UTF_8
+                )
+                CommandResult(0, "автозапуск Linux включён (${f.absolutePath})", "")
+            }
+        }.getOrElse { e ->
+            CommandResult(-1, "", "Ошибка автозапуска Linux: ${e.message}")
+        }
     }
 
     private fun resolveLaunchCommand(): String? {
         val jpackageApp = System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }
         if (jpackageApp != null && File(jpackageApp).exists()) return jpackageApp
         val cmd = ProcessHandle.current().info().command().orElse(null)
-        if (cmd != null && (cmd.lowercase().endsWith("wilyscout.exe") || cmd.lowercase().endsWith("warpscout.exe")) && File(cmd).exists()) return cmd
+        if (cmd != null && (cmd.lowercase().endsWith("wilyscout.exe") || cmd.lowercase().endsWith("warpscout.exe") || cmd.lowercase().endsWith("/wilyscout")) && File(cmd).exists()) return cmd
         val cwd = System.getProperty("user.dir") ?: "."
-        for (exeName in listOf("WilyScout.exe", "WarpScout.exe")) {
+        for (exeName in listOf("WilyScout.exe", "WarpScout.exe", "bin/WilyScout", "WilyScout")) {
             val localExe = File(cwd, exeName)
             if (localExe.exists()) return localExe.absolutePath
         }
@@ -131,10 +187,11 @@ object WindowsAutostart {
     }
 
     /**
-     * Перезапускает текущее приложение `WarpScout.exe` с запросом UAC (от имени администратора).
+     * Перезапускает текущее приложение с повышенными правами (UAC на Windows, `pkexec` на Linux).
      * Возвращает `true`, если запуск нового процесса запрошен успешно.
      */
     fun relaunchElevated(extraArgs: List<String> = listOf("--autoconnect")): Boolean {
+        if (isLinux()) return relaunchElevatedLinux(extraArgs)
         if (!isWindows()) return false
         val exe = resolveLaunchCommand() ?: return false
         if (!exe.lowercase().endsWith(".exe")) return false
@@ -148,6 +205,24 @@ object WindowsAutostart {
                 "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script
             ).start()
             proc.waitFor(10, TimeUnit.SECONDS) && proc.exitValue() == 0
+        }.getOrDefault(false)
+    }
+
+    private fun relaunchElevatedLinux(extraArgs: List<String>): Boolean {
+        val exe = resolveLaunchCommand() ?: return false
+        if (!File(exe).canExecute()) return false
+        val envPairs = ArrayList<String>()
+        for (k in listOf("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS")) {
+            val v = System.getenv(k)
+            if (!v.isNullOrBlank()) envPairs += "$k=$v"
+        }
+        val userHome = System.getenv("WILY_USER_HOME")?.takeIf { it.isNotBlank() }
+            ?: System.getProperty("user.home")?.takeIf { it.isNotBlank() }
+        if (userHome != null) envPairs += "WILY_USER_HOME=$userHome"
+        val cmd = listOf("pkexec", "env") + envPairs + listOf(exe) + extraArgs
+        return runCatching {
+            ProcessBuilder(cmd).start()
+            true
         }.getOrDefault(false)
     }
 }

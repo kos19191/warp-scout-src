@@ -1,0 +1,175 @@
+name: desktop-linux
+
+on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+    paths:
+      - 'core/**'
+      - 'desktop/**'
+      - 'settings.gradle.kts'
+      - '.github/workflows/linux.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: "Linux x64: тесты, .deb и Portable .tar.gz"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: "Установка утилит упаковки (.deb / fakeroot)"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fakeroot dpkg-dev
+
+      - name: "Самопроверка :core и тесты :desktop"
+        run: ./gradlew --no-daemon :cli:selftest :desktop:test --stacktrace
+
+      - name: "Загрузка и проверка официального ByeDPI v0.17.3 (ciadpi Linux x86_64)"
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/byedpi desktop/src/main/resources/native/linux-x86-64
+          URL="https://github.com/hufrea/byedpi/releases/download/v0.17.3/byedpi-17.3-x86_64.tar.gz"
+          EXPECTED_SHA256="98f73c32eacb571ebd88d790f6376ed9e70f02d44c1fe862472ecea75cd7117d"
+          curl -fsSL -o /tmp/byedpi/byedpi.tar.gz "$URL"
+          ACTUAL_SHA256=$(sha256sum /tmp/byedpi/byedpi.tar.gz | awk '{print $1}')
+          echo "ByeDPI Linux SHA-256: $ACTUAL_SHA256"
+          test "$ACTUAL_SHA256" = "$EXPECTED_SHA256"
+          tar -xzf /tmp/byedpi/byedpi.tar.gz -C /tmp/byedpi
+          BIN=$(find /tmp/byedpi -maxdepth 2 -type f -name 'ciadpi*' | head -n 1)
+          test -n "$BIN"
+          cp "$BIN" desktop/src/main/resources/native/linux-x86-64/ciadpi
+          chmod +x desktop/src/main/resources/native/linux-x86-64/ciadpi
+          ls -lh desktop/src/main/resources/native/linux-x86-64/ciadpi
+
+      - name: "Сборка портативного дистрибутива и .deb-пакета Linux x64"
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :desktop:createDistributable :desktop:packageDeb --stacktrace
+
+      - name: "Упаковка артефактов (.deb + portable .tar.gz) и SHA-256"
+        run: |
+          set -euo pipefail
+          VER=$(grep -E '^val appVersion\s*=' desktop/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
+          mkdir -p out-linux
+
+          # 1. .deb пакет
+          DEB=$(find desktop/build/compose/binaries/main/deb -name '*.deb' | head -n 1)
+          test -n "$DEB"
+          cp "$DEB" "out-linux/WilyScout-${VER}-linux-x64.deb"
+
+          # 2. Портативный .tar.gz (работает на Arch / Fedora / Ubuntu / Debian / Manjaro)
+          APP_DIR="desktop/build/compose/binaries/main/app/WilyScout"
+          test -d "$APP_DIR"
+          STAGE="/tmp/WilyScout-${VER}-linux-x64"
+          rm -rf "$STAGE"
+          cp -r "$APP_DIR" "$STAGE"
+          mkdir -p "$STAGE/bin"
+          cp desktop/src/main/resources/native/linux-x86-64/ciadpi "$STAGE/bin/ciadpi"
+          chmod +x "$STAGE/bin/ciadpi"
+
+          cat > "$STAGE/run-wilyscout.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          if [ "$(id -u)" -ne 0 ] && command -v pkexec >/dev/null 2>&1; then
+            exec pkexec env \
+              DISPLAY="${DISPLAY:-}" \
+              WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
+              XAUTHORITY="${XAUTHORITY:-}" \
+              XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+              XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
+              WILY_USER_HOME="$HOME" \
+              "$DIR/bin/WilyScout" "$@"
+          fi
+          exec "$DIR/bin/WilyScout" "$@"
+          EOF
+          chmod +x "$STAGE/run-wilyscout.sh"
+
+          cat > "$STAGE/README-LINUX.txt" <<'EOF'
+          WilyScout Desktop для Linux (x86_64)
+          =====================================
+
+          Запуск (портативная версия):
+            ./run-wilyscout.sh
+          (автоматически запросит права через pkexec для создания /dev/net/tun и маршрутов)
+
+          Либо напрямую от root:
+            sudo -E WILY_USER_HOME="$HOME" ./bin/WilyScout
+
+          Либо без root (через CAP_NET_ADMIN):
+            sudo setcap cap_net_admin+ep ./lib/runtime/bin/java
+            ./bin/WilyScout
+
+          Встроенный ByeDPI (ciadpi) лежит в ./bin/ciadpi и работает без прав root.
+          EOF
+
+          tar -czf "out-linux/WilyScout-${VER}-linux-x64-portable.tar.gz" -C /tmp "WilyScout-${VER}-linux-x64"
+          (cd out-linux && sha256sum WilyScout-*.deb WilyScout-*.tar.gz > SHA256SUMS.txt)
+          ls -lh out-linux/
+          cat out-linux/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WilyScout-Linux-x64
+          path: out-linux/*
+          retention-days: 30
+
+      - name: "Публикация Linux-релиза (desktop-linux-preview)"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="desktop-linux-preview"
+          TITLE="WilyScout Desktop ${VERSION} (Linux x64)"
+          NOTES=$(cat <<EOF
+          **WilyScout Desktop ${VERSION} для Linux (x86_64)** — полный порт с встроенным ядром AmneziaWG/WARP, Double-Hop (WARP → ProtonVPN), категориями маршрутов (как в мобильной v1.10.50), встроенным ByeDPI (\`ciadpi\` v0.17.3) и системным треем.
+
+          ### Установка
+          - **Ubuntu / Debian / Mint / Pop!_OS:**
+            \`\`\`bash
+            sudo apt install ./WilyScout-${VERSION}-linux-x64.deb
+            \`\`\`
+            Запуск из меню приложений (при подключении туннеля нажмите «Перезапустить от администратора» — откроется системное окно \`pkexec\`) или командой \`sudo -E WILY_USER_HOME="\$HOME" /opt/wilyscout/bin/WilyScout\`.
+          - **Arch / Fedora / Manjaro / любой x86_64 Linux (портативный архив):**
+            \`\`\`bash
+            tar -xzf WilyScout-${VERSION}-linux-x64-portable.tar.gz
+            cd WilyScout-${VERSION}-linux-x64
+            ./run-wilyscout.sh
+            \`\`\`
+
+          ### Что внутри
+          - Нативный Linux TUN поверх встроенного \`/dev/net/tun\` (никаких сторонних драйверов!).
+          - Быстрая пакетная маршрутизация через \`ip -batch -\` (1700+ подсетей обхода РФ за ~20 мс) + \`systemd-resolved\` (\`resolvectl\`) с автоматическим откатом на \`/etc/resolv.conf\`.
+          - Double-Hop WARP → ProtonVPN / WireGuard с 1:1 NAT, MSS=1160, исправленным big-endian TAI64N, горячей синхронизацией DNS и живой проверкой \`chatgpt.com\`.
+          - Встроенный ByeDPI \`ciadpi\` v0.17.3 (Linux x86_64) для обхода DPI YouTube/Discord без прав root.
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes --cleanup-tag || true
+          fi
+          gh release create "$TAG" \
+            "out-linux/WilyScout-${VERSION}-linux-x64.deb" \
+            "out-linux/WilyScout-${VERSION}-linux-x64-portable.tar.gz" \
+            "out-linux/SHA256SUMS.txt" \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "$TITLE" \
+            --notes "$NOTES"

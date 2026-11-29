@@ -304,7 +304,8 @@ class AppUpdaterTest {
                     "/releases?" in url -> androidOnlyList
                     else -> null
                 }
-            }
+            },
+            previewTag = "desktop-windows-preview"
         )
         assertTrue(check.ok)
         assertTrue(check.updateAvailable)

@@ -454,35 +454,56 @@ object NetworkIdentityDetector {
     }
 }
 
-/** Поиск и извлечение встроенного бинарника `ciadpi.exe` (ByeDPI). */
+/** Поиск и извлечение встроенного бинарника ByeDPI (`ciadpi.exe` на Windows, `ciadpi` на Linux). */
 object ByeDpiLocator {
-    private const val RESOURCE_PATH = "/native/win32-x86-64/ciadpi.exe"
+    private const val WIN_RESOURCE_PATH = "/native/win32-x86-64/ciadpi.exe"
+    private const val LINUX_RESOURCE_PATH = "/native/linux-x86-64/ciadpi"
+
+    fun binaryFileName(): String = if (WindowsAutostart.isWindows()) "ciadpi.exe" else "ciadpi"
 
     fun findOrExtract(
         nativeCacheDir: File,
         appDir: File = File(System.getProperty("user.dir") ?: ".")
     ): File? {
+        val isLinux = WindowsAutostart.isLinux()
+        val binName = if (isLinux) "ciadpi" else "ciadpi.exe"
+        val resPath = if (isLinux) LINUX_RESOURCE_PATH else WIN_RESOURCE_PATH
+
         val jpackageDir = System.getProperty("jpackage.app-path")?.let { File(it).parentFile }
-        val candidates = listOfNotNull(
-            jpackageDir?.let { File(it, "bin/ciadpi.exe") },
-            jpackageDir?.let { File(it, "ciadpi.exe") },
-            File(appDir, "bin/ciadpi.exe"),
-            File(appDir, "ciadpi.exe"),
-            File(nativeCacheDir, "ciadpi.exe")
-        )
+        val candidates = buildList {
+            if (jpackageDir != null) {
+                add(File(jpackageDir, "bin/$binName"))
+                add(File(jpackageDir, binName))
+                jpackageDir.parentFile?.let { parent ->
+                    add(File(parent, "lib/app/$binName"))
+                    add(File(parent, "bin/$binName"))
+                }
+            }
+            add(File(appDir, "bin/$binName"))
+            add(File(appDir, binName))
+            add(File(nativeCacheDir, binName))
+            if (isLinux) {
+                add(File("/usr/local/bin/ciadpi"))
+                add(File("/usr/bin/ciadpi"))
+            }
+        }
         for (f in candidates) {
-            if (f.isFile && f.length() > 10_000L) return f
+            if (f.isFile && f.length() > 10_000L) {
+                if (isLinux && !f.canExecute()) runCatching { f.setExecutable(true) }
+                return f
+            }
         }
 
-        val stream = ByeDpiLocator::class.java.getResourceAsStream(RESOURCE_PATH) ?: return null
+        val stream = ByeDpiLocator::class.java.getResourceAsStream(resPath) ?: return null
         return runCatching {
             nativeCacheDir.mkdirs()
-            val target = File(nativeCacheDir, "ciadpi.exe")
+            val target = File(nativeCacheDir, binName)
             val bytes = stream.use { it.readBytes() }
             if (bytes.size < 10_000) return@runCatching null
             if (!target.exists() || target.length() != bytes.size.toLong()) {
                 target.writeBytes(bytes)
             }
+            if (isLinux) target.setExecutable(true)
             target
         }.getOrNull()
     }
@@ -549,6 +570,7 @@ object WindowsSystemProxy {
 
     @Synchronized
     fun enablePac(pacUrl: String): Boolean {
+        if (WindowsAutostart.isLinux()) return enableLinuxGnomePac(pacUrl)
         if (!WindowsAutostart.isWindows()) return false
         return runCatching {
             if (!appliedByUs) {
@@ -576,6 +598,7 @@ object WindowsSystemProxy {
 
     @Synchronized
     fun restore(): Boolean {
+        if (WindowsAutostart.isLinux()) return restoreLinuxGnomePac()
         if (!appliedByUs || !WindowsAutostart.isWindows()) return false
         return runCatching {
             val prev = saved
@@ -593,6 +616,44 @@ object WindowsSystemProxy {
 
     internal fun isOurPacUrl(url: String): Boolean =
         url.startsWith("http://127.0.0.1:") && url.endsWith(OUR_PAC_SUFFIX)
+
+    private var linuxPrevMode: String? = null
+    private var linuxPrevAutoconfig: String? = null
+
+    private fun enableLinuxGnomePac(pacUrl: String): Boolean {
+        val runner = ProcessCommandRunner()
+        val curMode = runner.run(listOf("gsettings", "get", "org.gnome.system.proxy", "mode"), timeoutMs = 2000L)
+        if (!curMode.ok) return false
+        if (!appliedByUs) {
+            linuxPrevMode = curMode.stdout.trim().trim('\'')
+            linuxPrevAutoconfig = runner.run(
+                listOf("gsettings", "get", "org.gnome.system.proxy", "autoconfig-url"),
+                timeoutMs = 2000L
+            ).stdout.trim().trim('\'')
+        }
+        val r1 = runner.run(listOf("gsettings", "set", "org.gnome.system.proxy", "autoconfig-url", pacUrl), timeoutMs = 2000L)
+        val r2 = runner.run(listOf("gsettings", "set", "org.gnome.system.proxy", "mode", "auto"), timeoutMs = 2000L)
+        if (r1.ok && r2.ok) {
+            appliedByUs = true
+            return true
+        }
+        return false
+    }
+
+    private fun restoreLinuxGnomePac(): Boolean {
+        if (!appliedByUs) return false
+        val runner = ProcessCommandRunner()
+        val prevMode = linuxPrevMode?.ifBlank { "none" } ?: "none"
+        val prevUrl = linuxPrevAutoconfig.orEmpty()
+        runner.run(listOf("gsettings", "set", "org.gnome.system.proxy", "mode", prevMode), timeoutMs = 2000L)
+        if (prevUrl.isNotBlank() && !isOurPacUrl(prevUrl)) {
+            runner.run(listOf("gsettings", "set", "org.gnome.system.proxy", "autoconfig-url", prevUrl), timeoutMs = 2000L)
+        }
+        appliedByUs = false
+        linuxPrevMode = null
+        linuxPrevAutoconfig = null
+        return true
+    }
 
     private fun readInt(path: String, key: String): Int? = runCatching {
         if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, path, key)) {

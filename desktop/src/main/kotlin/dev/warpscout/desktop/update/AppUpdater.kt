@@ -167,17 +167,19 @@ object AppUpdater {
     fun currentExeFile(): File? =
         System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
 
-    private const val PREVIEW_RELEASE_TAG = "desktop-windows-preview"
+    private const val WIN_PREVIEW_RELEASE_TAG = "desktop-windows-preview"
+    private const val LINUX_PREVIEW_RELEASE_TAG = "desktop-linux-preview"
+
+    fun defaultPreviewTag(): String =
+        if (WindowsAutostart.isLinux()) LINUX_PREVIEW_RELEASE_TAG else WIN_PREVIEW_RELEASE_TAG
 
     fun checkForUpdate(
         current: BuildInfo = BuildInfo.current,
         includePrereleases: Boolean = true,
-        fetcher: (String) -> String? = ::httpGetText
+        fetcher: (String) -> String? = ::httpGetText,
+        previewTag: String = defaultPreviewTag()
     ): UpdateCheckResult {
-        // 1. Всегда напрямую запрашиваем выделенный Windows-тег `desktop-windows-preview`:
-        //    Android-релизы в том же репозитории не смогут вытеснить его со страницы /releases.
-        // 2. Дополнительно читаем /releases?per_page=30 на случай будущих стабильных Windows-тегов.
-        val tagUrl = "https://api.github.com/repos/${current.githubRepo}/releases/tags/$PREVIEW_RELEASE_TAG"
+        val tagUrl = "https://api.github.com/repos/${current.githubRepo}/releases/tags/$previewTag"
         val listUrl = "https://api.github.com/repos/${current.githubRepo}/releases?per_page=30"
 
         val bodies = buildList {
@@ -299,9 +301,11 @@ object AppUpdater {
             }.sortedByDescending { it.updatedAtEpochMs }
 
             val msi = assets.firstOrNull { it.name.endsWith(".msi", ignoreCase = true) }
+                ?: assets.firstOrNull { it.name.endsWith(".deb", ignoreCase = true) }
             val zip = assets.firstOrNull {
                 it.name.endsWith(".zip", ignoreCase = true) && "portable" in it.name.lowercase()
             } ?: assets.firstOrNull { it.name.endsWith(".zip", ignoreCase = true) }
+                ?: assets.firstOrNull { it.name.endsWith(".tar.gz", ignoreCase = true) }
             val sums = assets.firstOrNull { it.name.equals("SHA256SUMS.txt", ignoreCase = true) }
 
             val version = extractVersion(msi?.name, zip?.name, title, tag)

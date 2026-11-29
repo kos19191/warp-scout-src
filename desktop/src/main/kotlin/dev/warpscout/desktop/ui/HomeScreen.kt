@@ -128,19 +128,21 @@ fun HomeScreen(
                 containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
                 borderColor = warp.error.copy(alpha = 0.5f)
             ) {
+                val isLinux = dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = warp.error, modifier = Modifier.size(20.dp))
                     Text(
-                        "Драйвер wintun.dll не найден",
+                        if (isLinux) "Устройство /dev/net/tun недоступно" else "Драйвер wintun.dll не найден",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
                 Text(
-                    "В готовом релизе Windows драйвер уже вшит. При запуске из исходников положите официальный wintun.dll (amd64) в папку bin/ рядом с проектом или переключитесь на внешний движок в Настройках.",
+                    if (isLinux) "Проверьте, что в ядре Linux загружен модуль tun (sudo modprobe tun), и нажмите «Проверить снова»."
+                    else "В готовом релизе Windows драйвер уже вшит. При запуске из исходников положите официальный wintun.dll (amd64) в папку bin/ рядом с проектом или переключитесь на внешний движок в Настройках.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

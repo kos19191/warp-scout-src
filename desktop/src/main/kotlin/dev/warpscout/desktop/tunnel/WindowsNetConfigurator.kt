@@ -8,7 +8,8 @@ data class PhysicalGateway(
     val nextHop: String,
     val interfaceIndex: Int,
     val interfaceLuid: Long = 0L,
-    val sourceIp: String = ""
+    val sourceIp: String = "",
+    val interfaceName: String = ""
 )
 
 /**
@@ -27,9 +28,9 @@ data class PhysicalGateway(
 class WindowsNetConfigurator(
     private val runner: CommandRunner = ProcessCommandRunner(),
     private val onLog: (String) -> Unit = {}
-) {
+) : PlatformNetConfigurator {
 
-    fun detectPhysicalGateway(): PhysicalGateway? {
+    override fun detectPhysicalGateway(): PhysicalGateway? {
         // 1. Быстрый нативный Win32 GetBestRoute2 (~0.2 мс, работает на Ethernet/Wi-Fi/PPPoE/модемах без PowerShell).
         // Если туннель Wintun уже поднят, 1.1.1.1 может указать на Wintun (172.16.0.2 / NextHop=0.0.0.0) —
         // в этом случае пробуем российский адрес 77.88.8.8 (в РФ-пресете он идёт через физическую карту),
@@ -95,7 +96,7 @@ class WindowsNetConfigurator(
     }
 
     /** Добавляет `/32` маршруты к endpoint'ам через физическую карту (чтобы UDP не уходил в туннель). */
-    fun addBypassHostRoutes(ipv4Hosts: List<String>, gateway: PhysicalGateway?): List<String> {
+    override fun addBypassHostRoutes(ipv4Hosts: List<String>, gateway: PhysicalGateway?): List<String> {
         val gw = gateway ?: return emptyList()
         val valid = ipv4Hosts.filter { CidrMath.parseIpv4(it) != null }.distinct()
         if (valid.isEmpty()) return emptyList()
@@ -124,7 +125,7 @@ class WindowsNetConfigurator(
         return added
     }
 
-    fun removeBypassHostRoutes(ipv4Hosts: List<String>, gateway: PhysicalGateway? = null) {
+    override fun removeBypassHostRoutes(ipv4Hosts: List<String>, gateway: PhysicalGateway?) {
         for (ip in ipv4Hosts.distinct()) {
             if (gateway != null && gateway.interfaceLuid != 0L && WindowsAutostart.isWindows()) {
                 val deleted = runCatching { WindowsIpHelper.deleteHostBypassRoute(ip, gateway) }.getOrDefault(false)
@@ -135,13 +136,13 @@ class WindowsNetConfigurator(
     }
 
     /** Назначает IPv4/IPv6, MTU, низкую метрику и DNS на созданный Wintun-адаптер. */
-    fun configureAdapter(
+    override fun configureAdapter(
         adapterName: String,
         ipv4: String,
         ipv6: String?,
         mtu: Int,
         dnsServers: List<String>,
-        adapterLuid: Long? = null
+        adapterLuid: Long?
     ): CommandResult {
         val cleanV4 = ipv4.substringBefore('/').trim()
         val cleanV6 = ipv6?.substringBefore('/')?.trim()?.takeIf { it.isNotBlank() }
@@ -281,7 +282,7 @@ class WindowsNetConfigurator(
      * В split-режиме (пресет обхода РФ) на IPv4-only провайдере нельзя вешать глобальный IPv6-адрес
      * без IPv6-маршрутов: Windows начнёт запрашивать AAAA и зависать на попытках IPv6.
      */
-    fun shouldEnableIpv6(allowedIpsCsv: String, enableIpv6Requested: Boolean): Boolean {
+    override fun shouldEnableIpv6(allowedIpsCsv: String, enableIpv6Requested: Boolean): Boolean {
         if (!enableIpv6Requested) return false
         val v6Prefixes = SplitRoutes.prefixesOf(allowedIpsCsv).filter { ':' in it }
         if (v6Prefixes.isEmpty()) return false
@@ -290,7 +291,7 @@ class WindowsNetConfigurator(
     }
 
     /** Проверяет, есть ли у физического подключения пользователя глобальный IPv6-маршрут по умолчанию. */
-    fun hasPhysicalIpv6DefaultRoute(): Boolean {
+    override fun hasPhysicalIpv6DefaultRoute(): Boolean {
         if (WindowsAutostart.isWindows()) {
             return runCatching { WindowsIpHelper.hasBestIpv6Route() }.getOrDefault(false)
         }
@@ -312,13 +313,13 @@ class WindowsNetConfigurator(
      * (`CreateIpForwardEntry2`), что в ~100× быстрее PowerShell `New-NetRoute` и критично
      * для пресета обхода РФ (~21 000 зарубежных подсетей).
      */
-    fun applyRoutes(
+    override fun applyRoutes(
         adapterName: String,
         allowedIpsCsv: String,
-        extraCidrs: List<String> = emptyList(),
-        enableIpv6: Boolean = true,
-        adapterLuid: Long? = null,
-        excludeIpv4s: List<String> = emptyList()
+        extraCidrs: List<String>,
+        enableIpv6: Boolean,
+        adapterLuid: Long?,
+        excludeIpv4s: List<String>
     ): CommandResult {
         val allPrefixes = expandSafeRoutes(allowedIpsCsv, extraCidrs, enableIpv6, excludeIpv4s)
         if (allPrefixes.isEmpty()) return CommandResult(0, "нет маршрутов", "")
@@ -370,7 +371,7 @@ class WindowsNetConfigurator(
         return runPs(script, timeoutMs = 20_000L)
     }
 
-    fun flushDns() {
+    override fun flushDns() {
         runner.run(listOf("ipconfig.exe", "/flushdns"), timeoutMs = 5000L)
     }
 

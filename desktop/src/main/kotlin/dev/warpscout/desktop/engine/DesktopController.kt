@@ -302,22 +302,31 @@ class DesktopController(
     fun refreshEngineAndPrivileges() {
         auxWorker.execute {
             val s = _state.value.settings
-            val wintunOk = WintunLoader.isAvailable(store.paths.nativeDir)
+            val driverOk = nativeTunnel.isDriverReady()
             val engine = EngineLocator.locate(customPath = s.customEnginePath, runner = runner)
             val elevated = runCatching { runner.isElevated() }.getOrDefault(false)
-            _state.update { it.copy(wintunReady = wintunOk, engine = engine, isElevated = elevated) }
+            _state.update { it.copy(wintunReady = driverOk, engine = engine, isElevated = elevated) }
 
+            val isLinux = WindowsAutostart.isLinux()
             val modeInfo = when (s.backendMode) {
                 TunnelBackendMode.BUILTIN_WINTUN ->
-                    if (wintunOk) "Встроенный туннель WilyScout (Wintun готов)"
-                    else "Встроенный туннель (wintun.dll не найден в bin/)"
+                    if (driverOk) {
+                        if (isLinux) "Встроенный туннель WilyScout (Linux /dev/net/tun готов)"
+                        else "Встроенный туннель WilyScout (Wintun готов)"
+                    } else {
+                        if (isLinux) "Встроенный туннель (/dev/net/tun недоступен — выполните modprobe tun)"
+                        else "Встроенный туннель (wintun.dll не найден в bin/)"
+                    }
                 TunnelBackendMode.EXTERNAL_AWG ->
                     if (engine.available) "Внешний движок: ${engine.kind.title} (${engine.sourceLabel})"
                     else "Внешний движок AmneziaWG не найден"
             }
+            val privText = if (elevated) {
+                if (isLinux) " · права root / CAP_NET_ADMIN" else " · права администратора"
+            } else ""
             appendLog(
-                "$modeInfo${if (elevated) " · права администратора" else ""}",
-                if ((s.backendMode == TunnelBackendMode.BUILTIN_WINTUN && wintunOk) || engine.available) LogLevel.OK else LogLevel.WARN
+                "$modeInfo$privText",
+                if ((s.backendMode == TunnelBackendMode.BUILTIN_WINTUN && driverOk) || engine.available) LogLevel.OK else LogLevel.WARN
             )
         }
     }
@@ -1856,10 +1865,10 @@ class DesktopController(
     }
 
     private fun resolveFreshEngine(): EngineInfo {
-        val wintunOk = WintunLoader.isAvailable(store.paths.nativeDir)
+        val driverOk = nativeTunnel.isDriverReady()
         val engine = EngineLocator.locate(_state.value.settings.customEnginePath, runner = runner)
         val elevated = runCatching { runner.isElevated() }.getOrDefault(false)
-        _state.update { it.copy(wintunReady = wintunOk, engine = engine, isElevated = elevated) }
+        _state.update { it.copy(wintunReady = driverOk, engine = engine, isElevated = elevated) }
         return engine
     }
 

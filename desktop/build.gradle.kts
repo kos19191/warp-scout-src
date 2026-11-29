@@ -8,7 +8,7 @@ plugins {
     id("org.jetbrains.compose")
 }
 
-val appVersion = "1.10.39"
+val appVersion = "1.10.40"
 val githubRepo = "kos19191/warp-scout-src"
 
 val generatedBuildInfoDir = layout.buildDirectory.dir("generated/resources/buildinfo")
@@ -87,7 +87,7 @@ compose.desktop {
         )
 
         nativeDistributions {
-            targetFormats(TargetFormat.Msi, TargetFormat.Exe)
+            targetFormats(TargetFormat.Deb, TargetFormat.Msi, TargetFormat.Exe)
             packageName = "WilyScout"
             packageVersion = appVersion
             description = "WilyScout Desktop - Cloudflare WARP and AmneziaWG auto-tuner, DPI bypass and Telegram proxy helper"
@@ -114,6 +114,15 @@ compose.desktop {
                 perUserInstall = false
                 upgradeUuid = "7a6b3e1d-8c42-4d91-9b0f-45b9b9188a3c"
                 iconFile.set(project.file("src/main/resources/icons/warpscout.ico"))
+            }
+
+            linux {
+                packageName = "wilyscout"
+                debMaintainer = "WilyScout"
+                menuGroup = "Network"
+                appCategory = "Network"
+                shortcut = true
+                iconFile.set(project.file("src/main/resources/icons/warpscout-icon.png"))
             }
         }
     }

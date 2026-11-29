@@ -172,10 +172,16 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
             }
 
             if (s.backendMode == dev.warpscout.desktop.storage.TunnelBackendMode.BUILTIN_WINTUN) {
+                val isLinux = dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux()
                 StatusPill(
-                    text = if (state.wintunReady)
-                        "Встроенный wintun.dll готов${if (state.isElevated) " · права админа" else ""}"
-                    else "wintun.dll не найден (нужен в bin/ при запуске из исходников)",
+                    text = if (state.wintunReady) {
+                        val drv = if (isLinux) "Linux TUN (/dev/net/tun)" else "wintun.dll"
+                        val priv = if (state.isElevated) (if (isLinux) " · root/CAP_NET_ADMIN" else " · права админа") else ""
+                        "Встроенный $drv готов$priv"
+                    } else {
+                        if (isLinux) "/dev/net/tun недоступен (нужен модуль ядра tun)"
+                        else "wintun.dll не найден (нужен в bin/ при запуске из исходников)"
+                    },
                     dotColor = if (state.wintunReady) warp.ok else warp.error
                 )
                 if (!state.isElevated) {

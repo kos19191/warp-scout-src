@@ -44,8 +44,11 @@ import java.util.concurrent.atomic.AtomicReference
 class NativeWintunTunnelManager(
     private val nativeDir: File,
     private val runner: CommandRunner = ProcessCommandRunner(),
-    netConfig: WindowsNetConfigurator? = null,
-    private val tunFactory: (String) -> TunDevice = { name -> WintunDevice.open(name, nativeDir) },
+    netConfig: PlatformNetConfigurator? = null,
+    private val tunFactory: (String) -> TunDevice = { name ->
+        if (WindowsAutostart.isLinux()) LinuxTunDevice.open(name)
+        else WintunDevice.open(name, nativeDir)
+    },
     private val udpFactory: (Endpoint) -> UdpChannel = { ep -> SocketUdpChannel(DatagramSocket(), ep, timeoutMs = 1500) },
     private val onState: (TunnelSnapshot) -> Unit = {},
     private val onLog: (String) -> Unit = {},
@@ -55,7 +58,11 @@ class NativeWintunTunnelManager(
     private val requireElevationCheck: Boolean = true,
     private val skipNetConfig: Boolean = false
 ) {
-    private val netConfig: WindowsNetConfigurator = netConfig ?: WindowsNetConfigurator(runner, onLog = onLog)
+    private val netConfig: PlatformNetConfigurator = netConfig ?: if (WindowsAutostart.isLinux()) {
+        LinuxNetConfigurator(runner, onLog = onLog)
+    } else {
+        WindowsNetConfigurator(runner, onLog = onLog)
+    }
 
     companion object {
         const val ADAPTER_NAME = "WilyScout"
@@ -133,9 +140,11 @@ class NativeWintunTunnelManager(
         onState(next)
     }
 
-    fun isDriverReady(): Boolean = WintunLoader.isAvailable(nativeDir)
+    fun isDriverReady(): Boolean =
+        if (WindowsAutostart.isLinux()) LinuxTunDevice.isAvailable()
+        else WintunLoader.isAvailable(nativeDir)
 
-    /** Последний определённый физический шлюз и локальный IPv4 (до наката маршрутов Wintun). */
+    /** Последний определённый физический шлюз и локальный IPv4 (до наката маршрутов TUN). */
     fun currentPhysicalGateway(): PhysicalGateway? = physicalGateway
 
     @Synchronized
@@ -150,14 +159,23 @@ class NativeWintunTunnelManager(
         cooldownUntilMs = 0L
 
         if (requireElevationCheck && !runner.isElevated()) {
-            val msg = "Для создания виртуального адаптера Wintun требуются права администратора"
+            val isLinux = WindowsAutostart.isLinux()
+            val msg = if (isLinux) {
+                "Для создания TUN-интерфейса (/dev/net/tun) и маршрутов нужны права root или CAP_NET_ADMIN"
+            } else {
+                "Для создания виртуального адаптера Wintun требуются права администратора"
+            }
             onLog(msg)
             update {
                 it.copy(
                     phase = TunnelPhase.ERROR,
-                    statusMessage = "Нужны права администратора",
+                    statusMessage = if (isLinux) "Нужны права root (pkexec)" else "Нужны права администратора",
                     lastError = msg,
-                    advice = "Нажмите «Перезапустить от администратора» — Windows запросит подтверждение UAC, после чего WilyScout сразу поднимет встроенный туннель без сторонних программ.",
+                    advice = if (isLinux) {
+                        "Нажмите «Перезапустить от администратора» (откроется системный запрос пароля pkexec) или запустите через sudo / setcap cap_net_admin+ep."
+                    } else {
+                        "Нажмите «Перезапустить от администратора» — Windows запросит подтверждение UAC, после чего WilyScout сразу поднимет встроенный туннель без сторонних программ."
+                    },
                     needsElevation = true
                 )
             }
@@ -173,7 +191,9 @@ class NativeWintunTunnelManager(
         if (!skipNetConfig) {
             physicalGateway = netConfig.detectPhysicalGateway()
             if (physicalGateway != null) {
-                onLog("Физический шлюз: ${physicalGateway!!.nextHop} (интерфейс #${physicalGateway!!.interfaceIndex})")
+                val gw = physicalGateway!!
+                val ifaceLabel = if (gw.interfaceName.isNotBlank()) gw.interfaceName else "#${gw.interfaceIndex}"
+                onLog("Физический шлюз: ${gw.nextHop} (интерфейс $ifaceLabel)")
             } else {
                 onLog("Предупреждение: не удалось определить физический шлюз по умолчанию")
             }
@@ -345,6 +365,9 @@ class NativeWintunTunnelManager(
                     return emptyList()
                 } finally {
                     runCatching { plane?.stop() }
+                    if (!skipNetConfig && tun != null) {
+                        runCatching { netConfig.cleanupAdapter(tun.adapterName) }
+                    }
                     runCatching { tun?.close() }
                     probePlane = null
                     probeTun = null
@@ -812,8 +835,12 @@ class NativeWintunTunnelManager(
         secondaryPlane = null
         runCatching { primaryPlane?.stop() }
         primaryPlane = null
-        runCatching { activeTun?.close() }
+        val tun = activeTun
         activeTun = null
+        if (tun != null) {
+            if (!skipNetConfig) runCatching { netConfig.cleanupAdapter(tun.adapterName) }
+            runCatching { tun.close() }
+        }
     }
 
     private fun cleanupAllBypassRoutes() {
