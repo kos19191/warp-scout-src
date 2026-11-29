@@ -1283,6 +1283,8 @@ class Prefs(private val context: Context) {
         verifyThroughTunnel = verifyInTunnel,
         tunnelSettleMs = 8000,
         tunnelPriority = tunnelPriority,
+        // «Искать выход за рубежом» — влияет на подбор: галочка должна менять веса скорингов.
+        seekAbroad = featAbroadSearch,
     )
 
     companion object {
