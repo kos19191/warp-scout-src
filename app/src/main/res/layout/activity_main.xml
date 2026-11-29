@@ -1843,6 +1843,12 @@
                         android:text="@string/feat_autostart" />
 
                     <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchFeatBootAfterManualStop"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feat_boot_after_manual_stop" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchFeatLink"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

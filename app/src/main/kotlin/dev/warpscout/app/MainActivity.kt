@@ -588,6 +588,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     private fun fillFeatureSwitches() {
         binding.switchFeatAutoStart.isChecked = prefs.featAutoStart
+        binding.switchFeatBootAfterManualStop.isChecked = prefs.featBootAfterManualStop
         binding.switchFeatLink.isChecked = prefs.featLinkReconnect
         binding.switchFeatProbe.isChecked = prefs.featProbeBeforeSwitch
         binding.switchFeatSpeed.isChecked = prefs.featSpeedAuto
@@ -641,6 +642,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
         bind(binding.switchFeatAutoStart, getString(R.string.feat_autostart), { prefs.featAutoStart }, { prefs.featAutoStart = it })
+        bind(binding.switchFeatBootAfterManualStop, getString(R.string.feat_boot_after_manual_stop), { prefs.featBootAfterManualStop }, { prefs.featBootAfterManualStop = it })
         bind(binding.switchFeatLink, getString(R.string.feat_link), { prefs.featLinkReconnect }, { prefs.featLinkReconnect = it })
         bind(binding.switchFeatProbe, getString(R.string.feat_probe), { prefs.featProbeBeforeSwitch }, { prefs.featProbeBeforeSwitch = it })
         bind(binding.switchFeatSpeed, getString(R.string.feat_speed), { prefs.featSpeedAuto }, { prefs.featSpeedAuto = it })

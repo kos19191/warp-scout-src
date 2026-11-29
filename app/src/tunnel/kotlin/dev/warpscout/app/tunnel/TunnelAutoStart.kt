@@ -12,9 +12,9 @@ import dev.warpscout.app.status.TunnelStatusBus
  *
  * Зачем. И перезагрузка, и установка новой версии убивают процесс сервиса — туннель пропадал, и
  * вернуть его можно было только руками (на экране было «Туннель выключен: приложение обновилось —
- * нажми «Включить туннель»»). Теперь туннель возвращается сам, но строго по правилу, о котором
- * договорились: только если перед этим он был включён и человек его не выключал. Выключенный
- * руками (кнопка, плитка, «Отключить» в уведомлении) туннель сам не включается никогда.
+ * нажми «Включить туннель»»). По умолчанию туннель возвращается сам, только если перед этим он был
+ * включён и человек его не выключал. Отдельная настройка разрешает игнорировать ручное отключение
+ * исключительно при загрузке устройства; при обновлении приложения оно по-прежнему учитывается.
  *
  * Что «был включён», знает последний снимок состояния сервиса: он лежит в файле и переживает и
  * обновление, и перезагрузку. Конфигурацию берём ту, на которой туннель реально работал последним
@@ -32,22 +32,31 @@ class TunnelAutoStart : BroadcastReceiver() {
         // Приёмник не имеет права уронить процесс: любая ошибка — строка в журнале, не больше.
         runCatching {
             TunnelDebug.attach(context)
-            val snap = TunnelStatusBus.read(context) ?: return
-            if (snap.stoppedByUser) {
+            // Читаем актуальные настройки интерфейса перед любыми проверками, в том числе после
+            // обновления приложения, если снимок сервиса ещё отсутствует или устарел.
+            runCatching { dev.warpscout.app.status.ServiceSettingsStore.syncFromPrefs(context) }
+            val settings = dev.warpscout.app.status.ServiceSettingsStore.read(context)
+            val bootAfterManualStop = reason == "телефон загрузился" && settings?.bootAfterManualStop == true
+            val snap = TunnelStatusBus.read(context)
+            if (snap == null && !bootAfterManualStop) {
+                TunnelDebug.stage("$reason: снимка состояния туннеля нет — автоподъём пропущен")
+                return
+            }
+            if (snap?.stoppedByUser == true && !bootAfterManualStop) {
                 TunnelDebug.stage("$reason: туннель был выключен вручную — сам не включаю")
                 return
             }
-            // Туннель не был включён — и говорить не о чем: журнал не засоряем.
-            if (!snap.wanted && !snap.up) return
+            // Туннель не был включён — не поднимаем. Исключение только для явной настройки
+            // «всегда после загрузки»: она сознательно отменяет проверку прежнего состояния.
+            if (snap != null && !snap.wanted && !snap.up && !bootAfterManualStop) return
             // Автоподъём выключен в настройках (переключатель в расширенном режиме).
-            val settings = dev.warpscout.app.status.ServiceSettingsStore.read(context)
             if (settings != null && !settings.autoStart) {
-                TunnelDebug.stage("$reason: туннель был включён, но автоподъём выключен в настройках — сам не включаю")
+                TunnelDebug.stage("$reason: автоподъём выключен в настройках — сам не включаю")
                 return
             }
             if (runCatching { VpnService.prepare(context) }.getOrNull() != null) {
                 TunnelDebug.error(
-                    "$reason: туннель был включён, но разрешения на VPN больше нет",
+                    "$reason: нет разрешения на VPN",
                     "открой приложение и нажми «Включить» — система спросит разрешение"
                 )
                 return
@@ -62,12 +71,10 @@ class TunnelAutoStart : BroadcastReceiver() {
                 TunnelDebug.stage("$reason: туннель был включён, но рабочей конфигурации ещё нет — открой приложение")
                 return
             }
-            // Снимок настроек для сервиса — по нынешним настройкам (с 1.10.33): после обновления в нём
-            // ещё нет полей новой версии, и туннель поднялся бы с маршрутами из сохранённого
-            // конфига — без сетей Google для видео YouTube, до первого открытия экрана.
-            runCatching { dev.warpscout.app.status.ServiceSettingsStore.syncFromPrefs(context) }
-            TunnelDebug.stage("$reason: туннель был включён — поднимаю сам")
-            WarpVpnService.autoStart(context, reason)
+            TunnelDebug.stage(
+                "$reason: ${if (bootAfterManualStop) "разрешён подъём независимо от прежнего состояния" else "туннель был включён"} — поднимаю сам"
+            )
+            WarpVpnService.autoStart(context, reason, allowManualStop = bootAfterManualStop)
         }.onFailure { t ->
             runCatching { TunnelDebug.error("автоподъём ($reason) не удался: ${t.javaClass.simpleName} ${t.message.orEmpty().take(120)}") }
         }

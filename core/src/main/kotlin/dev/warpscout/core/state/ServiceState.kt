@@ -372,7 +372,7 @@ data class ServiceSettings(
     /** То же для мобильной сети (её можно подобрать, не уходя с Wi-Fi). */
     val listMobile: List<String> = emptyList(),
     // Переключатели новых функций — каждую можно выключить, не дожидаясь новой версии, если она
-    // на каком-то телефоне или сети ведёт себя плохо. По умолчанию всё включено.
+    // на каком-то телефоне или сети ведёт себя плохо. Значение по умолчанию задано у каждого поля.
 
     /** Поднимать туннель самому после перезагрузки и обновления (если он был включён). */
     val autoStart: Boolean = true,
@@ -443,6 +443,8 @@ data class ServiceSettings(
     val dpiOverrides: List<String> = emptyList(),
     /** Своя стратегия — строка ByeDPI (см. DpiStrategy). */
     val dpiCustom: String = "",
+    /** На загрузке устройства разрешить автоподъём даже после ручного отключения. */
+    val bootAfterManualStop: Boolean = false,
 ) {
 
     fun toJson(): String = JsonVal.obj(
@@ -458,6 +460,7 @@ data class ServiceSettings(
         "listWifi" to JsonVal.arr(listWifi.map { JsonVal.str(it) }),
         "listMobile" to JsonVal.arr(listMobile.map { JsonVal.str(it) }),
         "autoStart" to JsonVal.bool(autoStart),
+        "bootAfterManualStop" to JsonVal.bool(bootAfterManualStop),
         "linkReconnect" to JsonVal.bool(linkReconnect),
         "speedAuto" to JsonVal.bool(speedAuto),
         "freezeReconnect" to JsonVal.bool(freezeReconnect),
@@ -505,6 +508,7 @@ data class ServiceSettings(
                 listMobile = strings(obj, "listMobile"),
                 // Нет поля (снимок от старой версии) — функция включена, как и по умолчанию.
                 autoStart = obj.bool("autoStart") ?: true,
+                bootAfterManualStop = obj.bool("bootAfterManualStop") ?: false,
                 linkReconnect = obj.bool("linkReconnect") ?: true,
                 speedAuto = obj.bool("speedAuto") ?: true,
                 freezeReconnect = obj.bool("freezeReconnect") ?: true,

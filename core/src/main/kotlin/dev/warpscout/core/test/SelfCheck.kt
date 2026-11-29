@@ -715,6 +715,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         )
         expect("настройки сервиса: автовыбор переживает JSON", ServiceSettings.fromJson(ServiceSettings(appAuto = true).toJson())?.appAuto, true)
         expect("настройки сервиса: старый снимок — автовыбор выключен", ServiceSettings.fromJson("{}")?.appAuto, false)
+        expect("настройки сервиса: ручное выключение не разрешает автоподъём по умолчанию", ServiceSettings.fromJson("{}")?.bootAfterManualStop, false)
+        expect("настройки сервиса: разрешение подъёма после ручного выключения переживает JSON", ServiceSettings.fromJson(ServiceSettings(bootAfterManualStop = true).toJson())?.bootAfterManualStop, true)
 
         // Итог для экрана: файл между процессами.
         val st = AppAuto.Status(
@@ -2870,6 +2872,23 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("trace: plus — тоже WARP", dev.warpscout.core.net.CfTrace.parse("colo=AMS\nwarp=plus")?.viaWarp, true)
         expect("trace: страница портала — не trace", dev.warpscout.core.net.CfTrace.parse("<html><body>login=1</body></html>"), null)
         expect("trace: пусто — не trace", dev.warpscout.core.net.CfTrace.parse(""), null)
+
+        // Внешний WARP и DNS роутера классифицируются независимо от проверки собственного туннеля.
+        val layerOn = dev.warpscout.core.net.ConnectionLayerDiagnosis.assess(
+            physicalTrace = warpOn, routerDns = listOf("198.18.0.12"), dohDns = listOf("149.154.167.99")
+        )
+        expect("слои: внешний WARP берётся из физического trace", layerOn.externalWarp, true)
+        expect("слои: FakeIP DNS — отдельный признак", layerOn.routerFakeIp, true)
+        val layerOff = dev.warpscout.core.net.ConnectionLayerDiagnosis.assess(
+            physicalTrace = warpOff, routerDns = listOf("149.154.167.99"), dohDns = listOf("149.154.167.99")
+        )
+        expect("слои: warp=off физической сети не смешивается с внутренним туннелем", layerOff.externalWarp, false)
+        expect("слои: обычный DNS не помечается FakeIP", layerOff.routerFakeIp, false)
+        val layerUnknown = dev.warpscout.core.net.ConnectionLayerDiagnosis.assess(
+            physicalTrace = null, routerDns = listOf("198.18.0.12"), dohDns = null
+        )
+        expect("слои: недоступный trace остаётся неизвестным", layerUnknown.externalWarp, null)
+        expect("слои: недоступный DoH не даёт ложного вывода о DNS", layerUnknown.routerFakeIp, false)
 
         // Итоги проверки, проба точки и метки дозора переживают снимок между процессами.
         val st = TunnelStatus(

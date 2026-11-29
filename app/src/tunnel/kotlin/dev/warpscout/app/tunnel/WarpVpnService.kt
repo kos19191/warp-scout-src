@@ -21,6 +21,8 @@ import dev.warpscout.app.TunnelDebug
 import dev.warpscout.core.config.SplitRoutes
 import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.crypto.Crypto
+import dev.warpscout.core.json.JsonVal
+import dev.warpscout.core.json.parseJson
 import dev.warpscout.core.dpi.DpiPlan
 import dev.warpscout.core.dpi.DpiRelay
 import dev.warpscout.core.dpi.DpiServices
@@ -3544,6 +3546,118 @@ class WarpVpnService : VpnService() {
      * Telegram и ограничены 128 КБ на каждый путь; sing-box FakeIP принимается только в прямой пробе.
      */
     private val wifiDiagnosticBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val wifiLayerProbeBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val wifiLayerProbeLock = Any()
+    @Volatile private var wifiLayerProbeHandle = 0L
+    @Volatile private var wifiLayerProbeAt = 0L
+
+    /**
+     * Проверить физический Wi-Fi отдельно от TUN WilyScout. Cloudflare trace показывает, выходит ли
+     * внешний путь Wi-Fi через WARP; он не доказывает, на каком именно устройстве настроен этот слой.
+     * DNS, назначенный физической сети, сверяется с DoH Cloudflare. Маршруты приложений не меняем.
+     */
+    private fun scheduleWifiLayerProbe(
+        network: android.net.Network,
+        caps: android.net.NetworkCapabilities,
+    ) {
+        if (!dev.warpscout.app.BuildConfig.BETA || quietSession || !wanted ||
+            !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+            !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        ) return
+        val handle = runCatching { network.networkHandle }.getOrDefault(0L)
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(wifiLayerProbeLock) {
+            if (handle == wifiLayerProbeHandle && now - wifiLayerProbeAt < WIFI_LAYER_PROBE_INTERVAL_MS) return
+            if (!wifiLayerProbeBusy.compareAndSet(false, true)) return
+            wifiLayerProbeHandle = handle
+            wifiLayerProbeAt = now
+        }
+        Thread({
+            try {
+                Thread.sleep(WIFI_LAYER_PROBE_SETTLE_MS)
+                if (destroyed || stopped.get() || !wanted) return@Thread
+                val physicalDns = runCatching {
+                    network.getAllByName("telegram.org").mapNotNull { it.hostAddress }.distinct().take(6)
+                }.getOrDefault(emptyList())
+                val dohDns = dohAnswersOnNetwork(network, "telegram.org")
+                TunnelDebug.stage(
+                    "слои Wi-Fi · DNS роутера для telegram.org: ${physicalDns.ifEmpty { listOf("нет ответа") }.joinToString(", ")}" +
+                        (if (dohDns == null) "; DoH Cloudflare: нет ответа" else "; DoH Cloudflare: ${dohDns.ifEmpty { listOf("пусто") }.joinToString(", ")}")
+                )
+                val dnsLayerResult = dev.warpscout.core.net.ConnectionLayerDiagnosis.assess(
+                    physicalTrace = null,
+                    routerDns = physicalDns,
+                    dohDns = dohDns,
+                )
+                if (dnsLayerResult.routerFakeIp) {
+                    TunnelDebug.problem(
+                        "DNS Wi-Fi возвращает синтетический адрес для telegram.org",
+                        "это отдельная особенность DNS на пути через роутер; само по себе не доказывает причину сбоя WARP"
+                    )
+                }
+                val ownLink = if (TunnelState.up) runCatching { runLinkCheck() }.getOrNull() else null
+                when {
+                    ownLink == null -> TunnelDebug.stage("слои Wi-Fi · собственный туннель WilyScout ещё не готов или проверка не выполнена")
+                    ownLink.web == TunnelStatus.LINK_OK -> TunnelDebug.stage(
+                        "слои Wi-Fi · собственный туннель: Cloudflare warp=on${if (ownLink.exit.isNotBlank()) ", ${ownLink.exit}" else ""}"
+                    )
+                    ownLink.web == TunnelStatus.LINK_BYPASS && ownLink.webNote == BYPASS_WARP_NOTE -> TunnelDebug.stage(
+                        "слои Wi-Fi · собственный путь отвечает, но Cloudflare сообщает warp=off${if (ownLink.exit.isNotBlank()) ", ${ownLink.exit}" else ""}"
+                    )
+                    ownLink.web == TunnelStatus.LINK_BYPASS -> TunnelDebug.stage(
+                        "слои Wi-Fi · проверочный адрес вне маршрутов WilyScout — состояние собственного туннеля по trace не подтверждено"
+                    )
+                    else -> TunnelDebug.stage("слои Wi-Fi · собственный Cloudflare trace не ответил (${ownLink.webNote})")
+                }
+                val trace = cloudflareTraceOnNetwork(network)
+                val layerResult = dev.warpscout.core.net.ConnectionLayerDiagnosis.assess(
+                    physicalTrace = trace,
+                    routerDns = physicalDns,
+                    dohDns = dohDns,
+                )
+                if (layerResult.externalWarp == null) {
+                    TunnelDebug.stage("слои Wi-Fi · Cloudflare trace через физическую сеть: нет ответа — внешний WARP определить не удалось")
+                    postNotification(TunnelState.status)
+                } else if (layerResult.externalWarp == true) {
+                    val physicalSummary = trace?.summary().orEmpty()
+                    val warning = "внешний путь Wi-Fi уже выходит через Cloudflare WARP ($physicalSummary); WilyScout добавляет второй WARP-слой"
+                    TunnelDebug.stage("слои Wi-Fi · ВНИМАНИЕ: $warning")
+                    // Отдельная строка foreground-уведомления делает обнаруженный внешний слой
+                    // заметным без открытия журнала. Сам маршрут не меняем.
+                    postNotification("Двойной WARP: внешний путь Wi-Fi уже через WARP; WilyScout добавляет второй слой")
+                } else {
+                    val physicalSummary = trace?.summary().orEmpty()
+                    TunnelDebug.stage("слои Wi-Fi · через физическую сеть Cloudflare видит warp=off${if (physicalSummary.isNotBlank()) ", $physicalSummary" else ""}")
+                    postNotification(TunnelState.status)
+                }
+            } catch (_: InterruptedException) {
+                // Сервис завершён.
+            } catch (t: Throwable) {
+                TunnelDebug.stage("слои Wi-Fi · проверка не удалась: ${t.javaClass.simpleName} ${t.message.orEmpty().take(80)}")
+            } finally {
+                wifiLayerProbeBusy.set(false)
+            }
+        }, "warpscout-wifi-layer-probe").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
+    }
+
+    private fun dohAnswersOnNetwork(network: android.net.Network, host: String): List<String>? = runCatching {
+        val query = java.net.URLEncoder.encode(host, Charsets.UTF_8.name())
+        val url = java.net.URL("https://cloudflare-dns.com/dns-query?name=$query&type=A")
+        val connection = network.openConnection(url) as? javax.net.ssl.HttpsURLConnection ?: return@runCatching null
+        connection.connectTimeout = 3_000
+        connection.readTimeout = 3_000
+        connection.useCaches = false
+        connection.setRequestProperty("Accept", "application/dns-json")
+        try {
+            if (connection.responseCode != 200) return@runCatching null
+            val body = connection.inputStream.bufferedReader().use { it.readText().take(8_192) }
+            val root = parseJson(body) as? JsonVal.Obj ?: return@runCatching null
+            root.arr("Answer")?.items.orEmpty().mapNotNull { (it as? JsonVal.Obj)?.str("data") }
+                .filter { ':' !in it }
+        } finally {
+            connection.disconnect()
+        }
+    }.getOrNull()
 
     private fun wifiDiagnosticAllowed(): Boolean =
         dev.warpscout.app.BuildConfig.BETA && !quietSession &&
@@ -4334,8 +4448,9 @@ class WarpVpnService : VpnService() {
      * Текст для запуска без конфига: перезапуск системой (null), «Постоянный VPN» из настроек
      * Android, автоподъём после загрузки или обновления. null — поднимать не надо (или нечего).
      *
-     * Правило то же, что везде: выключенный руками туннель сам не включается. Для «Постоянного
-     * VPN» отдельной проверки «был ли включён» нет — его включил сам человек в настройках системы.
+     * По умолчанию выключенный руками туннель сам не включается. Явная настройка может разрешить
+     * это только для системной загрузки. Для «Постоянного VPN» отдельной проверки «был ли включён»
+     * нет — его включил сам человек в настройках системы.
      */
     private fun autoStartText(intent: Intent?): String? {
         val action = intent?.action
@@ -4345,7 +4460,10 @@ class WarpVpnService : VpnService() {
             action == ACTION_AUTOSTART -> intent?.getStringExtra(EXTRA_REASON) ?: "автоподъём"
             else -> return null
         }
-        if (TunnelState.stoppedByUser) {
+        val bootAfterManualStop = action == ACTION_AUTOSTART &&
+            intent?.getBooleanExtra(EXTRA_ALLOW_MANUAL_STOP, false) == true &&
+            runCatching { serviceSettings().bootAfterManualStop }.getOrDefault(false)
+        if (TunnelState.stoppedByUser && !bootAfterManualStop) {
             TunnelDebug.stage("$why: туннель выключен вручную — сам не включаю, пока не нажмёшь «Включить»")
             return null
         }
@@ -4358,7 +4476,7 @@ class WarpVpnService : VpnService() {
         }
         val previous = bootSnapshot
         val wasOn = previous == null || previous.wanted || previous.up
-        if (action != VpnService.SERVICE_INTERFACE && !wasOn) {
+        if (action != VpnService.SERVICE_INTERFACE && !wasOn && !bootAfterManualStop) {
             TunnelDebug.stage("$why: туннель перед этим не был включён — не поднимаю")
             return null
         }
@@ -4982,6 +5100,7 @@ class WarpVpnService : VpnService() {
                 // Тип связи сети туннеля (с 1.10.40): LTE → H+ → H бывает и без смены сети — тогда в
                 // журнале видно, когда именно связь стала медленной.
                 if (network == baselineNetwork) updateRadio(network, announce = true)
+                scheduleWifiLayerProbe(network, caps)
             }
 
             override fun onAvailable(network: android.net.Network) {
@@ -4992,6 +5111,9 @@ class WarpVpnService : VpnService() {
                 }
                 netChanges.incrementAndGet()
                 rememberNetKind(network)
+                runCatching { cm.getNetworkCapabilities(network) }.getOrNull()?.let { caps ->
+                    scheduleWifiLayerProbe(network, caps)
+                }
                 val base = baselineNetwork
                 if (base == null) {
                     baselineNetwork = network
@@ -6754,6 +6876,7 @@ class WarpVpnService : VpnService() {
         const val EXTRA_ENDPOINT = "endpoint"
         const val EXTRA_PROBE_ID = "probeId"
         const val EXTRA_REASON = "reason"
+        private const val EXTRA_ALLOW_MANUAL_STOP = "allow_manual_stop"
 
         /** STOP по просьбе человека: после него автоматика туннель не включает. */
         const val EXTRA_BY_USER = "byUser"
@@ -6785,6 +6908,8 @@ class WarpVpnService : VpnService() {
         /** Ночная диагностика: первые 10 минут после подъёма, затем раз в полчаса. */
         private const val WIFI_DIAGNOSTIC_FIRST_MS = 10 * 60_000L
         private const val WIFI_DIAGNOSTIC_INTERVAL_MS = 30 * 60_000L
+        private const val WIFI_LAYER_PROBE_SETTLE_MS = 1_500L
+        private const val WIFI_LAYER_PROBE_INTERVAL_MS = 10 * 60_000L
         private const val WIFI_DIAGNOSTIC_WAKE_MS = 45_000L
         private const val WIFI_DIAGNOSTIC_BYTES = 128 * 1024
         private const val WIFI_DIAGNOSTIC_REQUEST = 4203
@@ -6885,12 +7010,13 @@ class WarpVpnService : VpnService() {
 
         /**
          * Автоподъём (загрузка телефона, обновление приложения). Решение «поднимать ли» сервис
-         * перепроверяет сам: выключенный вручную туннель не включится и отсюда.
+         * перепроверяет сам; ручное отключение можно обойти только флагом загрузки из настройки.
          */
-        fun autoStart(context: Context, reason: String) {
+        fun autoStart(context: Context, reason: String, allowManualStop: Boolean = false) {
             val intent = Intent(context, WarpVpnService::class.java).apply {
                 action = ACTION_AUTOSTART
                 putExtra(EXTRA_REASON, reason)
+                putExtra(EXTRA_ALLOW_MANUAL_STOP, allowManualStop)
             }
             val first = runCatching { context.startForegroundService(intent) }
             if (first.isFailure) {

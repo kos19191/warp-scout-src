@@ -565,13 +565,21 @@ class Prefs(private val context: Context) {
     //
     // Каждую новую автоматику можно выключить, не дожидаясь новой версии: если на каком-то
     // телефоне или сети она ведёт себя плохо, человек сам решает, без неё лучше или с ней.
-    // По умолчанию всё включено. Читает их сервис — поэтому каждая запись уходит в его снимок.
+    // У каждого — собственное безопасное значение по умолчанию. Читает их сервис — поэтому каждая запись уходит в его снимок.
 
     /** Поднимать туннель самому после перезагрузки телефона и обновления приложения. */
     var featAutoStart: Boolean
         get() = sp.getBoolean("featAutoStart", true)
         set(v) {
             sp.edit().putBoolean("featAutoStart", v).apply()
+            pushToService()
+        }
+
+    /** После ручного отключения снова поднимать туннель при следующей загрузке устройства. */
+    var featBootAfterManualStop: Boolean
+        get() = sp.getBoolean("featBootAfterManualStop", false)
+        set(v) {
+            sp.edit().putBoolean("featBootAfterManualStop", v).apply()
             pushToService()
         }
 
@@ -1169,6 +1177,7 @@ class Prefs(private val context: Context) {
             listWifi = endpointsOf(ConfigShortlist.GROUP_WIFI),
             listMobile = endpointsOf(ConfigShortlist.GROUP_MOBILE),
             autoStart = featAutoStart,
+            bootAfterManualStop = featBootAfterManualStop,
             linkReconnect = featLinkReconnect,
             speedAuto = featSpeedAuto,
             freezeReconnect = featFreezeReconnect,
