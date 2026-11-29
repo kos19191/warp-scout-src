@@ -884,6 +884,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             accordion.add(GROUP_UPDATES, binding.groupUpdatesHead, binding.groupUpdatesBody, binding.groupUpdatesArrow)
             accordion.add(GROUP_THEME, binding.groupThemeHead, binding.groupThemeBody, binding.groupThemeArrow)
             accordion.add(GROUP_RESET, binding.groupResetHead, binding.groupResetBody, binding.groupResetArrow)
+            accordion.add(GROUP_ABOUT, binding.groupAboutHead, binding.groupAboutBody, binding.groupAboutArrow)
             settingsGroups = accordion
         }.onFailure { t ->
             runCatching { accordion.showAll() }
@@ -7634,6 +7635,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.groupUpdatesHead to R.drawable.ic_update,
             binding.groupThemeHead to R.drawable.ic_set_theme,
             binding.groupResetHead to R.drawable.ic_set_reset,
+            binding.groupAboutHead to R.drawable.ic_nav_settings,
             binding.bypassAvailHead to R.drawable.ic_byp_avail,
             binding.bypassDpiHead to R.drawable.ic_byp_dpi,
             binding.bypassTgHead to R.drawable.ic_byp_tg,
@@ -7947,6 +7949,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val GROUP_UPDATES = "updates"
         const val GROUP_THEME = "theme"
         const val GROUP_RESET = "reset"
+        const val GROUP_ABOUT = "about"
 
         /** Список приложений в «Маршрутах» (с 1.10.49-beta6) — тот же Prefs.settingsOpen, не переименовывать. */
         const val GROUP_APPS_LIST = "apps_list"
