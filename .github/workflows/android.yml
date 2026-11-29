@@ -492,7 +492,7 @@ jobs:
                 --title "$TITLE" --notes-file notes.md --verify-tag "${PRE[@]}"
             else
               gh release create "$TAG" out/*.apk out/SHA256SUMS.txt \
-                --title "WilyScout $VERSION ($TAG)" --notes-file notes.md --target "$GITHUB_SHA"
+                --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" "${PRE[@]}"
             fi
             echo "создал релиз $TAG"
           fi
