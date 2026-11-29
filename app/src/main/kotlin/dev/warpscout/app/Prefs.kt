@@ -1262,7 +1262,7 @@ class Prefs(private val context: Context) {
         junkProfiles = junkPool,
         whitelistForce = whitelistForce,
         whitelistConsider = whitelistConsider,
-        whitelistWorkingSni = whitelistWorkingSni,
+        whitelistWorkingSni = whitelistWorkingSni.toList().sorted(),
         net = NetSettings(attempts = attempts, timeoutMs = timeoutMs, concurrency = concurrency),
         // С 1.10.30 — отмеченное в «Что проверять». Проверки без VPN и через туннель включаются
         // отдельно, поэтому список нужен, если включена хоть одна из них.
