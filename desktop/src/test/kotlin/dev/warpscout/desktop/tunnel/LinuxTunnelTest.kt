@@ -71,7 +71,8 @@ class LinuxTunnelTest {
         val (cmd, payload) = batches.first()
         assertEquals(listOf("ip", "-4", "-batch", "-"), cmd)
         assertTrue("dev wily0 metric 5" in payload)
-        assertTrue("route replace 0.0.0.0/1" !in payload, "excludeIpv4s must split 0.0.0.0/1+128.0.0.0/1 around 188.114.96.4")
+        assertTrue("route replace 0.0.0.0/1 dev wily0" in payload, "Lower half 0.0.0.0/1 does not contain 188.114.96.4")
+        assertTrue("route replace 128.0.0.0/1 dev wily0" !in payload, "Upper half 128.0.0.0/1 must be split around 188.114.96.4")
         assertTrue("188.114.96.4/32" !in payload)
     }
 
