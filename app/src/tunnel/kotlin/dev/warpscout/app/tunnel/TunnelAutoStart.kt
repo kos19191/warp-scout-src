@@ -69,6 +69,13 @@ class TunnelAutoStart : BroadcastReceiver() {
                 TunnelDebug.stage("$reason: автоподъём выключен в настройках — сам не включаю")
                 return
             }
+            val foreignVpn = dev.warpscout.app.ForeignVpn.find(context, ownUp = false)
+            if (foreignVpn != null) {
+                val detail = "$reason: автоподъём пропущен — работает другой VPN ($foreignVpn); чужой VPN не отключаю"
+                TunnelDebug.error(detail, "нажми уведомление и отключи другой VPN/Always-on в настройках VPN")
+                dev.warpscout.app.VpnConflictNotice.show(context, foreignVpn, reason)
+                return
+            }
             if (runCatching { VpnService.prepare(context) }.getOrNull() != null) {
                 TunnelDebug.error(
                     "$reason: нет разрешения на VPN",

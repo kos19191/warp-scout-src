@@ -26,6 +26,15 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     override val status: String get() = TunnelState.status
 
     override fun ensurePermission(activity: Activity): Boolean {
+        val foreignVpn = ForeignVpn.find(activity, ownUp = TunnelState.up)
+        if (foreignVpn != null) {
+            TunnelDebug.error(
+                "подключение не начато: работает другой VPN ($foreignVpn); чужой VPN не отключаю",
+                "открой уведомление и отключи другой VPN/Always-on в настройках VPN"
+            )
+            VpnConflictNotice.show(activity, foreignVpn, activity.getString(R.string.vpn_conflict_reason_service))
+            return false
+        }
         val request = runCatching { VpnService.prepare(activity) }.getOrNull()
         if (request == null) return true
         runCatching { activity.startActivityForResult(request, REQUEST_VPN) }
@@ -36,8 +45,29 @@ class VpnTunnelController(private val context: Context) : TunnelController {
 
     /** Старт; [requestedAt] — когда человек начал подключение (0 — не важно), см. [startAndAwait]. */
     private fun startAt(config: WarpConfig, requestedAt: Long): Boolean {
+        // Проверяем перед prepare(): на некоторых версиях Android этот вызов не только читает
+        // разрешение, но и делает наше приложение текущим VPN, вытесняя предыдущий.
+        val foreignVpn = ForeignVpn.find(context, ownUp = TunnelState.up)
+        if (foreignVpn != null) {
+            TunnelDebug.error(
+                "подъём не начат: работает другой VPN ($foreignVpn); чужой VPN не отключаю",
+                "открой уведомление и отключи другой VPN/Always-on в настройках VPN"
+            )
+            VpnConflictNotice.show(context, foreignVpn, context.getString(R.string.vpn_conflict_reason_service))
+            return false
+        }
         // Прошлая сессия могла не успеть закрыться: даём ей до 3 с, иначе старт молча «склеится».
         runCatching { WarpVpnService.waitDown(3000) }
+        // Другой VPN мог включиться, пока закрывалась наша предыдущая сессия.
+        val appearedVpn = ForeignVpn.find(context, ownUp = TunnelState.up)
+        if (appearedVpn != null) {
+            TunnelDebug.error(
+                "подъём отменён: за время остановки включился другой VPN ($appearedVpn); его не отключаю",
+                "открой уведомление и отключи другой VPN/Always-on в настройках VPN"
+            )
+            VpnConflictNotice.show(context, appearedVpn, context.getString(R.string.vpn_conflict_reason_service))
+            return false
+        }
         if (runCatching { VpnService.prepare(context) != null }.getOrDefault(true)) {
             TunnelDebug.error(
                 "нет разрешения на VPN",

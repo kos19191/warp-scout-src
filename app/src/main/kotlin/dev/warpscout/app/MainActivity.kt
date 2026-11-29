@@ -2254,8 +2254,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * Подбор не запущен: работает VPN другого приложения (с 1.10.45). Говорим, что делать, и даём
      * дорогу в настройки VPN Android — там его можно отключить и снять «Постоянную VPN».
      */
+    private fun blockIfForeignVpn(): Boolean {
+        val iface = ForeignVpn.find(this, ownUp = tunnel.supported && (tunnel.isUp || tunnel.active)) ?: return false
+        warnForeignVpn(iface)
+        return true
+    }
+
     private fun warnForeignVpn(iface: String) {
-        TunnelDebug.stage("подбор не запущен: работает другой VPN ($iface) — попросил его выключить")
+        TunnelDebug.stage("действие не выполнено: работает другой VPN ($iface) — свой VPN не запускаю и чужой не отключаю")
         banner(getString(R.string.foreign_vpn_banner), error = true)
         if (isFinishing || isDestroyed) return
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
@@ -2264,6 +2270,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             .setPositiveButton(R.string.foreign_vpn_settings) { _, _ -> openVpnSettings() }
             .setNegativeButton(R.string.foreign_vpn_ok, null)
             .show()
+    }
+
+    /** После смерти VPN-процесса даём путь к ограничениям фоновой работы прошивки. */
+    private fun showServiceKilledHelp() {
+        if (isFinishing || isDestroyed) return
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.service_killed_help_title)
+            .setMessage(R.string.service_killed_help_message)
+            .setPositiveButton(R.string.service_killed_settings) { _, _ -> openAppDetailsSettings() }
+            .setNegativeButton(R.string.service_killed_dismiss, null)
+            .show()
+    }
+
+    private fun openAppDetailsSettings() {
+        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            .setData(Uri.parse("package:$packageName"))
+        runCatching { startActivity(intent) }
     }
 
     /** Системные настройки VPN; нет такого экрана — общие настройки сетей. */
@@ -2336,7 +2359,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun connectAfterScan() {
         val cfg = currentConfig() ?: return noConfig()
-        if (!tunnel.ensurePermission(this)) return
+        if (blockIfForeignVpn() || !tunnel.ensurePermission(this)) return
         connectWithFallback(cfg)
     }
 
@@ -2364,11 +2387,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (found) getString(R.string.scan_restore_found, target)
             else getString(R.string.scan_restore_previous)
         )
-        if (!tunnel.ensurePermission(this)) return
+        if (blockIfForeignVpn() || !tunnel.ensurePermission(this)) return
         connectWithFallback(cfg)
     }
 
     private fun setupButtons() {
+        val showKilledServiceHelp = {
+            if (TunnelStatusBus.death == TunnelStatusBus.DEATH_KILLED) showServiceKilledHelp()
+        }
+        binding.cardConnStatus.setOnClickListener { showKilledServiceHelp() }
+        binding.cardConnStatus.isClickable = true
+        binding.cardConnStatus.isFocusable = true
+        binding.simple.simpleState.setOnClickListener { showKilledServiceHelp() }
+        binding.simple.simpleState.isClickable = true
+        binding.simple.simpleState.isFocusable = true
+
         // «Сканировать и подобрать»: находит точку и, если она есть, сразу поднимает туннель.
         // Раньше после подбора надо было ещё нажать «Подключить», и это ровно тот шаг, на котором
         // человек терялся: подбор закончился, на экране цифры, кнопка внизу.
@@ -4075,7 +4108,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             banner(getString(R.string.top3_already))
             return
         }
-        if (!tunnel.ensurePermission(this)) return
+        if (blockIfForeignVpn() || !tunnel.ensurePermission(this)) return
         TunnelDebug.stage("переключение из топа: ${entry.endpoint} · шум ${entry.junk}")
         // Туннель работает — сначала спрашиваем выбранную точку пробой рядом с ним, рабочий туннель
         // не трогая. В журнале 14:29 человек трижды выбирал точки, которые дозор уже полтора часа
@@ -4362,7 +4395,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             startScan(autoConnect = true, mode = if (both) Engine.SCAN_BOTH else Engine.SCAN_CURRENT)
             return
         }
-        if (!tunnel.ensurePermission(this)) return
+        if (blockIfForeignVpn() || !tunnel.ensurePermission(this)) return
         connectWithFallback(cfg)
     }
 
@@ -4379,6 +4412,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun connectWithFallback(base: WarpConfig, preferred: WarpConfig? = null) {
+        if (blockIfForeignVpn()) return
         if (connecting) {
             // Молча игнорировать нельзя: со стороны это выглядит как «кнопка не работает».
             banner(getString(R.string.tunnel_connecting_busy))
@@ -4446,6 +4480,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // после любого нажатия «Стоп» и раньше тихо обрывал подключение на первой же итерации.
             for ((i, cfg) in candidates.withIndex()) {
                 if (winner != null) break
+                val foreignDuringConnect = ForeignVpn.find(
+                    this@MainActivity,
+                    ownUp = tunnel.supported && (tunnel.isUp || tunnel.active)
+                )
+                if (foreignDuringConnect != null) {
+                    runOnUiThread { warnForeignVpn(foreignDuringConnect) }
+                    break
+                }
                 // Выключили во время перебора — следующую точку не стартуем. Раньше перебор шёл
                 // дальше, а новый старт снимал отметку «выключил сам»: туннель включался вопреки
                 // человеку, выключившему его плиткой или из уведомления.
@@ -5490,6 +5532,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         up && linkBad -> OrbFace(PowerOrbView.STATE_ERROR, getString(R.string.simple_state_no_link), uptimeClock(snap))
         up -> OrbFace(PowerOrbView.STATE_ON, getString(R.string.simple_state_on), uptimeClock(snap))
+        TunnelStatusBus.death == TunnelStatusBus.DEATH_KILLED ->
+            OrbFace(PowerOrbView.STATE_ERROR, getString(R.string.simple_service_closed), getString(R.string.simple_service_closed_hint))
         phase == TunnelStatus.PHASE_NO_NETWORK ->
             OrbFace(PowerOrbView.STATE_CONNECTING, getString(R.string.simple_state_no_network), getString(R.string.simple_tap_to_stop))
         held || phase == TunnelStatus.PHASE_STARTING || phase == TunnelStatus.PHASE_RECONNECTING ->

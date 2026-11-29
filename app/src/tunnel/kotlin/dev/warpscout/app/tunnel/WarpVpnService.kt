@@ -13,11 +13,13 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import dev.warpscout.app.ConfigShortlist
 import dev.warpscout.app.EndpointMemory
+import dev.warpscout.app.ForeignVpn
 import dev.warpscout.app.NoiseMemory
 import dev.warpscout.app.R
 import dev.warpscout.app.SiteMemory
 import dev.warpscout.app.TelegramChoiceMemory
 import dev.warpscout.app.TunnelDebug
+import dev.warpscout.app.VpnConflictNotice
 import dev.warpscout.core.config.SplitRoutes
 import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.crypto.Crypto
@@ -970,6 +972,16 @@ class WarpVpnService : VpnService() {
         return START_REDELIVER_INTENT
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Удаление окна из списка недавних не является командой «выключить VPN». Сервис уже
+        // foreground и живёт в отдельном процессе; отмечаем событие для диагностики Xiaomi/HyperOS,
+        // но не останавливаемся и не меняем желаемое состояние туннеля.
+        if (TunnelState.up || wanted) {
+            runCatching { TunnelDebug.stage("окно приложения убрано из недавних — VPN-сервис оставляю работающим") }
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         // Флаг — первым: всё, что этот экземпляр ещё делает в фоне (подъём, переподъём, медленный
         // повтор, ожидание сети), увидит его и остановится, а не поднимет туннель «без хозяина».
@@ -988,10 +1000,19 @@ class WarpVpnService : VpnService() {
      */
     override fun onRevoke() {
         runCatching {
-            TunnelDebug.error(
-                "система отозвала VPN",
-                "включён другой VPN или снято разрешение — нажми «Подключить», когда он станет не нужен"
-            )
+            val foreignVpn = ForeignVpn.find(this, ownUp = false)
+            if (foreignVpn != null) {
+                TunnelDebug.error(
+                    "система отозвала VPN: активен другой VPN ($foreignVpn); его не отключаю",
+                    "нажми уведомление и отключи другой VPN/Always-on в настройках VPN"
+                )
+                VpnConflictNotice.show(this, foreignVpn, getString(R.string.vpn_conflict_reason_service))
+            } else {
+                TunnelDebug.error(
+                    "система отозвала VPN",
+                    "включён другой VPN или снято разрешение — проверь настройки VPN"
+                )
+            }
         }
         shutdown()
         super.onRevoke()
@@ -1042,6 +1063,9 @@ class WarpVpnService : VpnService() {
     }
 
     private fun startVpn(text: String, startId: Int) {
+        // Запоминаем до closeAll(): на Android < 10 UID владельца VPN не виден, и при нашем
+        // переподключении старый интерфейс можно отличить от чужого только по факту своей сессии.
+        val hadOwnTunnel = tun != null || TunnelState.up
         // Закрытый системой экземпляр не поднимает ничего (см. [destroyed]).
         if (destroyed) {
             TunnelDebug.stage("подъём отменён: этот экземпляр сервиса уже закрыт системой")
@@ -1125,6 +1149,12 @@ class WarpVpnService : VpnService() {
             runCatching { socket.close() }
             // Чаще всего у приложения нет разрешения на VPN: после переустановки его дают заново, а
             // восстановление копии или автозапуск поднимают сервис раньше (журнал 23.11, 19:35).
+            val foreignBeforePermissionProbe = ForeignVpn.find(this, ownUp = hadOwnTunnel)
+            if (foreignBeforePermissionProbe != null) {
+                runCatching { socket.close() }
+                stopForForeignVpn(startId, foreignBeforePermissionProbe)
+                return
+            }
             val noPermission = runCatching { android.net.VpnService.prepare(this) != null }.getOrDefault(false)
             fail(
                 if (noPermission) "нет разрешения на VPN (после переустановки его дают заново) — нажми «Подключить»"
@@ -1215,6 +1245,15 @@ class WarpVpnService : VpnService() {
             TunnelDebug.stage("второй выход: ${router.size} подсетей, сервер ${secondCfg?.endpoint?.render()}")
         }
 
+        // Последняя проверка перед тем, как попросить Android сделать нас системным VPN. Плитка,
+        // автозапуск и старты из UI сходятся сюда; если другой VPN появился после ранней проверки,
+        // не вытесняем его и не запускаем цикл повторов.
+        val foreignVpn = ForeignVpn.find(this, ownUp = hadOwnTunnel)
+        if (foreignVpn != null) {
+            runCatching { socket.close() }
+            stopForForeignVpn(startId, foreignVpn)
+            return
+        }
         val pfd = try {
             builder.establish()
         } catch (e: Exception) {
@@ -1981,6 +2020,7 @@ class WarpVpnService : VpnService() {
      */
     private fun markTunnelUp(cfg: WarpConfig, text: String, myEpoch: Int) {
         TunnelState.up = true
+        VpnConflictNotice.clear(this)
         TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_UP
         // Туннель поднят — цикл перебора закончен, следующая авария начнёт новый. Раньше
         // счётчик сбрасывался только при переподъёме самим сервисом: после ручного
@@ -4904,6 +4944,23 @@ class WarpVpnService : VpnService() {
 
     private fun notifyManager(): NotificationManager =
         getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    private fun stopForForeignVpn(startId: Int, iface: String) {
+        val status = getString(R.string.vpn_conflict_status, iface)
+        TunnelDebug.error(
+            "подъём отменён: работает другой VPN ($iface); чужой VPN не отключаю",
+            "отключи другой VPN/Always-on в настройках VPN и нажми «Подключить»"
+        )
+        VpnConflictNotice.show(this, iface, getString(R.string.vpn_conflict_reason_service))
+        // Это не ошибка сети: не вызываем fail() и не пробуем следующие точки — иначе могли бы
+        // спорить с Always-on VPN другого приложения бесконечно.
+        shutdown()
+        TunnelState.error = status
+        TunnelState.status = status
+        TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_IDLE
+        TunnelStatusPublisher.flush()
+        stopSelf(startId)
+    }
 
     private fun shutdown() {
         // Эпоха растёт первой: любой поток подъёма сразу становится недействительным.

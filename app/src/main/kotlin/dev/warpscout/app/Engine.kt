@@ -345,8 +345,17 @@ class Engine(private val context: Context) {
             // приложения. Поэтому — только когда туннель правда поднимаем (с 1.10.45; раньше вызов шёл
             // после каждого удачного подбора, даже если туннель потом не поднимался).
             val wantUp = autoApply || wasUp
-            val allowed = wantUp && runCatching { android.net.VpnService.prepare(context) == null }.getOrDefault(false)
+            val foreignVpn = if (wantUp) ForeignVpn.find(context, ownUp = tunnel.isUp || tunnel.active) else null
+            if (foreignVpn != null) {
+                sink.log("авто-применение отменено: работает другой VPN ($foreignVpn); чужой VPN не отключаю")
+                VpnConflictNotice.show(context, foreignVpn, context.getString(R.string.vpn_conflict_reason_service))
+                // Не возвращаем свой туннель поверх включившегося чужого VPN.
+                if (wasUp) tunnelBackUp = true
+            }
+            val allowed = wantUp && foreignVpn == null &&
+                runCatching { android.net.VpnService.prepare(context) == null }.getOrDefault(false)
             when {
+                foreignVpn != null -> sink.log("авто-подключение остановлено: открой уведомление и настрой VPN")
                 autoApply && !allowed ->
                     sink.log("авто-применение пропущено: нет разрешения на VPN — открой приложение и нажми «Туннель»")
                 wantUp -> {

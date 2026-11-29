@@ -29,6 +29,7 @@
             android:name=".tunnel.WarpVpnService"
             android:process=":vpn"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <property
