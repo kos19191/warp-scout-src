@@ -321,6 +321,14 @@
                     </LinearLayout>
 
                     <TextView
+                        android:id="@+id/simpleTunnelValue"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:textColor="?attr/colorOnSurface" />
+
+                    <TextView
                         android:id="@+id/simpleTunnelSub"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
