@@ -57,10 +57,10 @@ data class Weights(
     val dataSustained: Int = 200,
     val exitAbroad: Int = 200,
     val exitRussia: Int = 200
-)
+) {
 
-companion object {
-    fun forPriority(priority: TunnelPriority): Weights = when (priority) {
+    companion object {
+        fun forPriority(priority: TunnelPriority): Weights = when (priority) {
         TunnelPriority.SPEED -> Weights(
             handshakeOk = 1000,
             cookieReply = 700,
@@ -140,6 +140,7 @@ companion object {
             exitRussia = -150
         )
     }
+}
 }
 
 object Scoring {
