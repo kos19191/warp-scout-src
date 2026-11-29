@@ -77,86 +77,101 @@
         android:layout_weight="1"
         android:orientation="vertical">
 
-        <RadioGroup
-            android:id="@+id/appsModeGroup"
+        <!-- 1.10.50-beta9: список приложений и выбор режима выхода — в рамке/карточке. -->
+        <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:layout_marginTop="6dp"
+            style="@style/Card.Section">
 
-            <com.google.android.material.radiobutton.MaterialRadioButton
-                android:id="@+id/appsModeAll"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/apps_all" />
+                android:orientation="vertical"
+                android:padding="14dp">
 
-            <com.google.android.material.radiobutton.MaterialRadioButton
-                android:id="@+id/appsModeOnly"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/apps_only" />
-
-            <com.google.android.material.radiobutton.MaterialRadioButton
-                android:id="@+id/appsModeExcept"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/apps_except" />
-        </RadioGroup>
-
-        <LinearLayout
-            android:id="@+id/appsListBox"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <!-- С 1.10.39: что значит кнопка выхода в строке (видна, когда есть второй выход). -->
-            <TextView
-                android:id="@+id/appsExitHint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="4dp"
-                android:text="@string/app_exit_hint"
-                android:textAppearance="?attr/textAppearanceBodySmall"
-                android:textColor="?attr/colorOnSurfaceVariant"
-                android:visibility="gone" />
-
-            <com.google.android.material.textfield.TextInputLayout
-                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:hint="@string/apps_search">
-
-                <com.google.android.material.textfield.TextInputEditText
-                    android:id="@+id/appsSearch"
+                <RadioGroup
+                    android:id="@+id/appsModeGroup"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:imeOptions="actionSearch"
-                    android:inputType="text"
-                    android:maxLines="1" />
-            </com.google.android.material.textfield.TextInputLayout>
+                    android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/appsCount"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="6dp"
-                android:paddingBottom="2dp"
-                android:textAppearance="?attr/textAppearanceBodySmall"
-                android:textColor="?attr/colorOnSurfaceVariant" />
+                    <com.google.android.material.radiobutton.MaterialRadioButton
+                        android:id="@+id/appsModeAll"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/apps_all" />
 
-            <!-- Высота задана: список прокручивается сам, шторка остаётся на месте. Не помещается
-                 (невысокий экран, три кнопки навигации, клавиатура поиска) — становится короче. -->
-            <ListView
-                android:id="@+id/appsList"
-                android:layout_width="match_parent"
-                android:layout_height="320dp"
-                android:layout_weight="1"
-                android:divider="@android:color/transparent"
-                android:dividerHeight="0dp"
-                android:fastScrollEnabled="false"
-                android:scrollbarStyle="outsideOverlay" />
-        </LinearLayout>
+                    <com.google.android.material.radiobutton.MaterialRadioButton
+                        android:id="@+id/appsModeOnly"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/apps_only" />
+
+                    <com.google.android.material.radiobutton.MaterialRadioButton
+                        android:id="@+id/appsModeExcept"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/apps_except" />
+                </RadioGroup>
+
+                <LinearLayout
+                    android:id="@+id/appsListBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="vertical">
+
+                    <!-- С 1.10.39: что значит кнопка выхода в строке (видна, когда есть второй выход). -->
+                    <TextView
+                        android:id="@+id/appsExitHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="4dp"
+                        android:text="@string/app_exit_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant"
+                        android:visibility="gone" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:hint="@string/apps_search">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/appsSearch"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:imeOptions="actionSearch"
+                            android:inputType="text"
+                            android:maxLines="1" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <TextView
+                        android:id="@+id/appsCount"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="6dp"
+                        android:paddingBottom="2dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <!-- Высота задана: список прокручивается сам, шторка остаётся на месте. Не помещается
+                         (невысокий экран, три кнопки навигации, клавиатура поиска) — становится короче. -->
+                    <ListView
+                        android:id="@+id/appsList"
+                        android:layout_width="match_parent"
+                        android:layout_height="320dp"
+                        android:layout_weight="1"
+                        android:divider="@android:color/transparent"
+                        android:dividerHeight="0dp"
+                        android:fastScrollEnabled="false"
+                        android:scrollbarStyle="outsideOverlay" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
 
     <!-- «Сайты»: свои домены, адреса и подсети — по одному в строке. -->

@@ -138,7 +138,7 @@ class Prefs(private val context: Context) {
      *  (MASQUE через российские релеи, скан белых списков, WG-over-TCP, AmneziaWG 2.0) начинают
      *  работать; выключено — приложение ведёт себя как раньше. */
     var whitelistConsider: Boolean
-        get() = sp.getBoolean("whitelistConsider", false)
+        get() = sp.getBoolean("whitelistConsider", true)
         set(v) {
             sp.edit().putBoolean("whitelistConsider", v).apply()
             pushToService()
