@@ -270,12 +270,14 @@
             <!--
               Туннелирование (с 1.10.31; на этом месте была скорость): что идёт через туннель —
               приложения, сайты или списки. Нажатие открывает шторку с тремя вариантами.
+              С 1.10.50-beta9 — в рамке с выбором «само» / «второй выход», чтобы было заметнее,
+              что сюда можно нажать и поменять.
             -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/simpleCardTunnel"
                 style="@style/Card.Section"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:clickable="true"
@@ -286,7 +288,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:padding="14dp">
+                    android:padding="16dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -296,9 +298,9 @@
 
                         <ImageView
                             android:id="@+id/simpleTunnelIcon"
-                            android:layout_width="22dp"
-                            android:layout_height="22dp"
-                            android:layout_marginEnd="8dp"
+                            android:layout_width="26dp"
+                            android:layout_height="26dp"
+                            android:layout_marginEnd="10dp"
                             android:importantForAccessibility="no"
                             android:src="@drawable/ic_cards"
                             android:tint="?attr/colorPrimary"
@@ -311,40 +313,54 @@
                             android:layout_weight="1"
                             android:ellipsize="end"
                             android:maxLines="1"
-                            android:text="@string/simple_tunnel_title"
-                            android:textAllCaps="true"
-                            android:textAppearance="?attr/textAppearanceLabelMedium"
+                            android:text="@string/tunnel_btn_frame_title"
+                            android:textAllCaps="false"
+                            android:textAppearance="?attr/textAppearanceTitleMedium"
+                            android:textStyle="bold"
                             android:textColor="?attr/colorOnSurfaceVariant" />
                     </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/simpleTunnelValue"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:text="@string/simple_tun_apps_all"
-                        android:textAppearance="?attr/textAppearanceTitleSmall"
-                        android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/simpleTunnelSub"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:maxLines="2"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
+                        android:text="@string/tunnel_btn_frame_sub"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
 
-                    <TextView
-                        android:id="@+id/simpleTunnelChange"
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="10dp"
+                        android:background="?attr/colorOutlineVariant" />
+
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:gravity="center_vertical"
-                        android:text="@string/simple_tun_change"
-                        android:textAppearance="?attr/textAppearanceLabelLarge"
-                        android:textColor="?attr/colorPrimary" />
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/simpleTunnelBtnSelf"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginEnd="4dp"
+                            android:text="@string/tunnel_btn_self"
+                            android:textSize="13sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/simpleTunnelBtnSecond"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="4dp"
+                            android:text="@string/tunnel_btn_second"
+                            android:textSize="13sp" />
+                    </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 

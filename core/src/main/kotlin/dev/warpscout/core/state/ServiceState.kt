@@ -443,6 +443,14 @@ data class ServiceSettings(
     val dpiOverrides: List<String> = emptyList(),
     /** Своя стратегия — строка ByeDPI (см. DpiStrategy). */
     val dpiCustom: String = "",
+<<<<<<< HEAD
+=======
+    /** "Учитывать белые списки" с вкладки «Обход» → «Доступность» (с 1.10.50-beta9). Если false —
+     *  все новые способы обхода белых списков выключены, приложение ведёт себя как раньше. */
+    val whitelistConsider: Boolean = false,
+    /** Рабочие SNI-домены белого списка текущего оператора (из WhitelistScanner). */
+    val whitelistWorkingSni: List<String> = emptyList(),
+>>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
 ) {
 
     fun toJson(): String = JsonVal.obj(
@@ -475,6 +483,11 @@ data class ServiceSettings(
         "dpiStrategy" to JsonVal.str(dpiStrategy),
         "dpiOverrides" to JsonVal.arr(dpiOverrides.map { JsonVal.str(it) }),
         "dpiCustom" to JsonVal.str(dpiCustom),
+<<<<<<< HEAD
+=======
+        "whitelistConsider" to JsonVal.bool(whitelistConsider),
+        "whitelistWorkingSni" to JsonVal.arr(whitelistWorkingSni.map { JsonVal.str(it) }),
+>>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
     ).render()
 
     companion object {
@@ -528,6 +541,11 @@ data class ServiceSettings(
                 dpiStrategy = obj.str("dpiStrategy")?.takeIf { it.isNotBlank() } ?: "auto",
                 dpiOverrides = strings(obj, "dpiOverrides"),
                 dpiCustom = obj.str("dpiCustom").orEmpty(),
+<<<<<<< HEAD
+=======
+                whitelistConsider = obj.bool("whitelistConsider") ?: false,
+                whitelistWorkingSni = strings(obj, "whitelistWorkingSni"),
+>>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
             )
         }
     }

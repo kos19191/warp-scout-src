@@ -133,6 +133,14 @@ data class TuningSpec(
     val seekAbroad: Boolean = false,
     /** Принудительно включать режим белых списков (MASQUE TCP 443), игнорируя детект сети. */
     val whitelistForce: Boolean = false,
+<<<<<<< HEAD
+=======
+    /** "Учитывать белые списки" с вкладки «Обход» → «Доступность» (с 1.10.50-beta9).
+     *  Если false — все новые способы обхода белых списков выключены. */
+    val whitelistConsider: Boolean = false,
+    /** Рабочие SNI-домены белого списка текущего оператора (из WhitelistScanner). */
+    val whitelistWorkingSni: List<String> = emptyList(),
+>>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
     /**
      * Сколько кандидатов проверить изнутри туннеля (с 1.10.49-beta2 — из разных семейств адресов,
      * см. [PointMix.forVerification]); после трёх проверка останавливается, если две точки уже
@@ -216,17 +224,36 @@ class AutoTuner(
         // Если сеть в режиме default-deny (ТСПУ), UDP-скан к Cloudflare бесполезен —
         // переключаемся на MASQUE TCP 443 к whitelisted SNI.
         val whitelist = WhitelistDetector.detect(spec.net, progress)
+<<<<<<< HEAD
         val whitelistMode = whitelist.isWhitelist() || spec.whitelistForce
         if (spec.whitelistForce && !whitelist.isWhitelist()) {
+=======
+        // Белые списки актуальны только если пользователь включил переключатель на вкладке «Обход».
+        val whitelistMode = (whitelist.isWhitelist() || spec.whitelistForce) && spec.whitelistConsider
+        if (spec.whitelistForce && !whitelist.isWhitelist() && spec.whitelistConsider) {
+>>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
             notes += "Режим белых списков принудительно включён пользователем"
             progress.log("whitelist: принудительный режим (пользователь)")
         }
         if (whitelistMode) {
             notes += "Белые списки активны (default-deny): UDP к Cloudflare режется, переходим на MASQUE TCP 443"
             progress.log("whitelist: ACTIVE — используем MASQUE TCP-транспорт")
+<<<<<<< HEAD
         } else if (whitelist.status == dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN) {
             notes += "Сеть не отвечает вообще — подбор не имеет смысла"
             progress.log("whitelist: сеть не работает")
+=======
+            if (spec.whitelistWorkingSni.isNotEmpty()) {
+                progress.log("whitelist: рабочие SNI из скана — ${spec.whitelistWorkingSni.joinToString(", ")}")
+            } else {
+                progress.log("whitelist: скан белых списков пуст — используем доноры гаджетов (Selfsteal)")
+            }
+        } else if (whitelist.status == dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN) {
+            notes += "Сеть не отвечает вообще — подбор не имеет смысла"
+            progress.log("whitelist: сеть не работает")
+        } else if (!spec.whitelistConsider) {
+            progress.log("whitelist: переключатель выключен — обычный режим, UDP-скан как обычно")
+>>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
         } else {
             progress.log("whitelist: обычный режим, UDP-скан как обычно")
         }
@@ -358,6 +385,18 @@ class AutoTuner(
     ): TuningResult {
     val peerPublic = Crypto.unBase64(account.peerPublicB64)
 
+<<<<<<< HEAD
+=======
+    // SNI-пул для режима белых списков: отсканированные рабочие → доноры гаджетов (Selfsteal).
+    if (whitelistMode) {
+        sniPool = if (spec.whitelistWorkingSni.isNotEmpty()) {
+            spec.whitelistWorkingSni
+        } else {
+            dev.warpscout.core.junk.SelfstealSniPool.DOMAINS
+        }
+    }
+
+>>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
     // P1: в режиме белых списков используем MASQUE TCP-endpoints (162.159.198/199.*, 443/8443/…)
     // вместо AWG UDP. WgProber не сможет проверить их по UDP, поэтому пул строим из MASQUE
     // подсетей, а проверка пойдёт через TlsProber (TLS_OK — признак живого endpoint'а).
@@ -623,8 +662,16 @@ class AutoTuner(
     /** SNI для MASQUE-эндпоинта: берём из загруженного пула, циклически. */
     private var sniIndex = 0
 
+<<<<<<< HEAD
     private fun sniFor(endpoint: Endpoint): String {
         val pool = SniSource.sniPool(SniSettings.Default.copy(poolSize = 24))
+=======
+    /** Пул SNI для режима белых списков: отсканированные рабочие → доноры гаджетов → SniSource. */
+    private var sniPool = emptyList<String>()
+
+    private fun sniFor(endpoint: Endpoint): String {
+        val pool = if (sniPool.isNotEmpty()) sniPool else SniSource.sniPool(SniSettings.Default.copy(poolSize = 24))
+>>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
         val sni = pool[sniIndex % pool.size]
         sniIndex++
         return sni
