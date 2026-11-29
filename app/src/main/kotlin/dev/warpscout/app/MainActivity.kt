@@ -596,6 +596,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.switchFeatFreeze.isChecked = prefs.featFreezeReconnect
         binding.switchFeatDns.isChecked = prefs.featDnsInTunnel
         binding.switchFeatAbroad.isChecked = prefs.featAbroadSearch
+        // 1.10.50-beta10: приоритет выбора туннеля.
+        binding.tunnelPriorityGroup.check(
+            when (prefs.tunnelPriority) {
+                dev.warpscout.core.tune.TunnelPriority.SPEED -> R.id.tunnelPrioritySpeed
+                dev.warpscout.core.tune.TunnelPriority.ABROAD -> R.id.tunnelPriorityAbroad
+                dev.warpscout.core.tune.TunnelPriority.STABILITY -> R.id.tunnelPriorityStability
+            }
+        )
+        binding.tunnelPriorityGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            prefs.tunnelPriority = when (checkedId) {
+                R.id.tunnelPrioritySpeed -> dev.warpscout.core.tune.TunnelPriority.SPEED
+                R.id.tunnelPriorityAbroad -> dev.warpscout.core.tune.TunnelPriority.ABROAD
+                R.id.tunnelPriorityStability -> dev.warpscout.core.tune.TunnelPriority.STABILITY
+                else -> prefs.tunnelPriority
+            }
+        }
         binding.switchFeatTgSecond.isChecked = prefs.featTgSecond
         binding.switchFeatAppAuto.isChecked = prefs.featAppAuto
         binding.switchFeatSecondWhole.isChecked = prefs.featSecondWhole

@@ -59,6 +59,89 @@ data class Weights(
     val exitRussia: Int = 200
 )
 
+companion object {
+    fun forPriority(priority: TunnelPriority): Weights = when (priority) {
+        TunnelPriority.SPEED -> Weights(
+            handshakeOk = 1000,
+            cookieReply = 700,
+            tlsOk = 600,
+            silent = 60,
+            latencyBands = listOf(
+                20.0 to 350, 40.0 to 300, 60.0 to 250, 100.0 to 180, 150.0 to 120, 300.0 to 60, Double.MAX_VALUE to 20
+            ),
+            stableBands = listOf(
+                0.0 to 150, 20.0 to 120, 40.0 to 80, 70.0 to 30, Double.MAX_VALUE to 0
+            ),
+            jitterBands = listOf(
+                6.0 to 120, 15.0 to 90, 30.0 to 50, Double.MAX_VALUE to 10
+            ),
+            junkSurvived = 100,
+            junkBlocked = 100,
+            closedPenalty = 500,
+            dnsPenalty = 800,
+            perResourceOk = 60,
+            dataOk = 250,
+            dataBlocked = -800,
+            plainPenalty = 100,
+            dataSustained = 150,
+            exitAbroad = 100,
+            exitRussia = -100
+        )
+        TunnelPriority.ABROAD -> Weights(
+            handshakeOk = 900,
+            cookieReply = 600,
+            tlsOk = 500,
+            silent = 50,
+            latencyBands = listOf(
+                30.0 to 200, 60.0 to 180, 100.0 to 150, 150.0 to 120, 250.0 to 90, 500.0 to 50, Double.MAX_VALUE to 20
+            ),
+            stableBands = listOf(
+                0.0 to 180, 20.0 to 140, 40.0 to 100, 70.0 to 50, Double.MAX_VALUE to 0
+            ),
+            jitterBands = listOf(
+                8.0 to 90, 20.0 to 70, 50.0 to 40, Double.MAX_VALUE to 10
+            ),
+            junkSurvived = 120,
+            junkBlocked = 120,
+            closedPenalty = 400,
+            dnsPenalty = 700,
+            perResourceOk = 60,
+            dataOk = 300,
+            dataBlocked = -850,
+            plainPenalty = 120,
+            dataSustained = 180,
+            exitAbroad = 400,
+            exitRussia = -400
+        )
+        TunnelPriority.STABILITY -> Weights(
+            handshakeOk = 800,
+            cookieReply = 500,
+            tlsOk = 400,
+            silent = 40,
+            latencyBands = listOf(
+                40.0 to 150, 80.0 to 130, 120.0 to 110, 200.0 to 90, 350.0 to 60, 600.0 to 30, Double.MAX_VALUE to 10
+            ),
+            stableBands = listOf(
+                0.0 to 250, 20.0 to 200, 40.0 to 150, 70.0 to 100, Double.MAX_VALUE to 0
+            ),
+            jitterBands = listOf(
+                10.0 to 80, 25.0 to 60, 60.0 to 30, Double.MAX_VALUE to 5
+            ),
+            junkSurvived = 250,
+            junkBlocked = 250,
+            closedPenalty = 600,
+            dnsPenalty = 900,
+            perResourceOk = 60,
+            dataOk = 350,
+            dataBlocked = -950,
+            plainPenalty = 200,
+            dataSustained = 300,
+            exitAbroad = 150,
+            exitRussia = -150
+        )
+    }
+}
+
 object Scoring {
 
     private fun band(value: Double, bands: List<Pair<Double, Int>>): Int =

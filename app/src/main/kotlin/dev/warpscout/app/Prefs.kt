@@ -11,6 +11,7 @@ import dev.warpscout.core.net.PoolMode
 import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.presets.RoutePresets
 import dev.warpscout.core.state.ServiceSettings
+import dev.warpscout.core.tune.TunnelPriority
 import dev.warpscout.core.tune.TuningSpec
 
 /**
@@ -650,6 +651,17 @@ class Prefs(private val context: Context) {
         }
 
     /**
+     * Приоритет выбора туннеля при подборе (с 1.10.50-beta10): что важнее — быстрая связь,
+     * зарубежный выход или устойчивый шум обхода DPI. Влияет на веса скорингов и порядок тройки.
+     */
+    var tunnelPriority: TunnelPriority
+        get() = TunnelPriority.valueOf(sp.getString("tunnelPriority", TunnelPriority.SPEED.name))
+        set(v) {
+            sp.edit().putString("tunnelPriority", v.name).apply()
+            pushToService()
+        }
+
+    /**
      * «Браузер — только к нужным сайтам» (с 1.10.35, так решил человек 23.11): браузер среди
      * выбранных приложений идёт через туннель только к сайтам второго выхода, своим сайтам и
      * отмеченным спискам; выбранные приложения известных сервисов — целиком (см. [routeParts]).
@@ -1232,6 +1244,8 @@ class Prefs(private val context: Context) {
             // «Учитывать белые списки» включён на вкладке «Обход» → «Доступность».
             whitelistConsider = whitelistConsider,
             whitelistWorkingSni = whitelistWorkingSni.toList().sorted(),
+            // Приоритет выбора туннеля (с 1.10.50-beta10).
+            tunnelPriority = tunnelPriority.name,
         )
     }
 
@@ -1267,7 +1281,8 @@ class Prefs(private val context: Context) {
         enableIpv6Address = enableIpv6,
         checkBaselineResources = checkResources,
         verifyThroughTunnel = verifyInTunnel,
-        tunnelSettleMs = 8000
+        tunnelSettleMs = 8000,
+        tunnelPriority = tunnelPriority,
     )
 
     companion object {

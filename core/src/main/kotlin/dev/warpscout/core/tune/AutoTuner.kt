@@ -133,14 +133,13 @@ data class TuningSpec(
     val seekAbroad: Boolean = false,
     /** Принудительно включать режим белых списков (MASQUE TCP 443), игнорируя детект сети. */
     val whitelistForce: Boolean = false,
-<<<<<<< HEAD
-=======
     /** "Учитывать белые списки" с вкладки «Обход» → «Доступность» (с 1.10.50-beta9).
      *  Если false — все новые способы обхода белых списков выключены. */
     val whitelistConsider: Boolean = false,
     /** Рабочие SNI-домены белого списка текущего оператора (из WhitelistScanner). */
     val whitelistWorkingSni: List<String> = emptyList(),
->>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
+    /** Приоритет выбора туннеля при подборе (с 1.10.50-beta10). */
+    val tunnelPriority: TunnelPriority = TunnelPriority.SPEED,
     /**
      * Сколько кандидатов проверить изнутри туннеля (с 1.10.49-beta2 — из разных семейств адресов,
      * см. [PointMix.forVerification]); после трёх проверка останавливается, если две точки уже
@@ -202,6 +201,8 @@ class AutoTuner(
     fun run(spec: TuningSpec = TuningSpec(), progress: ProgressSink = ProgressSink.NOOP): TuningResult {
         val started = LocalDateTime.now()
         val notes = mutableListOf<String>()
+        // Веса скорингов подстраиваются под выбранный пользователем приоритет туннеля.
+        val effectiveWeights = Weights.forPriority(spec.tunnelPriority)
 
         val account = try {
             keySource.account()
@@ -224,25 +225,15 @@ class AutoTuner(
         // Если сеть в режиме default-deny (ТСПУ), UDP-скан к Cloudflare бесполезен —
         // переключаемся на MASQUE TCP 443 к whitelisted SNI.
         val whitelist = WhitelistDetector.detect(spec.net, progress)
-<<<<<<< HEAD
-        val whitelistMode = whitelist.isWhitelist() || spec.whitelistForce
-        if (spec.whitelistForce && !whitelist.isWhitelist()) {
-=======
         // Белые списки актуальны только если пользователь включил переключатель на вкладке «Обход».
         val whitelistMode = (whitelist.isWhitelist() || spec.whitelistForce) && spec.whitelistConsider
         if (spec.whitelistForce && !whitelist.isWhitelist() && spec.whitelistConsider) {
->>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
             notes += "Режим белых списков принудительно включён пользователем"
             progress.log("whitelist: принудительный режим (пользователь)")
         }
         if (whitelistMode) {
             notes += "Белые списки активны (default-deny): UDP к Cloudflare режется, переходим на MASQUE TCP 443"
             progress.log("whitelist: ACTIVE — используем MASQUE TCP-транспорт")
-<<<<<<< HEAD
-        } else if (whitelist.status == dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN) {
-            notes += "Сеть не отвечает вообще — подбор не имеет смысла"
-            progress.log("whitelist: сеть не работает")
-=======
             if (spec.whitelistWorkingSni.isNotEmpty()) {
                 progress.log("whitelist: рабочие SNI из скана — ${spec.whitelistWorkingSni.joinToString(", ")}")
             } else {
@@ -253,7 +244,6 @@ class AutoTuner(
             progress.log("whitelist: сеть не работает")
         } else if (!spec.whitelistConsider) {
             progress.log("whitelist: переключатель выключен — обычный режим, UDP-скан как обычно")
->>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
         } else {
             progress.log("whitelist: обычный режим, UDP-скан как обычно")
         }
@@ -385,8 +375,6 @@ class AutoTuner(
     ): TuningResult {
     val peerPublic = Crypto.unBase64(account.peerPublicB64)
 
-<<<<<<< HEAD
-=======
     // SNI-пул для режима белых списков: отсканированные рабочие → доноры гаджетов (Selfsteal).
     if (whitelistMode) {
         sniPool = if (spec.whitelistWorkingSni.isNotEmpty()) {
@@ -396,7 +384,6 @@ class AutoTuner(
         }
     }
 
->>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
     // P1: в режиме белых списков используем MASQUE TCP-endpoints (162.159.198/199.*, 443/8443/…)
     // вместо AWG UDP. WgProber не сможет проверить их по UDP, поэтому пул строим из MASQUE
     // подсетей, а проверка пойдёт через TlsProber (TLS_OK — признак живого endpoint'а).
@@ -559,7 +546,7 @@ class AutoTuner(
                 EndpointStats(endpoint, stats.samples + tlsSample, Verdict.TLS_OK, stats.replies, stats.attempts)
             } else stats
             val site = siteByHost[endpoint.host]
-            val parts = Scoring.evaluate(effectiveStats, survived, 0, 0, weights, plain = profile.isEmpty, site = site)
+            val parts = Scoring.evaluate(effectiveStats, survived, 0, 0, effectiveWeights, plain = profile.isEmpty, site = site)
             candidates.add(
                 Candidate(
                     config = buildConfig(spec, account, endpoint, profile, parts.total),
@@ -579,7 +566,7 @@ class AutoTuner(
             Candidate(
                 buildConfig(spec, account, top.endpoint, JunkLibrary.none(), 0),
                 top,
-                Scoring.evaluate(top, null, 0, 0, weights, plain = true),
+                Scoring.evaluate(top, null, 0, 0, effectiveWeights, plain = true),
                 top.samples
             )
         )
@@ -650,7 +637,7 @@ class AutoTuner(
         // открывшихся выше тот, через кого быстрее качается (ступенями, см. SpeedTest.bucket).
         // Проверенные — уже не первые N по баллу, поэтому остаток — по ключу, а не drop(N).
         val verifiedKeys = verified.mapTo(HashSet()) { it.config.endpoint.render() + "|" + it.junk.name }
-        finalList = verified.sortedWith(verifiedOrder()) +
+        finalList = verified.sortedWith(verifiedOrder(spec.tunnelPriority)) +
             ordered.filter { (it.config.endpoint.render() + "|" + it.junk.name) !in verifiedKeys }.sortedByDescending { it.score }
     } else if (tunnel == null && spec.verifyThroughTunnel) {
         notes += "Сборка без встроенного туннеля: проверка «изнутри» пропущена, отранжировано по сетевым пробам."
@@ -662,16 +649,11 @@ class AutoTuner(
     /** SNI для MASQUE-эндпоинта: берём из загруженного пула, циклически. */
     private var sniIndex = 0
 
-<<<<<<< HEAD
-    private fun sniFor(endpoint: Endpoint): String {
-        val pool = SniSource.sniPool(SniSettings.Default.copy(poolSize = 24))
-=======
     /** Пул SNI для режима белых списков: отсканированные рабочие → доноры гаджетов → SniSource. */
     private var sniPool = emptyList<String>()
 
     private fun sniFor(endpoint: Endpoint): String {
         val pool = if (sniPool.isNotEmpty()) sniPool else SniSource.sniPool(SniSettings.Default.copy(poolSize = 24))
->>>>>>> 845e627 (Beta9: обход белых списков (МТС default-deny), переключатель и кнопка туннелирования)
         val sni = pool[sniIndex % pool.size]
         sniIndex++
         return sni
@@ -717,7 +699,7 @@ class AutoTuner(
                 continue
             }
             val stats = cand.stats.copy(samples = cand.stats.samples + sample)
-            val parts = Scoring.evaluate(stats, stats.replies > 0, 0, 0, weights, plain = cand.junk.isEmpty, site = cand.site)
+            val parts = Scoring.evaluate(stats, stats.replies > 0, 0, 0, effectiveWeights, plain = cand.junk.isEmpty, site = cand.site)
             val idx = candidates.indexOf(cand)
             if (idx >= 0) candidates[idx] = cand.copy(stats = stats, parts = parts)
             val ok = sample.dataSustained
@@ -781,7 +763,7 @@ class AutoTuner(
      * сайт, с 1.10.34) → где выход → ступень скорости через туннель → балл. Один и тот же для списка
      * и победителя (см. [Shortlist]), иначе «лучший» и первая строка топ-3 расходились бы.
      */
-    private fun verifiedOrder(): Comparator<Candidate> = Shortlist.verifiedOrder()
+    private fun verifiedOrder(priority: TunnelPriority): Comparator<Candidate> = Shortlist.verifiedOrder(priority)
 
     /** Когда приватного ключа нет: только «закрыт/открыт» и TLS. Честно помечаем низкую уверенность. */
     private fun runHeuristicOnly(
@@ -801,7 +783,7 @@ class AutoTuner(
             val udp = wgProber.probe(ep, account, peerPub, null).stats
             val stats = EndpointStats(ep, udp.samples + tls, Verdict.bestOf(udp.bestVerdict, tls.verdict),
                 udp.replies + (if (tls.verdict == Verdict.TLS_OK) 1 else 0), udp.attempts + 1)
-            val parts = Scoring.evaluate(stats, null, 0, 0, weights)
+            val parts = Scoring.evaluate(stats, null, 0, 0, Weights.forPriority(spec.tunnelPriority))
             Candidate(buildConfig(spec, account, ep, JunkLibrary.tlsFixed(), parts.total), stats, parts)
         }.toList().sortedByDescending { it.score }
         // Здесь рукопожатий нет вовсе (нет ключа) — это догадка по TLS/UDP, и годность по ответу
@@ -861,7 +843,7 @@ class AutoTuner(
         val pool = if (requireUsable) candidates.filter { it.usable } else candidates
         val verifiedAny = pool.filter { it.resourcesTotal > 0 }
         val best = if (verifiedAny.any { it.resourcesOk > 0 }) {
-            verifiedAny.sortedWith(verifiedOrder()).firstOrNull()
+            verifiedAny.sortedWith(verifiedOrder(spec.tunnelPriority)).firstOrNull()
         } else {
             pool.maxByOrNull { it.score }
         }
