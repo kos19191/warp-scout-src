@@ -143,8 +143,8 @@ class NativeWintunTunnelManagerTest {
         val serverPub = Crypto.publicOf(serverPriv)
         val deadEp = Endpoint("162.159.192.1", 2408)
         val liveEp = Endpoint("162.159.192.2", 2408)
-        val createdTuns = mutableListOf<InMemoryTunDevice>()
-        val logs = mutableListOf<String>()
+        val createdTuns = java.util.concurrent.CopyOnWriteArrayList<InMemoryTunDevice>()
+        val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
 
         val manager = NativeWintunTunnelManager(
             nativeDir = File(System.getProperty("java.io.tmpdir")),

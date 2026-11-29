@@ -66,8 +66,12 @@ jobs:
 
       - name: "Сборка портативного дистрибутива и .deb-пакета Linux x64"
         run: |
-          set -euo pipefail
-          ./gradlew --no-daemon :desktop:createDistributable :desktop:packageDeb --stacktrace
+          set -o pipefail
+          if ! ./gradlew --no-daemon :desktop:createDistributable :desktop:packageDeb --stacktrace 2>&1 | tee /tmp/linux-build.log; then
+            ERR=$(grep -E "(e: |FAILURE:|What went wrong:|Exception|ERROR|jpackage|dpkg)" /tmp/linux-build.log | tail -n 15 | tr '\n' ' ')
+            echo "::error title=linux-build::$ERR"
+            exit 1
+          fi
 
       - name: "Упаковка артефактов (.deb + portable .tar.gz) и SHA-256"
         run: |
