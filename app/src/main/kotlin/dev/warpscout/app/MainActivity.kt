@@ -653,6 +653,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             ?: error("tunnelPriorityGroup missing from expanded settings")
         priorityGroup.check(
             when (prefs.tunnelPriority) {
+                TuningPriority.LEGACY -> binding.radioTunnelPriorityLegacy.id
                 TuningPriority.SPEED -> binding.radioTunnelPrioritySpeed.id
                 TuningPriority.AVAILABILITY -> binding.radioTunnelPriorityAvailability.id
                 TuningPriority.ABROAD -> binding.radioTunnelPriorityAbroad.id
@@ -661,6 +662,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         priorityGroup.setOnCheckedChangeListener { _, checkedId ->
             val selected = when (checkedId) {
+                binding.radioTunnelPriorityLegacy.id -> TuningPriority.LEGACY
                 binding.radioTunnelPriorityAvailability.id -> TuningPriority.AVAILABILITY
                 binding.radioTunnelPriorityAbroad.id -> TuningPriority.ABROAD
                 binding.radioTunnelPriorityStability.id -> TuningPriority.STABILITY
@@ -669,6 +671,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (selected != prefs.tunnelPriority) {
                 prefs.tunnelPriority = selected
                 val label = when (selected) {
+                    TuningPriority.LEGACY -> R.string.tunnel_priority_legacy
                     TuningPriority.SPEED -> R.string.tunnel_priority_speed
                     TuningPriority.AVAILABILITY -> R.string.tunnel_priority_availability
                     TuningPriority.ABROAD -> R.string.tunnel_priority_abroad
@@ -684,6 +687,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 TunnelDebug.stage("настройка «$name»: ${if (isChecked) "включена" else "выключена"}")
             }
         }
+        binding.switchConsiderWhitelist.isChecked = prefs.considerWhitelist
+        bind(binding.switchConsiderWhitelist, getString(R.string.consider_whitelist_title),
+            { prefs.considerWhitelist }, { prefs.considerWhitelist = it })
         val autoStartAfterStop = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("autoStartAfterManualStop")
             ?: error("autoStartAfterManualStop switch missing from expanded settings")
         bind(binding.switchFeatAutoStart, getString(R.string.feat_autostart), { prefs.featAutoStart }, {

@@ -650,12 +650,17 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
-    /** Главная цель подбора; старые настройки получают безопасное значение SPEED. */
+    /** Главная цель подбора; без явного выбора повторяем порядок 1.10.50. */
     var tunnelPriority: TuningPriority
         get() = runCatching {
-            TuningPriority.valueOf(sp.getString("tunnelPriority", TuningPriority.SPEED.name) ?: TuningPriority.SPEED.name)
-        }.getOrDefault(TuningPriority.SPEED)
+            TuningPriority.valueOf(sp.getString("tunnelPriority", TuningPriority.LEGACY.name) ?: TuningPriority.LEGACY.name)
+        }.getOrDefault(TuningPriority.LEGACY)
         set(v) = sp.edit().putString("tunnelPriority", v.name).apply()
+
+    /** Перед UDP-подбором проверять признаки белых списков; не заменяет рабочий UDP-транспорт. */
+    var considerWhitelist: Boolean
+        get() = sp.getBoolean("considerWhitelist", true)
+        set(v) = sp.edit().putBoolean("considerWhitelist", v).apply()
 
     /**
      * «Браузер — только к нужным сайтам» (с 1.10.35, так решил человек 23.11): браузер среди
@@ -1261,6 +1266,7 @@ class Prefs(private val context: Context) {
     fun tuningSpec(): TuningSpec = TuningSpec(
         endpointSpec = endpointSpec(),
         junkProfiles = junkPool,
+        considerWhitelist = considerWhitelist,
         whitelistForce = whitelistForce,
         net = NetSettings(attempts = attempts, timeoutMs = timeoutMs, concurrency = concurrency),
         // С 1.10.30 — отмеченное в «Что проверять». Проверки без VPN и через туннель включаются

@@ -129,9 +129,11 @@ data class TuningSpec(
      * Россию, — иначе подбор раз за разом подтверждал бы московские точки и не смотрел остальные.
      */
     val seekAbroad: Boolean = false,
-    /** Приоритет стратегии ранжирования: скорость, зарубежный выход или устойчивость шума. */
-    val tunnelPriority: TuningPriority = TuningPriority.SPEED,
-    /** Принудительно включать режим белых списков (MASQUE TCP 443), игнорируя детект сети. */
+    /** Цель и порядок подбора; LEGACY повторяет ранжирование до появления стратегий в 1.10.50. */
+    val tunnelPriority: TuningPriority = TuningPriority.LEGACY,
+    /** Выполнять предварительную диагностику признаков белых списков перед обычным UDP-подбором. */
+    val considerWhitelist: Boolean = true,
+    /** Принудительно запрашивать MASQUE-диагностику; сам по себе TLS не подтверждает рабочий WG-туннель. */
     val whitelistForce: Boolean = false,
     /**
      * Сколько кандидатов проверить изнутри туннеля (с 1.10.49-beta2 — из разных семейств адресов,
@@ -230,26 +232,28 @@ class AutoTuner(
         }
         val peerPublic = Crypto.unBase64(account.peerPublicB64)
 
-        // --- P0: детекция белых списков -------------------------------------------
-        // Сырые UDP/TCP-пробы дают только косвенные признаки. Пустой UDP-пакет не является
-        // WireGuard-handshake, а TLS к MASQUE-адресу не подтверждает рабочий туннель. Пока WG-over-TCP
-        // не подключён к сервису, автоматически сохраняем обычный UDP-подбор даже при ACTIVE/UNCLEAR.
-        val whitelist = WhitelistDetector.detect(spec.net, progress)
-        val whitelistMode = whitelist.shouldUseMasque(force = spec.whitelistForce)
+        // --- P0: необязательная предварительная диагностика белых списков ------------
+        // При выключенном переключателе этот этап вообще пропускается — как в 1.10.50.
+        // При включённом сначала проверяем признаки сети, затем в любом случае сохраняем обычный
+        // WG/UDP-подбор: пустая UDP-проба не доказывает блокировку, TLS не подтверждает WG-туннель,
+        // а рабочего WireGuard-over-TCP транспорта в сервисе пока нет.
+        val whitelist = if (spec.considerWhitelist) WhitelistDetector.detect(spec.net, progress) else null
+        val whitelistMode = spec.considerWhitelist && whitelist?.shouldUseMasque(force = spec.whitelistForce) == true
         when {
+            !spec.considerWhitelist -> progress.log("белые списки: предварительная проверка выключена — подбор как в 1.10.50")
             spec.whitelistForce -> {
                 notes += "Режим MASQUE принудительно запрошен; TCP-транспорт туннеля не подтверждён"
                 progress.log("whitelist: MASQUE принудительно запрошен пользователем")
             }
-            whitelist.isWhitelist() -> {
+            whitelist?.isWhitelist() == true -> {
                 notes += "Детектор отметил признаки белого списка, но рабочий WG-over-TCP не подключён; сохраняю UDP-подбор"
                 progress.log("whitelist: ACTIVE — TCP-пробы диагностические; обычный UDP-подбор не отключаю")
             }
-            whitelist.status == dev.warpscout.core.tune.WhitelistStatus.UNCLEAR -> {
+            whitelist?.status == dev.warpscout.core.tune.WhitelistStatus.UNCLEAR -> {
                 notes += "Детекция неоднозначная; отсутствие ответа на пустой UDP-пакет не является основанием отключать UDP-подбор"
                 progress.log("whitelist: UNCLEAR — продолжаю обычный UDP-подбор")
             }
-            whitelist.status == dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN -> {
+            whitelist?.status == dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN -> {
                 notes += "Контрольные пробы не ответили; всё равно проверяю сохранённые и обычные UDP-точки"
                 progress.log("whitelist: контрольные пробы не ответили — запускаю UDP-подбор")
             }

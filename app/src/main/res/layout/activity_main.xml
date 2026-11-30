@@ -1829,6 +1829,19 @@
                     android:id="@+id/groupAutoBody"
                     style="@style/SettingsGroupBody">
 
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchConsiderWhitelist"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/consider_whitelist_title" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/consider_whitelist_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1841,6 +1854,12 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical">
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPriorityLegacy"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_legacy" />
 
                         <com.google.android.material.radiobutton.MaterialRadioButton
                             android:id="@+id/radioTunnelPrioritySpeed"

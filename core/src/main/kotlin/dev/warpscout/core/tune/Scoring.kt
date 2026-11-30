@@ -60,6 +60,7 @@ data class Weights(
 ) {
     /** Профили весов стратегии, не отменяющие базовые проверки работоспособности. */
     fun forPriority(priority: TuningPriority): Weights = when (priority) {
+        TuningPriority.LEGACY -> this
         TuningPriority.SPEED -> copy(exitAbroad = 100, exitRussia = 100)
         TuningPriority.AVAILABILITY -> copy(perResourceOk = 220, exitAbroad = 160, exitRussia = 160)
         TuningPriority.ABROAD -> copy(

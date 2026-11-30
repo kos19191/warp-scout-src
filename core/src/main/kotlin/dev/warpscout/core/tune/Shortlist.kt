@@ -18,7 +18,7 @@ object Shortlist {
     fun pick(
         candidates: List<Candidate>,
         limit: Int = LIMIT,
-        priority: TuningPriority = TuningPriority.SPEED
+        priority: TuningPriority = TuningPriority.LEGACY
     ): List<Candidate> {
         if (limit <= 0 || candidates.isEmpty()) return emptyList()
         val pool = candidates.filter { usable(it) }.sortedWith(rank(priority))
@@ -38,12 +38,19 @@ object Shortlist {
         return result
     }
 
-    private fun rank(priority: TuningPriority): Comparator<Candidate> =
-        compareByDescending<Candidate> { it.resourcesTotal > 0 }
+    private fun rank(priority: TuningPriority): Comparator<Candidate> = when (priority) {
+        TuningPriority.LEGACY -> compareByDescending<Candidate> { it.resourcesTotal > 0 }
+            .thenByDescending { opened(it) }
+            .thenByDescending { dev.warpscout.core.net.ExitSite.rank(it.site) }
+            .thenByDescending { it.stats.dataReplies > 0 }
+            .thenByDescending { dev.warpscout.core.net.SpeedTest.bucket(it.speedKbps) }
+            .thenByDescending { it.score }
+        else -> compareByDescending<Candidate> { it.resourcesTotal > 0 }
             .thenComparing(verifiedOrder(priority))
+    }
 
     /** Одинаковый порядок используется в победителе подбора и в тройке переключения. */
-    fun verifiedOrder(priority: TuningPriority = TuningPriority.SPEED): Comparator<Candidate> {
+    fun verifiedOrder(priority: TuningPriority = TuningPriority.LEGACY): Comparator<Candidate> {
         val byResources = compareByDescending<Candidate> { it.resourcesOk }
         val byOpened = compareByDescending<Candidate> { opened(it) }
         val byExit = compareByDescending<Candidate> { dev.warpscout.core.net.ExitSite.rank(it.site) }
@@ -55,6 +62,7 @@ object Shortlist {
             .thenByDescending { it.stats.jitterMs?.let { jitter -> -jitter } ?: Double.NEGATIVE_INFINITY }
         val byScore = compareByDescending<Candidate> { it.score }
         return when (priority) {
+            TuningPriority.LEGACY -> byOpened.thenComparing(byExit).thenComparing(bySpeed).thenComparing(byScore)
             TuningPriority.SPEED -> bySpeed.thenComparing(byOpened).thenComparing(byScore)
             TuningPriority.AVAILABILITY -> byResources.thenComparing(bySpeed).thenComparing(byScore)
             TuningPriority.ABROAD -> byOpened.thenComparing(byExit).thenComparing(bySpeed).thenComparing(byScore)

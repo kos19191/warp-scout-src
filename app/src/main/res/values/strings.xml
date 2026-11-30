@@ -460,6 +460,9 @@
     <string name="feat_freeze">Менять точку, если загрузка встаёт</string>
     <string name="feat_dns">DNS через туннель при раздельных маршрутах</string>
     <string name="feat_abroad">Искать выход за рубежом, если выход в России (на зарядке, экран выключен, раз в сутки)</string>
+    <string name="consider_whitelist_title">Учитывать белые списки (ТСПУ)</string>
+    <string name="consider_whitelist_hint">Включено: сначала проверяем признаки белых списков, затем запускаем обычный UDP-подбор. Выключено: пропускаем эту проверку и работаем как в 1.10.50.</string>
+    <string name="tunnel_priority_legacy">Как в 1.10.50 — доступность, выход, затем скорость</string>
     <string name="tunnel_priority_speed">Скорость — пинг и скорость загрузки</string>
     <string name="tunnel_priority_availability">Доступность — больше сайтов и сервисов открывается</string>
     <string name="tunnel_priority_abroad">Зарубежный выход</string>
@@ -931,7 +934,7 @@
     <string name="routes_app_exit_title">Выход для приложений</string>
     <string name="group_conn_title">Подключение</string>
     <string name="group_conn_summary">DNS, keepalive и MTU, IPv6, шум AWG</string>
-    <string name="group_auto_summary">Стратегия поиска: скорость, доступность, зарубежный выход или стабильность; автозапуск и контроль подключения</string>
+    <string name="group_auto_summary">Учет белых списков, стратегия поиска и автоматическое управление подключением</string>
     <string name="group_export_title">Экспорт конфига</string>
     <string name="group_export_summary">Конфиг для AmneziaWG, WireGuard, Clash: показать, сохранить, поделиться</string>
     <string name="group_backup_summary">Копия настроек в «Загрузки» и восстановление из неё</string>

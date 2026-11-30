@@ -427,7 +427,13 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("подбор: победитель — тот же, что первая строка тройки", verified.first().config.endpoint.host, "8.34.70.3")
         val fastRussia = cand("8.39.214.6", 5, "DME", speed = 90_000)
         val slowAbroad = cand("8.34.70.3", 5, "HEL", speed = 5_000)
-        expect("приоритет SPEED ставит выше быструю точку", Shortlist.pick(listOf(slowAbroad, fastRussia), limit = 1).single().config.endpoint.host, "8.39.214.6")
+        expect("приоритет SPEED ставит выше быструю точку", Shortlist.pick(listOf(slowAbroad, fastRussia), limit = 1, priority = TuningPriority.SPEED).single().config.endpoint.host, "8.39.214.6")
+        expect("LEGACY как в 1.10.50: доступность/выход важнее чистой скорости", Shortlist.pick(listOf(fastRussia, slowAbroad), limit = 1, priority = TuningPriority.LEGACY).single().config.endpoint.host, "8.34.70.3")
+        check("LEGACY сохраняет прежние базовые веса", Weights().forPriority(TuningPriority.LEGACY) == Weights())
+        check("новый подбор по умолчанию использует порядок 1.10.50",
+            dev.warpscout.core.tune.TuningSpec().tunnelPriority == TuningPriority.LEGACY)
+        check("диагностика белых списков включена по умолчанию",
+            dev.warpscout.core.tune.TuningSpec().considerWhitelist)
         expect("приоритет ABROAD ставит выше зарубежный выход", Shortlist.pick(listOf(fastRussia, slowAbroad), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host, "8.34.70.3")
         val moreAvailable = cand("8.6.112.7", 6, null, speed = 5_000)
         val lessAvailable = cand("8.39.214.6", 3, "DME", speed = 90_000)
@@ -2755,7 +2761,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val quick = fast("162.159.192.6", 40_000)
         expect(
             "топ-3: при равных сайтах первой идёт более быстрая",
-            Shortlist.pick(listOf(slow, quick), limit = 1).single().config.endpoint.host,
+            Shortlist.pick(listOf(slow, quick), limit = 1, priority = TuningPriority.SPEED).single().config.endpoint.host,
             "162.159.192.6"
         )
     }
