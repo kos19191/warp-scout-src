@@ -351,6 +351,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             runCatching { cleanStaleUpdateDownloads() }
             // Ждали подключения, чтобы открыть выбор второго выхода (начальные экраны), — ждём и дальше.
             secondSetupUntil = savedInstanceState?.getLong(STATE_SECOND_SETUP, 0L) ?: 0L
+            protonAutoSetupUntil = savedInstanceState?.getLong(STATE_PROTON_AUTO_SETUP, 0L) ?: 0L
+            protonAutoSetupRequested = savedInstanceState?.getBoolean(STATE_PROTON_AUTO_REQUESTED, false) ?: false
+            protonAutoSetupUpSince = 0L
             // Начальные экраны (бета, с 1.10.44-beta6): после новой установки, один раз. Не открылись —
             // не пытаемся при каждом запуске: экран и без них работает.
             runCatching { maybeShowWelcome(savedInstanceState) }.onFailure { t ->
@@ -901,6 +904,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             w.checkedNow()?.let { outState.putStringArrayList(STATE_WELCOME_CHECKED, it) }
         }
         if (secondSetupUntil != 0L) outState.putLong(STATE_SECOND_SETUP, secondSetupUntil)
+        if (protonAutoSetupUntil != 0L) {
+            outState.putLong(STATE_PROTON_AUTO_SETUP, protonAutoSetupUntil)
+            outState.putBoolean(STATE_PROTON_AUTO_REQUESTED, protonAutoSetupRequested)
+        }
     }
 
     /**
@@ -2385,6 +2392,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             tunnelWasUp && !tunnel.isUp -> runCatching { restoreTunnelAfterScan(found, target) }
             connect && error == null && result != null -> banner(getString(R.string.scan_no_point))
         }
+        // Первый успешный подбор автоматически настраивает безаккаунтный Proton только после
+        // подключения к рабочей точке. Проверка через WARP и получение ключа Proton не конкурируют.
+        if (connect && found) queueAutomaticProtonSetup()
     }
 
     /**
@@ -2455,6 +2465,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Раньше после подбора надо было ещё нажать «Подключить», и это ровно тот шаг, на котором
         // человек терялся: подбор закончился, на экране цифры, кнопка внизу.
         binding.btnRun.setOnClickListener { startScan(autoConnect = true) }
+        // Стратегия/автоматические переключатели хранятся в Prefs сразу; повторный полный подбор
+        // пересчитывает точки с ними и подключает лучшую, чтобы выбор не оставался лишь в настройках.
+        binding.btnApplyAutomation.setOnClickListener { startScan(autoConnect = true) }
 
         binding.btnQuickConfig.setOnClickListener { quickGenerate() }
 
@@ -5050,6 +5063,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val upNow = runCatching { tunnel.isUp }.getOrDefault(false)
             // Начальные экраны: «Настроить» второй выход ждёт подключения — потом выбор Proton.
             if (secondSetupUntil != 0L) runCatching { continueSecondSetup(upNow) }
+            if (protonAutoSetupUntil != 0L) runCatching { continueAutomaticProtonSetup(upNow) }
             val marksNow = runCatching { TunnelStatusBus.snapshot(this@MainActivity).marks }.getOrDefault("")
             if (upNow != lastShortlistUp) {
                 lastShortlistUp = upNow
@@ -6084,6 +6098,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.protonKeyAccount = r.account
         prefs.protonKeyExpires = r.expiresAt
         prefs.protonKeyPublic = r.wgPublic
+        prefs.protonAutoSetupCompleted = true
+        prefs.protonAutoSetupDisabled = false
         prefs.secondProtonCountry = r.country
         prefs.secondProtonLast = r.server.name
         binding.editSecondConf.setText(r.conf)
@@ -6569,6 +6585,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** С какого тика опроса туннель работает, пока ждём (0 — ещё не работает). */
     private var secondSetupUpSince = 0L
 
+    /** Автонастройка Proton ждёт стабильный рабочий WARP-туннель после успешного поиска. */
+    private var protonAutoSetupUntil = 0L
+    private var protonAutoSetupUpSince = 0L
+    private var protonAutoSetupRequested = false
+
     /** Файл второго выхода выбран из начальных экранов: применить сразу, без «Сохранить и применить». */
     private var secondConfApplyNow = false
 
@@ -6615,10 +6636,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         override fun finished(how: String) {
             welcome = null
             prefs.welcomePending = false
+            if (how == "второй выход — «Пропустить»") prefs.protonAutoSetupDisabled = true
             TunnelDebug.stage("начальные экраны: пройдены — $how")
         }
 
-        override fun setupSecond() = beginSecondSetup()
+        override fun setupSecond() = beginAutomaticProtonSetup()
 
         override fun pickSecondFile() {
             secondConfApplyNow = true
@@ -6674,6 +6696,112 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         if (now == start) return
         saveTunnelSheet(now, start)
+    }
+
+    /** Запрос автоматической настройки из первого экрана; новый WARP-поиск сам создаст туннель. */
+    private fun beginAutomaticProtonSetup() {
+        prefs.protonAutoSetupDisabled = false
+        protonAutoSetupRequested = true
+        queueAutomaticProtonSetup(requested = true)
+        if (!tunnel.isUp && !connecting && !engine.running && !tunnel.active) {
+            val cfg = currentConfig()
+            if (cfg == null) toggleTunnel() else connectWithFallback(cfg)
+        }
+    }
+
+    /** Вызывается после удачного пользовательского поиска; регистрацию не повторяем чаще раза в сутки. */
+    private fun queueAutomaticProtonSetup(requested: Boolean = false) {
+        if (!requested && (prefs.protonAutoSetupDisabled || prefs.protonAutoSetupCompleted)) return
+        if (requested) protonAutoSetupRequested = true
+        val conf = prefs.secondConf
+        if (conf.isNotBlank()) {
+            if (requested && ProtonFree.isProton(conf) && !prefs.secondExitOn) {
+                protonAutoSetupUntil = System.currentTimeMillis() + PROTON_AUTO_WAIT_MS
+                protonAutoSetupUpSince = 0L
+                TunnelDebug.stage("Proton: сохранённый конфиг найден — включу второй выход после стабильного WARP")
+                return
+            }
+            prefs.protonAutoSetupCompleted = true
+            protonAutoSetupRequested = false
+            TunnelDebug.stage("Proton: второй выход уже настроен пользователем — автоматическую замену не делаю")
+            return
+        }
+        if (prefs.secondExitOn) {
+            prefs.protonAutoSetupCompleted = true
+            protonAutoSetupRequested = false
+            TunnelDebug.stage("Proton: второй выход включён без конфига — не перезаписываю настройки автоматически")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val attemptedAt = prefs.protonAutoSetupAttemptAt
+        if (!requested && attemptedAt > 0L && now - attemptedAt < PROTON_AUTO_RETRY_MS) {
+            TunnelDebug.stage("Proton: автоматическую попытку уже делал недавно — повторю после паузы")
+            return
+        }
+        protonAutoSetupUntil = now + PROTON_AUTO_WAIT_MS
+        protonAutoSetupUpSince = 0L
+        TunnelDebug.stage("Proton: жду успешный WARP-туннель для автоматической настройки без аккаунта")
+    }
+
+    /** Не вызываем Proton до устойчивого WARP: сам запрос ключа из мобильной сети может быть недоступен. */
+    private fun continueAutomaticProtonSetup(upNow: Boolean) {
+        val now = System.currentTimeMillis()
+        if (now > protonAutoSetupUntil) {
+            protonAutoSetupUntil = 0L
+            protonAutoSetupUpSince = 0L
+            protonAutoSetupRequested = false
+            TunnelDebug.stage("Proton: WARP не стал доступен за отведённое время — автонастройку отложил")
+            return
+        }
+        if (!upNow || connecting || engine.running || !screenResumed) {
+            protonAutoSetupUpSince = 0L
+            return
+        }
+        if (protonAutoSetupUpSince == 0L) {
+            protonAutoSetupUpSince = now
+            return
+        }
+        if (now - protonAutoSetupUpSince < 2_000L) return
+        protonAutoSetupUntil = 0L
+        protonAutoSetupUpSince = 0L
+
+        val conf = prefs.secondConf
+        if (conf.isNotBlank()) {
+            if (protonAutoSetupRequested && ProtonFree.isProton(conf) && !prefs.secondExitOn) {
+                prefs.secondExitOn = true
+                binding.switchSecondExit.isChecked = true
+                updateSecondState()
+                applyWithRoutes(
+                    getString(R.string.dirty_second_exit),
+                    "Включаю сохранённый Proton Free после успешного поиска точек",
+                    "Второй выход Proton включён",
+                )
+            } else {
+                prefs.protonAutoSetupCompleted = true
+                TunnelDebug.stage("Proton: сохранённый пользовательский конфиг оставляю без изменений")
+            }
+            protonAutoSetupRequested = false
+            return
+        }
+        if (prefs.secondExitOn) {
+            prefs.protonAutoSetupCompleted = true
+            protonAutoSetupRequested = false
+            return
+        }
+        prefs.protonAutoSetupAttemptAt = now
+        protonAutoSetupRequested = false
+        launchAutomaticProtonConnect()
+    }
+
+    private fun launchAutomaticProtonConnect() {
+        if (isFinishing || isDestroyed) return
+        TunnelDebug.stage("Proton: запрашиваю безаккаунтный ключ у Proton через рабочий WARP; ближняя страна — первой")
+        ProtonConnect(this, prefs, automaticAnonymous = true) { result ->
+            runCatching { applyProtonResult(result) }.onFailure { t ->
+                TunnelDebug.problem("Proton: автоматическое применение — " + SafeMode.describe(t))
+                banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
+            }
+        }.start()
     }
 
     /**
@@ -8018,9 +8146,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val STATE_WELCOME_PAGE = "warpscout.welcome.page"
         const val STATE_WELCOME_CHECKED = "warpscout.welcome.checked"
         const val STATE_SECOND_SETUP = "warpscout.welcome.second"
+        const val STATE_PROTON_AUTO_SETUP = "warpscout.proton.auto.until"
+        const val STATE_PROTON_AUTO_REQUESTED = "warpscout.proton.auto.requested"
 
         /** Сколько «Настроить» второй выход ждёт подключения туннеля: первый подбор — минута-другая. */
         const val SECOND_SETUP_WAIT_MS = 15 * 60_000L
+        const val PROTON_AUTO_WAIT_MS = 15 * 60_000L
+        const val PROTON_AUTO_RETRY_MS = 24 * 60 * 60_000L
 
         /** Пауза между переездом ползунка «Расширенный режим» и сменой вида. */
         const val MODE_SWITCH_DELAY_MS = 280L

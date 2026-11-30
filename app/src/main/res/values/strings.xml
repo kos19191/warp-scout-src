@@ -468,6 +468,8 @@
     <string name="tunnel_priority_abroad">Зарубежный выход</string>
     <string name="tunnel_priority_stability">Стабильность — меньше потерь и заморозок</string>
     <string name="tunnel_priority_summary">Стратегия определяет, какая из рабочих точек окажется выше в результатах. Проверки работоспособности остаются обязательными.</string>
+    <string name="automation_apply_hint">Выбранные стратегия и переключатели сохраняются сразу. Нажмите, чтобы применить их полным подбором и подключиться к лучшей найденной точке.</string>
+    <string name="btn_apply_automation">Применить и заново подобрать точку</string>
     <string name="vpn_permission_requesting">Сначала разрешите VPN в системном окне Android. Подтверждение нужно до начала поиска; если окно не появилось, проверьте разрешение WilyScout в системных настройках VPN.</string>
     <string name="vpn_permission_granted">Разрешение выдано. Нажмите «Подключить» ещё раз, чтобы запустить туннель.</string>
     <string name="vpn_permission_granted_search">Разрешение выдано — начинаю подбор точек.</string>
@@ -907,10 +909,10 @@
     <string name="welcome_save">Сохранить</string>
     <string name="welcome_second_title">Второй выход</string>
     <string name="welcome_second_text">Выход WARP часто российский, и часть сервисов с ним не работает или показывает Россию: TikTok, ChatGPT, Claude, Gemini, Grok. Второй выход пускает их через другой VPN-сервер поверх туннеля — бесплатный Proton VPN или ваш сервер WireGuard/AmneziaWG. Остальное идёт через WARP, как шло.</string>
-    <string name="welcome_second_how">«Настроить» включит туннель, если он выключен (Proton из России открывается только через него), и откроет подключение Proton: вход в свой аккаунт, без аккаунта или через сторонний сервис. Сервер выбирается из списка, второй выход включается сам.</string>
+    <string name="welcome_second_how">После первого успешного поиска и подключения к WARP приложение автоматически запросит у Proton бесплатный ключ без аккаунта, выберет любую страну (сначала ближние) и включит второй выход для приложений, отмеченных по умолчанию. Если Proton потребует проверку, приложение покажет её.</string>
     <string name="welcome_second_later">Настроить можно и потом: «Расширенный режим» → «Обход» → «Второй выход».</string>
     <string name="welcome_second_file">Свой сервер — файл .conf</string>
-    <string name="welcome_second_go">Настроить</string>
+    <string name="welcome_second_go">Настроить после поиска</string>
     <string name="welcome_second_wait">Включаю туннель. Когда он заработает, откроется подключение второго выхода (Proton).</string>
     <string name="second_file_applying">Второй выход: конфиг из файла, сервер %1$s — применяю…</string>
     <string name="second_file_saved">Второй выход: конфиг из файла, сервер %1$s — сохранено, заработает при подключении туннеля</string>

@@ -162,12 +162,19 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             check("whitelist: UNCLEAR + UDP отвечает — сохраняем обычный UDP-подбор", !unclearUdpOk.shouldUseMasque())
             check("whitelist: INACTIVE — сохраняем обычный UDP-подбор",
                 !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque())
-            check("whitelist: ACTIVE сам по себе не отключает UDP-подбор",
-                !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.ACTIVE).shouldUseMasque())
+            check("whitelist: предварительные признаки сами по себе не отключают UDP-подбор",
+                !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.SUSPECTED).shouldUseMasque())
             check("whitelist: NETWORK_DOWN без явного запроса — не включаем MASQUE",
-                !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN).shouldUseMasque())
+                !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.CONTROLS_UNREACHABLE).shouldUseMasque())
             check("whitelist: MASQUE включается только явным принудительным запросом",
                 unclearUdpOk.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque(force = true))
+            val udpEndpoint = Endpoint("188.114.97.8", 8886)
+            val wgAnswered = EndpointStats(udpEndpoint, emptyList(), Verdict.HANDSHAKE_OK, replies = 1, attempts = 1)
+            check("whitelist: валидный WG-ответ важнее пустой UDP-пробы при оценке фактической доступности",
+                dev.warpscout.core.tune.WhitelistDetector.summarizeWireGuardScan(listOf(wgAnswered)).contains("UDP до части пула доходил"))
+            val wgSilent = EndpointStats(udpEndpoint, emptyList(), Verdict.UDP_SILENT, replies = 0, attempts = 5)
+            check("whitelist: молчание пула формулируется как подозрение, не доказательство ТСПУ",
+                dev.warpscout.core.tune.WhitelistDetector.summarizeWireGuardScan(listOf(wgSilent)).contains("не доказывает ТСПУ"))
             val regularPool = EndpointSpec(subnets = listOf("188.114.97."), ports = listOf(500))
             check("обычный UDP-подбор сохраняет настроенные AWG-подсети, не подменяет на MASQUE",
                 dev.warpscout.core.tune.endpointSpecForScan(regularPool, whitelistMode = false) == regularPool)

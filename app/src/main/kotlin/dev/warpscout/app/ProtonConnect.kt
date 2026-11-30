@@ -74,6 +74,7 @@ import java.util.TimeZone
 class ProtonConnect(
     private val activity: Activity,
     private val prefs: Prefs,
+    private val automaticAnonymous: Boolean = false,
     private val onDone: (Result) -> Unit,
 ) {
 
@@ -112,8 +113,13 @@ class ProtonConnect(
     private var cancelled = false
 
     fun start() {
-        TunnelDebug.stage("Proton: «Подключить второй выход» — выбор способа")
-        chooseWay()
+        if (automaticAnonymous) {
+            TunnelDebug.stage("Proton: автоматическая настройка без аккаунта после успешного UDP-подбора; страна любая, ближние первые")
+            anonymousFlow(autoSelectNearest = true)
+        } else {
+            TunnelDebug.stage("Proton: «Подключить второй выход» — выбор способа")
+            chooseWay()
+        }
     }
 
     // ------------------------------------------------------------------ способ
@@ -285,7 +291,7 @@ class ProtonConnect(
 
     // ------------------------------------------------------------------ 2. без аккаунта у Proton
 
-    private fun anonymousFlow() {
+    private fun anonymousFlow(autoSelectNearest: Boolean = false) {
         cancelled = false
         val api = newApi()
         TunnelDebug.stage("Proton: без аккаунта, напрямую у Proton")
@@ -305,7 +311,7 @@ class ProtonConnect(
                 api.humanVerification = null
                 rememberVersion(api)
                 if (cancelled) return@background
-                finishWithSession(api, session, Via.ANONYMOUS, "")
+                finishWithSession(api, session, Via.ANONYMOUS, "", autoSelectNearest = autoSelectNearest)
             }
         }
         attempt()
@@ -338,7 +344,13 @@ class ProtonConnect(
     // ------------------------------------------------------------------ общее: ключ и серверы
 
     /** Сессия с доступом к VPN → ключ на год → серверы. Идёт в фоне. */
-    private fun finishWithSession(api: ProtonApi, session: ProtonApi.Session, via: Via, account: String) {
+    private fun finishWithSession(
+        api: ProtonApi,
+        session: ProtonApi.Session,
+        via: Via,
+        account: String,
+        autoSelectNearest: Boolean = false
+    ) {
         showBusy(s(R.string.proton_busy_key))
         val keys = ProtonKeys.generate()
         val cert = api.registerKey(session, keys, "WilyScout · ${Build.MODEL.orEmpty()}")
@@ -358,7 +370,23 @@ class ProtonConnect(
         if (via == Via.ACCOUNT) api.logout(session)
         hideBusy()
         if (cancelled) return
-        ui { pickServer(Grant(keys, cert.expiresAt, servers, via, account)) }
+        val grant = Grant(keys, cert.expiresAt, servers, via, account)
+        if (autoSelectNearest) {
+            val available = servers.ifEmpty {
+                SecondProton.servers(activity).map { ProtonApi.FreeServer(it, -1) }
+            }
+            ui {
+                if (available.isEmpty()) {
+                    showError(s(R.string.proton_err_no_servers), retryAccount = null)
+                } else {
+                    // «Любая страна»: ProtonChoice.best ограничивает первый выбор ближней Европой,
+                    // затем выбирает там сервер с наименьшей объявленной загрузкой.
+                    finish(grant, available, country = "", chosen = null)
+                }
+            }
+        } else {
+            ui { pickServer(grant) }
+        }
     }
 
     // ------------------------------------------------------------------ выбор сервера

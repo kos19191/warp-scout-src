@@ -245,17 +245,17 @@ class AutoTuner(
                 notes += "Режим MASQUE принудительно запрошен; TCP-транспорт туннеля не подтверждён"
                 progress.log("whitelist: MASQUE принудительно запрошен пользователем")
             }
-            whitelist?.isWhitelist() == true -> {
-                notes += "Детектор отметил признаки белого списка, но рабочий WG-over-TCP не подключён; сохраняю UDP-подбор"
-                progress.log("whitelist: ACTIVE — TCP-пробы диагностические; обычный UDP-подбор не отключаю")
+            whitelist?.hasWhitelistSignals() == true -> {
+                notes += "Контрольные пробы похожи на whitelist, но этого недостаточно для диагноза; сверяю с реальным WG/UDP-сканом"
+                progress.log("whitelist: есть предварительные признаки, не подтверждённый диагноз; обычный UDP-подбор не отключаю")
             }
             whitelist?.status == dev.warpscout.core.tune.WhitelistStatus.UNCLEAR -> {
-                notes += "Детекция неоднозначная; отсутствие ответа на пустой UDP-пакет не является основанием отключать UDP-подбор"
-                progress.log("whitelist: UNCLEAR — продолжаю обычный UDP-подбор")
+                notes += "Предварительная детекция неоднозначная; дальше проверяю реальные WireGuard handshakes на UDP-пуле"
+                progress.log("whitelist: предварительный тест UNCLEAR — сверяю вывод с реальными WG/UDP-handshake на пуле")
             }
-            whitelist?.status == dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN -> {
-                notes += "Контрольные пробы не ответили; всё равно проверяю сохранённые и обычные UDP-точки"
-                progress.log("whitelist: контрольные пробы не ответили — запускаю UDP-подбор")
+            whitelist?.status == dev.warpscout.core.tune.WhitelistStatus.CONTROLS_UNREACHABLE -> {
+                notes += "Контрольные пробы не ответили; проверяю валидный WireGuard handshake на сохранённых и обычных UDP-точках"
+                progress.log("whitelist: контрольные пробы молчат — запускаю проверку реальных WG/UDP endpoints")
             }
             else -> progress.log("whitelist: обычный режим, UDP-скан как обычно")
         }
@@ -269,7 +269,7 @@ class AutoTuner(
                 // должен рассказывать пользователю про точки, которые он даже не проверял.
                 val quickNotes = notes.toMutableList()
                 quickNotes += "Быстрый старт: сохранённые точки проверены заново, полный скан не понадобился."
-                val quick = tuneWith(narrow, progress, started, quickNotes, account, peerPublic, whitelistMode)
+                val quick = tuneWith(narrow, progress, started, quickNotes, account, peerPublic, whitelistMode, whitelist)
                 val usable = quick.report.candidates.filter { it.usable }
                     .map { it.config.endpoint.render() }
                     .distinct()
@@ -294,11 +294,11 @@ class AutoTuner(
                 )
                 // Прежние точки полный подбор проверит подробно первыми (если они ответят).
                 val prior = (listOf(cached.endpoint) + cached.queue).distinct()
-                return tuneWith(spec.copy(priority = spec.priority + prior), progress, started, notes, account, peerPublic, whitelistMode)
+                return tuneWith(spec.copy(priority = spec.priority + prior), progress, started, notes, account, peerPublic, whitelistMode, whitelist)
             }
         }
 
-        return tuneWith(spec, progress, started, notes, account, peerPublic, whitelistMode)
+        return tuneWith(spec, progress, started, notes, account, peerPublic, whitelistMode, whitelist)
     }
 
     /**
@@ -383,7 +383,8 @@ class AutoTuner(
         notes: MutableList<String>,
         account: dev.warpscout.core.model.WarpAccount,
         peerPublic: ByteArray,
-        whitelistMode: Boolean = false
+        whitelistMode: Boolean = false,
+        whitelistResult: WhitelistResult? = null
     ): TuningResult {
     val peerPublic = Crypto.unBase64(account.peerPublicB64)
     val scoringWeights = weights.forPriority(spec.tunnelPriority)
@@ -427,6 +428,11 @@ class AutoTuner(
         wgProber.scan(endpoints, account, peerPublic, junk = null, isCancelled = { progress.isCancelled() }) { d, t, _ ->
             if (d % 25 == 0 || d == t) progress.progress(d, t, "первичный UDP-скан")
         }
+    }
+    if (whitelistResult != null && !whitelistMode) {
+        val evidence = WhitelistDetector.summarizeWireGuardScan(coarse)
+        notes += evidence
+        progress.log("whitelist: $evidence")
     }
     if (whitelistMode) {
         notes += "TLS-проверка MASQUE подтверждает только доступность TCP; реальный WG-handshake через TCP не подтверждён"

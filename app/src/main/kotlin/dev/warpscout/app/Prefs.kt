@@ -274,6 +274,21 @@ class Prefs(private val context: Context) {
         get() = sp.getString("protonAppVersion", "").orEmpty()
         set(v) = sp.edit().putString("protonAppVersion", v).apply()
 
+    /** Однократная автоматическая настройка Proton Free после первого рабочего WARP-подбора. */
+    var protonAutoSetupCompleted: Boolean
+        get() = sp.getBoolean("protonAutoSetupCompleted", false)
+        set(v) = sp.edit().putBoolean("protonAutoSetupCompleted", v).apply()
+
+    /** Явный отказ на экране первого запуска: не запускать Proton автоматически после поиска. */
+    var protonAutoSetupDisabled: Boolean
+        get() = sp.getBoolean("protonAutoSetupDisabled", false)
+        set(v) = sp.edit().putBoolean("protonAutoSetupDisabled", v).apply()
+
+    /** Последняя попытка автоматической регистрации Proton (мс), чтобы не повторять её на каждом скане. */
+    var protonAutoSetupAttemptAt: Long
+        get() = sp.getLong("protonAutoSetupAttemptAt", 0L)
+        set(v) = sp.edit().putLong("protonAutoSetupAttemptAt", v).apply()
+
     /** Период фонового подбора в часах: 0 — выключено; по умолчанию — сутки. */
     var scheduleHours: Int
         get() = sp.getInt("scheduleHours", Schedule.DEFAULT_PERIOD_HOURS).coerceIn(0, 24)
