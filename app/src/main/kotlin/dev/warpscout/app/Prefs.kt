@@ -33,6 +33,17 @@ class Prefs(private val context: Context) {
         if (!welcome.contains(WELCOME_PENDING)) {
             welcome.edit().putBoolean(WELCOME_PENDING, sp.all.isEmpty()).apply()
         }
+        // 1.10.51-beta3: ежедневный подбор и авто-применение — поведение по умолчанию для туннельной
+        // сборки. Однократно обновляем старые значения, которые прежние версии записывали как false/6ч;
+        // после миграции пользовательские переключатели и период сохраняются как выбраны.
+        if (!sp.getBoolean("tuningDefaultsMigrated", false)) {
+            sp.edit()
+                .putBoolean("tuningDefaultsMigrated", true)
+                .putBoolean("autoApply", true)
+                .putBoolean("schedule", true)
+                .putInt("scheduleHours", Schedule.DEFAULT_PERIOD_HOURS)
+                .apply()
+        }
         // Раньше был один переключатель «split-tunnel: whitelist» (ключ «whitelist», по умолчанию
         // включён). Он стал 4-позиционным режимом + списочным режимом — мигрируем молча, чтобы у
         // обновившихся людей поведение не поменялось: включённый whitelist = пресет маршрутов.
@@ -516,7 +527,7 @@ class Prefs(private val context: Context) {
         set(v) = sp.edit().putBoolean("checkByLists", v).apply()
 
     var autoApply: Boolean
-        get() = sp.getBoolean("autoApply", false)
+        get() = sp.getBoolean("autoApply", true)
         set(v) = sp.edit().putBoolean("autoApply", v).apply()
 
     /** Когда последний раз заканчивался подбор — чтобы на экране было видно «это свежий конфиг». */
