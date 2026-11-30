@@ -4245,7 +4245,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val name = android.widget.EditText(this).apply {
             hint = getString(R.string.custom_exit_name_hint)
             setText(entry.name)
-            singleLine = true
+            maxLines = 1
         }
         val config = android.widget.EditText(this).apply {
             hint = getString(R.string.custom_exit_config_hint)
