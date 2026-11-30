@@ -2467,7 +2467,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.btnRun.setOnClickListener { startScan(autoConnect = true) }
         // Стратегия/автоматические переключатели хранятся в Prefs сразу; повторный полный подбор
         // пересчитывает точки с ними и подключает лучшую, чтобы выбор не оставался лишь в настройках.
-        binding.btnApplyAutomation.setOnClickListener { startScan(autoConnect = true) }
+        val applyAutomation = binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("applyAutomationScan")
+            ?: error("applyAutomationScan button missing from automation settings")
+        applyAutomation.setOnClickListener { startScan(autoConnect = true) }
 
         binding.btnQuickConfig.setOnClickListener { quickGenerate() }
 
