@@ -929,7 +929,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             minLines = 12
             maxLines = 22
             isVerticalScrollBarEnabled = true
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
         }
         val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle(R.string.config_edit_title)
