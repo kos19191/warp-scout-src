@@ -2133,7 +2133,7 @@
                         android:layout_marginTop="@dimen/space_s" />
 
                     <LinearLayout
-                        android:id="@+id/configEditActions"
+                        android:tag="configEditActions"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
@@ -2141,7 +2141,7 @@
                         android:visibility="gone">
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnEditConfig"
+                            android:tag="btnEditConfig"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
@@ -2149,7 +2149,7 @@
                             android:text="@string/btn_config_edit" />
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnImportConfig"
+                            android:tag="btnImportConfig"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"

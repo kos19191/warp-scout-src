@@ -969,7 +969,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             return
         }
         binding.textConfig.text = currentConfigText(cfg)
-        binding.configEditActions.visibility = View.VISIBLE
+        binding.root.findViewWithTag<View>("configEditActions")?.visibility = View.VISIBLE
         prefs.lastConfigText = runCatching { WgConf.render(cfg) }.getOrDefault(prefs.lastConfigText)
         // Кнопка — к верху экрана, конфиг сразу под ней и виден целиком, насколько влезает.
         showSettingsGroup(GROUP_EXPORT, binding.btnQuickConfig)
@@ -2526,8 +2526,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         binding.btnQuickConfig.setOnClickListener { quickGenerate() }
-        binding.btnEditConfig.setOnClickListener { editShownConfigAsOwnExit() }
-        binding.btnImportConfig.setOnClickListener {
+        binding.root.findViewWithTag<View>("btnEditConfig")?.setOnClickListener { editShownConfigAsOwnExit() }
+        binding.root.findViewWithTag<View>("btnImportConfig")?.setOnClickListener {
             secondConfApplyNow = false
             openSecondConfPicker()
         }
