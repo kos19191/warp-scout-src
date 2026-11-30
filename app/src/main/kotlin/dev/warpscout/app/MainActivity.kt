@@ -2469,7 +2469,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // пересчитывает точки с ними и подключает лучшую, чтобы выбор не оставался лишь в настройках.
         val applyAutomation = binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("applyAutomationScan")
             ?: error("applyAutomationScan button missing from automation settings")
-        applyAutomation.setOnClickListener { startScan(autoConnect = true) }
+        applyAutomation.setOnClickListener {
+            // Подбор показывается на «Главной»: перейдём туда до старта, затем startScan поднимет
+            // страницу к индикатору, чтобы было видно, что кнопка сработала.
+            showPage(TAB_START)
+            binding.pageStart.post { binding.pageStart.smoothScrollTo(0, 0) }
+            startScan(autoConnect = true)
+        }
 
         binding.btnQuickConfig.setOnClickListener { quickGenerate() }
 

@@ -15,6 +15,10 @@ on:
         description: "Тег релиза (пусто → latest-preview)"
         required: false
         default: ""
+      asset_suffix:
+        description: "Необязательный суффикс новых asset-файлов; при наличии старые assets не перезаписываются"
+        required: false
+        default: ""
       restore_releases:
         description: "Восстановить выбранные APK-релизы из CI: тег, run ID, полный SHA и необязательное имя артефакта; через запятую"
         required: false
@@ -375,17 +379,25 @@ jobs:
 
       - name: "Имена, версия и контрольные суммы"
         id: pack
+        env:
+          ASSET_SUFFIX: ${{ github.event.inputs.asset_suffix }}
         run: |
           set -euo pipefail
           ls -la apk
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          SUFFIX="${ASSET_SUFFIX:-}"
+          if [ -n "$SUFFIX" ] && ! [[ "$SUFFIX" =~ ^-[A-Za-z0-9._-]+$ ]]; then
+            echo "::error title=assets::небезопасный суффикс assets: $SUFFIX"
+            exit 1
+          fi
+          echo "asset_suffix=$SUFFIX" >> "$GITHUB_OUTPUT"
           mkdir -p out
-          # С 1.10.48 приложение одно — WilyScout (сборка tunnel), и файл без приписок: WilyScout-<версия>.apk.
           APK=$(find apk -name '*tunnel*.apk' | head -1)
           [ -n "$APK" ] || { echo "не нашёл APK"; find apk -name '*.apk'; exit 1; }
-          cp "$APK" "out/WilyScout-$VERSION.apk"
-          ( cd out && sha256sum *.apk | tee SHA256SUMS.txt )
+          cp "$APK" "out/WilyScout-$VERSION$SUFFIX.apk"
+          SUMS="SHA256SUMS${SUFFIX}.txt"
+          ( cd out && sha256sum "WilyScout-$VERSION$SUFFIX.apk" | tee "$SUMS" )
           ls -l out
 
       - name: "Публикация релиза"
@@ -393,6 +405,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ github.event.inputs.release_tag }}
           VERSION: ${{ steps.pack.outputs.version }}
+          ASSET_SUFFIX: ${{ steps.pack.outputs.asset_suffix }}
         run: |
           set -euo pipefail
           TAG="${INPUT_TAG:-}"
@@ -481,17 +494,17 @@ jobs:
           fi
 
           if gh release view "$TAG" > /dev/null 2>&1; then
-            # Описание и заголовок тоже обновляем: иначе у перезалитого релиза остаются
-            # заметки и ссылка на прогон от предыдущей сборки.
+            # Дополнительный суффикс — только добавляет новые assets, не трогая старые.
             gh release edit "$TAG" --title "$TITLE" --notes-file notes.md "${PRE[@]}"
-            gh release upload "$TAG" out/*.apk out/SHA256SUMS.txt --clobber
+            # Не используем --clobber: повторная публикация не должна удалять/заменять прежние assets.
+            gh release upload "$TAG" out/*.apk out/*.txt
             echo "обновил существующий релиз $TAG"
           else
             if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-              gh release create "$TAG" out/*.apk out/SHA256SUMS.txt \
+              gh release create "$TAG" out/*.apk out/*.txt \
                 --title "$TITLE" --notes-file notes.md --verify-tag "${PRE[@]}"
             else
-              gh release create "$TAG" out/*.apk out/SHA256SUMS.txt \
+              gh release create "$TAG" out/*.apk out/*.txt \
                 --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" "${PRE[@]}"
             fi
             echo "создал релиз $TAG"
