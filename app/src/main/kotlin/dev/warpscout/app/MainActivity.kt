@@ -3891,7 +3891,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 runCatching { WgConf.toWarpConfig("Proton", prefs.secondProtonConf) != null }.getOrDefault(false)
             it.isChecked = prefs.primaryProton
         }
-        binding.root.findViewWithTag<View>("primaryExitNote")?.let { note ->
+        binding.root.findViewWithTag<android.widget.TextView>("primaryExitNote")?.let { note ->
             note.visibility = if (prefs.primaryProton) View.VISIBLE else View.GONE
             if (prefs.primaryProton) note.setText(R.string.primary_exit_proton_note)
         }
