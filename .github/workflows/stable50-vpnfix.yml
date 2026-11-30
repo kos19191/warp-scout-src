@@ -1,7 +1,7 @@
 name: stable50-vpnfix
 
 on:
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: write

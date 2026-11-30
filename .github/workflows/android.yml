@@ -19,6 +19,10 @@ on:
         description: "Необязательный суффикс новых asset-файлов; при наличии старые assets не перезаписываются"
         required: false
         default: ""
+      stable50_vpnfix:
+        description: "Собрать точечное исправление разрешения VPN на стабильной основе 1.10.50"
+        type: boolean
+        default: false
       restore_releases:
         description: "Восстановить выбранные APK-релизы из CI: тег, run ID, полный SHA и необязательное имя артефакта; через запятую"
         required: false
@@ -36,8 +40,8 @@ permissions:
 jobs:
   core:
     name: "Ядро: самопроверка + интеграция с фейковым эндпоинтом"
-    # Восстановление релизов (см. job «restore») ничего не собирает — сборку пропускаем.
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == ''
+    # Восстановление релизов и отдельная сборка стабильного 1.10.50 не требуют основной бета-сборки.
+    if: (github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == '') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable50_vpnfix != 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -211,7 +215,7 @@ jobs:
 
   apk:
     name: "APK"
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == ''
+    if: (github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == '') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable50_vpnfix != 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -358,6 +362,14 @@ jobs:
           else
             cat /tmp/diag.md
           fi
+
+  stable50_vpnfix:
+    name: "Stable 1.10.50 VPN fix"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.stable50_vpnfix == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/stable50-vpnfix.yml
+    secrets: inherit
 
   # APK, который можно скачать одной ссылкой, а не искать в артефактах прогона.
   # Запускается только на тег v* и вручную (workflow_dispatch → publish_release=true):
