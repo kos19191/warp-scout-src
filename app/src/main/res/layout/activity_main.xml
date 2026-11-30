@@ -1077,7 +1077,6 @@
                         android:orientation="vertical" />
 
                     <TextView
-                        android:id="@+id/textServicesHint"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
@@ -1122,7 +1121,6 @@
                     style="@style/SettingsGroupBody">
 
                     <TextView
-                        android:id="@+id/textDpiHint"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/dpi_hint"
