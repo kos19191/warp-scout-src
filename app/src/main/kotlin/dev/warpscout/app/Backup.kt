@@ -56,6 +56,7 @@ object Backup {
      */
     private val STATE_FILES = listOf(
         "shortlist.txt", // тройки точек для Wi-Fi и мобильной сети — из них резервная точка и перебор
+        "custom-exits.txt", // сохранённые вручную WireGuard/AmneziaWG-профили
         "tuning-cache.txt", // кеш подбора: следующий подбор начинается с проверенных точек
         "endpoint-memory.txt", // какая точка работала на какой сети
         "site-memory.txt", // площадка выхода точек (Москва, Хельсинки)

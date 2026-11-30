@@ -137,6 +137,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    /** Добавление отдельного сохранённого профиля, не переключая текущий профиль выхода. */
+    private val pickCustomExitConf = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && ::binding.isInitialized) {
+            runCatching { loadCustomExitConf(uri) }.onFailure { t ->
+                TunnelDebug.error("свой конфиг: добавление — " + SafeMode.describe(t))
+                banner(getString(R.string.custom_exit_pick_fail, SafeMode.describe(t)), error = true)
+            }
+            runCatching { renderShortlist() }
+        }
+        if (reopenBackupSheetAfterCustomPick && ::binding.isInitialized) {
+            reopenBackupSheetAfterCustomPick = false
+            runCatching { showBackupSheet() }
+        }
+    }
+
     /**
      * Выбор файла бекапа (с 1.10.40). При удалении приложения Android стирает и его копии
      * (files/backups), и после переустановки «Восстановить из копии» писала только «Бекапов пока нет» —
@@ -563,7 +580,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.routesMode = binding.spinnerRoutes.selectedItemPosition.coerceIn(0, 3)
         prefs.secondExitOn = binding.switchSecondExit.isChecked
         prefs.secondConf = binding.editSecondConf.text?.toString()?.trim().orEmpty()
-        if (prefs.secondProfile == 1) prefs.secondProtonConf = prefs.secondConf else prefs.secondOwnConf = prefs.secondConf
+        if (prefs.secondProfile == 1) {
+            prefs.secondProtonConf = prefs.secondConf
+        } else {
+            prefs.secondOwnConf = prefs.secondConf
+            if (prefs.secondConf.isNotBlank() && !ProtonFree.isProton(prefs.secondConf)) {
+                runCatching { WgConf.toWarpConfig("Свой выход", prefs.secondConf) }.getOrNull()
+                    ?.let { CustomExitConfigs.add(this, it.endpoint.render(), prefs.secondConf) }
+            }
+        }
         prefs.secondDomains = binding.editSecondDomains.text?.toString()?.trim().orEmpty()
         prefs.pinnedEndpoint = binding.editServer.text?.toString()?.trim().orEmpty()
         // Готовые маршруты (allowedIpsText, адреса своих сайтов) с экрана больше не читаются:
@@ -978,6 +1003,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 prefs.primaryProton = false
                 prefs.secondProfile = 0
                 prefs.secondOwnConf = edited
+                val endpoint = runCatching { WgConf.toWarpConfig("Свой выход", edited)?.endpoint?.render() }.getOrNull()
+                CustomExitConfigs.add(this, endpoint ?: CustomExitConfigs.suggestedName(edited), edited)
                 binding.editSecondConf.setText(edited)
                 refreshSecondProfileChoices()
                 if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
@@ -4157,6 +4184,154 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.btnTop3Forget.visibility = if (any) View.VISIBLE else View.GONE
     }
 
+    private fun ensureCurrentOwnExitSaved() {
+        val config = prefs.secondOwnConf.trim()
+        if (config.isBlank() || ProtonFree.isProton(config)) return
+        val parsed = runCatching { WgConf.toWarpConfig("Свой выход", config) }.getOrNull() ?: return
+        CustomExitConfigs.add(this, parsed.endpoint.render(), config)
+    }
+
+    private fun activateCustomExit(entry: CustomExitConfigs.Entry, changed: () -> Unit) {
+        val parsed = runCatching { WgConf.toWarpConfig("Свой выход", entry.config) }.getOrNull()
+        if (parsed == null || ProtonFree.isProton(entry.config)) {
+            CustomExitConfigs.remove(this, entry.id)
+            banner(getString(R.string.custom_exit_invalid), error = true)
+            changed()
+            return
+        }
+        prefs.primaryProton = false
+        prefs.secondProfile = 0
+        prefs.secondOwnConf = entry.config
+        prefs.secondConf = entry.config
+        prefs.secondExitOn = true
+        binding.editSecondConf.setText(entry.config)
+        binding.switchSecondExit.isChecked = true
+        refreshSecondProfileChoices()
+        refreshPrimaryExitControls()
+        refreshRoutesState()
+        updateSecondState()
+        val endpoint = parsed.endpoint.render()
+        TunnelDebug.stage("выбран сохранённый собственный профиль: $endpoint")
+        banner(getString(R.string.custom_exit_selected, entry.name))
+        if (simpleShown()) {
+            applyWithRoutes(
+                getString(R.string.dirty_second_exit),
+                getString(R.string.second_file_applying, endpoint),
+                getString(R.string.second_file_saved, endpoint),
+            )
+        } else {
+            markSettingsDirty(getString(R.string.dirty_second_exit))
+        }
+        changed()
+    }
+
+    private fun showCustomExitActions(entry: CustomExitConfigs.Entry, changed: () -> Unit) {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.custom_exit_actions_title, entry.name))
+            .setItems(arrayOf(getString(R.string.custom_exit_edit), getString(R.string.custom_exit_delete))) { _, which ->
+                if (which == 0) editCustomExit(entry, changed) else confirmDeleteCustomExit(entry, changed)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun editCustomExit(entry: CustomExitConfigs.Entry, changed: () -> Unit) {
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+        }
+        val name = android.widget.EditText(this).apply {
+            hint = getString(R.string.custom_exit_name_hint)
+            setText(entry.name)
+            singleLine = true
+        }
+        val config = android.widget.EditText(this).apply {
+            hint = getString(R.string.custom_exit_config_hint)
+            setText(entry.config)
+            typeface = android.graphics.Typeface.MONOSPACE
+            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            minLines = 8
+            maxLines = 16
+            isVerticalScrollBarEnabled = true
+        }
+        box.addView(name, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        box.addView(config, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(240)).apply { topMargin = dp(8) })
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.custom_exit_edit)
+            .setView(box)
+            .setPositiveButton(R.string.config_edit_save_own, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val updatedText = config.text?.toString()?.replace("\r\n", "\n")?.trim().orEmpty()
+                val parsed = runCatching { WgConf.toWarpConfig("Свой выход", updatedText) }.getOrNull()
+                if (parsed == null || ProtonFree.isProton(updatedText)) {
+                    config.error = getString(R.string.config_edit_invalid)
+                    return@setOnClickListener
+                }
+                val updated = entry.copy(
+                    name = name.text?.toString()?.trim().orEmpty().ifBlank { parsed.endpoint.render() },
+                    config = updatedText,
+                )
+                CustomExitConfigs.update(this, updated)
+                if (prefs.secondProfile == 0 && prefs.secondOwnConf == entry.config) {
+                    prefs.secondOwnConf = updatedText
+                    prefs.secondConf = updatedText
+                    binding.editSecondConf.setText(updatedText)
+                    updateSecondState()
+                    if (simpleShown()) {
+                        applyWithRoutes(
+                            getString(R.string.dirty_second_exit),
+                            getString(R.string.second_file_applying, parsed.endpoint.render()),
+                            getString(R.string.second_file_saved, parsed.endpoint.render()),
+                        )
+                    } else markSettingsDirty(getString(R.string.dirty_second_exit))
+                }
+                dialog.dismiss()
+                changed()
+                banner(getString(R.string.custom_exit_added) + ": " + updated.name)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmDeleteCustomExit(entry: CustomExitConfigs.Entry, changed: () -> Unit) {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.custom_exit_delete)
+            .setMessage(getString(R.string.custom_exit_delete_confirm, entry.name))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.custom_exit_delete) { _, _ ->
+                val wasActive = prefs.secondProfile == 0 && prefs.secondOwnConf == entry.config
+                CustomExitConfigs.remove(this, entry.id)
+                if (wasActive) {
+                    prefs.secondOwnConf = ""
+                    prefs.secondConf = ""
+                    prefs.secondExitOn = false
+                    binding.switchSecondExit.isChecked = false
+                    binding.editSecondConf.setText("")
+                    refreshSecondProfileChoices()
+                    refreshPrimaryExitControls()
+                    refreshRoutesState()
+                    updateSecondState()
+                    if (simpleShown()) {
+                        applyWithRoutes(
+                            getString(R.string.dirty_second_exit),
+                            getString(R.string.custom_exit_delete),
+                            getString(R.string.custom_exit_delete),
+                        )
+                    } else markSettingsDirty(getString(R.string.dirty_second_exit))
+                }
+                changed()
+                banner(getString(R.string.custom_exit_delete) + ": " + entry.name)
+            }
+            .show()
+    }
+
     /**
      * Лучшие точки двумя частями — Wi-Fi и мобильная сеть — одинаково в шторке упрощённого экрана
      * и в карточке расширенного (с 1.10.30). Раньше в расширенном была только тройка текущей сети:
@@ -4170,7 +4345,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * [leave] — перед действием, которое уводит с экрана (шторку надо закрыть); [changed] — после
      * смены отметки. Возвращает true, если есть что показать (точки или работающая точка).
      */
-    private fun fillPointGroups(container: LinearLayout, leave: () -> Unit, changed: () -> Unit): Boolean {
+    private fun fillPointGroups(
+        container: LinearLayout,
+        leave: () -> Unit,
+        changed: () -> Unit,
+        reopenAfterCustomPick: Boolean = false,
+    ): Boolean {
         container.removeAllViews()
         val transport = runCatching { TuningCache.transportOf(this) }.getOrDefault("")
         val all = runCatching { ConfigShortlist.ordered(this, transport) }.getOrDefault(emptyList())
@@ -4311,6 +4491,53 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 container.addView(caption(getString(R.string.points_scan_wifi_later)))
             }
         }
+
+        ensureCurrentOwnExitSaved()
+        val custom = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
+        container.addView(
+            android.widget.TextView(this).apply {
+                text = getString(R.string.sheet_group_custom)
+                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall)
+                setPadding(0, dp(18), 0, dp(2))
+            }
+        )
+        container.addView(caption(if (custom.isEmpty()) getString(R.string.sheet_group_custom_empty) else getString(R.string.sheet_group_custom_hint)))
+        custom.forEach { entry ->
+            val parsed = runCatching { WgConf.toWarpConfig("Свой выход", entry.config) }.getOrNull()
+            val endpoint = parsed?.endpoint?.render().orEmpty()
+            val selected = prefs.secondProfile == 0 && prefs.secondOwnConf == entry.config
+            val row = android.widget.TextView(this).apply {
+                val details = buildList {
+                    if (endpoint.isNotBlank() && endpoint != entry.name) add(endpoint)
+                    if (selected) add(getString(R.string.custom_exit_current))
+                }
+                text = entry.name + if (details.isEmpty()) "" else "\n" + details.joinToString(" · ")
+                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                isClickable = true
+                isFocusable = true
+                background = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, android.R.drawable.list_selector_background)
+                setOnClickListener { activateCustomExit(entry, changed) }
+                setOnLongClickListener {
+                    showCustomExitActions(entry, changed)
+                    true
+                }
+            }
+            container.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        container.addView(
+            com.google.android.material.button.MaterialButton(
+                this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+            ).apply {
+                text = getString(R.string.sheet_add_custom)
+                setOnClickListener {
+                    leave()
+                    reopenBackupSheetAfterCustomPick = reopenAfterCustomPick
+                    addCustomExitFromSheet()
+                }
+            },
+            wrap().apply { topMargin = dp(4) }
+        )
         return all.isNotEmpty() || live.isNotEmpty()
     }
 
@@ -6079,12 +6306,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun showBackupSheetUnsafe() {
         val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
         val sheet = dev.warpscout.app.databinding.SheetBackupBinding.inflate(layoutInflater)
+        ensureCurrentOwnExitSaved()
         val all = runCatching { ConfigShortlist.load(this) }.getOrDefault(emptyList())
-        sheet.sheetEmpty.visibility = if (all.isEmpty()) View.VISIBLE else View.GONE
+        val custom = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
+        sheet.sheetEmpty.visibility = if (all.isEmpty() && custom.isEmpty()) View.VISIBLE else View.GONE
         // Части «Wi-Fi» и «Мобильная сеть» — общей функцией с карточкой расширенного вида: выбор
         // резервной и подбор для каждой сети выглядят и работают одинаково в обоих режимах.
         // После смены отметки шторка перерисовывается сама: «Снять отметку» появляется и уходит.
         fun fill() {
+            val hasPoints = runCatching { ConfigShortlist.load(this) }.getOrDefault(emptyList()).isNotEmpty()
+            val hasCustom = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList()).isNotEmpty()
+            sheet.sheetEmpty.visibility = if (hasPoints || hasCustom) View.GONE else View.VISIBLE
             fillPointGroups(
                 sheet.sheetRows,
                 leave = { dialog.dismiss() },
@@ -6092,7 +6324,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     runCatching { renderShortlist() }
                     updateSimple()
                     runCatching { fill() }
-                }
+                },
+                reopenAfterCustomPick = true,
             )
         }
         fill()
@@ -6404,6 +6637,48 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
 
+    /** Добавить ещё один собственный профиль в «Резервные» без переключения активного выхода. */
+    private fun addCustomExitFromSheet() {
+        runCatching { pickCustomExitConf.launch(arrayOf("*/*")) }.onFailure { t ->
+            TunnelDebug.error("свой конфиг: окно выбора не открылось — " + SafeMode.describe(t))
+            banner(getString(R.string.custom_exit_pick_fail, SafeMode.describe(t)), error = true)
+            if (reopenBackupSheetAfterCustomPick) {
+                reopenBackupSheetAfterCustomPick = false
+                runCatching { showBackupSheet() }
+            }
+        }
+    }
+
+    private fun loadCustomExitConf(uri: Uri) {
+        val limit = 64 * 1024
+        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (out.size() <= limit) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                out.write(buffer, 0, count)
+            }
+            out.toByteArray()
+        } ?: throw java.io.IOException("файл не открылся")
+        if (bytes.size > limit) {
+            banner(getString(R.string.second_file_big), error = true)
+            return
+        }
+        val source = String(bytes, Charsets.UTF_8).replace("\uFEFF", "").replace("\r\n", "\n").trim()
+        val config = if (dev.warpscout.core.config.AmneziaKey.looksLike(source)) {
+            amneziaKeyToConf(source, "в свои конфиги") ?: return
+        } else source
+        val parsed = runCatching { WgConf.toWarpConfig("Свой выход", config) }.getOrNull()
+        if (parsed == null || ProtonFree.isProton(config)) {
+            banner(getString(R.string.custom_exit_invalid), error = true)
+            return
+        }
+        val entry = CustomExitConfigs.add(this, parsed.endpoint.render(), config)
+        TunnelDebug.stage("свой профиль добавлен в список резервных: ${parsed.endpoint.render()}")
+        banner(getString(R.string.custom_exit_added) + ": " + entry.name)
+    }
+
     private fun loadSecondConf(uri: Uri) {
         val limit = 64 * 1024
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
@@ -6436,7 +6711,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val proton = ProtonFree.isProton(text)
         if (!proton) prefs.primaryProton = false
         prefs.secondProfile = if (proton) 1 else 0
-        if (proton) prefs.secondProtonConf = text else prefs.secondOwnConf = text
+        if (proton) {
+            prefs.secondProtonConf = text
+        } else {
+            prefs.secondOwnConf = text
+            CustomExitConfigs.add(this, server.endpoint.render(), text)
+        }
         binding.editSecondConf.setText(text)
         refreshSecondProfileChoices()
         if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
@@ -6801,6 +7081,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Файл второго выхода выбран из начальных экранов: применить сразу, без «Сохранить и применить». */
     private var secondConfApplyNow = false
+    private var reopenBackupSheetAfterCustomPick = false
 
     /**
      * Начальные экраны (просьба 25.11) — после новой установки, один раз (Prefs.welcomePending): какие
@@ -7509,6 +7790,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             step("обновления") { app.getSharedPreferences("warpscout_update", MODE_PRIVATE).edit().clear().commit() }
             step("точки") {
                 ConfigShortlist.forget(app)
+                CustomExitConfigs.saveAll(app, emptyList())
                 TuningCache.forget(app)
                 EndpointMemory.forgetAll(app)
                 NoiseMemory.forgetAll(app)
