@@ -642,18 +642,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * действуют сразу; «DNS через туннель» — при следующем подъёме (это маршруты туннеля).
      */
     private fun setupFeatureSwitches() {
-        val priorityGroup = binding.tunnelPriorityGroup
-        priorityGroup.check(
-            when (prefs.tunnelPriority) {
-                TuningPriority.SPEED -> R.id.tunnelPrioritySpeed
-                TuningPriority.ABROAD -> R.id.tunnelPriorityAbroad
-                TuningPriority.STABILITY -> R.id.tunnelPriorityStability
-            }
-        )
-        priorityGroup.setOnCheckedChangeListener { _, checkedId ->
-            val selected = when (checkedId) {
-                R.id.tunnelPriorityAbroad -> TuningPriority.ABROAD
-                R.id.tunnelPriorityStability -> TuningPriority.STABILITY
+        val priorityGroup = binding.root.findViewWithTag<android.widget.RadioGroup>("tunnelPriorityGroup")
+            ?: error("tunnelPriorityGroup missing from activity_main.xml")
+        priorityGroup.check(priorityGroup.getChildAt(prefs.tunnelPriority.ordinal).id)
+        priorityGroup.setOnCheckedChangeListener { group, checkedId ->
+            val index = group.indexOfChild(group.findViewById(checkedId))
+            val selected = when (index) {
+                1 -> TuningPriority.ABROAD
+                2 -> TuningPriority.STABILITY
                 else -> TuningPriority.SPEED
             }
             if (selected != prefs.tunnelPriority) {

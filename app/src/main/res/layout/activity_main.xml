@@ -579,25 +579,25 @@
                     android:textAppearance="?attr/textAppearanceBodySmall" />
 
                 <RadioGroup
-                    android:id="@+id/tunnelPriorityGroup"
+                    android:tag="tunnelPriorityGroup"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
 
                     <com.google.android.material.radiobutton.MaterialRadioButton
-                        android:id="@+id/tunnelPrioritySpeed"
+                        android:tag="tunnelPrioritySpeed"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/tunnel_priority_speed" />
 
                     <com.google.android.material.radiobutton.MaterialRadioButton
-                        android:id="@+id/tunnelPriorityAbroad"
+                        android:tag="tunnelPriorityAbroad"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/tunnel_priority_abroad" />
 
                     <com.google.android.material.radiobutton.MaterialRadioButton
-                        android:id="@+id/tunnelPriorityStability"
+                        android:tag="tunnelPriorityStability"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/tunnel_priority_stability" />

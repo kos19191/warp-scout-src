@@ -348,9 +348,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "8.34.70.3"
         )
         expect(
-            "очередь: через Москву открылось заметно больше — Москва первой",
+            "приоритет ABROAD: зарубежный выход доминирует над числом открывшихся сайтов",
             Shortlist.pick(listOf(cand("8.39.214.6", 6, "DME"), cand("8.34.70.3", 3, "HEL")), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host,
-            "8.39.214.6"
+            "8.34.70.3"
         )
         expect(
             "очередь: площадку не узнали — выше Москвы, ниже заграницы",
