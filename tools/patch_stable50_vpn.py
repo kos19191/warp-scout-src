@@ -22,7 +22,20 @@ def main(root: Path) -> None:
         raise SystemExit("refusing to patch: checkout is not stable 1.10.50")
     if not re.search(r"versionCode\s*=\s*98\b", gradle_text):
         raise SystemExit("refusing to patch: expected v1.10.50 versionCode 98")
-    gradle.write_text(re.sub(r"versionCode\s*=\s*98\b", "versionCode = 99", gradle_text, count=1), encoding="utf-8")
+    gradle_text = re.sub(r"versionCode\s*=\s*98\b", "versionCode = 99", gradle_text, count=1)
+    replace_build_rev = '''        buildConfigField(
+            "String",
+            "BUILD_REV",
+            "\\\"" + (System.getenv("GITHUB_SHA")?.take(7) ?: "local") + "\\\""
+        )'''
+    if gradle_text.count(replace_build_rev) != 1:
+        raise SystemExit("expected one BUILD_REV expression in stable v1.10.50")
+    gradle_text = gradle_text.replace(
+        replace_build_rev,
+        '        buildConfigField("String", "BUILD_REV", "\\\"stable50fix\\\"")',
+        1,
+    )
+    gradle.write_text(gradle_text, encoding="utf-8")
 
     interface = root / "app/src/main/kotlin/dev/warpscout/app/TunnelController.kt"
     replace_once(
