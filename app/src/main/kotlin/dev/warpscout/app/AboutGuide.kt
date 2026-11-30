@@ -91,7 +91,7 @@ object AboutGuide {
                 setTextAppearance(MaterialR.style.TextAppearance_Material3_BodyMedium)
                 setTextColor(bodyColor)
                 setPadding(dp(16), dp(2), dp(16), dp(16))
-                textIsSelectable = true
+                setTextIsSelectable(true)
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
             }
 
