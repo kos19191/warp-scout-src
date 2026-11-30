@@ -591,6 +591,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     private fun fillFeatureSwitches() {
         binding.switchFeatAutoStart.isChecked = prefs.featAutoStart
+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("autoStartAfterManualStop")?.let {
+            it.isChecked = prefs.featAutoStartAfterManualStop
+            it.isEnabled = prefs.featAutoStart
+        }
         binding.switchFeatLink.isChecked = prefs.featLinkReconnect
         binding.switchFeatProbe.isChecked = prefs.featProbeBeforeSwitch
         binding.switchFeatSpeed.isChecked = prefs.featSpeedAuto
@@ -671,7 +675,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 TunnelDebug.stage("настройка «$name»: ${if (isChecked) "включена" else "выключена"}")
             }
         }
-        bind(binding.switchFeatAutoStart, getString(R.string.feat_autostart), { prefs.featAutoStart }, { prefs.featAutoStart = it })
+        val autoStartAfterStop = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("autoStartAfterManualStop")
+            ?: error("autoStartAfterManualStop switch missing from expanded settings")
+        bind(binding.switchFeatAutoStart, getString(R.string.feat_autostart), { prefs.featAutoStart }, {
+            prefs.featAutoStart = it
+            autoStartAfterStop.isEnabled = it
+        })
+        bind(autoStartAfterStop, getString(R.string.feat_autostart_after_manual_stop),
+            { prefs.featAutoStartAfterManualStop }, { prefs.featAutoStartAfterManualStop = it })
         bind(binding.switchFeatLink, getString(R.string.feat_link), { prefs.featLinkReconnect }, { prefs.featLinkReconnect = it })
         bind(binding.switchFeatProbe, getString(R.string.feat_probe), { prefs.featProbeBeforeSwitch }, { prefs.featProbeBeforeSwitch = it })
         bind(binding.switchFeatSpeed, getString(R.string.feat_speed), { prefs.featSpeedAuto }, { prefs.featSpeedAuto = it })

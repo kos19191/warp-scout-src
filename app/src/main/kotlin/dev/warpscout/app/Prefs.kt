@@ -587,6 +587,14 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    /** Разрешить автозапуск после загрузки/обновления, даже если туннель выключили вручную. */
+    var featAutoStartAfterManualStop: Boolean
+        get() = sp.getBoolean("featAutoStartAfterManualStop", false)
+        set(v) {
+            sp.edit().putBoolean("featAutoStartAfterManualStop", v).apply()
+            pushToService()
+        }
+
     /** Проверка связи дважды не прошла — переподключаться. */
     var featLinkReconnect: Boolean
         get() = sp.getBoolean("featLinkReconnect", true)
@@ -1196,6 +1204,7 @@ class Prefs(private val context: Context) {
             listWifi = endpointsOf(ConfigShortlist.GROUP_WIFI),
             listMobile = endpointsOf(ConfigShortlist.GROUP_MOBILE),
             autoStart = featAutoStart,
+            autoStartAfterManualStop = featAutoStartAfterManualStop,
             linkReconnect = featLinkReconnect,
             speedAuto = featSpeedAuto,
             freezeReconnect = featFreezeReconnect,

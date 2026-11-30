@@ -14,7 +14,8 @@ import dev.warpscout.app.status.TunnelStatusBus
  * вернуть его можно было только руками (на экране было «Туннель выключен: приложение обновилось —
  * нажми «Включить туннель»»). Теперь туннель возвращается сам, но строго по правилу, о котором
  * договорились: только если перед этим он был включён и человек его не выключал. Выключенный
- * руками (кнопка, плитка, «Отключить» в уведомлении) туннель сам не включается никогда.
+ * руками (кнопка, плитка, «Отключить» в уведомлении) туннель не включается сам, кроме случая,
+ * когда человек отдельно разрешил это в настройках.
  *
  * Что «был включён», знает последний снимок состояния сервиса: он лежит в файле и переживает и
  * обновление, и перезагрузку. Конфигурацию берём ту, на которой туннель реально работал последним
@@ -33,18 +34,20 @@ class TunnelAutoStart : BroadcastReceiver() {
         runCatching {
             TunnelDebug.attach(context)
             val snap = TunnelStatusBus.read(context) ?: return
-            if (snap.stoppedByUser) {
-                TunnelDebug.stage("$reason: туннель был выключен вручную — сам не включаю")
+            // Автоподъём выключен в настройках (переключатель в расширенном режиме).
+            val settings = dev.warpscout.app.status.ServiceSettingsStore.read(context)
+                ?: dev.warpscout.core.state.ServiceSettings()
+            val wasOn = snap.wanted || snap.up
+            if (!settings.shouldAutoStart(wasOn = wasOn, stoppedByUser = snap.stoppedByUser)) {
+                if (snap.stoppedByUser) {
+                    TunnelDebug.stage("$reason: туннель был выключен вручную — сам не включаю")
+                } else if (!settings.autoStart) {
+                    TunnelDebug.stage("$reason: автоподъём выключен в настройках — сам не включаю")
+                }
                 return
             }
             // Туннель не был включён — и говорить не о чем: журнал не засоряем.
-            if (!snap.wanted && !snap.up) return
-            // Автоподъём выключен в настройках (переключатель в расширенном режиме).
-            val settings = dev.warpscout.app.status.ServiceSettingsStore.read(context)
-            if (settings != null && !settings.autoStart) {
-                TunnelDebug.stage("$reason: туннель был включён, но автоподъём выключен в настройках — сам не включаю")
-                return
-            }
+            if (!wasOn && !snap.stoppedByUser) return
             if (runCatching { VpnService.prepare(context) }.getOrNull() != null) {
                 TunnelDebug.error(
                     "$reason: туннель был включён, но разрешения на VPN больше нет",

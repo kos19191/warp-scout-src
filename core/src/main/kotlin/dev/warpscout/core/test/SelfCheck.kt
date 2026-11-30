@@ -750,6 +750,21 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         )
         expect("настройки сервиса: автовыбор переживает JSON", ServiceSettings.fromJson(ServiceSettings(appAuto = true).toJson())?.appAuto, true)
         expect("настройки сервиса: старый снимок — автовыбор выключен", ServiceSettings.fromJson("{}")?.appAuto, false)
+        expect("автоподъём: разрешение после ручного выключения переживает JSON",
+            ServiceSettings.fromJson(ServiceSettings(autoStartAfterManualStop = true).toJson())?.autoStartAfterManualStop, true)
+        expect("автоподъём: старый снимок не включает запуск после ручной остановки",
+            ServiceSettings.fromJson("{}")?.autoStartAfterManualStop, false)
+        check("автоподъём: по умолчанию ручную остановку уважает",
+            !ServiceSettings().shouldAutoStart(wasOn = false, stoppedByUser = true))
+        check("автоподъём: штатно поднимает ранее включённый туннель",
+            ServiceSettings().shouldAutoStart(wasOn = true, stoppedByUser = false))
+        check("автоподъём: не поднимает ранее выключенный туннель",
+            !ServiceSettings().shouldAutoStart(wasOn = false, stoppedByUser = false))
+        check("автоподъём: дополнительное разрешение преодолевает ручную остановку",
+            ServiceSettings(autoStartAfterManualStop = true).shouldAutoStart(wasOn = false, stoppedByUser = true))
+        check("автоподъём: дополнительное разрешение не отменяет основной переключатель",
+            !ServiceSettings(autoStart = false, autoStartAfterManualStop = true)
+                .shouldAutoStart(wasOn = false, stoppedByUser = true))
 
         // Итог для экрана: файл между процессами.
         val st = AppAuto.Status(

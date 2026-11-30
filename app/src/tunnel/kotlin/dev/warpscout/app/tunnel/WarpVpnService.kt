@@ -4334,8 +4334,9 @@ class WarpVpnService : VpnService() {
      * Текст для запуска без конфига: перезапуск системой (null), «Постоянный VPN» из настроек
      * Android, автоподъём после загрузки или обновления. null — поднимать не надо (или нечего).
      *
-     * Правило то же, что везде: выключенный руками туннель сам не включается. Для «Постоянного
-     * VPN» отдельной проверки «был ли включён» нет — его включил сам человек в настройках системы.
+     * Для загрузки/обновления ручная остановка преодолевается только отдельной настройкой.
+     * Для «Постоянного VPN» отдельной проверки «был ли включён» нет — его включил сам человек
+     * в настройках системы, поэтому дополнительная настройка на него не распространяется.
      */
     private fun autoStartText(intent: Intent?): String? {
         val action = intent?.action
@@ -4345,20 +4346,27 @@ class WarpVpnService : VpnService() {
             action == ACTION_AUTOSTART -> intent?.getStringExtra(EXTRA_REASON) ?: "автоподъём"
             else -> return null
         }
-        if (TunnelState.stoppedByUser) {
+        val settings = runCatching { serviceSettings() }
+            .getOrDefault(dev.warpscout.core.state.ServiceSettings())
+        val previous = bootSnapshot
+        val wasOn = previous == null || previous.wanted || previous.up
+        if (action == ACTION_AUTOSTART) {
+            if (!settings.shouldAutoStart(wasOn = wasOn, stoppedByUser = TunnelState.stoppedByUser)) {
+                if (TunnelState.stoppedByUser) {
+                    TunnelDebug.stage("$why: туннель выключен вручную — сам не включаю, пока не разрешён запуск после ручного выключения")
+                } else if (!settings.autoStart) {
+                    TunnelDebug.stage("$why: автоподъём выключен в настройках — сам не включаю")
+                } else {
+                    TunnelDebug.stage("$why: туннель перед этим не был включён — не поднимаю")
+                }
+                return null
+            }
+        } else if (TunnelState.stoppedByUser) {
             TunnelDebug.stage("$why: туннель выключен вручную — сам не включаю, пока не нажмёшь «Включить»")
             return null
         }
-        // Автоподъём после загрузки и обновления можно выключить в настройках. «Постоянный VPN»
-        // и перезапуск системой — не про него: первое включил сам человек в настройках Android,
-        // второе — восстановление после обрыва без его участия.
-        if (action == ACTION_AUTOSTART && !runCatching { serviceSettings().autoStart }.getOrDefault(true)) {
-            TunnelDebug.stage("$why: автоподъём выключен в настройках — сам не включаю")
-            return null
-        }
-        val previous = bootSnapshot
-        val wasOn = previous == null || previous.wanted || previous.up
-        if (action != VpnService.SERVICE_INTERFACE && !wasOn) {
+        if (action != VpnService.SERVICE_INTERFACE && !wasOn &&
+            !(action == ACTION_AUTOSTART && TunnelState.stoppedByUser && settings.autoStartAfterManualStop)) {
             TunnelDebug.stage("$why: туннель перед этим не был включён — не поднимаю")
             return null
         }

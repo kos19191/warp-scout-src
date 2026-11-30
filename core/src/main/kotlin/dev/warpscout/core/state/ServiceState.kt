@@ -376,6 +376,8 @@ data class ServiceSettings(
 
     /** Поднимать туннель самому после перезагрузки и обновления (если он был включён). */
     val autoStart: Boolean = true,
+    /** Разрешить автоподъём после загрузки/обновления, даже если туннель перед этим выключили вручную. */
+    val autoStartAfterManualStop: Boolean = false,
     /** Проверка связи не прошла дважды — переподключаться. */
     val linkReconnect: Boolean = true,
     /** Короткий замер скорости после подключения (он же ловит «заморозку»). */
@@ -445,6 +447,10 @@ data class ServiceSettings(
     val dpiCustom: String = "",
 ) {
 
+    /** Решение для автозапуска после загрузки/обновления с учётом явного разрешения после ручной остановки. */
+    fun shouldAutoStart(wasOn: Boolean, stoppedByUser: Boolean): Boolean =
+        autoStart && if (stoppedByUser) autoStartAfterManualStop else wasOn
+
     fun toJson(): String = JsonVal.obj(
         "ver" to JsonVal.num(VERSION),
         "secondExitOn" to JsonVal.bool(secondExitOn),
@@ -458,6 +464,7 @@ data class ServiceSettings(
         "listWifi" to JsonVal.arr(listWifi.map { JsonVal.str(it) }),
         "listMobile" to JsonVal.arr(listMobile.map { JsonVal.str(it) }),
         "autoStart" to JsonVal.bool(autoStart),
+        "autoStartAfterManualStop" to JsonVal.bool(autoStartAfterManualStop),
         "linkReconnect" to JsonVal.bool(linkReconnect),
         "speedAuto" to JsonVal.bool(speedAuto),
         "freezeReconnect" to JsonVal.bool(freezeReconnect),
@@ -505,6 +512,8 @@ data class ServiceSettings(
                 listMobile = strings(obj, "listMobile"),
                 // Нет поля (снимок от старой версии) — функция включена, как и по умолчанию.
                 autoStart = obj.bool("autoStart") ?: true,
+                // Новое поведение только по явному согласию: старый снимок не включает его.
+                autoStartAfterManualStop = obj.bool("autoStartAfterManualStop") ?: false,
                 linkReconnect = obj.bool("linkReconnect") ?: true,
                 speedAuto = obj.bool("speedAuto") ?: true,
                 freezeReconnect = obj.bool("freezeReconnect") ?: true,

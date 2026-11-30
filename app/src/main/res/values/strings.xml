@@ -453,6 +453,7 @@
     <string name="feat_title">Подбор туннеля и автоматика</string>
     <string name="feat_hint">Каждую автоматику можно выключить, если на твоём телефоне или сети она мешает. Действует сразу, без переподключения.</string>
     <string name="feat_autostart">Поднимать туннель после перезагрузки и обновления</string>
+    <string name="feat_autostart_after_manual_stop">Поднимать, даже если перед этим выключил вручную</string>
     <string name="feat_link">Переподключаться, если через туннель нет связи</string>
     <string name="feat_probe">Проверять точку перед переключением</string>
     <string name="feat_speed">Замерять скорость после подключения</string>
