@@ -2564,12 +2564,11 @@
                     android:tag="groupAboutBody"
                     style="@style/SettingsGroupBody">
 
-                    <TextView
+                    <LinearLayout
+                        android:tag="aboutSections"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="@string/about_body"
-                        android:textAppearance="?attr/textAppearanceBodyMedium"
-                        android:textIsSelectable="true" />
+                        android:orientation="vertical" />
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>

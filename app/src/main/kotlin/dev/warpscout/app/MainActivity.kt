@@ -1062,6 +1062,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 binding.root.findViewWithTag("groupAboutBody"),
                 binding.root.findViewWithTag("groupAboutArrow"),
             )
+            runCatching {
+                AboutGuide.attach(this, prefs, binding.root.findViewWithTag<LinearLayout>("aboutSections"))
+            }.onFailure { t -> TunnelDebug.error("справка: не удалось построить разделы — " + SafeMode.describe(t)) }
             settingsGroups = accordion
             if (!prefs.priorityStrategySeen) {
                 accordion.open(GROUP_AUTO)
@@ -8353,6 +8356,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.groupUpdatesHead to R.drawable.ic_update,
             binding.groupThemeHead to R.drawable.ic_set_theme,
             binding.groupResetHead to R.drawable.ic_set_reset,
+            binding.root.findViewWithTag<LinearLayout>("groupAboutHead") to R.drawable.ic_set_about,
             binding.bypassAvailHead to R.drawable.ic_byp_avail,
             binding.bypassDpiHead to R.drawable.ic_byp_dpi,
             binding.bypassTgHead to R.drawable.ic_byp_tg,
