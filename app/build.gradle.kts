@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Rebuilt beta1 (same user-facing channel); keep code monotonic so it installs over test APKs.
-        versionCode = 107
-        versionName = "1.10.51-beta1"
+        // Beta2 for the existing beta channel; keep code monotonic so it installs over beta1.
+        versionCode = 108
+        versionName = "1.10.51-beta2"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
