@@ -135,8 +135,9 @@ class Prefs(private val context: Context) {
         get() = sp.getBoolean("whitelistForce", false)
         set(v) = sp.edit().putBoolean("whitelistForce", v).apply()
 
+    /** Ежедневный фоновый подбор включён по умолчанию; явный выбор пользователя сохраняется. */
     var scheduleOn: Boolean
-        get() = sp.getBoolean("schedule", false)
+        get() = sp.getBoolean("schedule", true)
         set(v) = sp.edit().putBoolean("schedule", v).apply()
 
     /** С какой пары «адрес:порт» начинать перебор: ротация между попытками подключения. */
@@ -262,9 +263,9 @@ class Prefs(private val context: Context) {
         get() = sp.getString("protonAppVersion", "").orEmpty()
         set(v) = sp.edit().putString("protonAppVersion", v).apply()
 
-    /** Период фонового подбора в часах: 0 — выключено. */
+    /** Период фонового подбора в часах: 0 — выключено; по умолчанию — сутки. */
     var scheduleHours: Int
-        get() = sp.getInt("scheduleHours", 6).coerceIn(0, 24)
+        get() = sp.getInt("scheduleHours", Schedule.DEFAULT_PERIOD_HOURS).coerceIn(0, 24)
         set(v) = sp.edit().putInt("scheduleHours", v.coerceIn(0, 24)).apply()
 
     /**

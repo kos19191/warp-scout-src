@@ -279,6 +279,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             SystemBars.keepClear(binding.root)
 
             prefs = Prefs(this)
+            // Убедиться, что ежедневный фоновый подбор действительно зарегистрирован: WorkManager
+            // сохраняет работу между перезагрузками, а KEEP не сдвигает её срок при каждом открытии.
+            runCatching {
+                if (prefs.scheduleOn && prefs.scheduleHours > 0) {
+                    Schedule.ensureEnabled(this, prefs.scheduleHours)
+                } else {
+                    Schedule.disable(this)
+                }
+            }.onFailure { TunnelDebug.error("расписание фонового подбора не настроено: ${SafeMode.describe(it)}") }
             // Подключаемся к состоянию туннеля из его процесса (идемпотентно, см. TunnelStatusBus).
             TunnelStatusBus.install(this)
             setupNav(savedInstanceState?.getInt(STATE_TAB) ?: 0)
@@ -2684,7 +2693,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 binding.btnSchedule.setText(R.string.btn_schedule)
                 toast(getString(R.string.schedule_off))
             } else {
-                val hours = prefs.scheduleHours.takeIf { it > 0 } ?: 6
+                val hours = prefs.scheduleHours.takeIf { it > 0 } ?: Schedule.DEFAULT_PERIOD_HOURS
                 prefs.scheduleHours = hours
                 prefs.scheduleOn = true
                 Schedule.enable(this, hours)
