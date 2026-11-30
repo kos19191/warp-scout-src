@@ -323,6 +323,22 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("балл: выход в России — −200", Scoring.evaluate(st, true, site = "DME").total - none, -200)
         val deadSt = EndpointStats(ep, emptyList(), Verdict.UDP_SILENT, 0, 2)
         expect("балл: молчащей точке заграница не помогает", Scoring.evaluate(deadSt, false, site = "HEL").exit, 0)
+        val blockedSample = ProbeSample(ep, Verdict.HANDSHAKE_OK, 40.0, 1, "tls-fixed", dataTried = true)
+        val blockedStats = EndpointStats(ep, listOf(blockedSample), Verdict.HANDSHAKE_OK, 1, 1)
+        for (priority in TuningPriority.values()) {
+            val priorityWeights = Weights().forPriority(priority)
+            check("приоритет $priority: веса штрафов положительные", priorityWeights.dataBlocked > 0 && priorityWeights.exitRussia > 0)
+            expect(
+                "приоритет $priority: заблокированные данные получают штраф",
+                Scoring.evaluate(blockedStats, true, weights = priorityWeights).dataPath,
+                -priorityWeights.dataBlocked
+            )
+            expect(
+                "приоритет $priority: российский выход получает штраф",
+                Scoring.evaluate(st, true, weights = priorityWeights, site = "DME").exit,
+                -priorityWeights.exitRussia
+            )
+        }
 
         // Очередь: при равных или почти равных сайтах первой — точка с выходом за рубежом.
         fun cand(host: String, ok: Int, site: String?, speed: Int = 20_000, sustained: Boolean = false): Candidate {
