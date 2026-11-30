@@ -172,6 +172,20 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    /** Отдельные сохранённые профили: ручной «Свой» и Proton, независимо от выбранного сейчас выхода. */
+    var secondOwnConf: String
+        get() = sp.getString("secondOwnConf", "").orEmpty()
+        set(v) = sp.edit().putString("secondOwnConf", v).apply()
+
+    var secondProtonConf: String
+        get() = sp.getString("secondProtonConf", "").orEmpty()
+        set(v) = sp.edit().putString("secondProtonConf", v).apply()
+
+    /** 0 — «Свой», 1 — Proton; выбранный профиль задаёт содержимое [secondConf]. */
+    var secondProfile: Int
+        get() = sp.getInt("secondProfile", 0).coerceIn(0, 1)
+        set(v) = sp.edit().putInt("secondProfile", v.coerceIn(0, 1)).apply()
+
     /** Домены, которые должны идти через второй выход (для человека и для повторного сбора IP). */
     var secondDomains: String
         get() = sp.getString("secondDomains", "").orEmpty()

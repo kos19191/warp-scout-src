@@ -494,8 +494,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         binding.spinnerRoutes.setSelection(prefs.routesMode.coerceIn(0, 3))
         binding.switchSecondExit.isChecked = prefs.secondExitOn
+        // До профилей был один secondConf. Переносим его в соответствующий слот, не теряя Proton,
+        // и восстанавливаем выбранный слот при следующем запуске.
+        val activeSecondConf = prefs.secondConf
+        if (activeSecondConf.isNotBlank()) {
+            if (ProtonFree.isProton(activeSecondConf)) {
+                if (prefs.secondProtonConf.isBlank()) prefs.secondProtonConf = activeSecondConf
+                prefs.secondProfile = 1
+            } else {
+                if (prefs.secondOwnConf.isBlank()) prefs.secondOwnConf = activeSecondConf
+                prefs.secondProfile = 0
+            }
+        } else {
+            val savedProfile = if (prefs.secondProfile == 1) prefs.secondProtonConf else prefs.secondOwnConf
+            if (savedProfile.isNotBlank()) prefs.secondConf = savedProfile
+        }
         binding.editSecondConf.setText(prefs.secondConf)
         binding.editSecondDomains.setText(prefs.secondDomains)
+        refreshSecondProfileChoices()
         updateSecondState()
         suppressExportListener = false
         binding.editServer.setText(prefs.pinnedEndpoint)
@@ -535,6 +551,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.routesMode = binding.spinnerRoutes.selectedItemPosition.coerceIn(0, 3)
         prefs.secondExitOn = binding.switchSecondExit.isChecked
         prefs.secondConf = binding.editSecondConf.text?.toString()?.trim().orEmpty()
+        if (prefs.secondProfile == 1) prefs.secondProtonConf = prefs.secondConf else prefs.secondOwnConf = prefs.secondConf
         prefs.secondDomains = binding.editSecondDomains.text?.toString()?.trim().orEmpty()
         prefs.pinnedEndpoint = binding.editServer.text?.toString()?.trim().orEmpty()
         // Готовые маршруты (allowedIpsText, адреса своих сайтов) с экрана больше не читаются:
@@ -946,7 +963,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     return@setOnClickListener
                 }
                 binding.textConfig.text = edited
+                prefs.secondProfile = 0
+                prefs.secondOwnConf = edited
                 binding.editSecondConf.setText(edited)
+                refreshSecondProfileChoices()
                 if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
                 updateSecondState()
                 markSettingsDirty(getString(R.string.dirty_second_exit))
@@ -2646,6 +2666,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             updateSecondState()
             markSettingsDirty(getString(R.string.dirty_second_exit))
         }
+        binding.root.findViewWithTag<View>("btnSecondProtonProfile")?.setOnClickListener {
+            selectSecondProfile(1)
+        }
+        binding.root.findViewWithTag<View>("btnSecondOwnProfile")?.setOnClickListener {
+            selectSecondProfile(0)
+        }
         // Конфиг второго выхода вставляют копипастом: пока он не разобран, включённый
         // переключатель ничего не значит. Поэтому состояние пересчитываем сразу, а не
         // после «Сохранить и применить».
@@ -2655,8 +2681,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (dev.warpscout.core.config.AmneziaKey.looksLike(raw)) {
                 val conf = amneziaKeyToConf(raw, "вставлен в поле")
                 if (conf != null) {
+                    prefs.secondProfile = 0
+                    prefs.secondOwnConf = conf
                     binding.editSecondConf.post {
                         binding.editSecondConf.setText(conf)
+                        refreshSecondProfileChoices()
                         if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
                         markSettingsDirty(getString(R.string.dirty_second_exit))
                     }
@@ -2664,6 +2693,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 }
             }
             prefs.secondConf = raw
+            if (prefs.secondProfile == 1) prefs.secondProtonConf = raw else prefs.secondOwnConf = raw
+            refreshSecondProfileChoices()
             updateSecondState()
             // Вставили конфиг Proton — свежий список бесплатных серверов (встроенный тоже годится).
             refreshProtonIfStale()
@@ -3816,8 +3847,39 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }.apply { isDaemon = true; name = "warpscout-second-daily" }.start()
     }
 
+    /** Показать две отдельные сохранённые конфигурации и отметить активный выход. */
+    private fun refreshSecondProfileChoices() {
+        if (!::binding.isInitialized) return
+        val own = prefs.secondOwnConf.isNotBlank()
+        val proton = prefs.secondProtonConf.isNotBlank()
+        binding.root.findViewWithTag<View>("secondProfileChoices")?.visibility =
+            if (own || proton) View.VISIBLE else View.GONE
+        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondOwnProfile")?.let {
+            it.isEnabled = own
+            it.isChecked = prefs.secondProfile == 0 && own
+        }
+        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondProtonProfile")?.let {
+            it.isEnabled = proton
+            it.isChecked = prefs.secondProfile == 1 && proton
+        }
+    }
+
+    /** Переключить активный маршрутный профиль; обе конфигурации остаются сохранены. */
+    private fun selectSecondProfile(profile: Int) {
+        val conf = if (profile == 1) prefs.secondProtonConf else prefs.secondOwnConf
+        if (conf.isBlank()) return
+        if (prefs.secondProfile == profile && prefs.secondConf == conf) return
+        prefs.secondProfile = profile
+        binding.editSecondConf.setText(conf)
+        prefs.secondConf = conf
+        refreshSecondProfileChoices()
+        updateSecondState()
+        markSettingsDirty(getString(R.string.dirty_second_exit))
+    }
+
     private fun updateSecondState() {
         if (!uiReady()) return
+        refreshSecondProfileChoices()
         // Второй выход включили или выключили, вставили конфиг — кнопки выхода в строках приложений
         // появляются или пропадают (с 1.10.39). Перестраиваем, только когда это меняется.
         runCatching {
@@ -6162,7 +6224,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.protonAutoSetupDisabled = false
         prefs.secondProtonCountry = r.country
         prefs.secondProtonLast = r.server.name
+        prefs.secondProtonConf = r.conf
+        prefs.secondProfile = 1
         binding.editSecondConf.setText(r.conf)
+        refreshSecondProfileChoices()
         if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
         runCatching { setupSecondCountry() }
         updateSecondState()
@@ -6289,9 +6354,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             banner(getString(R.string.second_file_bad), error = true)
             return
         }
-        binding.editSecondConf.setText(text)
-        if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
         val proton = ProtonFree.isProton(text)
+        prefs.secondProfile = if (proton) 1 else 0
+        if (proton) prefs.secondProtonConf = text else prefs.secondOwnConf = text
+        binding.editSecondConf.setText(text)
+        refreshSecondProfileChoices()
+        if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
         val endpoint = server.endpoint.render()
         TunnelDebug.stage("второй выход: конфиг из файла (${if (proton) "Proton" else "свой сервер"}, сервер $endpoint)")
         // Файл выбран из начальных экранов — применяем сразу, как конфиг Proton кнопкой (с 1.10.44-beta6):
