@@ -1163,18 +1163,23 @@ class WarpVpnService : VpnService() {
         // всегда, а второй выход бывает медленнее (23.11: через Мексику было «прямо тяжело»).
         // Выход по приложениям (с 1.10.39, см. AppExit): выбор человека для Telegram в его строке
         // («Всегда WARP» или «Второй выход») отменяет и вопрос, и автоматику ниже.
-        val exitRules = appExitRules()
+        val primaryProton = serviceSettings().primaryProton
+        val exitRules = if (primaryProton) emptyMap() else appExitRules()
         tgFixed = telegramFixed(exitRules)
-        val tgSite = if (secondCfg != null && !quietSession) telegramSiteFor(cfg) else ""
+        val tgSite = if (secondCfg != null && !quietSession && !primaryProton) telegramSiteFor(cfg) else ""
         val tgWanted = when (tgFixed) {
             AppExit.SECOND -> secondCfg != null && !quietSession
             AppExit.WARP -> false
             else -> tgSite.isNotEmpty()
         }
         val tunRoutes = runCatching { ExitRouter.of(SplitRoutes.prefixesOf(cfg.allowedIps)) }.getOrNull()
-        val router = secondCfg?.let { ExitRouter.of(secondExitCidrs(tgWanted, tunRoutes)) }
-            ?.takeIf { !it.isEmpty } ?: ExitRouter.EMPTY
-        val multiExit = secondCfg != null && !router.isEmpty
+        val router = if (primaryProton) {
+            ExitRouter.of(listOf("0.0.0.0/0", "::/0"))
+        } else {
+            secondCfg?.let { ExitRouter.of(secondExitCidrs(tgWanted, tunRoutes)) }
+                ?.takeIf { !it.isEmpty } ?: ExitRouter.EMPTY
+        }
+        val multiExit = (primaryProton || secondCfg != null) && !router.isEmpty
         tgViaSecond = multiExit && tgWanted
         TunnelState.tgSecond = tgViaSecond
         probeHosts.clear()
@@ -1199,7 +1204,7 @@ class WarpVpnService : VpnService() {
         }
 
         val builder = builderFor(cfg)
-        if (multiExit && !isFullTunnel(cfg)) {
+        if (multiExit && !isFullTunnel(cfg) && !primaryProton) {
             // В split-режиме подсети второго выхода должны попадать в tun, иначе они уйдут мимо.
             // При «весь трафик» они и так в tun: тысячи лишних маршрутов не добавляем (с 1.10.31
             // адресов второго выхода стало много — сайты из списков «заблокировано для РФ»).
@@ -1282,13 +1287,20 @@ class WarpVpnService : VpnService() {
         // Обход DPI в туннеле (с 1.10.49-beta3): YouTube, X и (с beta4) Discord напрямую с приёмом, если
         // «Проверить DPI» на этой сети нашла, что приём помогает, или человек выбрал стратегию сам. Ему нужен диспетчер tun — и без второго выхода (с одним
         // выходом). Обходить нечего — ровно прежний путь.
-        val dpiOn = if (quietSession) null else runCatching { dpiSetup(exitRules) }
+        val dpiOn = if (quietSession || primaryProton) null else runCatching { dpiSetup(exitRules) }
             .onFailure { TunnelDebug.problem("обход DPI: не включился (${it.javaClass.simpleName}: ${it.message?.take(80)})") }
             .getOrNull()
         val lanes = when {
             secondReady -> listOf(PacketQueueIn("основной"), PacketQueueIn("второй"))
+            primaryProton -> listOf(
+                PacketQueueIn("основной"),
+                PacketQueueIn("Proton недоступен").apply { paused = true }
+            )
             dpiOn != null -> listOf(PacketQueueIn("основной"))
             else -> emptyList()
+        }
+        if (primaryProton && !secondReady) {
+            TunnelDebug.error("основной Proton не поднялся — трафик не переключаю на WARP")
         }
         val tunOut: OutputStream = if (lanes.isEmpty()) rawOut else SharedPacketOut(rawOut)
         val tunIn: InputStream = if (lanes.isEmpty()) rawIn else lanes[0]
@@ -1336,12 +1348,13 @@ class WarpVpnService : VpnService() {
             null
         }
         if (splitter != null) {
-            if (secondReady) {
+            splitter.secondFailClosed = primaryProton
+            if (secondReady && !primaryProton) {
                 // Выход по приложениям (с 1.10.39): правило приложения перекрывает решение по адресу.
                 splitter.appExits = runCatching { buildAppExits(exitRules, auto = !quietSession && serviceSettings().appAuto) }
                     .onFailure { TunnelDebug.stage("выход по приложениям: не включился (${it.javaClass.simpleName}) — у всех «Само»") }
                     .getOrNull()
-            } else if (exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
+            } else if (!primaryProton && exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
                 // Диспетчер только ради обхода DPI: второго выхода нет — как и без диспетчера, всё через WARP
                 // (таблицы выхода нет, и «только второй выход» ничего не придерживает).
                 TunnelDebug.stage("выход по приложениям: второго выхода в этой сессии нет — приложения с «Второй выход» идут через WARP")
@@ -4619,11 +4632,15 @@ class WarpVpnService : VpnService() {
             .setBlocking(false)
         runCatching { builder.setMetered(false) }   // иначе часть телефонов режет фоновый трафик в туннеле
         runCatching { builder.addAddress(cfg.account.ipv4.substringBefore('/'), 32) }
+        val primaryProton = serviceSettings().primaryProton
+        // В Proton-primary нужен IPv6 default route даже если в WARP-конфиге IPv6 выключен:
+        // ULA остаётся только локальным адресом tun, а маршрутизируемые пакеты идут в Proton NAT.
         val v6 = cfg.account.ipv6?.takeIf { cfg.enableIpv6Address && it.isNotBlank() }
+            ?: "fd00:5753:636f:7574::1/128".takeIf { primaryProton }
         if (v6 != null) runCatching { builder.addAddress(v6.substringBefore('/'), 128) }
         cfg.dns.forEach { if (it.isNotBlank()) runCatching { builder.addDnsServer(it.trim()) } }
-        // Раздельные маршруты: плюс адреса DNS и сети GitHub (см. tunRouteText).
-        val routeText = tunRouteText(cfg, log = true, v6 = v6 != null)
+        // Основной Proton — полный захват tun; обычный WARP — маршруты из настроек и DNS/GitHub.
+        val routeText = if (primaryProton) "0.0.0.0/0, ::/0" else tunRouteText(cfg, log = true, v6 = v6 != null)
         routeText.split(',').map { it.trim() }.filter { it.contains('/') }.forEach { cidr ->
             // IPv6-маршрут без IPv6-адреса на интерфейсе — чёрная дыра (пакеты уходят в tun и
             // пропадают). Проверено на живом запросе: с таким маршрутом Telegram и браузер
@@ -4647,6 +4664,10 @@ class WarpVpnService : VpnService() {
      */
     private fun applyAppSplit(builder: Builder) {
         val settings = serviceSettings()
+        if (settings.primaryProton) {
+            TunnelDebug.stage("приложения: основной Proton — весь трафик телефона включён в прямой выход")
+            return
+        }
         val selected = settings.appsSelected.filter { it != packageName }
         when (settings.appsMode) {
             dev.warpscout.core.state.ServiceSettings.APPS_ONLY -> {

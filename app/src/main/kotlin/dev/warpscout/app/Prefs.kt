@@ -3,6 +3,7 @@ package dev.warpscout.app
 import android.content.Context
 import dev.warpscout.core.junk.JunkLibrary
 import dev.warpscout.core.junk.SniSettings
+import dev.warpscout.core.lists.ProtonFree
 import dev.warpscout.core.model.JunkProfile
 import dev.warpscout.core.net.EndpointPool
 import dev.warpscout.core.net.EndpointSpec
@@ -226,6 +227,14 @@ class Prefs(private val context: Context) {
     var secondRules: Int
         get() = sp.getInt("secondRules", 0)
         set(v) = sp.edit().putInt("secondRules", v).apply()
+
+    /** Основной egress: false — WARP, true — весь трафик напрямую через профиль Proton. */
+    var primaryProton: Boolean
+        get() = sp.getBoolean("primaryProton", false)
+        set(v) {
+            sp.edit().putBoolean("primaryProton", v).apply()
+            pushToService()
+        }
 
     /** Второй выход внутри WARP (по умолчанию) или напрямую — см. ServiceSettings.secondViaWarp. */
     var secondViaWarp: Boolean
@@ -1079,6 +1088,9 @@ class Prefs(private val context: Context) {
     }
 
     fun allowedIps(): String {
+        // Основной выход Proton: весь захваченный Android VPN-трафик должен попасть в tun,
+        // после чего сервис отправит его напрямую во второй WireGuard data plane.
+        if (primaryProton && ProtonFree.isProton(secondProtonConf)) return "0.0.0.0/0, ::/0"
         // «Второй выход» — приложение целиком (с 1.10.44-beta1): весь трафик выбранных приложений.
         if (runCatching { secondWholeActive() }.getOrDefault(false)) return onlyUsable("0.0.0.0/0, ::/0")
         val parts = routeParts()
@@ -1150,6 +1162,7 @@ class Prefs(private val context: Context) {
      * каком режиме поднялся туннель и добавились ли сети Google для видео YouTube.
      */
     fun routesNote(): String {
+        if (primaryProton) return "основной выход Proton VPN: весь трафик напрямую"
         if (runCatching { secondWholeActive() }.getOrDefault(false)) {
             val rest = if (routesMode == 1) "российские сети" else "сайты не из списков"
             return "весь трафик выбранных приложений вместо «${routesModeName()}»: на «Второй выход» стоят " +
@@ -1231,6 +1244,8 @@ class Prefs(private val context: Context) {
      * `ServiceSettingsStore.syncFromPrefs`, и новое поле легко было добавить только в одну копию.
      */
     fun serviceSettings(): ServiceSettings {
+        val primaryProtonNow = primaryProton && ProtonFree.isProton(secondProtonConf)
+        val effectiveSecondConf = if (primaryProtonNow) secondProtonConf else secondConf
         // Тройки подбора для каждой сети — сервис перебирает их сам, когда текущая точка замолчит.
         val shortlist = runCatching { ConfigShortlist.load(context) }.getOrDefault(emptyList())
         fun endpointsOf(group: String): List<String> = shortlist
@@ -1239,11 +1254,12 @@ class Prefs(private val context: Context) {
             .filter { it.isNotEmpty() }
             .distinct()
         return ServiceSettings(
-            secondExitOn = secondExitOn,
-            secondConf = secondConf,
-            secondCidrs = secondCidrs,
-            appsMode = appsMode,
-            appsSelected = appsSelected.toList().sorted(),
+            secondExitOn = secondExitOn || primaryProtonNow,
+            secondConf = effectiveSecondConf,
+            secondCidrs = if (primaryProtonNow) "0.0.0.0/0, ::/0" else secondCidrs,
+            appsMode = if (primaryProtonNow) ServiceSettings.APPS_ALL else appsMode,
+            appsSelected = if (primaryProtonNow) emptyList() else appsSelected.toList().sorted(),
+            primaryProton = primaryProtonNow,
             failover = failoverQueue,
             backup = backupEndpoint,
             backupMobile = backupMobile,
@@ -1255,23 +1271,24 @@ class Prefs(private val context: Context) {
             speedAuto = featSpeedAuto,
             freezeReconnect = featFreezeReconnect,
             dnsInTunnel = featDnsInTunnel,
-            secondViaWarp = secondViaWarp,
+            secondViaWarp = if (primaryProtonNow) false else secondViaWarp,
             // Proton Free: серверы по порядку перебора; пусто — один сервер из конфига.
             secondPeers = runCatching { SecondProton.candidates(context, this) }.getOrDefault(emptyList()),
             // Маршруты «Туннелирования» (с 1.10.33): сервис ставит их любому конфигу при подъёме —
             // и точке из подбора, и сохранённому для автоподъёма.
-            routes = runCatching { allowedIps() }.getOrDefault(""),
-            routesNote = runCatching { routesNote() }.getOrDefault(""),
+            routes = if (primaryProtonNow) "0.0.0.0/0, ::/0" else runCatching { allowedIps() }.getOrDefault(""),
+            routesNote = if (primaryProtonNow) "основной выход Proton VPN — весь трафик напрямую" else runCatching { routesNote() }.getOrDefault(""),
             abroadSearch = featAbroadSearch,
-            tgSecond = featTgSecond,
+            tgSecond = featTgSecond && !primaryProtonNow,
             // Выход по приложениям (с 1.10.39): сервис читает его при подъёме туннеля. Только
             // действующие правила — при выключенном втором выходе их нет.
-            appExits = dev.warpscout.core.tunnel.AppExit.encodeAll(appExitsActive()),
+            appExits = if (primaryProtonNow) emptyList() else dev.warpscout.core.tunnel.AppExit.encodeAll(appExitsActive()),
             // Эксперимент (с 1.10.43): автовыбор выхода для приложений с «Само».
-            appAuto = featAppAuto,
-            // Обход DPI в туннеле (с 1.10.49-beta3): переключатель и планы по сетям из «Проверить DPI».
-            dpiBypass = featDpiBypass,
-            dpiPlans = runCatching { DpiCheck.servicePlans(context) }.getOrDefault(emptyList()),
+            appAuto = featAppAuto && !primaryProtonNow,
+            // Обход DPI в туннеле (с 1.10.49-beta3) рассчитан на WARP; в режиме Proton-direct его отключаем.
+            dpiBypass = featDpiBypass && !primaryProtonNow,
+            dpiPlans = if (primaryProtonNow) emptyList() else runCatching { DpiCheck.servicePlans(context) }.getOrDefault(emptyList()),
+
             // Выбор стратегии (с 1.10.49-beta4): общая, по сервисам и своя строка ByeDPI.
             dpiStrategy = dpiStrategy,
             dpiOverrides = dpiOverrides,

@@ -960,6 +960,27 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("замер: своё соединение — во второй выход, чужое к тому же адресу — по адресу", disp.sentSecondary to disp.sentPrimary, 1L to 1L)
         disp.unpin(43000, "157.240.1.174", 443)
 
+        val heldPacket = syn(43100, "8.8.8.8")
+        val heldInput = object : java.io.InputStream() {
+            private var sent = false
+            override fun read(): Int = -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (sent) return -1
+                sent = true
+                System.arraycopy(heldPacket, 0, b, off, heldPacket.size)
+                return heldPacket.size
+            }
+        }
+        val heldPrimary = PacketQueueIn("WARP")
+        val heldSecond = PacketQueueIn("Proton").apply { paused = true }
+        val failClosed = dev.warpscout.core.tunnel.TunDispatcher(
+            heldInput, ExitRouter.of(listOf("0.0.0.0/0")), listOf(heldPrimary, heldSecond)
+        ).apply { secondFailClosed = true }
+        failClosed.run()
+        check("Proton-primary: при упавшем Proton не отправляет пакет в WARP",
+            failClosed.dropped == 1L && failClosed.sentPrimary == 0L && failClosed.sentSecondary == 0L,
+            "drop=${failClosed.dropped}, WARP=${failClosed.sentPrimary}, Proton=${failClosed.sentSecondary}")
+
         // Шаг 1: приложения по точкам.
         fun cand(host: String, site: String?, vararg res: Pair<String, Pair<Boolean, Long>>): Candidate {
             val cfg = WarpConfig(
@@ -4077,6 +4098,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("настройки сервиса: старый снимок — второй выход через WARP", old?.secondViaWarp == true)
         val direct = ServiceSettings.fromJson(ServiceSettings(secondViaWarp = false).toJson())
         check("настройки сервиса: «напрямую» переживает запись и чтение", direct?.secondViaWarp == false)
+        val protonPrimary = ServiceSettings.fromJson(ServiceSettings(primaryProton = true).toJson())
+        check("настройки сервиса: Proton как основной выход переживает запись и чтение", protonPrimary?.primaryProton == true)
+        check("настройки сервиса: старый снимок не включает Proton как основной", old?.primaryProton == false)
     }
 
     private fun secondExitNat() {

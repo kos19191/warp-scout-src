@@ -1482,6 +1482,56 @@
                         android:layout_marginTop="6dp"
                         android:text="@string/second_switch" />
 
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/primary_exit_label"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <LinearLayout
+                        android:tag="primaryExitChoices"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnPrimaryWarp"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/primary_exit_warp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnPrimaryProton"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/primary_exit_proton" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:tag="primaryExitNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/second_profile_label"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
                     <LinearLayout
                         android:tag="secondProfileChoices"
                         android:layout_width="match_parent"

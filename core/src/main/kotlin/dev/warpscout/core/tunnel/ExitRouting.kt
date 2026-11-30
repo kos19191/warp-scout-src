@@ -271,6 +271,10 @@ class TunDispatcher(
     @Volatile
     var appExits: AppExitTable? = null
 
+    /** Если основной выбран Proton, не возвращать его пакеты в WARP при отказе второго туннеля. */
+    @Volatile
+    var secondFailClosed: Boolean = false
+
     /**
      * Обход DPI в туннеле (с 1.10.49-beta3, см. [PacketTap]): видит пакет первым и забирает соединения,
      * которые туннель ведёт сам — напрямую с приёмом. null — обхода нет: прежний путь.
@@ -412,6 +416,16 @@ class TunDispatcher(
             val pin = if (anyPinned) pinnedLane(packet, n) else -1
             val table = appExits
             val wanted = if (pin >= 0) pin else table?.decide(packet, n, byAddress) ?: byAddress
+            // В режиме основного Proton выход из строя не должен незаметно возвращать трафик в WARP:
+            // либо второй канал доступен, либо пакет отбрасывается (fail-closed).
+            if (secondFailClosed && wanted == 1 && (lanes.size < 2 || !lanes[1].usable())) {
+                dropped++
+                if (!strictSaid) {
+                    strictSaid = true
+                    log("основной Proton недоступен — трафик блокирую, через WARP не отправляю")
+                }
+                continue
+            }
             // «Только второй выход» (TikTok, с 1.10.44-beta1): второй выход лёг — пакет не уходит в
             // WARP, а придерживается (приложение повторит само). Иначе TikTok увидел бы российский адрес
             // московской площадки WARP и снова запомнил бы регион.

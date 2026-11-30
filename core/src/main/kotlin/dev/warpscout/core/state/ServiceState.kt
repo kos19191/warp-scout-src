@@ -391,6 +391,8 @@ data class ServiceSettings(
      * WireGuard до своего сервера в России часто режут. false — напрямую, как раньше.
      */
     val secondViaWarp: Boolean = true,
+    /** Весь захваченный трафик направлять напрямую во второй профиль Proton вместо WARP. */
+    val primaryProton: Boolean = false,
     /**
      * Серверы второго выхода по порядку перебора (с 1.10.31, автопоиск Proton Free): строки
      * «имя|адрес|порт|ключ», см. ProtonFree.encode. Пусто — один сервер из конфига, как раньше.
@@ -470,6 +472,7 @@ data class ServiceSettings(
         "freezeReconnect" to JsonVal.bool(freezeReconnect),
         "dnsInTunnel" to JsonVal.bool(dnsInTunnel),
         "secondViaWarp" to JsonVal.bool(secondViaWarp),
+        "primaryProton" to JsonVal.bool(primaryProton),
         "secondPeers" to JsonVal.arr(secondPeers.map { JsonVal.str(it) }),
         "routes" to JsonVal.str(routes),
         "routesNote" to JsonVal.str(routesNote),
@@ -519,6 +522,7 @@ data class ServiceSettings(
                 freezeReconnect = obj.bool("freezeReconnect") ?: true,
                 dnsInTunnel = obj.bool("dnsInTunnel") ?: true,
                 secondViaWarp = obj.bool("secondViaWarp") ?: true,
+                primaryProton = obj.bool("primaryProton") ?: false,
                 secondPeers = strings(obj, "secondPeers"),
                 // Нет поля (снимок от прежней версии) — маршруты остаются как в конфиге.
                 routes = obj.str("routes").orEmpty(),

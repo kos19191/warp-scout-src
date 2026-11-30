@@ -509,9 +509,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val savedProfile = if (prefs.secondProfile == 1) prefs.secondProtonConf else prefs.secondOwnConf
             if (savedProfile.isNotBlank()) prefs.secondConf = savedProfile
         }
+        if (prefs.primaryProton) {
+            val proton = prefs.secondProtonConf
+            if (ProtonFree.isProton(proton) && runCatching { WgConf.toWarpConfig("Proton", proton) != null }.getOrDefault(false)) {
+                prefs.secondProfile = 1
+                prefs.secondConf = proton
+                prefs.secondExitOn = true
+                binding.switchSecondExit.isChecked = true
+            } else {
+                prefs.primaryProton = false
+            }
+        }
         binding.editSecondConf.setText(prefs.secondConf)
         binding.editSecondDomains.setText(prefs.secondDomains)
         refreshSecondProfileChoices()
+        refreshPrimaryExitControls()
         updateSecondState()
         suppressExportListener = false
         binding.editServer.setText(prefs.pinnedEndpoint)
@@ -963,6 +975,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     return@setOnClickListener
                 }
                 binding.textConfig.text = edited
+                prefs.primaryProton = false
                 prefs.secondProfile = 0
                 prefs.secondOwnConf = edited
                 binding.editSecondConf.setText(edited)
@@ -2672,6 +2685,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.root.findViewWithTag<View>("btnSecondOwnProfile")?.setOnClickListener {
             selectSecondProfile(0)
         }
+        binding.root.findViewWithTag<View>("btnPrimaryWarp")?.setOnClickListener { setPrimaryProton(false) }
+        binding.root.findViewWithTag<View>("btnPrimaryProton")?.setOnClickListener { setPrimaryProton(true) }
         // Конфиг второго выхода вставляют копипастом: пока он не разобран, включённый
         // переключатель ничего не значит. Поэтому состояние пересчитываем сразу, а не
         // после «Сохранить и применить».
@@ -2681,6 +2696,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (dev.warpscout.core.config.AmneziaKey.looksLike(raw)) {
                 val conf = amneziaKeyToConf(raw, "вставлен в поле")
                 if (conf != null) {
+                    prefs.primaryProton = false
                     prefs.secondProfile = 0
                     prefs.secondOwnConf = conf
                     binding.editSecondConf.post {
@@ -3824,7 +3840,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         if (secondRefreshRunning || preparingRoutes) return
         // Не собралось (DoH молчит) — следующая попытка не раньше чем через полчаса.
         if (System.currentTimeMillis() - secondRefreshTriedAt < 30 * 60_000L) return
-        if (!prefs.secondExitOn || prefs.secondConf.isBlank() || prefs.secondCidrs.isBlank()) return
+        if (prefs.primaryProton || !prefs.secondExitOn || prefs.secondConf.isBlank() || prefs.secondCidrs.isBlank()) return
         // Правила сборки поменялись (1.10.35 — поддомены ChatGPT, Claude, Gemini; 1.10.38 — Grok) —
         // собираем сразу, не дожидаясь суток: иначе после обновления вход в ChatGPT (а теперь и Grok)
         // ещё сутки шёл бы через WARP.
@@ -3855,7 +3871,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.root.findViewWithTag<View>("secondProfileChoices")?.visibility =
             if (own || proton) View.VISIBLE else View.GONE
         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondOwnProfile")?.let {
-            it.isEnabled = own
+            it.isEnabled = own && !prefs.primaryProton
             it.isChecked = prefs.secondProfile == 0 && own
         }
         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondProtonProfile")?.let {
@@ -3864,10 +3880,55 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    private fun refreshPrimaryExitControls() {
+        if (!::binding.isInitialized) return
+        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryWarp")?.let {
+            it.isEnabled = true
+            it.isChecked = !prefs.primaryProton
+        }
+        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryProton")?.let {
+            it.isEnabled = Build.VERSION.SDK_INT >= 29 && ProtonFree.isProton(prefs.secondProtonConf) &&
+                runCatching { WgConf.toWarpConfig("Proton", prefs.secondProtonConf) != null }.getOrDefault(false)
+            it.isChecked = prefs.primaryProton
+        }
+        binding.root.findViewWithTag<View>("primaryExitNote")?.let { note ->
+            note.visibility = if (prefs.primaryProton) View.VISIBLE else View.GONE
+            if (prefs.primaryProton) note.setText(R.string.primary_exit_proton_note)
+        }
+        binding.switchSecondViaWarp.visibility = if (prefs.primaryProton) View.GONE else View.VISIBLE
+        binding.switchSecondExit.isEnabled = !prefs.primaryProton
+        binding.editSecondConf.isEnabled = !prefs.primaryProton
+        binding.btnSecondResolve.isEnabled = !prefs.primaryProton && !secondBusy
+    }
+
+    /** Выбрать главный egress. Proton использует прямой second data plane, full-tunnel routes и fail-closed. */
+    private fun setPrimaryProton(enable: Boolean) {
+        if (enable == prefs.primaryProton) return
+        if (enable) {
+            val proton = prefs.secondProtonConf
+            if (!ProtonFree.isProton(proton) || runCatching { WgConf.toWarpConfig("Proton", proton) == null }.getOrDefault(true)) {
+                toast(getString(R.string.primary_proton_need_config))
+                return
+            }
+            prefs.secondProfile = 1
+            binding.editSecondConf.setText(proton)
+            prefs.secondConf = proton
+            prefs.secondExitOn = true
+            binding.switchSecondExit.isChecked = true
+        }
+        prefs.primaryProton = enable
+        refreshSecondProfileChoices()
+        refreshPrimaryExitControls()
+        refreshRoutesState()
+        updateSecondState()
+        markSettingsDirty(getString(R.string.dirty_second_exit))
+    }
+
     /** Переключить активный маршрутный профиль; обе конфигурации остаются сохранены. */
     private fun selectSecondProfile(profile: Int) {
         val conf = if (profile == 1) prefs.secondProtonConf else prefs.secondOwnConf
         if (conf.isBlank()) return
+        if (profile == 0 && prefs.primaryProton) prefs.primaryProton = false
         if (prefs.secondProfile == profile && prefs.secondConf == conf) return
         prefs.secondProfile = profile
         binding.editSecondConf.setText(conf)
@@ -3880,6 +3941,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun updateSecondState() {
         if (!uiReady()) return
         refreshSecondProfileChoices()
+        refreshPrimaryExitControls()
         // Второй выход включили или выключили, вставили конфиг — кнопки выхода в строках приложений
         // появляются или пропадают (с 1.10.39). Перестраиваем, только когда это меняется.
         runCatching {
@@ -3905,6 +3967,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     // не увидит сам: переключатель включён, а сервера фактически нет.
                     prefs.secondConf.isBlank() -> append(getString(R.string.second_need_conf))
                     server == null -> append(getString(R.string.second_bad_conf))
+                    prefs.primaryProton -> {
+                        append(getString(R.string.primary_proton_status, server))
+                        if (up) append("\n").append(
+                            when (snap?.second) {
+                                TunnelStatus.SECOND_UP -> getString(R.string.second_state_up)
+                                TunnelStatus.SECOND_STARTING -> getString(R.string.second_state_starting)
+                                TunnelStatus.SECOND_FAILED -> getString(R.string.second_state_failed)
+                                else -> getString(R.string.second_apply_note)
+                            }
+                        )
+                    }
                     prefs.secondCidrs.isBlank() -> append(getString(R.string.second_need_cidrs))
                     else -> {
                         val transport = getString(
@@ -5766,20 +5839,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val net = netKindNow().ifBlank { "сеть" }
         val exitSummary = snap?.takeIf { linkFresh && it.linkWeb == TunnelStatus.LINK_OK }?.linkExit
         val country = exitPlace(exitSummary)
+        val protonCountry = secondExitCountry(snap)
         val where = if (endpoint.isBlank()) {
             ""
         } else {
             val parts = arrayListOf(getString(R.string.simple_where, net, endpoint))
-            if (country.isNotBlank()) parts += getString(R.string.where_exit, country)
-            secondExitCountry(snap)?.let { second ->
-                parts += if (second.isBlank()) getString(R.string.where_second_plain) else getString(R.string.where_second, second)
+            if (prefs.primaryProton) {
+                parts += protonCountry?.takeIf { it.isNotBlank() }?.let { getString(R.string.where_primary_proton, it) }
+                    ?: getString(R.string.where_primary_proton_unknown)
+            } else {
+                if (country.isNotBlank()) parts += getString(R.string.where_exit, country)
+                protonCountry?.let { second ->
+                    parts += if (second.isBlank()) getString(R.string.where_second_plain) else getString(R.string.where_second, second)
+                }
             }
             parts.joinToString(" · ")
         }
         if (premium) {
             // «Премиум» (с 1.10.49-beta7): то же самое — карточкой маршрута над карточками.
             if (s.simpleWhere.visibility != View.GONE) s.simpleWhere.visibility = View.GONE
-            runCatching { renderRouteCard(state, net, endpoint, country, secondExitCountry(snap)) }
+            runCatching { renderRouteCard(state, net, endpoint, country, protonCountry, prefs.primaryProton) }
         } else {
             s.simpleWhere.text = where
             s.simpleWhere.visibility = if (where.isBlank()) View.INVISIBLE else View.VISIBLE
@@ -6355,11 +6434,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             return
         }
         val proton = ProtonFree.isProton(text)
+        if (!proton) prefs.primaryProton = false
         prefs.secondProfile = if (proton) 1 else 0
         if (proton) prefs.secondProtonConf = text else prefs.secondOwnConf = text
         binding.editSecondConf.setText(text)
         refreshSecondProfileChoices()
         if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
+        updateSecondState()
         val endpoint = server.endpoint.render()
         TunnelDebug.stage("второй выход: конфиг из файла (${if (proton) "Proton" else "свой сервер"}, сервер $endpoint)")
         // Файл выбран из начальных экранов — применяем сразу, как конфиг Proton кнопкой (с 1.10.44-beta6):
@@ -8060,7 +8141,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     /** Карточка маршрута упрощённого экрана («Премиум»): то же, что строка «где мы», в две строки. */
-    private fun renderRouteCard(state: Int, net: String, endpoint: String, country: String, second: String?) {
+    private fun renderRouteCard(state: Int, net: String, endpoint: String, country: String, second: String?, primaryProton: Boolean) {
         val s = binding.simple
         val line1: CharSequence
         val line2: CharSequence
@@ -8069,13 +8150,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 line1 = emphasized(getString(R.string.simple_where, net, endpoint), endpoint)
                 val parts = arrayListOf<String>()
                 val values = arrayListOf<String>()
-                if (country.isNotBlank()) {
-                    parts += getString(R.string.where_exit, country)
-                    values += country
-                }
-                second?.let {
-                    parts += if (it.isBlank()) getString(R.string.where_second_plain) else getString(R.string.where_second, it)
-                    if (it.isNotBlank()) values += it
+                if (primaryProton) {
+                    val out = second?.takeIf { it.isNotBlank() }
+                    parts += out?.let { getString(R.string.where_primary_proton, it) }
+                        ?: getString(R.string.where_primary_proton_unknown)
+                    out?.let { values += it }
+                } else {
+                    if (country.isNotBlank()) {
+                        parts += getString(R.string.where_exit, country)
+                        values += country
+                    }
+                    second?.let {
+                        parts += if (it.isBlank()) getString(R.string.where_second_plain) else getString(R.string.where_second, it)
+                        if (it.isNotBlank()) values += it
+                    }
                 }
                 line2 = if (parts.isEmpty()) getString(R.string.route_exit_pending)
                 else emphasized(parts.joinToString(" · "), *values.toTypedArray())
@@ -8159,16 +8247,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val place = if (linkOk) exitPlace(exitSummary) else ""
         val second = if (up) secondExitCountry(snap) else null
         val peer = snap?.secondPeer.orEmpty()
-        val via = getString(if (prefs.secondViaWarp) R.string.route_second_note else R.string.route_second_direct)
+        val via = getString(
+            when {
+                prefs.primaryProton -> R.string.route_primary_proton_direct
+                prefs.secondViaWarp -> R.string.route_second_note
+                else -> R.string.route_second_direct
+            }
+        )
         val secondDetail = listOf(peer, via).filter { it.isNotBlank() }.joinToString(" · ")
-        val groups = routeGroups()
+        val groups = if (prefs.primaryProton) emptyList() else routeGroups()
+        val mainExitPlace = if (prefs.primaryProton) second.orEmpty() else place
+        val mainExitDetail = if (prefs.primaryProton) getString(R.string.route_primary_proton_direct) else exitSummary.orEmpty()
         val labels = HashMap<String, String>()
         groups.forEach { g -> g.pkgs.forEach { labels[it] = labelOfPackage(it) } }
         return RouteScreen.Info(
             mode = mode, stateText = stateText, stateColor = stateColor, net = net,
-            endpoint = endpoint, entryNote = getString(R.string.route_entry_note), exitPlace = place,
-            exitDetail = exitSummary.orEmpty(), secondConfigured = prefs.secondExitOn,
-            second = second, secondDetail = secondDetail, groups = groups, labels = labels,
+            endpoint = endpoint, entryNote = getString(R.string.route_entry_note), exitPlace = mainExitPlace,
+            exitDetail = mainExitDetail, primaryProton = prefs.primaryProton,
+            secondConfigured = prefs.secondExitOn && !prefs.primaryProton,
+            second = if (prefs.primaryProton) null else second, secondDetail = secondDetail, groups = groups, labels = labels,
         )
     }
 

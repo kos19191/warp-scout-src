@@ -35,6 +35,8 @@ class RouteScreen(private val activity: Activity, private val onScan: () -> Unit
         val entryNote: String,
         val exitPlace: String,
         val exitDetail: String,
+        /** Основной интернет-egress сейчас Proton, а не WARP. */
+        val primaryProton: Boolean = false,
         /** Второй выход настроен и включён в настройках. */
         val secondConfigured: Boolean,
         /** Страна второго выхода в этой сессии: null — не поднят, "" — поднят, страна неизвестна. */
@@ -101,7 +103,7 @@ class RouteScreen(private val activity: Activity, private val onScan: () -> Unit
 
     private fun render(info: Info, first: Boolean) {
         val v = views ?: return
-        val key = listOf(info.mode, info.stateText, info.endpoint, info.exitPlace, info.second, info.net).joinToString("|")
+        val key = listOf(info.mode, info.stateText, info.endpoint, info.exitPlace, info.second, info.net, info.primaryProton).joinToString("|")
         if (!first && key == shownKey) return
         shownKey = key
 
@@ -114,7 +116,11 @@ class RouteScreen(private val activity: Activity, private val onScan: () -> Unit
         val map = v.routeMap
         map.youLabel = s(R.string.route_map_you, info.net)
         map.entryLabel = if (info.endpoint.isNotBlank()) s(R.string.route_map_entry, info.endpoint) else ""
-        map.warpLabel = s(R.string.route_map_warp, info.exitPlace.ifBlank { s(R.string.route_map_unknown) })
+        map.warpLabel = if (info.primaryProton) {
+            s(R.string.route_map_primary_proton, info.exitPlace.ifBlank { s(R.string.route_map_unknown) })
+        } else {
+            s(R.string.route_map_warp, info.exitPlace.ifBlank { s(R.string.route_map_unknown) })
+        }
         map.secondLabel = if (info.secondConfigured && (info.second != null || info.mode != RouteMapView.MODE_ON)) {
             s(R.string.route_map_second, info.second?.ifBlank { null } ?: s(R.string.route_map_unknown))
         } else {

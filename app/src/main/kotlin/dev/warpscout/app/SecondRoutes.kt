@@ -65,7 +65,7 @@ object SecondRoutes {
 
     /** Пора ли собирать: выбор поменялся, адресов нет или они старше суток. */
     fun needsBuild(prefs: Prefs, now: Long = System.currentTimeMillis()): Boolean =
-        prefs.secondExitOn && prefs.secondConf.isNotBlank() &&
+        !prefs.primaryProton && prefs.secondExitOn && prefs.secondConf.isNotBlank() &&
             (prefs.secondCidrs.isBlank() || signature(prefs) != prefs.secondBuiltSig ||
                 rulesChanged(prefs) || now - prefs.secondRoutesAt > STALE_MS)
 
