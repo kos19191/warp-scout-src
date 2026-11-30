@@ -168,6 +168,27 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN).shouldUseMasque())
             check("whitelist: принудительный MASQUE сохраняет приоритет",
                 unclearUdpOk.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque(force = true))
+            val tcpEndpoint = Endpoint("162.159.198.4", 443)
+            val tlsOnly = EndpointStats(
+                endpoint = tcpEndpoint,
+                samples = listOf(ProbeSample(tcpEndpoint, Verdict.TLS_OK, rttMs = 25.0)),
+                bestVerdict = Verdict.TLS_OK,
+                replies = 0,
+                attempts = 1
+            )
+            val tlsOnlyCandidate = Candidate(
+                config = WarpConfig(
+                    name = "TLS only",
+                    account = dev.warpscout.core.model.WarpAccount(
+                        "a=", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=", "172.16.0.2", "2606::1"
+                    ),
+                    endpoint = tcpEndpoint,
+                    junk = JunkLibrary.none()
+                ),
+                stats = tlsOnly,
+                parts = Scoring.evaluate(tlsOnly, junkSurvived = false)
+            )
+            check("whitelist: один TLS-ответ не делает WG-конфигурацию рабочей", !tlsOnlyCandidate.usable)
         }
         section("отмена подбора") {
             scanCancel()

@@ -24,8 +24,6 @@ import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.junk.SniSettings
 import dev.warpscout.core.junk.SniSource
 import dev.warpscout.core.net.WarpDefaults
-import dev.warpscout.core.tunnel.MasqueTransport
-import dev.warpscout.core.tunnel.TcpChannel
 import dev.warpscout.core.config.WgConf
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -410,7 +408,9 @@ class AutoTuner(
                     endpoint = ep,
                     samples = listOf(sample),
                     bestVerdict = sample.verdict,
-                    replies = if (sample.verdict == Verdict.TLS_OK) 1 else 0,
+                    // TLS говорит лишь о доступности TCP endpoint'а. Это не WG-handshake и не
+                    // разрешение сохранять конфигурацию: основной сервис пока поднимает WG по UDP.
+                    replies = 0,
                     attempts = 1
                 )
             }
@@ -419,6 +419,10 @@ class AutoTuner(
         wgProber.scan(endpoints, account, peerPublic, junk = null, isCancelled = { progress.isCancelled() }) { d, t, _ ->
             if (d % 25 == 0 || d == t) progress.progress(d, t, "первичный UDP-скан")
         }
+    }
+    if (whitelistMode) {
+        notes += "TLS-проверка MASQUE подтверждает только доступность TCP; реальный WG-handshake через TCP не подтверждён"
+        progress.log("MASQUE: TLS отвечает, но без ответа WireGuard через TCP точку не считаю рабочей")
     }
     if (progress.isCancelled()) return finish(spec, started, notes, emptyList(), emptyList(), account, progress, endpoints.size)
 
@@ -574,7 +578,7 @@ class AutoTuner(
     } else emptyList()
 
     var finalList = ordered
-    if (!progress.isCancelled() && spec.verifyThroughTunnel && tunnel != null && ordered.isNotEmpty() && spec.resources.isNotEmpty()) {
+    if (!progress.isCancelled() && spec.verifyThroughTunnel && tunnel != null && !whitelistMode && ordered.isNotEmpty() && spec.resources.isNotEmpty()) {
         // С 1.10.49-beta2 — не «три лучших по баллу» (это часто три московские точки одного
         // семейства), а лучший от каждого семейства адресов, затем новые подсети (см. [PointMix]).
         val toVerify = PointMix.forVerification(ordered, spec.verifyTop.coerceAtLeast(1))
@@ -625,6 +629,9 @@ class AutoTuner(
         val verifiedKeys = verified.mapTo(HashSet()) { it.config.endpoint.render() + "|" + it.junk.name }
         finalList = verified.sortedWith(verifiedOrder(spec.tunnelPriority)) +
             ordered.filter { (it.config.endpoint.render() + "|" + it.junk.name) !in verifiedKeys }.sortedByDescending { it.score }
+    } else if (whitelistMode && spec.verifyThroughTunnel) {
+        notes += "MASQUE TLS-кандидаты не проверены как WireGuard-туннель: TCP-транспорт не подключён к сервису"
+        progress.log("MASQUE: TLS-кандидаты только диагностические — не сохраняю их как рабочие WG-точки")
     } else if (tunnel == null && spec.verifyThroughTunnel) {
         notes += "Сборка без встроенного туннеля: проверка «изнутри» пропущена, отранжировано по сетевым пробам."
     }
