@@ -29,7 +29,6 @@
             android:name=".tunnel.WarpVpnService"
             android:process=":vpn"
             android:exported="false"
-            android:stopWithTask="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <property
@@ -55,9 +54,8 @@
             </intent-filter>
         </service>
 
-        <!-- Перезагрузка и обновление приложения убивают процесс туннеля. По умолчанию приёмник
-             поднимает его снова, только если перед этим туннель работал и его не выключали вручную;
-             отдельная настройка снимает это ограничение только для загрузки устройства. Оба события —
+        <!-- Перезагрузка и обновление приложения убивают процесс туннеля. Если перед этим туннель
+             работал и его не выключали вручную, приёмник поднимает его снова. Оба события —
              защищённые системные рассылки: подделать их стороннее приложение не может. -->
         <receiver
             android:name=".tunnel.TunnelAutoStart"

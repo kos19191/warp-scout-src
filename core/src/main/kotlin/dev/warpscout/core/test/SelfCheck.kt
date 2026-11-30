@@ -348,9 +348,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "8.34.70.3"
         )
         expect(
-            "приоритет ABROAD: зарубежный выход доминирует над числом открывшихся сайтов",
+            "очередь: через Москву открылось заметно больше — Москва первой",
             Shortlist.pick(listOf(cand("8.39.214.6", 6, "DME"), cand("8.34.70.3", 3, "HEL")), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host,
-            "8.34.70.3"
+            "8.39.214.6"
         )
         expect(
             "очередь: площадку не узнали — выше Москвы, ниже заграницы",
@@ -367,6 +367,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val stable = cand("8.39.214.6", 3, "DME", sustained = true)
         val unstable = cand("8.34.70.3", 6, "HEL", sustained = false)
         expect("приоритет STABILITY ставит выше устойчивый поток", Shortlist.pick(listOf(unstable, stable), limit = 1, priority = TuningPriority.STABILITY).single().config.endpoint.host, "8.39.214.6")
+        check("веса SPEED уменьшают влияние выхода", Weights().forPriority(TuningPriority.SPEED).exitAbroad < Weights().exitAbroad)
         check("веса ABROAD усиливают выход за рубежом", Weights().forPriority(TuningPriority.ABROAD).exitAbroad > Weights().exitAbroad)
         check("веса STABILITY усиливают устойчивость", Weights().forPriority(TuningPriority.STABILITY).dataSustained > Weights().dataSustained)
 
@@ -726,8 +727,6 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         )
         expect("настройки сервиса: автовыбор переживает JSON", ServiceSettings.fromJson(ServiceSettings(appAuto = true).toJson())?.appAuto, true)
         expect("настройки сервиса: старый снимок — автовыбор выключен", ServiceSettings.fromJson("{}")?.appAuto, false)
-        expect("настройки сервиса: ручное выключение не разрешает автоподъём по умолчанию", ServiceSettings.fromJson("{}")?.bootAfterManualStop, false)
-        expect("настройки сервиса: разрешение подъёма после ручного выключения переживает JSON", ServiceSettings.fromJson(ServiceSettings(bootAfterManualStop = true).toJson())?.bootAfterManualStop, true)
 
         // Итог для экрана: файл между процессами.
         val st = AppAuto.Status(
@@ -2883,23 +2882,6 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("trace: plus — тоже WARP", dev.warpscout.core.net.CfTrace.parse("colo=AMS\nwarp=plus")?.viaWarp, true)
         expect("trace: страница портала — не trace", dev.warpscout.core.net.CfTrace.parse("<html><body>login=1</body></html>"), null)
         expect("trace: пусто — не trace", dev.warpscout.core.net.CfTrace.parse(""), null)
-
-        // Внешний WARP и DNS роутера классифицируются независимо от проверки собственного туннеля.
-        val layerOn = dev.warpscout.core.net.ConnectionLayerDiagnosis.assess(
-            physicalTrace = warpOn, routerDns = listOf("198.18.0.12"), dohDns = listOf("149.154.167.99")
-        )
-        expect("слои: внешний WARP берётся из физического trace", layerOn.externalWarp, true)
-        expect("слои: FakeIP DNS — отдельный признак", layerOn.routerFakeIp, true)
-        val layerOff = dev.warpscout.core.net.ConnectionLayerDiagnosis.assess(
-            physicalTrace = warpOff, routerDns = listOf("149.154.167.99"), dohDns = listOf("149.154.167.99")
-        )
-        expect("слои: warp=off физической сети не смешивается с внутренним туннелем", layerOff.externalWarp, false)
-        expect("слои: обычный DNS не помечается FakeIP", layerOff.routerFakeIp, false)
-        val layerUnknown = dev.warpscout.core.net.ConnectionLayerDiagnosis.assess(
-            physicalTrace = null, routerDns = listOf("198.18.0.12"), dohDns = null
-        )
-        expect("слои: недоступный trace остаётся неизвестным", layerUnknown.externalWarp, null)
-        expect("слои: недоступный DoH не даёт ложного вывода о DNS", layerUnknown.routerFakeIp, false)
 
         // Итоги проверки, проба точки и метки дозора переживают снимок между процессами.
         val st = TunnelStatus(

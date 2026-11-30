@@ -58,15 +58,6 @@ class Prefs(private val context: Context) {
             }
             edit.apply()
         }
-        // Beta10: новый обход белых списков включён по умолчанию. В beta9 ключ был false по
-        // умолчанию, поэтому один раз включаем его и у обновившихся установок; после миграции
-        // человек может выключить переключатель вручную, и его выбор сохраняется.
-        if (!sp.getBoolean("whitelistConsiderDefaultBeta10", false)) {
-            sp.edit()
-                .putBoolean("whitelistConsiderDefaultBeta10", true)
-                .putBoolean("whitelistConsider", true)
-                .apply()
-        }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
 
@@ -143,26 +134,6 @@ class Prefs(private val context: Context) {
     var whitelistForce: Boolean
         get() = sp.getBoolean("whitelistForce", false)
         set(v) = sp.edit().putBoolean("whitelistForce", v).apply()
-
-    /** "Учитывать белые списки" на вкладке «Обход» → «Доступность». Включено — новые способы обхода
-     *  (MASQUE через российские релеи, скан белых списков, WG-over-TCP, AmneziaWG 2.0) начинают
-     *  работать; выключено — приложение ведёт себя как раньше. */
-    var whitelistConsider: Boolean
-        get() = sp.getBoolean("whitelistConsider", true)
-        set(v) {
-            sp.edit().putBoolean("whitelistConsider", v).apply()
-            pushToService()
-        }
-
-    /** Отсканированные рабочие SNI-домены белого списка текущего оператора (из WhitelistScanner). */
-    var whitelistWorkingSni: Set<String>
-        get() = sp.getStringSet("whitelistWorkingSni", emptySet()).orEmpty()
-        set(v) = sp.edit().putStringSet("whitelistWorkingSni", v).apply()
-
-    /** Когда последний раз сканировали белые списки (мс). */
-    var whitelistScanAt: Long
-        get() = sp.getLong("whitelistScanAt", 0L)
-        set(v) = sp.edit().putLong("whitelistScanAt", v).apply()
 
     var scheduleOn: Boolean
         get() = sp.getBoolean("schedule", false)
@@ -606,21 +577,13 @@ class Prefs(private val context: Context) {
     //
     // Каждую новую автоматику можно выключить, не дожидаясь новой версии: если на каком-то
     // телефоне или сети она ведёт себя плохо, человек сам решает, без неё лучше или с ней.
-    // У каждого — собственное безопасное значение по умолчанию. Читает их сервис — поэтому каждая запись уходит в его снимок.
+    // По умолчанию всё включено. Читает их сервис — поэтому каждая запись уходит в его снимок.
 
     /** Поднимать туннель самому после перезагрузки телефона и обновления приложения. */
     var featAutoStart: Boolean
         get() = sp.getBoolean("featAutoStart", true)
         set(v) {
             sp.edit().putBoolean("featAutoStart", v).apply()
-            pushToService()
-        }
-
-    /** После ручного отключения снова поднимать туннель при следующей загрузке устройства. */
-    var featBootAfterManualStop: Boolean
-        get() = sp.getBoolean("featBootAfterManualStop", false)
-        set(v) {
-            sp.edit().putBoolean("featBootAfterManualStop", v).apply()
             pushToService()
         }
 
@@ -667,7 +630,7 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
-    /** Цель подбора и порядок выдачи точек; безопасный дефолт — скорость. */
+    /** Главная цель подбора; старые настройки получают безопасное значение SPEED. */
     var tunnelPriority: TuningPriority
         get() = runCatching {
             TuningPriority.valueOf(sp.getString("tunnelPriority", TuningPriority.SPEED.name) ?: TuningPriority.SPEED.name)
@@ -1228,7 +1191,6 @@ class Prefs(private val context: Context) {
             listWifi = endpointsOf(ConfigShortlist.GROUP_WIFI),
             listMobile = endpointsOf(ConfigShortlist.GROUP_MOBILE),
             autoStart = featAutoStart,
-            bootAfterManualStop = featBootAfterManualStop,
             linkReconnect = featLinkReconnect,
             speedAuto = featSpeedAuto,
             freezeReconnect = featFreezeReconnect,
@@ -1254,10 +1216,6 @@ class Prefs(private val context: Context) {
             dpiStrategy = dpiStrategy,
             dpiOverrides = dpiOverrides,
             dpiCustom = dpiCustom,
-            // Обход белых списков (с 1.10.50-beta9): работает только когда переключатель
-            // «Учитывать белые списки» включён на вкладке «Обход» → «Доступность».
-            whitelistConsider = whitelistConsider,
-            whitelistWorkingSni = whitelistWorkingSni.toList().sorted(),
         )
     }
 
@@ -1278,8 +1236,6 @@ class Prefs(private val context: Context) {
         endpointSpec = endpointSpec(),
         junkProfiles = junkPool,
         whitelistForce = whitelistForce,
-        whitelistConsider = whitelistConsider,
-        whitelistWorkingSni = whitelistWorkingSni.toList().sorted(),
         net = NetSettings(attempts = attempts, timeoutMs = timeoutMs, concurrency = concurrency),
         // С 1.10.30 — отмеченное в «Что проверять». Проверки без VPN и через туннель включаются
         // отдельно, поэтому список нужен, если включена хоть одна из них.

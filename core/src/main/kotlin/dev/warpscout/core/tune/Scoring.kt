@@ -58,7 +58,7 @@ data class Weights(
     val exitAbroad: Int = 200,
     val exitRussia: Int = 200
 ) {
-    /** Профиль весов стратегии. Критические признаки работоспособности остаются во всех режимах. */
+    /** Профили весов стратегии, не отменяющие базовые проверки работоспособности. */
     fun forPriority(priority: TuningPriority): Weights = when (priority) {
         TuningPriority.SPEED -> copy(exitAbroad = 100, exitRussia = 100)
         TuningPriority.ABROAD -> copy(

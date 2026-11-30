@@ -46,8 +46,6 @@ import dev.warpscout.core.tunnel.SecondDefaults
 import dev.warpscout.core.tunnel.WelcomeApps
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 /**
@@ -65,9 +63,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Журнал подбора и флаг «Остановить» — общие для всех экранов (см. [scanLog]). */
     private val log: StringBuilder get() = scanLog
     private val cancelled: AtomicBoolean get() = scanCancelled
-    /** VPN другого приложения, замеченный уже после старта подбора; отмена защёлкивается до его конца. */
-    private val foreignVpnDuringScan = AtomicReference<String?>(null)
-    private val lastForeignVpnScanCheckAt = AtomicLong(0L)
     private val junkChecks = mutableListOf<MaterialCheckBox>()
     private var runStartedAt = 0L
     private var endpointBeforeRun = ""
@@ -488,7 +483,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.editSecondConf.setText(prefs.secondConf)
         binding.editSecondDomains.setText(prefs.secondDomains)
         updateSecondState()
-        binding.switchWhitelistConsider.isChecked = prefs.whitelistConsider
         suppressExportListener = false
         binding.editServer.setText(prefs.pinnedEndpoint)
         // Прежний ручной список CIDR (режим «вручную») становится «моими сайтами» (с 1.10.31).
@@ -528,7 +522,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.secondExitOn = binding.switchSecondExit.isChecked
         prefs.secondConf = binding.editSecondConf.text?.toString()?.trim().orEmpty()
         prefs.secondDomains = binding.editSecondDomains.text?.toString()?.trim().orEmpty()
-        prefs.whitelistConsider = binding.switchWhitelistConsider.isChecked
         prefs.pinnedEndpoint = binding.editServer.text?.toString()?.trim().orEmpty()
         // Готовые маршруты (allowedIpsText, адреса своих сайтов) с экрана больше не читаются:
         // их пишут только сборки — «Обновить списки», «Найти адреса сайтов», «Сохранить и применить».
@@ -596,7 +589,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     private fun fillFeatureSwitches() {
         binding.switchFeatAutoStart.isChecked = prefs.featAutoStart
-        binding.switchFeatBootAfterManualStop.isChecked = prefs.featBootAfterManualStop
         binding.switchFeatLink.isChecked = prefs.featLinkReconnect
         binding.switchFeatProbe.isChecked = prefs.featProbeBeforeSwitch
         binding.switchFeatSpeed.isChecked = prefs.featSpeedAuto
@@ -642,14 +634,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * действуют сразу; «DNS через туннель» — при следующем подъёме (это маршруты туннеля).
      */
     private fun setupFeatureSwitches() {
-        val priorityGroup = binding.root.findViewWithTag<android.widget.RadioGroup>("tunnelPriorityGroup")
-            ?: error("tunnelPriorityGroup missing from activity_main.xml")
-        priorityGroup.check(priorityGroup.getChildAt(prefs.tunnelPriority.ordinal).id)
-        priorityGroup.setOnCheckedChangeListener { group, checkedId ->
-            val index = group.indexOfChild(group.findViewById(checkedId))
-            val selected = when (index) {
-                1 -> TuningPriority.ABROAD
-                2 -> TuningPriority.STABILITY
+        val priorityGroup = binding.radioGroupTunnelPriority
+        priorityGroup.check(
+            when (prefs.tunnelPriority) {
+                TuningPriority.SPEED -> binding.radioTunnelPrioritySpeed.id
+                TuningPriority.ABROAD -> binding.radioTunnelPriorityAbroad.id
+                TuningPriority.STABILITY -> binding.radioTunnelPriorityStability.id
+            }
+        )
+        priorityGroup.setOnCheckedChangeListener { _, checkedId ->
+            val selected = when (checkedId) {
+                binding.radioTunnelPriorityAbroad.id -> TuningPriority.ABROAD
+                binding.radioTunnelPriorityStability.id -> TuningPriority.STABILITY
                 else -> TuningPriority.SPEED
             }
             if (selected != prefs.tunnelPriority) {
@@ -670,7 +666,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
         bind(binding.switchFeatAutoStart, getString(R.string.feat_autostart), { prefs.featAutoStart }, { prefs.featAutoStart = it })
-        bind(binding.switchFeatBootAfterManualStop, getString(R.string.feat_boot_after_manual_stop), { prefs.featBootAfterManualStop }, { prefs.featBootAfterManualStop = it })
         bind(binding.switchFeatLink, getString(R.string.feat_link), { prefs.featLinkReconnect }, { prefs.featLinkReconnect = it })
         bind(binding.switchFeatProbe, getString(R.string.feat_probe), { prefs.featProbeBeforeSwitch }, { prefs.featProbeBeforeSwitch = it })
         bind(binding.switchFeatSpeed, getString(R.string.feat_speed), { prefs.featSpeedAuto }, { prefs.featSpeedAuto = it })
@@ -690,13 +685,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             prefs.featSecondWhole = it
             runCatching { updateTunnelSummary() }
             if (tunnel.supported && tunnel.isUp) banner(getString(R.string.feat_second_whole_apply))
-        })
-        // 1.10.50-beta9: «Учитывать белые списки» — gate для новых способов обхода.
-        bind(binding.switchWhitelistConsider, getString(R.string.switch_whitelist_consider), { prefs.whitelistConsider }, {
-            prefs.whitelistConsider = it
-            runCatching {
-                banner(if (it) getString(R.string.whitelist_consider_on) else getString(R.string.whitelist_consider_off))
-            }
         })
     }
 
@@ -872,19 +860,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return super.dispatchTouchEvent(ev)
     }
 
-    @Deprecated("Deprecated in AndroidX; VPN consent still returns through this platform callback")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != TunnelController.REQUEST_VPN) return
-        if (resultCode == android.app.Activity.RESULT_OK) {
-            TunnelDebug.stage("разрешение Android на VPN выдано — продолжаю подключение")
-            binding.root.post { if (!isFinishing && !isDestroyed) toggleTunnel() }
-        } else {
-            TunnelDebug.stage("разрешение Android на VPN отклонено — подключение не запускалось")
-            banner(getString(R.string.vpn_permission_denied), error = true)
-        }
-    }
-
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(STATE_TAB, selectedTab)
@@ -934,7 +909,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             accordion.add(GROUP_UPDATES, binding.groupUpdatesHead, binding.groupUpdatesBody, binding.groupUpdatesArrow)
             accordion.add(GROUP_THEME, binding.groupThemeHead, binding.groupThemeBody, binding.groupThemeArrow)
             accordion.add(GROUP_RESET, binding.groupResetHead, binding.groupResetBody, binding.groupResetArrow)
-            accordion.add(GROUP_ABOUT, binding.groupAboutHead, binding.groupAboutBody, binding.groupAboutArrow)
             settingsGroups = accordion
         }.onFailure { t ->
             runCatching { accordion.showAll() }
@@ -2254,8 +2228,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         endpointBeforeRun = prefs.lastTunedEndpoint
         log.setLength(0)
         binding.textLog.text = ""
-        foreignVpnDuringScan.set(null)
-        lastForeignVpnScanCheckAt.set(0L)
         cancelled.set(false)
         refreshLogBox()
         binding.progress.visibility = View.VISIBLE
@@ -2295,24 +2267,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * Подбор не запущен: работает VPN другого приложения (с 1.10.45). Говорим, что делать, и даём
      * дорогу в настройки VPN Android — там его можно отключить и снять «Постоянную VPN».
      */
-    private fun blockIfForeignVpn(): Boolean {
-        val iface = ForeignVpn.find(this, ownUp = tunnel.supported && (tunnel.isUp || tunnel.active)) ?: return false
-        warnForeignVpn(iface)
-        return true
-    }
-
-    /** Разрешение запрашивается на экране, до скана или старта сервиса; иначе Android промпт терялся. */
-    private fun ensureVpnPermission(): Boolean {
-        val allowed = tunnel.ensurePermission(this)
-        if (!allowed) {
-            TunnelDebug.stage("VPN не запущен: ожидаю подтверждение разрешения Android")
-            banner(getString(R.string.vpn_permission_requesting))
-        }
-        return allowed
-    }
-
     private fun warnForeignVpn(iface: String) {
-        TunnelDebug.stage("действие не выполнено: работает другой VPN ($iface) — свой VPN не запускаю и чужой не отключаю")
+        TunnelDebug.stage("подбор не запущен: работает другой VPN ($iface) — попросил его выключить")
         banner(getString(R.string.foreign_vpn_banner), error = true)
         if (isFinishing || isDestroyed) return
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
@@ -2321,31 +2277,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             .setPositiveButton(R.string.foreign_vpn_settings) { _, _ -> openVpnSettings() }
             .setNegativeButton(R.string.foreign_vpn_ok, null)
             .show()
-    }
-
-    /** Красное предупреждение о другом VPN временное: убираем его, когда системный VPN исчез. */
-    private fun clearForeignVpnWarningIfResolved() {
-        if (!::binding.isInitialized || binding.cardBanner.visibility != View.VISIBLE) return
-        if (!bannerIsError || binding.textBanner.text?.toString() != getString(R.string.foreign_vpn_banner)) return
-        val otherVpn = ForeignVpn.find(this, ownUp = tunnel.supported && (tunnel.isUp || tunnel.active))
-        if (otherVpn == null) hideBanner()
-    }
-
-    /** После смерти VPN-процесса даём путь к ограничениям фоновой работы прошивки. */
-    private fun showServiceKilledHelp() {
-        if (isFinishing || isDestroyed) return
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.service_killed_help_title)
-            .setMessage(R.string.service_killed_help_message)
-            .setPositiveButton(R.string.service_killed_settings) { _, _ -> openAppDetailsSettings() }
-            .setNegativeButton(R.string.service_killed_dismiss, null)
-            .show()
-    }
-
-    private fun openAppDetailsSettings() {
-        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-            .setData(Uri.parse("package:$packageName"))
-        runCatching { startActivity(intent) }
     }
 
     /** Системные настройки VPN; нет такого экрана — общие настройки сетей. */
@@ -2367,18 +2298,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         scanFraction = -1f
         scanActivityText = ""
         if (!::binding.isInitialized) return
-        val foreignDuringScan = foreignVpnDuringScan.getAndSet(null)
-        if (foreignDuringScan != null) {
-            binding.progress.visibility = View.GONE
-            binding.btnStop.visibility = View.GONE
-            binding.btnTunnel.isEnabled = tunnel.supported
-            binding.btnTunnel.setText(if (tunnel.isUp) R.string.btn_tunnel_off else R.string.btn_tunnel_on)
-            binding.textStatus.setText(R.string.scan_stopped_foreign_vpn)
-            updateSimple()
-            warnForeignVpn(foreignDuringScan)
-            // Не восстанавливаем прежний WilyScout поверх VPN, который включился во время подбора.
-            return
-        }
         // Список лучших точек обновился — его видно и в «Резервной» упрощённого экрана.
         runCatching { renderShortlist() }
         updateSimple()
@@ -2430,8 +2349,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun connectAfterScan() {
         val cfg = currentConfig() ?: return noConfig()
-        if (blockIfForeignVpn() || !ensureVpnPermission()) return
+        if (!ensureVpnPermission()) return
         connectWithFallback(cfg)
+    }
+
+    /** Разрешение Android — отдельный этап подключения, а не отказ без объяснения. */
+    private fun ensureVpnPermission(): Boolean {
+        if (tunnel.ensurePermission(this)) return true
+        banner(getString(R.string.vpn_permission_requesting))
+        return false
+    }
+
+    @Deprecated("Android permission result callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != TunnelController.REQUEST_VPN) return
+        if (resultCode == RESULT_OK) {
+            banner(getString(R.string.vpn_permission_granted))
+        } else {
+            banner(getString(R.string.vpn_permission_denied), error = true)
+        }
     }
 
     /**
@@ -2458,21 +2395,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (found) getString(R.string.scan_restore_found, target)
             else getString(R.string.scan_restore_previous)
         )
-        if (blockIfForeignVpn() || !ensureVpnPermission()) return
+        if (!ensureVpnPermission()) return
         connectWithFallback(cfg)
     }
 
     private fun setupButtons() {
-        val showKilledServiceHelp = {
-            if (TunnelStatusBus.death == TunnelStatusBus.DEATH_KILLED) showServiceKilledHelp()
-        }
-        binding.cardConnStatus.setOnClickListener { showKilledServiceHelp() }
-        binding.cardConnStatus.isClickable = true
-        binding.cardConnStatus.isFocusable = true
-        binding.simple.simpleState.setOnClickListener { showKilledServiceHelp() }
-        binding.simple.simpleState.isClickable = true
-        binding.simple.simpleState.isFocusable = true
-
         // «Сканировать и подобрать»: находит точку и, если она есть, сразу поднимает туннель.
         // Раньше после подбора надо было ещё нажать «Подключить», и это ровно тот шаг, на котором
         // человек терялся: подбор закончился, на экране цифры, кнопка внизу.
@@ -2858,7 +2785,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         binding.btnTunnel.setOnClickListener { toggleTunnel() }
         binding.btnLogClear.setOnClickListener { clearJournal() }
-
     }
 
     /**
@@ -3051,27 +2977,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.textLogHint.visibility = if (log.isBlank()) View.VISIBLE else View.GONE
     }
 
-    /**
-     * Подбор регулярно спрашивает sink, не нажал ли человек «Остановить». Используем эти точки
-     * опроса, чтобы заметить и автоматически включившийся VPN; Engine также проверяет это для
-     * фоновых запусков, у которых нет MainActivity sink.
-     */
-    private fun monitorForeignVpnDuringScan(): String? {
-        foreignVpnDuringScan.get()?.let { return it }
-        val now = android.os.SystemClock.elapsedRealtime()
-        val previous = lastForeignVpnScanCheckAt.get()
-        if (now - previous < 350L || !lastForeignVpnScanCheckAt.compareAndSet(previous, now)) return null
-        val iface = ForeignVpn.find(this, ownUp = tunnel.supported && (tunnel.isUp || tunnel.active))
-        if (iface != null && foreignVpnDuringScan.compareAndSet(null, iface)) {
-            TunnelDebug.stage("подбор остановлен: во время работы включился другой VPN ($iface)")
-            cancelled.set(true)
-        }
-        return foreignVpnDuringScan.get()
-    }
-
     /** Приёмник прогресса: ядро зовёт его из своего потока, поэтому всё в runOnUiThread. */
     private fun sink(): ProgressSink = object : ProgressSink {
-        override fun isCancelled(): Boolean = cancelled.get() || monitorForeignVpnDuringScan() != null
+        override fun isCancelled(): Boolean = cancelled.get()
 
         override fun log(message: String) = runOnUiThread {
             if (log.isNotEmpty()) log.append('\n')
@@ -4176,7 +4084,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             banner(getString(R.string.top3_already))
             return
         }
-        if (blockIfForeignVpn() || !ensureVpnPermission()) return
+        if (!ensureVpnPermission()) return
         TunnelDebug.stage("переключение из топа: ${entry.endpoint} · шум ${entry.junk}")
         // Туннель работает — сначала спрашиваем выбранную точку пробой рядом с ним, рабочий туннель
         // не трогая. В журнале 14:29 человек трижды выбирал точки, которые дозор уже полтора часа
@@ -4444,9 +4352,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             banner(getString(R.string.banner_stopped))
             return
         }
-        // Запрашиваем системное разрешение до запуска первого подбора: иначе человек ждёт скан,
-        // после которого неочевидный отказ авто-подключения выглядит как «VPN даже не спросил».
-        if (blockIfForeignVpn() || !ensureVpnPermission()) return
         val cfg = currentConfig()
         if (cfg == null) {
             // Конфигурации ещё нет — первый запуск или всё стёрли. Раньше кнопка отвечала тостом
@@ -4466,6 +4371,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             startScan(autoConnect = true, mode = if (both) Engine.SCAN_BOTH else Engine.SCAN_CURRENT)
             return
         }
+        if (!ensureVpnPermission()) return
         connectWithFallback(cfg)
     }
 
@@ -4482,7 +4388,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun connectWithFallback(base: WarpConfig, preferred: WarpConfig? = null) {
-        if (blockIfForeignVpn()) return
         if (connecting) {
             // Молча игнорировать нельзя: со стороны это выглядит как «кнопка не работает».
             banner(getString(R.string.tunnel_connecting_busy))
@@ -4544,31 +4449,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 return manualStop
             }
             var winner: WarpConfig? = null
-            var foreignDuringConnect: String? = null
-            var lastForeignCheckAt = 0L
-            fun detectForeignDuringConnect(): String? {
-                foreignDuringConnect?.let { return it }
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastForeignCheckAt < 250L) return null
-                lastForeignCheckAt = now
-                val iface = ForeignVpn.find(
-                    this@MainActivity,
-                    ownUp = tunnel.supported && (tunnel.isUp || tunnel.active)
-                )
-                if (iface != null) {
-                    foreignDuringConnect = iface
-                    TunnelDebug.stage("подключение остановлено: во время работы включился другой VPN ($iface)")
-                    runCatching { tunnel.stop() }
-                }
-                return foreignDuringConnect
-            }
             val failures = StringBuilder()
             var preferredWhy = ""
             // Внимание: здесь НЕЛЬЗЯ проверять cancelled — это флаг отмены скана. Он остаётся true
             // после любого нажатия «Стоп» и раньше тихо обрывал подключение на первой же итерации.
             for ((i, cfg) in candidates.withIndex()) {
                 if (winner != null) break
-                if (detectForeignDuringConnect() != null) break
                 // Выключили во время перебора — следующую точку не стартуем. Раньше перебор шёл
                 // дальше, а новый старт снимал отметку «выключил сам»: туннель включался вопреки
                 // человеку, выключившему его плиткой или из уведомления.
@@ -4586,12 +4472,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     }
                 }
                 TunnelDebug.stage("точка $n/${candidates.size}: ${cfg.endpoint.render()}, шум ${cfg.junk.name}")
-                val ok = runCatching {
-                    tunnel.startAndAwait(cfg, 5000, connectMark) {
-                        stopRequested() || detectForeignDuringConnect() != null
-                    }
-                }.getOrDefault(false)
-                if (detectForeignDuringConnect() != null) break
+                val ok = runCatching { tunnel.startAndAwait(cfg, 5000, connectMark) { stopRequested() } }.getOrDefault(false)
                 if (stopRequested(fresh = true)) break
                 if (ok) {
                     winner = cfg
@@ -4621,7 +4502,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     TunnelDebug.stage("туннель выключен вручную во время перебора — следующие точки не пробую")
                 }
             }
-            val used = if (cancelled || foreignDuringConnect != null) null else winner
+            val used = if (cancelled) null else winner
             runOnUiThread {
                 connecting = false
                 connectCancel = false
@@ -4634,12 +4515,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 if (screenResumed) startTunnelPolling() else stopTunnelPolling()
                 updateTunnelButton()
                 updateTunnelDiagnostics()
-                if (foreignDuringConnect != null) {
-                    binding.btnTunnel.setText(R.string.btn_tunnel_on)
-                    binding.textStatus.setText(R.string.connect_stopped_foreign_vpn)
-                    renderShortlist()
-                    warnForeignVpn(foreignDuringConnect!!)
-                } else if (cancelled) {
+                if (cancelled) {
                     // Сервис ещё может не успеть сообщить, что выключился: подпись ставим сразу.
                     binding.btnTunnel.setText(R.string.btn_tunnel_on)
                     renderShortlist()
@@ -5114,7 +4990,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private val tunnelPollerTask = object : Runnable {
         override fun run() {
             updateTunnelDiagnostics()
-            clearForeignVpnWarningIfResolved()
             if (!tunnel.supported) return
             runCatching { maybeAskTelegram() }
             // Отметка «сейчас подключён» в списке трёх должна появляться сразу после подъёма
@@ -5624,8 +5499,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         up && linkBad -> OrbFace(PowerOrbView.STATE_ERROR, getString(R.string.simple_state_no_link), uptimeClock(snap))
         up -> OrbFace(PowerOrbView.STATE_ON, getString(R.string.simple_state_on), uptimeClock(snap))
-        TunnelStatusBus.death == TunnelStatusBus.DEATH_KILLED ->
-            OrbFace(PowerOrbView.STATE_ERROR, getString(R.string.simple_service_closed), getString(R.string.simple_service_closed_hint))
         phase == TunnelStatus.PHASE_NO_NETWORK ->
             OrbFace(PowerOrbView.STATE_CONNECTING, getString(R.string.simple_state_no_network), getString(R.string.simple_tap_to_stop))
         held || phase == TunnelStatus.PHASE_STARTING || phase == TunnelStatus.PHASE_RECONNECTING ->
@@ -7708,7 +7581,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         s.simpleTunnelValue.setTextSize(sp, 18f)
         s.simpleBackupValue.setTextSize(sp, 18f)
+        s.simpleTunnelChange.setTextSize(sp, 15f)
         s.simpleBackupChange.setTextSize(sp, 15f)
+        ContextCompat.getDrawable(this, R.drawable.ic_pencil)?.mutate()?.let { pencil ->
+            pencil.setBounds(0, 0, dp(18f), dp(18f))
+            pencil.setTint(accent)
+            s.simpleTunnelChange.setCompoundDrawablesRelative(pencil, null, null, null)
+            s.simpleTunnelChange.compoundDrawablePadding = dp(8f)
+        }
         s.simpleModeLine.visibility = View.VISIBLE
         s.simpleModeRow.alpha = 0.85f
         s.simpleModeSwitch.scaleX = 0.9f
@@ -7797,7 +7677,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.groupUpdatesHead to R.drawable.ic_update,
             binding.groupThemeHead to R.drawable.ic_set_theme,
             binding.groupResetHead to R.drawable.ic_set_reset,
-            binding.groupAboutHead to R.drawable.ic_nav_settings,
             binding.bypassAvailHead to R.drawable.ic_byp_avail,
             binding.bypassDpiHead to R.drawable.ic_byp_dpi,
             binding.bypassTgHead to R.drawable.ic_byp_tg,
@@ -8111,7 +7990,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val GROUP_UPDATES = "updates"
         const val GROUP_THEME = "theme"
         const val GROUP_RESET = "reset"
-        const val GROUP_ABOUT = "about"
 
         /** Список приложений в «Маршрутах» (с 1.10.49-beta6) — тот же Prefs.settingsOpen, не переименовывать. */
         const val GROUP_APPS_LIST = "apps_list"

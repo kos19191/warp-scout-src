@@ -372,7 +372,7 @@ data class ServiceSettings(
     /** То же для мобильной сети (её можно подобрать, не уходя с Wi-Fi). */
     val listMobile: List<String> = emptyList(),
     // Переключатели новых функций — каждую можно выключить, не дожидаясь новой версии, если она
-    // на каком-то телефоне или сети ведёт себя плохо. Значение по умолчанию задано у каждого поля.
+    // на каком-то телефоне или сети ведёт себя плохо. По умолчанию всё включено.
 
     /** Поднимать туннель самому после перезагрузки и обновления (если он был включён). */
     val autoStart: Boolean = true,
@@ -443,13 +443,6 @@ data class ServiceSettings(
     val dpiOverrides: List<String> = emptyList(),
     /** Своя стратегия — строка ByeDPI (см. DpiStrategy). */
     val dpiCustom: String = "",
-    /** На загрузке устройства разрешить автоподъём даже после ручного отключения. */
-    val bootAfterManualStop: Boolean = false,
-    /** "Учитывать белые списки" с вкладки «Обход» → «Доступность» (с 1.10.50-beta9). Если false —
-     *  все новые способы обхода белых списков выключены, приложение ведёт себя как раньше. */
-    val whitelistConsider: Boolean = false,
-    /** Рабочие SNI-домены белого списка текущего оператора (из WhitelistScanner). */
-    val whitelistWorkingSni: List<String> = emptyList(),
 ) {
 
     fun toJson(): String = JsonVal.obj(
@@ -465,7 +458,6 @@ data class ServiceSettings(
         "listWifi" to JsonVal.arr(listWifi.map { JsonVal.str(it) }),
         "listMobile" to JsonVal.arr(listMobile.map { JsonVal.str(it) }),
         "autoStart" to JsonVal.bool(autoStart),
-        "bootAfterManualStop" to JsonVal.bool(bootAfterManualStop),
         "linkReconnect" to JsonVal.bool(linkReconnect),
         "speedAuto" to JsonVal.bool(speedAuto),
         "freezeReconnect" to JsonVal.bool(freezeReconnect),
@@ -483,8 +475,6 @@ data class ServiceSettings(
         "dpiStrategy" to JsonVal.str(dpiStrategy),
         "dpiOverrides" to JsonVal.arr(dpiOverrides.map { JsonVal.str(it) }),
         "dpiCustom" to JsonVal.str(dpiCustom),
-        "whitelistConsider" to JsonVal.bool(whitelistConsider),
-        "whitelistWorkingSni" to JsonVal.arr(whitelistWorkingSni.map { JsonVal.str(it) }),
     ).render()
 
     companion object {
@@ -515,7 +505,6 @@ data class ServiceSettings(
                 listMobile = strings(obj, "listMobile"),
                 // Нет поля (снимок от старой версии) — функция включена, как и по умолчанию.
                 autoStart = obj.bool("autoStart") ?: true,
-                bootAfterManualStop = obj.bool("bootAfterManualStop") ?: false,
                 linkReconnect = obj.bool("linkReconnect") ?: true,
                 speedAuto = obj.bool("speedAuto") ?: true,
                 freezeReconnect = obj.bool("freezeReconnect") ?: true,
@@ -539,8 +528,6 @@ data class ServiceSettings(
                 dpiStrategy = obj.str("dpiStrategy")?.takeIf { it.isNotBlank() } ?: "auto",
                 dpiOverrides = strings(obj, "dpiOverrides"),
                 dpiCustom = obj.str("dpiCustom").orEmpty(),
-                whitelistConsider = obj.bool("whitelistConsider") ?: false,
-                whitelistWorkingSni = strings(obj, "whitelistWorkingSni"),
             )
         }
     }

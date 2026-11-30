@@ -275,11 +275,7 @@
     <!-- Сервис туннеля закрыт не человеком: говорим, почему, и что нажать. -->
     <string name="conn_off_updated">● Туннель выключен: приложение обновилось — нажми «Включить туннель»</string>
     <string name="conn_off_rebooted">● Туннель выключен: телефон перезагружался — нажми «Включить туннель»</string>
-    <string name="conn_off_killed">● Туннель выключен: система закрыла сервис — нажми сюда для настроек фоновой работы</string>
-    <string name="service_killed_help_title">Система остановила VPN-сервис</string>
-    <string name="service_killed_help_message">WilyScout держит туннель отдельным постоянным сервисом, но некоторые прошивки, особенно Xiaomi/HyperOS, могут завершать его вместе с «Закрыть все» или ограничениями батареи.\n\nНа Xiaomi открой настройки приложения и проверь: «Автозапуск» включён; «Экономия батареи» → «Нет ограничений»; в списке недавних приложений закрепи WilyScout значком замка. Названия пунктов зависят от версии прошивки.\n\nAndroid не позволяет приложению пережить принудительную остановку пользователем или системой. Если после этих настроек сервис всё равно закрывается, отправь журнал диагностики и модель телефона.</string>
-    <string name="service_killed_settings">Настройки приложения</string>
-    <string name="service_killed_dismiss">Понятно</string>
+    <string name="conn_off_killed">● Туннель выключен: система закрыла сервис туннеля — нажми «Включить туннель»</string>
     <string name="conn_on">● Туннель работает · %1$s · %2$s</string>
     <string name="conn_starting">● Подключаюсь… точка %1$s</string>
     <string name="conn_starting_plain">● Подключаюсь…</string>
@@ -373,8 +369,6 @@
     <string name="simple_brand">WilyScout</string>
     <string name="simple_orb_desc">Включить или выключить туннель</string>
     <string name="simple_state_off">Выключено</string>
-    <string name="simple_service_closed">Сервис остановлен</string>
-    <string name="simple_service_closed_hint">Нажми для настроек фоновой работы</string>
     <string name="simple_state_connecting">Подключаю…</string>
     <string name="simple_state_cancelling">Отменяю…</string>
     <string name="simple_state_on">Подключено</string>
@@ -459,7 +453,6 @@
     <string name="feat_title">Автоматика</string>
     <string name="feat_hint">Каждую автоматику можно выключить, если на твоём телефоне или сети она мешает. Действует сразу, без переподключения.</string>
     <string name="feat_autostart">Поднимать туннель после перезагрузки и обновления</string>
-    <string name="feat_boot_after_manual_stop">Подключаться при каждой загрузке, даже после ручного отключения</string>
     <string name="feat_link">Переподключаться, если через туннель нет связи</string>
     <string name="feat_probe">Проверять точку перед переключением</string>
     <string name="feat_speed">Замерять скорость после подключения</string>
@@ -471,7 +464,8 @@
     <string name="tunnel_priority_abroad">По зарубежному выходу</string>
     <string name="tunnel_priority_stability">По стабильности шума</string>
     <string name="tunnel_priority_summary">Какое качество важнее при подборе точки: быстрая связь, выход за границу или устойчивый шум обхода DPI.</string>
-    <string name="vpn_permission_requesting">Чтобы подключить VPN, подтвердите системный запрос Android. Если он не появился, проверьте разрешение WilyScout в системных настройках VPN.</string>
+    <string name="vpn_permission_requesting">Подтвердите системный запрос Android. Если он не появился, проверьте разрешение WilyScout в системных настройках VPN.</string>
+    <string name="vpn_permission_granted">Разрешение выдано. Нажмите «Подключить» ещё раз, чтобы запустить туннель.</string>
     <string name="vpn_permission_denied">Разрешение на VPN не выдано. Подключение не запущено.</string>
     <string name="feat_tg_second">Telegram: предлагать второй выход, если через WARP медиа тормозит (спросит уведомлением)</string>
     <string name="feat_app_auto">Эксперимент: выход для приложений — сам (сравнивает WARP и второй выход; в отчёте подбора — «Приложения по точкам»)</string>
@@ -916,21 +910,11 @@
     <string name="second_file_applying">Второй выход: конфиг из файла, сервер %1$s — применяю…</string>
     <string name="second_file_saved">Второй выход: конфиг из файла, сервер %1$s — сохранено, заработает при подключении туннеля</string>
     <!-- Подбор при VPN другого приложения (с 1.10.45, см. ForeignVpn) -->
-    <string name="foreign_vpn_title">Обнаружен другой VPN</string>
-    <string name="foreign_vpn_msg">Сейчас работает VPN другого приложения (интерфейс %1$s). Если он включился во время поиска или подключения, WilyScout остановил эту работу; чужой VPN не отключался. Android поддерживает один активный VPN.\n\nЧтобы продолжить, отключи другой VPN. Если у него включена «Постоянная VPN» / Always-on, выключи и её в настройках Android — иначе он может запускаться снова. Нажми «Настройки VPN», отключи другой VPN и повтори действие.</string>
+    <string name="foreign_vpn_title">Сначала выключи другой VPN</string>
+    <string name="foreign_vpn_msg">Сейчас работает VPN другого приложения (интерфейс %1$s). Подбор при нём не запускаю: замеры шли бы через чужой туннель, а не через твою сеть, и точка подобралась бы неправильная. Выключить чужой VPN WilyScout сам не может — так устроен Android.\n\nВыключи его в его приложении или в настройках VPN и запусти подбор снова. Если у того приложения включена «Постоянная VPN», сними её там же.</string>
     <string name="foreign_vpn_settings">Настройки VPN</string>
-    <string name="foreign_vpn_ok">Не сейчас</string>
-    <string name="foreign_vpn_banner">Поиск или подключение остановлены: активен другой VPN</string>
-    <string name="scan_stopped_foreign_vpn">Поиск остановлен: включился VPN другого приложения</string>
-    <string name="connect_stopped_foreign_vpn">Подключение остановлено: включился VPN другого приложения</string>
-    <string name="vpn_conflict_channel">Конфликт VPN</string>
-    <string name="vpn_conflict_channel_description">Сообщения, когда автоподключение пропущено из-за другого VPN.</string>
-    <string name="vpn_conflict_notice_title">WilyScout не подключился</string>
-    <string name="vpn_conflict_notice_text">Работает другой VPN (%1$s). Нажми, чтобы открыть настройки VPN.</string>
-    <string name="vpn_conflict_notice_big">Подключение WilyScout не начато: работает другой VPN (%1$s). WilyScout его не отключал. Причина: %2$s. Нажми, чтобы открыть настройки VPN.</string>
-    <string name="vpn_conflict_reason_boot">событие загрузки телефона</string>
-    <string name="vpn_conflict_reason_service">другой VPN был обнаружен перед запуском туннеля</string>
-    <string name="vpn_conflict_status">Другой VPN активен (%1$s) — WilyScout не подключался</string>
+    <string name="foreign_vpn_ok">Понятно</string>
+    <string name="foreign_vpn_banner">Подбор не запущен: работает другой VPN — выключи его и повтори</string>
     <!-- Proton кнопкой при выключенном туннеле (с 1.10.45) -->
     <string name="proton_need_tunnel_title">Сначала включи туннель</string>
     <string name="proton_need_tunnel_msg">Proton из России закрыт, поэтому ключ WilyScout получает через свой туннель, а он сейчас выключен: без него запрос, скорее всего, не дойдёт (так выглядит ошибка «Unable to resolve host vpn-api.proton.me»).\n\n«Включить туннель» — включу его и сам открою выбор способа, как только туннель заработает. Нужен режим «весь трафик» или «всё, кроме российских сетей».</string>
@@ -982,13 +966,6 @@
     <!-- «Обход» гармошкой (с 1.10.49-beta8): подписи под заголовками разделов. -->
     <string name="group_avail_summary">Что открывается через туннель и без VPN; проверить сейчас</string>
     <string name="group_dpi_summary">Проверка провайдера, обход DPI в туннеле, свой приём</string>
-
-    <!-- 1.10.50-beta9: переключатель обхода белых списков на вкладке «Обход» → «Доступность». -->
-    <string name="switch_whitelist_consider">Учитывать белые списки</string>
-    <string name="switch_whitelist_consider_note">На мобильном интернете с ТСПУ (default-deny) включает новые способы обхода: MASQUE через российские релеи, скан белых списков, WG-over-TCP, доноры SNI гаджетов. Работает только когда включено.</string>
-    <string name="whitelist_consider_off">Обход белых списков выключен — приложение ведёт себя как раньше.</string>
-    <string name="whitelist_consider_on">Обход белых списков включен — новые способы обхода доступны.</string>
-
     <string name="group_tg_summary">Найти и проверить прокси MTProto, добавить в Telegram одной кнопкой</string>
     <string name="group_second_title">Второй выход</string>
     <string name="tone_selected">выбран</string>
@@ -1041,27 +1018,4 @@
     <string name="route_sub_second">целиком через второй выход%1$s</string>
     <string name="route_sub_warp">через выход WARP%1$s</string>
     <string name="route_note">Это схема, а не карта: где на самом деле стоят серверы, она не показывает. Настройки маршрутов — в расширенном режиме, вкладки «Маршруты» и «Обход».</string>
-
-    <!-- ══════ раздел «О приложении» ══════ -->
-    <string name="group_about_title">О приложении</string>
-    <string name="group_about_summary">Как работает WilyScout, WARP, второй выход и обход белых списков</string>
-
-    <string name="about_title">О приложении WilyScout</string>
-    <string name="about_text">
-WilyScout ищет в вашей сети адрес Cloudflare WARP, который пропускает трафик, поднимает на нём туннель WireGuard/AmneziaWG и держит его сам: переподключается после обрыва и смены сети, меняет точку входа, когда прежняя перестала отвечать, и показывает, что реально открывается.
-
-Что делает приложение:
-• Подбор точки — сканирует WARP-адреса, проверяет рукопожатие и пропуск данных, выбирает самую быструю и стабильную точку.
-• Shum (обход DPI) — подмешивает мусорные пакеты к трафику внутри туннеля, чтобы провайдер не узнал WireGuard и не резал его.
-• Второй выход — отдельный туннель (например, Proton Free) для выбранных приложений (ChatGPT, Claude, Gemini, TikTok и др.), если основной WARP с ними не справляется.
-• Обход белых списков — на сетях с ТСПУ default-deny (мобильный интернет) трафик идёт через TCP 443 к доменам из белого списка с ротацией SNI.
-
-Приложение не собирает ваши персональные данные и не хранит историю посещений. Тоннель поднимается только на вашем устройстве.
-
-Вопросы, баги, предложения — пишите в канал Telegram (ссылка ниже).
-    </string>
-
-    <string name="about_telegram_title">Вопросы и поддержка</string>
-    <string name="about_telegram_text">Канал в Telegram: можно написать свои вопросы</string>
-    <string name="about_telegram_link">https://t.me/+fVPYG28PDxA1MDli</string>
 </resources>

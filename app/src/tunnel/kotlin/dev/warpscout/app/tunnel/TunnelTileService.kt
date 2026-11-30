@@ -71,20 +71,6 @@ class TunnelTileService : TileService() {
             updateTile()
             return
         }
-        val foreignVpn = dev.warpscout.app.ForeignVpn.find(this, ownUp = false)
-        if (foreignVpn != null) {
-            TunnelDebug.error(
-                "плитка: подключение не начато — работает другой VPN ($foreignVpn); чужой VPN не отключаю",
-                "открой уведомление и отключи другой VPN/Always-on в настройках VPN"
-            )
-            dev.warpscout.app.VpnConflictNotice.show(
-                this,
-                foreignVpn,
-                getString(R.string.vpn_conflict_reason_service)
-            )
-            updateTile()
-            return
-        }
         val text = Prefs(this).lastConfigText
         if (text.isBlank()) {
             // Конфига ещё нет: единственный разумный ход — открыть приложение и нажать «Проверить».
