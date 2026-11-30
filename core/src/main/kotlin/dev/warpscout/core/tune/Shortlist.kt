@@ -5,17 +5,8 @@ import dev.warpscout.core.model.Candidate
 /**
  * Отбор тройки лучших кандидатов для быстрого переключения.
  *
- * Победитель подбора — один, но сеть режет адреса выборочно: точка, которая открылась сейчас, к
- * вечеру может перестать пропускать handshake. Повторный скан — минуты и разогрев радио, поэтому
- * пользователю нужны готовые замены, и они уже есть в отчёте: второе и третье места.
- *
- * Главное правило отбора — **разные точки входа**. Три варианта с одного адреса и разным профилем
- * шума выглядят как выбор, а на деле падают вместе: если сеть зарезала адрес, ей всё равно, что мы
- * положили в мусорные пакеты. Поэтому сначала берём по одному кандидату с разных endpoint'ов, и
- * только потом добираем оставшиеся места другими профилями шума на уже выбранных адресах.
- *
- * Ранжирование — как в [AutoTuner.finish]: сначала «сколько реально открылось изнутри туннеля»
- * (это факт), потом сетевой балл (это оценка).
+ * Живые, реально работающие точки обязательны при любом приоритете; выбранная пользователем цель
+ * управляет порядком среди них. Первым делом берём разные endpoint'ы, затем — другие профили шума.
  */
 object Shortlist {
 
@@ -25,13 +16,14 @@ object Shortlist {
     /** Годится ли кандидат в очередь (см. [Candidate.usable]). */
     fun usable(c: Candidate): Boolean = c.usable
 
-    fun pick(candidates: List<Candidate>, limit: Int = LIMIT): List<Candidate> {
+    fun pick(
+        candidates: List<Candidate>,
+        limit: Int = LIMIT,
+        priority: TuningPriority = TuningPriority.SPEED
+    ): List<Candidate> {
         if (limit <= 0 || candidates.isEmpty()) return emptyList()
-        // Мёртвых и «рукопожатие есть, данных нет» не предлагаем вовсе — даже когда других нет.
-        // Раньше при пустом списке живых в тройку шли молчащие точки (журнал 22.11 16:32: три точки
-        // по 60 баллов, ни одна не ответила), подключение перебирало заведомо мёртвое, а прежняя
-        // рабочая тройка затиралась. Пустой итог означает «тройку не трогать».
-        val pool = candidates.filter { usable(it) }.sortedWith(rank())
+        // Мёртвых и «рукопожатие есть, данных нет» не предлагаем вовсе.
+        val pool = candidates.filter { usable(it) }.sortedWith(rank(priority))
 
         val result = ArrayList<Candidate>(limit)
         val endpoints = HashSet<String>()
@@ -49,38 +41,33 @@ object Shortlist {
         return result
     }
 
-    /**
-     * Тот же порядок, что у победителя подбора: проверенное изнутри важнее непроверенного, дальше
-     * число открытых сайтов, дальше балл. Без этого на первое место мог попасть кандидат, который
-     * отвечает на handshake, но не пускает трафик.
-     */
-    private fun rank(): Comparator<Candidate> =
+    /** Одинаковый режим ранжирования и в победителе подбора, и в очереди переключения. */
+    private fun rank(priority: TuningPriority): Comparator<Candidate> =
         compareByDescending<Candidate> { it.resourcesTotal > 0 }
-            .thenByDescending { opened(it) }
-            .thenByDescending { dev.warpscout.core.net.ExitSite.rank(it.site) }
-            // Ответ через туннель пришёл — выше тех, у кого данные не проверяли (старые отчёты).
+            .thenComparing(verifiedOrder(priority))
+
+    /**
+     * Среди кандидатов с результатами изнутри туннеля, ранжируем по выбранной цели. Наличие
+     * проверенных результатов остаётся выше старых/непроверенных данных — факт важнее догадки.
+     */
+    fun verifiedOrder(priority: TuningPriority = TuningPriority.SPEED): Comparator<Candidate> {
+        val byOpened = compareByDescending<Candidate> { opened(it) }
+        val byExit = compareByDescending<Candidate> { dev.warpscout.core.net.ExitSite.rank(it.site) }
+        val bySpeed = compareByDescending<Candidate> { dev.warpscout.core.net.SpeedTest.bucket(it.speedKbps) }
+        val byStability = compareByDescending<Candidate> { it.stats.dataSustained }
+            .thenByDescending { it.parts.junkSurvival }
             .thenByDescending { it.stats.dataReplies > 0 }
-            // Одинаково открывшиеся — по ступени скорости через туннель (см. SpeedTest.bucket).
-            .thenByDescending { dev.warpscout.core.net.SpeedTest.bucket(it.speedKbps) }
-            .thenByDescending { it.score }
+            .thenByDescending { it.stats.lossPct * -1.0 }
+            .thenByDescending { it.stats.jitterMs?.let { jitter -> -jitter } ?: Double.NEGATIVE_INFINITY }
+        val byScore = compareByDescending<Candidate> { it.score }
+        return when (priority) {
+            TuningPriority.SPEED -> bySpeed.thenComparing(byOpened).thenComparing(byScore)
+            TuningPriority.ABROAD -> byExit.thenComparing(byOpened).thenComparing(bySpeed).thenComparing(byScore)
+            TuningPriority.STABILITY -> byStability.thenComparing(byOpened).thenComparing(byScore)
+        }
+    }
 
-    /**
-     * Порядок проверенных изнутри — общий для победителя подбора и первой строки тройки: сколько
-     * открылось → где выход → ступень скорости → балл.
-     */
-    fun verifiedOrder(): Comparator<Candidate> =
-        compareByDescending<Candidate> { opened(it) }
-            .thenByDescending { dev.warpscout.core.net.ExitSite.rank(it.site) }
-            .thenByDescending { dev.warpscout.core.net.SpeedTest.bucket(it.speedKbps) }
-            .thenByDescending { it.score }
-
-    /**
-     * Сколько открылось изнутри, и выход за рубежом — как ещё один открывшийся сайт (с 1.10.34).
-     * Через российскую площадку Cloudflare медиа Telegram и часть сайтов режут фильтры (журнал
-     * 23.11), а проверка «открылось» этого почти не видит: соединение с Telegram открывается.
-     * Поэтому при равенстве или разнице в один сайт первой идёт точка с выходом за рубежом, а
-     * точка, через которую открылось заметно больше, остаётся первой и с выходом через Москву.
-     */
+    /** Заграница учитывается как ещё один открывшийся ресурс, но usability всё равно обязательна. */
     fun opened(c: Candidate): Int =
         if (c.resourcesTotal > 0 && dev.warpscout.core.net.ExitSite.isAbroad(c.site)) c.resourcesOk + 1 else c.resourcesOk
 

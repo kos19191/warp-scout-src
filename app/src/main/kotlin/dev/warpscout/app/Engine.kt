@@ -427,7 +427,7 @@ class Engine(private val context: Context) {
     private fun saveShortlist(result: TuningResult, network: String, handshakeOnly: Boolean, sink: ProgressSink) {
         val prefs = Prefs(context)
         runCatching {
-            val picked = Shortlist.pick(result.report.candidates)
+            val picked = Shortlist.pick(result.report.candidates, priority = prefs.tunnelPriority)
             val savedAt = System.currentTimeMillis()
             val entries = picked.mapNotNull { cand ->
                 val composed = ConfigComposer.applyPrefs(cand.config, prefs, prefs.junkPool)

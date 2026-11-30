@@ -38,6 +38,7 @@ import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.report.ConfigExport
 import dev.warpscout.core.report.Report
 import dev.warpscout.core.tune.ProgressSink
+import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.core.tune.TuningResult
 import dev.warpscout.core.tunnel.AppExit
 import dev.warpscout.core.tunnel.ExitRouter
@@ -641,6 +642,30 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * действуют сразу; «DNS через туннель» — при следующем подъёме (это маршруты туннеля).
      */
     private fun setupFeatureSwitches() {
+        val priorityGroup = binding.tunnelPriorityGroup
+        priorityGroup.check(
+            when (prefs.tunnelPriority) {
+                TuningPriority.SPEED -> R.id.tunnelPrioritySpeed
+                TuningPriority.ABROAD -> R.id.tunnelPriorityAbroad
+                TuningPriority.STABILITY -> R.id.tunnelPriorityStability
+            }
+        )
+        priorityGroup.setOnCheckedChangeListener { _, checkedId ->
+            val selected = when (checkedId) {
+                R.id.tunnelPriorityAbroad -> TuningPriority.ABROAD
+                R.id.tunnelPriorityStability -> TuningPriority.STABILITY
+                else -> TuningPriority.SPEED
+            }
+            if (selected != prefs.tunnelPriority) {
+                prefs.tunnelPriority = selected
+                val label = when (selected) {
+                    TuningPriority.SPEED -> R.string.tunnel_priority_speed
+                    TuningPriority.ABROAD -> R.string.tunnel_priority_abroad
+                    TuningPriority.STABILITY -> R.string.tunnel_priority_stability
+                }
+                TunnelDebug.stage("приоритет подбора: ${getString(label)}")
+            }
+        }
         fun bind(view: com.google.android.material.materialswitch.MaterialSwitch, name: String, get: () -> Boolean, set: (Boolean) -> Unit) {
             view.setOnCheckedChangeListener { _, isChecked ->
                 if (isChecked == get()) return@setOnCheckedChangeListener
@@ -849,6 +874,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    @Deprecated("Deprecated in AndroidX; VPN consent still returns through this platform callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != TunnelController.REQUEST_VPN) return
+        if (resultCode == android.app.Activity.RESULT_OK) {
+            TunnelDebug.stage("разрешение Android на VPN выдано — продолжаю подключение")
+            binding.root.post { if (!isFinishing && !isDestroyed) toggleTunnel() }
+        } else {
+            TunnelDebug.stage("разрешение Android на VPN отклонено — подключение не запускалось")
+            banner(getString(R.string.vpn_permission_denied), error = true)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -2267,6 +2305,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return true
     }
 
+    /** Разрешение запрашивается на экране, до скана или старта сервиса; иначе Android промпт терялся. */
+    private fun ensureVpnPermission(): Boolean {
+        val allowed = tunnel.ensurePermission(this)
+        if (!allowed) {
+            TunnelDebug.stage("VPN не запущен: ожидаю подтверждение разрешения Android")
+            banner(getString(R.string.vpn_permission_requesting))
+        }
+        return allowed
+    }
+
     private fun warnForeignVpn(iface: String) {
         TunnelDebug.stage("действие не выполнено: работает другой VPN ($iface) — свой VPN не запускаю и чужой не отключаю")
         banner(getString(R.string.foreign_vpn_banner), error = true)
@@ -2386,7 +2434,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun connectAfterScan() {
         val cfg = currentConfig() ?: return noConfig()
-        if (blockIfForeignVpn() || !tunnel.ensurePermission(this)) return
+        if (blockIfForeignVpn() || !ensureVpnPermission()) return
         connectWithFallback(cfg)
     }
 
@@ -2414,7 +2462,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (found) getString(R.string.scan_restore_found, target)
             else getString(R.string.scan_restore_previous)
         )
-        if (blockIfForeignVpn() || !tunnel.ensurePermission(this)) return
+        if (blockIfForeignVpn() || !ensureVpnPermission()) return
         connectWithFallback(cfg)
     }
 
@@ -4132,7 +4180,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             banner(getString(R.string.top3_already))
             return
         }
-        if (blockIfForeignVpn() || !tunnel.ensurePermission(this)) return
+        if (blockIfForeignVpn() || !ensureVpnPermission()) return
         TunnelDebug.stage("переключение из топа: ${entry.endpoint} · шум ${entry.junk}")
         // Туннель работает — сначала спрашиваем выбранную точку пробой рядом с ним, рабочий туннель
         // не трогая. В журнале 14:29 человек трижды выбирал точки, которые дозор уже полтора часа
@@ -4400,6 +4448,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             banner(getString(R.string.banner_stopped))
             return
         }
+        // Запрашиваем системное разрешение до запуска первого подбора: иначе человек ждёт скан,
+        // после которого неочевидный отказ авто-подключения выглядит как «VPN даже не спросил».
+        if (blockIfForeignVpn() || !ensureVpnPermission()) return
         val cfg = currentConfig()
         if (cfg == null) {
             // Конфигурации ещё нет — первый запуск или всё стёрли. Раньше кнопка отвечала тостом
@@ -4419,7 +4470,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             startScan(autoConnect = true, mode = if (both) Engine.SCAN_BOTH else Engine.SCAN_CURRENT)
             return
         }
-        if (blockIfForeignVpn() || !tunnel.ensurePermission(this)) return
         connectWithFallback(cfg)
     }
 

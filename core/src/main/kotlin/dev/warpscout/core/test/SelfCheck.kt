@@ -50,6 +50,7 @@ import dev.warpscout.core.state.TunnelStatus
 import dev.warpscout.core.model.Candidate
 import dev.warpscout.core.tune.Scoring
 import dev.warpscout.core.tune.Shortlist
+import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.core.tune.Weights
 import dev.warpscout.core.wg.Wg
 import dev.warpscout.core.tune.NoiseBook
@@ -324,7 +325,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("балл: молчащей точке заграница не помогает", Scoring.evaluate(deadSt, false, site = "HEL").exit, 0)
 
         // Очередь: при равных или почти равных сайтах первой — точка с выходом за рубежом.
-        fun cand(host: String, ok: Int, site: String?): Candidate {
+        fun cand(host: String, ok: Int, site: String?, speed: Int = 20_000, sustained: Boolean = false): Candidate {
             val cfg = WarpConfig(
                 name = "тест",
                 account = WarpAccount("a=", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=", "172.16.0.2", "2606::1"),
@@ -332,32 +333,42 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 junk = JunkLibrary.tlsFixed(),
                 allowedIps = "0.0.0.0/0, ::/0"
             )
-            val es = EndpointStats(cfg.endpoint, emptyList(), Verdict.HANDSHAKE_OK, 1, 1)
-            return Candidate(cfg, es, Scoring.evaluate(es, true, ok, 6, site = site), emptyList(), ok, 6, 20_000, site = site)
+            val sample = ProbeSample(cfg.endpoint, Verdict.HANDSHAKE_OK, 40.0, 1, "tls-fixed", dataTried = true, dataMs = 60.0, dataSustained = sustained)
+            val es = EndpointStats(cfg.endpoint, listOf(sample), Verdict.HANDSHAKE_OK, 1, 1)
+            return Candidate(cfg, es, Scoring.evaluate(es, true, ok, 6, site = site), emptyList(), ok, 6, speed, site = site)
         }
         expect(
             "очередь: поровну открылось — первой выход за рубежом",
-            Shortlist.pick(listOf(cand("8.39.214.6", 5, "DME"), cand("8.34.70.3", 5, "HEL")), limit = 1).single().config.endpoint.host,
+            Shortlist.pick(listOf(cand("8.39.214.6", 5, "DME"), cand("8.34.70.3", 5, "HEL")), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host,
             "8.34.70.3"
         )
         expect(
             "очередь: за рубежом на сайт меньше — всё равно первой",
-            Shortlist.pick(listOf(cand("8.39.214.6", 6, "DME"), cand("8.34.70.3", 5, "HEL")), limit = 1).single().config.endpoint.host,
+            Shortlist.pick(listOf(cand("8.39.214.6", 6, "DME"), cand("8.34.70.3", 5, "HEL")), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host,
             "8.34.70.3"
         )
         expect(
             "очередь: через Москву открылось заметно больше — Москва первой",
-            Shortlist.pick(listOf(cand("8.39.214.6", 6, "DME"), cand("8.34.70.3", 3, "HEL")), limit = 1).single().config.endpoint.host,
+            Shortlist.pick(listOf(cand("8.39.214.6", 6, "DME"), cand("8.34.70.3", 3, "HEL")), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host,
             "8.39.214.6"
         )
         expect(
             "очередь: площадку не узнали — выше Москвы, ниже заграницы",
-            Shortlist.pick(listOf(cand("8.39.214.6", 5, "DME"), cand("8.6.112.7", 5, null), cand("8.34.70.3", 5, "HEL")))
+            Shortlist.pick(listOf(cand("8.39.214.6", 5, "DME"), cand("8.6.112.7", 5, null), cand("8.34.70.3", 5, "HEL")), priority = TuningPriority.ABROAD)
                 .joinToString(",") { it.config.endpoint.host },
             "8.34.70.3,8.6.112.7,8.39.214.6"
         )
-        val verified = listOf(cand("8.39.214.6", 5, "DME"), cand("8.34.70.3", 5, "HEL")).sortedWith(Shortlist.verifiedOrder())
+        val verified = listOf(cand("8.39.214.6", 5, "DME"), cand("8.34.70.3", 5, "HEL")).sortedWith(Shortlist.verifiedOrder(TuningPriority.ABROAD))
         expect("подбор: победитель — тот же, что первая строка тройки", verified.first().config.endpoint.host, "8.34.70.3")
+        val fastRussia = cand("8.39.214.6", 5, "DME", speed = 90_000)
+        val slowAbroad = cand("8.34.70.3", 5, "HEL", speed = 5_000)
+        expect("приоритет SPEED ставит выше быструю точку", Shortlist.pick(listOf(slowAbroad, fastRussia), limit = 1).single().config.endpoint.host, "8.39.214.6")
+        expect("приоритет ABROAD ставит выше зарубежный выход", Shortlist.pick(listOf(fastRussia, slowAbroad), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host, "8.34.70.3")
+        val stable = cand("8.39.214.6", 3, "DME", sustained = true)
+        val unstable = cand("8.34.70.3", 6, "HEL", sustained = false)
+        expect("приоритет STABILITY ставит выше устойчивый поток", Shortlist.pick(listOf(unstable, stable), limit = 1, priority = TuningPriority.STABILITY).single().config.endpoint.host, "8.39.214.6")
+        check("веса ABROAD усиливают выход за рубежом", Weights().forPriority(TuningPriority.ABROAD).exitAbroad > Weights().exitAbroad)
+        check("веса STABILITY усиливают устойчивость", Weights().forPriority(TuningPriority.STABILITY).dataSustained > Weights().dataSustained)
 
         // Снимки между процессами: новые поля и прежний формат.
         val tg = TunnelStatus(tgMedia = dev.warpscout.core.net.TelegramMedia.SLOW, tgMediaKbps = 420, tgMediaAt = 5L, tgSecond = true)

@@ -11,6 +11,7 @@ import dev.warpscout.core.net.PoolMode
 import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.presets.RoutePresets
 import dev.warpscout.core.state.ServiceSettings
+import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.core.tune.TuningSpec
 
 /**
@@ -666,6 +667,13 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    /** Цель подбора и порядок выдачи точек; безопасный дефолт — скорость. */
+    var tunnelPriority: TuningPriority
+        get() = runCatching {
+            TuningPriority.valueOf(sp.getString("tunnelPriority", TuningPriority.SPEED.name) ?: TuningPriority.SPEED.name)
+        }.getOrDefault(TuningPriority.SPEED)
+        set(v) = sp.edit().putString("tunnelPriority", v.name).apply()
+
     /**
      * «Браузер — только к нужным сайтам» (с 1.10.35, так решил человек 23.11): браузер среди
      * выбранных приложений идёт через туннель только к сайтам второго выхода, своим сайтам и
@@ -1285,7 +1293,9 @@ class Prefs(private val context: Context) {
         enableIpv6Address = enableIpv6,
         checkBaselineResources = checkResources,
         verifyThroughTunnel = verifyInTunnel,
-        tunnelSettleMs = 8000
+        tunnelSettleMs = 8000,
+        seekAbroad = featAbroadSearch,
+        tunnelPriority = tunnelPriority
     )
 
     companion object {

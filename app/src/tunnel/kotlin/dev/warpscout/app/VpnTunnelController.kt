@@ -35,9 +35,21 @@ class VpnTunnelController(private val context: Context) : TunnelController {
             VpnConflictNotice.show(activity, foreignVpn, activity.getString(R.string.vpn_conflict_reason_service))
             return false
         }
-        val request = runCatching { VpnService.prepare(activity) }.getOrNull()
+        val request = try {
+            VpnService.prepare(activity)
+        } catch (t: Throwable) {
+            TunnelDebug.error("не удалось проверить разрешение на VPN: ${t.javaClass.simpleName}: ${t.message}")
+            return false
+        }
         if (request == null) return true
-        runCatching { activity.startActivityForResult(request, REQUEST_VPN) }
+        try {
+            activity.startActivityForResult(request, TunnelController.REQUEST_VPN)
+        } catch (t: Throwable) {
+            TunnelDebug.error(
+                "Android не открыл запрос разрешения на VPN: ${t.javaClass.simpleName}: ${t.message}",
+                "открой системные настройки VPN и разреши WilyScout"
+            )
+        }
         return false
     }
 
@@ -228,8 +240,6 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     override fun verifier(): TunnelVerifier = VpnTunnelVerifier(context)
 
     companion object {
-        const val REQUEST_VPN = 4211
-
         /**
          * Сколько ждать итога проверки данных с её начала: сама проверка — до 4 с (см.
          * DataGate.WINDOW_MS; с 1.10.30 она ждёт и позднего ответа), плюс запас на запись и чтение

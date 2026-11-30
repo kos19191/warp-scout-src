@@ -10,6 +10,10 @@ import dev.warpscout.core.tune.TunnelVerifier
  * В сборке `tunnel` работает [VpnTunnelController] поверх VpnService.
  */
 interface TunnelController {
+    companion object {
+        const val REQUEST_VPN = 4211
+    }
+
     val supported: Boolean
     val isUp: Boolean
     val status: String

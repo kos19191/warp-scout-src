@@ -131,6 +131,8 @@ data class TuningSpec(
      * Россию, — иначе подбор раз за разом подтверждал бы московские точки и не смотрел остальные.
      */
     val seekAbroad: Boolean = false,
+    /** Цель ранжирования кандидатов; SPEED сохраняет прежнюю оценку задержки по умолчанию. */
+    val tunnelPriority: TuningPriority = TuningPriority.SPEED,
     /** Принудительно включать режим белых списков (MASQUE TCP 443), игнорируя детект сети. */
     val whitelistForce: Boolean = false,
     /** "Учитывать белые списки" с вкладки «Обход» → «Доступность» (с 1.10.50-beta9).
@@ -370,6 +372,7 @@ class AutoTuner(
         whitelistMode: Boolean = false
     ): TuningResult {
     val peerPublic = Crypto.unBase64(account.peerPublicB64)
+    val scoringWeights = weights.forPriority(spec.tunnelPriority)
 
     // SNI-пул для режима белых списков: отсканированные рабочие → доноры гаджетов (Selfsteal).
     if (whitelistMode) {
@@ -542,7 +545,7 @@ class AutoTuner(
                 EndpointStats(endpoint, stats.samples + tlsSample, Verdict.TLS_OK, stats.replies, stats.attempts)
             } else stats
             val site = siteByHost[endpoint.host]
-            val parts = Scoring.evaluate(effectiveStats, survived, 0, 0, weights, plain = profile.isEmpty, site = site)
+            val parts = Scoring.evaluate(effectiveStats, survived, 0, 0, scoringWeights, plain = profile.isEmpty, site = site)
             candidates.add(
                 Candidate(
                     config = buildConfig(spec, account, endpoint, profile, parts.total),
@@ -562,7 +565,7 @@ class AutoTuner(
             Candidate(
                 buildConfig(spec, account, top.endpoint, JunkLibrary.none(), 0),
                 top,
-                Scoring.evaluate(top, null, 0, 0, weights, plain = true),
+                Scoring.evaluate(top, null, 0, 0, scoringWeights, plain = true),
                 top.samples
             )
         )
@@ -614,7 +617,7 @@ class AutoTuner(
                     (cand.site?.let { " · выход ${dev.warpscout.core.net.ExitSite.describe(it)}" } ?: "")
             )
             val parts = Scoring.evaluate(
-                cand.stats, cand.stats.replies > 0, ok, spec.resources.size, weights, plain = cand.junk.isEmpty, site = cand.site
+                cand.stats, cand.stats.replies > 0, ok, spec.resources.size, scoringWeights, plain = cand.junk.isEmpty, site = cand.site
             )
             verified.add(
                 cand.copy(
@@ -633,7 +636,7 @@ class AutoTuner(
         // открывшихся выше тот, через кого быстрее качается (ступенями, см. SpeedTest.bucket).
         // Проверенные — уже не первые N по баллу, поэтому остаток — по ключу, а не drop(N).
         val verifiedKeys = verified.mapTo(HashSet()) { it.config.endpoint.render() + "|" + it.junk.name }
-        finalList = verified.sortedWith(verifiedOrder()) +
+        finalList = verified.sortedWith(verifiedOrder(spec.tunnelPriority)) +
             ordered.filter { (it.config.endpoint.render() + "|" + it.junk.name) !in verifiedKeys }.sortedByDescending { it.score }
     } else if (tunnel == null && spec.verifyThroughTunnel) {
         notes += "Сборка без встроенного туннеля: проверка «изнутри» пропущена, отранжировано по сетевым пробам."
@@ -695,7 +698,7 @@ class AutoTuner(
                 continue
             }
             val stats = cand.stats.copy(samples = cand.stats.samples + sample)
-            val parts = Scoring.evaluate(stats, stats.replies > 0, 0, 0, weights, plain = cand.junk.isEmpty, site = cand.site)
+            val parts = Scoring.evaluate(stats, stats.replies > 0, 0, 0, weights.forPriority(spec.tunnelPriority), plain = cand.junk.isEmpty, site = cand.site)
             val idx = candidates.indexOf(cand)
             if (idx >= 0) candidates[idx] = cand.copy(stats = stats, parts = parts)
             val ok = sample.dataSustained
@@ -759,7 +762,7 @@ class AutoTuner(
      * сайт, с 1.10.34) → где выход → ступень скорости через туннель → балл. Один и тот же для списка
      * и победителя (см. [Shortlist]), иначе «лучший» и первая строка топ-3 расходились бы.
      */
-    private fun verifiedOrder(): Comparator<Candidate> = Shortlist.verifiedOrder()
+    private fun verifiedOrder(priority: TuningPriority = TuningPriority.SPEED): Comparator<Candidate> = Shortlist.verifiedOrder(priority)
 
     /** Когда приватного ключа нет: только «закрыт/открыт» и TLS. Честно помечаем низкую уверенность. */
     private fun runHeuristicOnly(
@@ -779,7 +782,7 @@ class AutoTuner(
             val udp = wgProber.probe(ep, account, peerPub, null).stats
             val stats = EndpointStats(ep, udp.samples + tls, Verdict.bestOf(udp.bestVerdict, tls.verdict),
                 udp.replies + (if (tls.verdict == Verdict.TLS_OK) 1 else 0), udp.attempts + 1)
-            val parts = Scoring.evaluate(stats, null, 0, 0, weights)
+            val parts = Scoring.evaluate(stats, null, 0, 0, weights.forPriority(spec.tunnelPriority))
             Candidate(buildConfig(spec, account, ep, JunkLibrary.tlsFixed(), parts.total), stats, parts)
         }.toList().sortedByDescending { it.score }
         // Здесь рукопожатий нет вовсе (нет ключа) — это догадка по TLS/UDP, и годность по ответу
@@ -839,7 +842,7 @@ class AutoTuner(
         val pool = if (requireUsable) candidates.filter { it.usable } else candidates
         val verifiedAny = pool.filter { it.resourcesTotal > 0 }
         val best = if (verifiedAny.any { it.resourcesOk > 0 }) {
-            verifiedAny.sortedWith(verifiedOrder()).firstOrNull()
+            verifiedAny.sortedWith(verifiedOrder(spec.tunnelPriority)).firstOrNull()
         } else {
             pool.maxByOrNull { it.score }
         }

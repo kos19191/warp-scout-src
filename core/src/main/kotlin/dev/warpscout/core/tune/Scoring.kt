@@ -57,7 +57,28 @@ data class Weights(
     val dataSustained: Int = 200,
     val exitAbroad: Int = 200,
     val exitRussia: Int = 200
-)
+) {
+    /** Профиль весов стратегии. Критические признаки работоспособности остаются во всех режимах. */
+    fun forPriority(priority: TuningPriority): Weights = when (priority) {
+        TuningPriority.SPEED -> copy(exitAbroad = 100, exitRussia = 100)
+        TuningPriority.ABROAD -> copy(
+            latencyBands = latencyBands.map { (limit, score) -> limit to (score * 0.65).toInt() },
+            exitAbroad = 750,
+            exitRussia = 500
+        )
+        TuningPriority.STABILITY -> copy(
+            latencyBands = latencyBands.map { (limit, score) -> limit to (score * 0.4).toInt() },
+            stableBands = stableBands.map { (limit, score) -> limit to (score * 2).coerceAtMost(400) },
+            jitterBands = jitterBands.map { (limit, score) -> limit to (score * 2).coerceAtMost(200) },
+            junkSurvived = 650,
+            junkBlocked = 350,
+            plainPenalty = 350,
+            dataSustained = 700,
+            exitAbroad = 80,
+            exitRussia = 80
+        )
+    }
+}
 
 object Scoring {
 
