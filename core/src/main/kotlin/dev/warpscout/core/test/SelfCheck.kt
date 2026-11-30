@@ -168,6 +168,15 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN).shouldUseMasque())
             check("whitelist: MASQUE включается только явным принудительным запросом",
                 unclearUdpOk.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque(force = true))
+            val regularPool = EndpointSpec(subnets = listOf("188.114.97."), ports = listOf(500))
+            check("обычный UDP-подбор сохраняет настроенные AWG-подсети, не подменяет на MASQUE",
+                dev.warpscout.core.tune.endpointSpecForScan(regularPool, whitelistMode = false) == regularPool)
+            val explicitPool = regularPool.copy(mode = PoolMode.EXPLICIT, hostnames = listOf("188.114.97.1:500"))
+            check("явный список адресов не подменяется даже при MASQUE-режиме",
+                dev.warpscout.core.tune.endpointSpecForScan(explicitPool, whitelistMode = true) == explicitPool)
+            check("только явно выбранный MASQUE-режим использует MASQUE-подсети",
+                dev.warpscout.core.tune.endpointSpecForScan(regularPool, whitelistMode = true).subnets ==
+                    dev.warpscout.core.net.WarpDefaults.MASQUE_SUBNETS)
             val tcpEndpoint = Endpoint("162.159.198.4", 443)
             val tlsOnly = EndpointStats(
                 endpoint = tcpEndpoint,

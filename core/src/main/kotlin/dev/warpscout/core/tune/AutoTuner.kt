@@ -169,6 +169,24 @@ class TuningResult(
 )
 
 /**
+ * При обычном подборе сохраняет UDP/AWG-пул из настроек. MASQUE-подсети подставляем только в
+ * явном MASQUE-режиме; проверка одного лишь TLS не делает эти адреса пригодными для WireGuard/UDP.
+ */
+internal fun endpointSpecForScan(spec: EndpointSpec, whitelistMode: Boolean): EndpointSpec = when {
+    spec.mode == PoolMode.EXPLICIT || !whitelistMode -> spec
+    else -> EndpointSpec(
+        subnets = WarpDefaults.MASQUE_SUBNETS,
+        hostnames = emptyList(),
+        ports = WarpDefaults.MASQUE_PORTS,
+        octetRange = 1..10,
+        mode = PoolMode.STRATIFIED,
+        samplesPerKey = 2,
+        maxEndpoints = 200,
+        seed = spec.seed
+    )
+}
+
+/**
  * Основной конвейер:
  *
  *   1. берём ключи (генератор → кеш → ручной);
@@ -366,27 +384,15 @@ class AutoTuner(
     val peerPublic = Crypto.unBase64(account.peerPublicB64)
     val scoringWeights = weights.forPriority(spec.tunnelPriority)
 
-    // P1: в режиме белых списков используем MASQUE TCP-endpoints (162.159.198/199.*, 443/8443/…)
-    // вместо AWG UDP. WgProber не сможет проверить их по UDP, поэтому пул строим из MASQUE
-    // подсетей, а проверка пойдёт через TlsProber (TLS_OK — признак живого endpoint'а).
-    val endpointSpec = if (spec.endpointSpec.mode == dev.warpscout.core.net.PoolMode.EXPLICIT) {
-        spec.endpointSpec // явный список — используем как есть
-    } else {
-        val masqueSpec = dev.warpscout.core.net.EndpointSpec(
-            subnets = dev.warpscout.core.net.WarpDefaults.MASQUE_SUBNETS,
-            hostnames = emptyList(),
-            ports = dev.warpscout.core.net.WarpDefaults.MASQUE_PORTS,
-            octetRange = 1..10,
-            mode = dev.warpscout.core.net.PoolMode.STRATIFIED,
-            samplesPerKey = 2,
-            maxEndpoints = 200,
-            seed = spec.endpointSpec.seed
-        )
-        if (whitelistMode) {
-            notes += "Пул endpoint'ов переключён на MASQUE подсети (TCP 443)"
-            progress.log("пул: MASQUE подсети для белых списков")
-        }
-        masqueSpec
+    // Не заменять обычный UDP/AWG пул MASQUE-подсетями, если автоматический MASQUE не выбран.
+    // Раньше `else` подставлял MASQUE для любого неявного списка, но сообщение об этом появлялось
+    // только при whitelistMode=true: обычный подбор тихо сканировал UDP на 162.159.198/199.*.
+    val endpointSpec = endpointSpecForScan(spec.endpointSpec, whitelistMode)
+    if (whitelistMode && spec.endpointSpec.mode != PoolMode.EXPLICIT) {
+        notes += "Пул endpoint'ов переключён на MASQUE подсети (TCP 443)"
+        progress.log("пул: MASQUE подсети для белых списков")
+    } else if (spec.endpointSpec.mode != PoolMode.EXPLICIT) {
+        progress.log("пул: обычные AWG/WireGuard UDP-подсети ${endpointSpec.subnets.joinToString()}")
     }
 
     // Прежняя очередь — в пул первой: её точек могут не быть в выборке пула.
