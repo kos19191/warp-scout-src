@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta2 for the existing beta channel; keep code monotonic so it installs over beta1.
-        versionCode = 108
-        versionName = "1.10.51-beta2"
+        // Beta3: import and edit a config as the custom second exit.
+        versionCode = 109
+        versionName = "1.10.51-beta3"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

@@ -11,6 +11,10 @@ on:
         description: "Опубликовать оба APK в GitHub Release"
         type: boolean
         default: false
+      release_draft:
+        description: "Создать релиз как черновик (не публиковать пользователям)"
+        type: boolean
+        default: false
       release_tag:
         description: "Тег релиза (пусто → latest-preview)"
         required: false
@@ -416,6 +420,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          INPUT_DRAFT: ${{ github.event.inputs.release_draft }}
           VERSION: ${{ steps.pack.outputs.version }}
           ASSET_SUFFIX: ${{ steps.pack.outputs.asset_suffix }}
         run: |
@@ -430,6 +435,12 @@ jobs:
           # «пять последних» считает только теги версий vX.Y.Z — беты их не вытесняют.
           BETA=0
           if [[ "$TAG" == *-beta* ]]; then BETA=1; fi
+          DRAFT=0
+          if [[ "${INPUT_DRAFT:-false}" == "true" ]]; then DRAFT=1; fi
+          if [ "$DRAFT" = "1" ] && [ "$BETA" != "1" ]; then
+            echo "::error title=release::черновик разрешён только для beta-тега"
+            exit 1
+          fi
 
           # Описание релиза — только про сам релиз: что лежит в файлах, что нужно для установки и
           # обновления, что приложение делает. Без пересказа правок и истории версий: изменения живут в
@@ -504,6 +515,7 @@ jobs:
             TITLE="WilyScout $VERSION (бета)"
             PRE=(--prerelease --latest=false)
           fi
+          if [ "$DRAFT" = "1" ]; then PRE+=(--draft); fi
 
           if gh release view "$TAG" > /dev/null 2>&1; then
             # Дополнительный суффикс — только добавляет новые assets, не трогая старые.

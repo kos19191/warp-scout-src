@@ -910,6 +910,53 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    /** Открыть показанный конфиг в текстовом редакторе и сохранить его как ручной второй выход. */
+    private fun editShownConfigAsOwnExit() {
+        val initial = binding.textConfig.text?.toString()?.trim().orEmpty()
+        if (initial.isBlank()) {
+            toast(getString(R.string.quick_config_ready))
+            quickGenerate()
+            return
+        }
+        val input = android.widget.EditText(this).apply {
+            setText(initial)
+            setSelection(0)
+            typeface = android.graphics.Typeface.MONOSPACE
+            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            minLines = 12
+            maxLines = 22
+            isVerticalScrollBarEnabled = true
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.config_edit_title)
+            .setView(input)
+            .setPositiveButton(R.string.config_edit_save_own, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val edited = input.text?.toString()?.replace("\r\n", "\n")?.trim().orEmpty()
+                val parsed = runCatching { WgConf.toWarpConfig("Свой выход", edited) }.getOrNull()
+                if (edited.isBlank() || parsed == null) {
+                    input.error = getString(R.string.config_edit_invalid)
+                    return@setOnClickListener
+                }
+                binding.textConfig.text = edited
+                binding.editSecondConf.setText(edited)
+                if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
+                updateSecondState()
+                markSettingsDirty(getString(R.string.dirty_second_exit))
+                dialog.dismiss()
+                banner(getString(R.string.config_edit_saved))
+            }
+        }
+        dialog.show()
+    }
+
     /**
      * «Показать конфиг»: тот же конфиг, что уйдёт в файл, только на виду. С 1.10.49-beta5 кнопка
      * не на «Главной», а в «Настройки» → «Экспорт конфига», прямо над окном конфига.
@@ -922,6 +969,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             return
         }
         binding.textConfig.text = currentConfigText(cfg)
+        binding.configEditActions.visibility = View.VISIBLE
         prefs.lastConfigText = runCatching { WgConf.render(cfg) }.getOrDefault(prefs.lastConfigText)
         // Кнопка — к верху экрана, конфиг сразу под ней и виден целиком, насколько влезает.
         showSettingsGroup(GROUP_EXPORT, binding.btnQuickConfig)
@@ -2478,7 +2526,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         binding.btnQuickConfig.setOnClickListener { quickGenerate() }
-
+        binding.btnEditConfig.setOnClickListener { editShownConfigAsOwnExit() }
+        binding.btnImportConfig.setOnClickListener {
+            secondConfApplyNow = false
+            openSecondConfPicker()
+        }
 
         binding.exportGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked || suppressExportListener) return@addOnButtonCheckedListener

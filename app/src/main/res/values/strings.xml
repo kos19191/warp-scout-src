@@ -27,6 +27,12 @@
     <string name="services_hint">Как проверяется: ChatGPT — по стране, которую видит сайт (через WARP это обычно ваша же страна, и тогда ChatGPT откажет, даже если остальное открывается); Telegram — подключением к его серверам; остальные — загрузкой страницы. Что выбрать для проверки — вкладка «Подбор», раздел «Что проверять».</string>
     <string name="tab_log">Журнал</string>
     <string name="btn_quick_config">Показать конфиг</string>
+    <string name="btn_config_edit">Изменить</string>
+    <string name="btn_config_import">Импортировать</string>
+    <string name="config_edit_title">Редактировать конфиг</string>
+    <string name="config_edit_save_own">Сохранить как «Свой» выход</string>
+    <string name="config_edit_invalid">Не получилось разобрать WireGuard/AmneziaWG-конфиг. Проверьте ключи, адрес и [Peer].</string>
+    <string name="config_edit_saved">Конфиг сохранён как «Свой» выход. Чтобы подключить его, нажмите «Сохранить и применить» в разделе второго выхода.</string>
     <string name="quick_hint">По умолчанию: WireGuard, сервер из последнего подбора, шум из пула, весь трафик в туннеле. Если не заработало — смотри вкладки: «Подбор» (что проверять), «Маршруты» (что идёт через туннель), «Обход» (что режет провайдер, второй выход), «Настройки» (DNS, MTU, шум, экспорт), «Журнал» (что именно не получилось).</string>
     <string name="quick_config_ready">Конфиг готов — он ниже, в окне конфига</string>
 
