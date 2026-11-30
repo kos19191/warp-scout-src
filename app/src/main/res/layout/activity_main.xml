@@ -1676,75 +1676,6 @@
                 android:paddingBottom="24dp">
 
                 <LinearLayout
-                    android:id="@+id/groupPriorityHead"
-                    style="@style/SettingsGroupHead">
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            style="@style/SettingsGroupTitle"
-                            android:text="@string/group_priority_title" />
-
-                        <TextView
-                            style="@style/SettingsGroupSummary"
-                            android:text="@string/group_priority_summary" />
-                    </LinearLayout>
-
-                    <ImageView
-                        android:id="@+id/groupPriorityArrow"
-                        style="@style/SettingsGroupArrow" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/groupPriorityBody"
-                    style="@style/SettingsGroupBody">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/tunnel_priority_summary"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
-
-                    <RadioGroup
-                        android:id="@+id/radioGroupTunnelPriority"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical">
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/radioTunnelPrioritySpeed"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="@string/tunnel_priority_speed" />
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/radioTunnelPriorityAvailability"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="@string/tunnel_priority_availability" />
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/radioTunnelPriorityAbroad"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="@string/tunnel_priority_abroad" />
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/radioTunnelPriorityStability"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="@string/tunnel_priority_stability" />
-                    </RadioGroup>
-                </LinearLayout>
-
-                <View style="@style/SettingsGroupDivider" />
-
-                <LinearLayout
                     android:id="@+id/groupConnHead"
                     style="@style/SettingsGroupHead">
 
@@ -1901,6 +1832,45 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:text="@string/tunnel_priority_summary"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <RadioGroup
+                        android:tag="tunnelPriorityGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPrioritySpeed"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_speed" />
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPriorityAvailability"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_availability" />
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPriorityAbroad"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_abroad" />
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPriorityStability"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_stability" />
+                    </RadioGroup>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
                         android:text="@string/feat_hint"
                         android:textAppearance="?attr/textAppearanceBodySmall"
                         android:textColor="?attr/colorOnSurfaceVariant" />

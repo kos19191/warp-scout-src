@@ -636,7 +636,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * действуют сразу; «DNS через туннель» — при следующем подъёме (это маршруты туннеля).
      */
     private fun setupFeatureSwitches() {
-        val priorityGroup = binding.radioGroupTunnelPriority
+        val priorityGroup = binding.root.findViewWithTag<android.widget.RadioGroup>("tunnelPriorityGroup")
+            ?: error("tunnelPriorityGroup missing from expanded settings")
         priorityGroup.check(
             when (prefs.tunnelPriority) {
                 TuningPriority.SPEED -> binding.radioTunnelPrioritySpeed.id
@@ -907,7 +908,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             getString(if (open) R.string.group_expanded else R.string.group_collapsed)
         }
         runCatching {
-            accordion.add(GROUP_PRIORITY, binding.groupPriorityHead, binding.groupPriorityBody, binding.groupPriorityArrow)
             accordion.add(GROUP_CONN, binding.groupConnHead, binding.groupConnBody, binding.groupConnArrow)
             accordion.add(GROUP_AUTO, binding.groupAutoHead, binding.groupAutoBody, binding.groupAutoArrow)
             accordion.add(GROUP_EXPORT, binding.groupExportHead, binding.groupExportBody, binding.groupExportArrow)
@@ -917,7 +917,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             accordion.add(GROUP_RESET, binding.groupResetHead, binding.groupResetBody, binding.groupResetArrow)
             settingsGroups = accordion
             if (!prefs.priorityStrategySeen) {
-                accordion.open(GROUP_PRIORITY)
+                accordion.open(GROUP_AUTO)
                 prefs.priorityStrategySeen = true
             }
         }.onFailure { t ->
@@ -8008,7 +8008,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val TAB_LOG = 5
 
         /** Разделы «Настроек» (ключи в Prefs.settingsOpen — не переименовывать). */
-        const val GROUP_PRIORITY = "priority"
         const val GROUP_CONN = "conn"
         const val GROUP_AUTO = "auto"
         const val GROUP_EXPORT = "export"

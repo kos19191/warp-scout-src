@@ -450,7 +450,7 @@
     <string name="apps_saved">Приложения сохранены — применятся при включении туннеля</string>
     <string name="apps_unchanged">Ничего не изменилось</string>
     <!-- переключатели новых функций (расширенный режим, «Настройки») -->
-    <string name="feat_title">Автоматика</string>
+    <string name="feat_title">Подбор туннеля и автоматика</string>
     <string name="feat_hint">Каждую автоматику можно выключить, если на твоём телефоне или сети она мешает. Действует сразу, без переподключения.</string>
     <string name="feat_autostart">Поднимать туннель после перезагрузки и обновления</string>
     <string name="feat_link">Переподключаться, если через туннель нет связи</string>
@@ -459,8 +459,6 @@
     <string name="feat_freeze">Менять точку, если загрузка встаёт</string>
     <string name="feat_dns">DNS через туннель при раздельных маршрутах</string>
     <string name="feat_abroad">Искать выход за рубежом, если выход в России (на зарядке, экран выключен, раз в сутки)</string>
-    <string name="group_priority_title">Стратегия подбора туннеля</string>
-    <string name="group_priority_summary">Что важнее при поиске: скорость, доступность, зарубежный выход или стабильность</string>
     <string name="tunnel_priority_speed">Скорость — пинг и скорость загрузки</string>
     <string name="tunnel_priority_availability">Доступность — больше сайтов и сервисов открывается</string>
     <string name="tunnel_priority_abroad">Зарубежный выход</string>
@@ -932,7 +930,7 @@
     <string name="routes_app_exit_title">Выход для приложений</string>
     <string name="group_conn_title">Подключение</string>
     <string name="group_conn_summary">DNS, keepalive и MTU, IPv6, шум AWG</string>
-    <string name="group_auto_summary">Автозапуск, переподключение, проверка и смена точки, замер скорости</string>
+    <string name="group_auto_summary">Стратегия поиска: скорость, доступность, зарубежный выход или стабильность; автозапуск и контроль подключения</string>
     <string name="group_export_title">Экспорт конфига</string>
     <string name="group_export_summary">Конфиг для AmneziaWG, WireGuard, Clash: показать, сохранить, поделиться</string>
     <string name="group_backup_summary">Копия настроек в «Загрузки» и восстановление из неё</string>
