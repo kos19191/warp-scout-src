@@ -2533,6 +2533,44 @@
                         android:textColor="?attr/colorError"
                         app:strokeColor="?attr/colorError" />
                 </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <LinearLayout
+                    android:tag="groupAboutHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/about_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/about_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:tag="groupAboutArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:tag="groupAboutBody"
+                    style="@style/SettingsGroupBody">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/about_body"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:textIsSelectable="true" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 
