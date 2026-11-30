@@ -44,6 +44,7 @@ object Shortlist {
 
     /** Одинаковый порядок используется в победителе подбора и в тройке переключения. */
     fun verifiedOrder(priority: TuningPriority = TuningPriority.SPEED): Comparator<Candidate> {
+        val byResources = compareByDescending<Candidate> { it.resourcesOk }
         val byOpened = compareByDescending<Candidate> { opened(it) }
         val byExit = compareByDescending<Candidate> { dev.warpscout.core.net.ExitSite.rank(it.site) }
         val bySpeed = compareByDescending<Candidate> { dev.warpscout.core.net.SpeedTest.bucket(it.speedKbps) }
@@ -55,6 +56,7 @@ object Shortlist {
         val byScore = compareByDescending<Candidate> { it.score }
         return when (priority) {
             TuningPriority.SPEED -> bySpeed.thenComparing(byOpened).thenComparing(byScore)
+            TuningPriority.AVAILABILITY -> byResources.thenComparing(bySpeed).thenComparing(byScore)
             TuningPriority.ABROAD -> byOpened.thenComparing(byExit).thenComparing(bySpeed).thenComparing(byScore)
             TuningPriority.STABILITY -> byStability.thenComparing(byOpened).thenComparing(byScore)
         }

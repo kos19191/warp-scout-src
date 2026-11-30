@@ -812,6 +812,11 @@ class Prefs(private val context: Context) {
             .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         set(v) = sp.edit().putString("settingsOpen", v.sorted().joinToString(",")).apply()
 
+    /** Первый показ новой стратегии подбора раскрывает её в расширенных настройках один раз. */
+    var priorityStrategySeen: Boolean
+        get() = sp.getBoolean("priorityStrategySeen", false)
+        set(v) = sp.edit().putBoolean("priorityStrategySeen", v).apply()
+
     /** Регион выхода, определённый последним подключением (colo · страна · адрес). */
     var lastExitRegion: String
         get() = sp.getString("lastExitRegion", "").orEmpty()

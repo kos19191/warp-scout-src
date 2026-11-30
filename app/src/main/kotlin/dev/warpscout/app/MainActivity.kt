@@ -70,6 +70,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var suppressExportListener = false
     private val listChecks = LinkedHashMap<String, MaterialCheckBox>()
     private val tunnelHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    /** Продолжение поиска после системного разрешения VPN. */
+    private var pendingVpnPermissionAction: (() -> Unit)? = null
 
     /** Окна «Журнал» и «Диагностика»: сами держатся за самый свежий край (см. [TailKeeper]). */
     private val logTail by lazy { TailKeeper(binding.logBox) }
@@ -638,12 +640,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         priorityGroup.check(
             when (prefs.tunnelPriority) {
                 TuningPriority.SPEED -> binding.radioTunnelPrioritySpeed.id
+                TuningPriority.AVAILABILITY -> binding.radioTunnelPriorityAvailability.id
                 TuningPriority.ABROAD -> binding.radioTunnelPriorityAbroad.id
                 TuningPriority.STABILITY -> binding.radioTunnelPriorityStability.id
             }
         )
         priorityGroup.setOnCheckedChangeListener { _, checkedId ->
             val selected = when (checkedId) {
+                binding.radioTunnelPriorityAvailability.id -> TuningPriority.AVAILABILITY
                 binding.radioTunnelPriorityAbroad.id -> TuningPriority.ABROAD
                 binding.radioTunnelPriorityStability.id -> TuningPriority.STABILITY
                 else -> TuningPriority.SPEED
@@ -652,6 +656,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 prefs.tunnelPriority = selected
                 val label = when (selected) {
                     TuningPriority.SPEED -> R.string.tunnel_priority_speed
+                    TuningPriority.AVAILABILITY -> R.string.tunnel_priority_availability
                     TuningPriority.ABROAD -> R.string.tunnel_priority_abroad
                     TuningPriority.STABILITY -> R.string.tunnel_priority_stability
                 }
@@ -902,6 +907,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             getString(if (open) R.string.group_expanded else R.string.group_collapsed)
         }
         runCatching {
+            accordion.add(GROUP_PRIORITY, binding.groupPriorityHead, binding.groupPriorityBody, binding.groupPriorityArrow)
             accordion.add(GROUP_CONN, binding.groupConnHead, binding.groupConnBody, binding.groupConnArrow)
             accordion.add(GROUP_AUTO, binding.groupAutoHead, binding.groupAutoBody, binding.groupAutoArrow)
             accordion.add(GROUP_EXPORT, binding.groupExportHead, binding.groupExportBody, binding.groupExportArrow)
@@ -910,6 +916,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             accordion.add(GROUP_THEME, binding.groupThemeHead, binding.groupThemeBody, binding.groupThemeArrow)
             accordion.add(GROUP_RESET, binding.groupResetHead, binding.groupResetBody, binding.groupResetArrow)
             settingsGroups = accordion
+            if (!prefs.priorityStrategySeen) {
+                accordion.open(GROUP_PRIORITY)
+                prefs.priorityStrategySeen = true
+            }
         }.onFailure { t ->
             runCatching { accordion.showAll() }
             TunnelDebug.error("разделы настроек: " + SafeMode.describe(t))
@@ -2207,6 +2217,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             warnForeignVpn(foreignVpn)
             return
         }
+        // Разрешение запрашиваем до отключения текущего туннеля и до запуска сетевых проб.
+        // После ответа Android автоматически продолжаем именно тот поиск, который попросил человек.
+        if (tunnel.supported && !tunnel.ensurePermission(this)) {
+            pendingVpnPermissionAction = { startScan(autoConnect, mode) }
+            banner(getString(R.string.vpn_permission_requesting))
+            return
+        }
+        pendingVpnPermissionAction = null
         autoConnectAfterScan = autoConnect
         scanAutoConnect = autoConnect
         persistUi()
@@ -2364,8 +2382,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != TunnelController.REQUEST_VPN) return
-        if (resultCode == RESULT_OK) {
-            banner(getString(R.string.vpn_permission_granted))
+        val continueSearch = pendingVpnPermissionAction
+        pendingVpnPermissionAction = null
+        if (resultCode == RESULT_OK && tunnel.ensurePermission(this)) {
+            if (continueSearch != null) {
+                banner(getString(R.string.vpn_permission_granted_search))
+                continueSearch()
+            } else {
+                banner(getString(R.string.vpn_permission_granted))
+            }
         } else {
             banner(getString(R.string.vpn_permission_denied), error = true)
         }
@@ -7983,6 +8008,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val TAB_LOG = 5
 
         /** Разделы «Настроек» (ключи в Prefs.settingsOpen — не переименовывать). */
+        const val GROUP_PRIORITY = "priority"
         const val GROUP_CONN = "conn"
         const val GROUP_AUTO = "auto"
         const val GROUP_EXPORT = "export"
