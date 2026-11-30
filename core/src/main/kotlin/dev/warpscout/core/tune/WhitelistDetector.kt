@@ -30,8 +30,10 @@ import java.security.cert.X509Certificate
  *  2. UDP к WARP endpoints молчит — иностранный UDP режется (L3-whitelist);
  *  3. TCP 443 к Cloudflare (иностранный IP) тоже молчит — не только UDP, а весь трафик к иностранным IP.
  *
- * Если 1=true, 2=false, 3=false → whitelist ACTIVE: нужно переходить на TCP 443 к whitelisted SNI
- * (MASQUE/релей), UDP-скан бесполезен и只 жрёт батарею.
+ * Если 1=true, 2=false, 3=false → есть признаки whitelist, но это не доказывает, что UDP/WireGuard
+ * заблокирован: UDP-проба отправляет пустой пакет, а не корректную инициацию WG. Результат поэтому
+ * только диагностический. Автоматически отключать UDP-подбор или обещать MASQUE-туннель нельзя:
+ * рабочий WireGuard-over-TCP транспорт в сервисе пока не подключён.
  *
  * Детектор не нужен root: обычные TCP-сокеты, таймауты 2–3 с, всё в одном потоке.
  */
@@ -51,7 +53,7 @@ data class WhitelistResult(
     val status: WhitelistStatus,
     /** TCP 443 к whitelist-доменам проходит. */
     val tcpWhitelistOk: Boolean,
-    /** UDP к WARP endpoints отвечает (handshake или cookie). */
+    /** Ответ на пустую UDP-пробу (не WG-handshake; отсутствие ответа не доказывает блокировку). */
     val udpCloudflareOk: Boolean,
     /** TCP 443 к иностранным IP (Cloudflare) отвечает. */
     val tcpForeignOk: Boolean,
@@ -63,14 +65,11 @@ data class WhitelistResult(
     fun isWhitelist(): Boolean = status == WhitelistStatus.ACTIVE
 
     /**
-     * Переключать подбор на MASQUE не только при доказанном default-deny, но и при неоднозначном
-     * результате, если UDP к WARP не ответил: в такой сети UDP-скан может дать ложное «ничего не
-     * работает», тогда как TCP-путь ещё стоит проверить.
+     * Выбирать TCP/MASQUE можно только по явному запросу: в приложении пока нет рабочего
+     * WireGuard-over-TCP транспорта. Детекторные TCP/UDP-пробы не доказывают, что такой туннель
+     * заработает; автоматическое переключение оставило бы пользователя без обычного UDP-подбора.
      */
-    fun shouldUseMasque(force: Boolean = false): Boolean =
-        force || isWhitelist() || (status == WhitelistStatus.UNCLEAR && !udpCloudflareOk)
-
-    fun isUsableUdp(): Boolean = status == WhitelistStatus.INACTIVE || udpCloudflareOk
+    fun shouldUseMasque(force: Boolean = false): Boolean = force
 }
 
 /**
@@ -111,8 +110,8 @@ object WhitelistDetector {
 
         // 2. Иностранные UDP (WARP) — в whitelist режиме должны молчать.
         val udpForeign = testUdpForeign(settings)
-        notes += "UDP к WARP endpoints: ${if (udpForeign) "отвечает" else "молчит"}"
-        sink.log("whitelist: UDP к WARP = $udpForeign")
+        notes += "UDP-проба к WARP (пустой пакет, не WireGuard-handshake): ${if (udpForeign) "получен ответ" else "ответа нет; блокировка UDP не доказана"}"
+        sink.log("whitelist: UDP-проба (пустой пакет) ответ=${udpForeign}; отсутствие ответа не доказывает блокировку")
 
         // 3. Иностранные TCP 443 (Cloudflare IP) — в whitelist режиме тоже должны молчать.
         val tcpForeign = testTcpHosts(FOREIGN_IPS, WHITELIST_PORT, settings)

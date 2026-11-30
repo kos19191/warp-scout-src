@@ -158,15 +158,15 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 tcpForeignOk = true
             )
             val unclearUdpOk = unclearUdpBlocked.copy(udpCloudflareOk = true)
-            check("whitelist: UNCLEAR + UDP молчит — пробуем MASQUE", unclearUdpBlocked.shouldUseMasque())
+            check("whitelist: UNCLEAR + пустая UDP-проба молчит — сохраняем обычный UDP-подбор", !unclearUdpBlocked.shouldUseMasque())
             check("whitelist: UNCLEAR + UDP отвечает — сохраняем обычный UDP-подбор", !unclearUdpOk.shouldUseMasque())
             check("whitelist: INACTIVE — сохраняем обычный UDP-подбор",
-                unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque().not())
-            check("whitelist: ACTIVE — используем MASQUE",
-                unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.ACTIVE).shouldUseMasque())
-            check("whitelist: NETWORK_DOWN без принудительного режима — не включаем MASQUE",
+                !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque())
+            check("whitelist: ACTIVE сам по себе не отключает UDP-подбор",
+                !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.ACTIVE).shouldUseMasque())
+            check("whitelist: NETWORK_DOWN без явного запроса — не включаем MASQUE",
                 !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN).shouldUseMasque())
-            check("whitelist: принудительный MASQUE сохраняет приоритет",
+            check("whitelist: MASQUE включается только явным принудительным запросом",
                 unclearUdpOk.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque(force = true))
             val tcpEndpoint = Endpoint("162.159.198.4", 443)
             val tlsOnly = EndpointStats(

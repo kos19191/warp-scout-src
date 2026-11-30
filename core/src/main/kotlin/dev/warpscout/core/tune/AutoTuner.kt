@@ -213,29 +213,27 @@ class AutoTuner(
         val peerPublic = Crypto.unBase64(account.peerPublicB64)
 
         // --- P0: детекция белых списков -------------------------------------------
-        // Если сеть в режиме default-deny (ТСПУ), UDP-скан к Cloudflare бесполезен —
-        // переключаемся на MASQUE TCP 443 к whitelisted SNI.
+        // Сырые UDP/TCP-пробы дают только косвенные признаки. Пустой UDP-пакет не является
+        // WireGuard-handshake, а TLS к MASQUE-адресу не подтверждает рабочий туннель. Пока WG-over-TCP
+        // не подключён к сервису, автоматически сохраняем обычный UDP-подбор даже при ACTIVE/UNCLEAR.
         val whitelist = WhitelistDetector.detect(spec.net, progress)
         val whitelistMode = whitelist.shouldUseMasque(force = spec.whitelistForce)
-        if (spec.whitelistForce && !whitelist.isWhitelist()) {
-            notes += "Режим белых списков принудительно включён пользователем"
-            progress.log("whitelist: принудительный режим (пользователь)")
-        }
         when {
-            whitelist.isWhitelist() -> {
-                notes += "Белые списки активны (default-deny): использую MASQUE TCP 443"
-                progress.log("whitelist: ACTIVE — проверяю MASQUE TCP")
-            }
             spec.whitelistForce -> {
-                progress.log("whitelist: принудительно проверяю MASQUE TCP")
+                notes += "Режим MASQUE принудительно запрошен; TCP-транспорт туннеля не подтверждён"
+                progress.log("whitelist: MASQUE принудительно запрошен пользователем")
             }
-            whitelist.status == dev.warpscout.core.tune.WhitelistStatus.UNCLEAR && !whitelist.udpCloudflareOk -> {
-                notes += "Результат неоднозначный, UDP к WARP не ответил: вместо UDP-скана проверяю MASQUE TCP 443"
-                progress.log("whitelist: UNCLEAR + UDP-WARP=false — перехожу к проверке MASQUE TCP")
+            whitelist.isWhitelist() -> {
+                notes += "Детектор отметил признаки белого списка, но рабочий WG-over-TCP не подключён; сохраняю UDP-подбор"
+                progress.log("whitelist: ACTIVE — TCP-пробы диагностические; обычный UDP-подбор не отключаю")
+            }
+            whitelist.status == dev.warpscout.core.tune.WhitelistStatus.UNCLEAR -> {
+                notes += "Детекция неоднозначная; отсутствие ответа на пустой UDP-пакет не является основанием отключать UDP-подбор"
+                progress.log("whitelist: UNCLEAR — продолжаю обычный UDP-подбор")
             }
             whitelist.status == dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN -> {
-                notes += "Сеть не отвечает вообще — подбор не имеет смысла"
-                progress.log("whitelist: сеть не работает")
+                notes += "Контрольные пробы не ответили; всё равно проверяю сохранённые и обычные UDP-точки"
+                progress.log("whitelist: контрольные пробы не ответили — запускаю UDP-подбор")
             }
             else -> progress.log("whitelist: обычный режим, UDP-скан как обычно")
         }
