@@ -30,8 +30,13 @@ jobs:
 
       - name: "Android SDK 35"
         run: |
-          yes | sdkmanager --licenses >/tmp/sdk-licenses.log 2>&1 || true
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/tmp/sdk-install.log 2>&1
+          set -x
+          command -v sdkmanager || echo "sdkmanager not found in PATH"
+          sdkmanager --version || true
+          yes | sdkmanager --licenses >/tmp/sdk-licenses.log 2>&1 || echo "licenses rc=$?"
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/tmp/sdk-install.log 2>&1 || echo "install rc=$?"
+          tail -5 /tmp/sdk-install.log || true
+          ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms" || true
 
       - uses: gradle/actions/setup-gradle@v4
 
