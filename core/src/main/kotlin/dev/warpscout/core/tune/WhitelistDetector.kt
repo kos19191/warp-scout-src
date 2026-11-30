@@ -61,6 +61,15 @@ data class WhitelistResult(
     val notes: List<String> = emptyList()
 ) {
     fun isWhitelist(): Boolean = status == WhitelistStatus.ACTIVE
+
+    /**
+     * Переключать подбор на MASQUE не только при доказанном default-deny, но и при неоднозначном
+     * результате, если UDP к WARP не ответил: в такой сети UDP-скан может дать ложное «ничего не
+     * работает», тогда как TCP-путь ещё стоит проверить.
+     */
+    fun shouldUseMasque(force: Boolean = false): Boolean =
+        force || isWhitelist() || (status == WhitelistStatus.UNCLEAR && !udpCloudflareOk)
+
     fun isUsableUdp(): Boolean = status == WhitelistStatus.INACTIVE || udpCloudflareOk
 }
 

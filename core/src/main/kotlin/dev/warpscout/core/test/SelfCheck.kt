@@ -150,6 +150,25 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("пул endpoint'ов") {
             endpointPool()
         }
+        section("выбор транспорта при неоднозначной проверке белых списков") {
+            val unclearUdpBlocked = dev.warpscout.core.tune.WhitelistResult(
+                status = dev.warpscout.core.tune.WhitelistStatus.UNCLEAR,
+                tcpWhitelistOk = true,
+                udpCloudflareOk = false,
+                tcpForeignOk = true
+            )
+            val unclearUdpOk = unclearUdpBlocked.copy(udpCloudflareOk = true)
+            check("whitelist: UNCLEAR + UDP молчит — пробуем MASQUE", unclearUdpBlocked.shouldUseMasque())
+            check("whitelist: UNCLEAR + UDP отвечает — сохраняем обычный UDP-подбор", !unclearUdpOk.shouldUseMasque())
+            check("whitelist: INACTIVE — сохраняем обычный UDP-подбор",
+                unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque().not())
+            check("whitelist: ACTIVE — используем MASQUE",
+                unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.ACTIVE).shouldUseMasque())
+            check("whitelist: NETWORK_DOWN без принудительного режима — не включаем MASQUE",
+                !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN).shouldUseMasque())
+            check("whitelist: принудительный MASQUE сохраняет приоритет",
+                unclearUdpOk.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque(force = true))
+        }
         section("отмена подбора") {
             scanCancel()
         }

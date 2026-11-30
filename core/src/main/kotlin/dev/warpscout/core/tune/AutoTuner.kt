@@ -218,19 +218,28 @@ class AutoTuner(
         // Если сеть в режиме default-deny (ТСПУ), UDP-скан к Cloudflare бесполезен —
         // переключаемся на MASQUE TCP 443 к whitelisted SNI.
         val whitelist = WhitelistDetector.detect(spec.net, progress)
-        val whitelistMode = whitelist.isWhitelist() || spec.whitelistForce
+        val whitelistMode = whitelist.shouldUseMasque(force = spec.whitelistForce)
         if (spec.whitelistForce && !whitelist.isWhitelist()) {
             notes += "Режим белых списков принудительно включён пользователем"
             progress.log("whitelist: принудительный режим (пользователь)")
         }
-        if (whitelistMode) {
-            notes += "Белые списки активны (default-deny): UDP к Cloudflare режется, переходим на MASQUE TCP 443"
-            progress.log("whitelist: ACTIVE — используем MASQUE TCP-транспорт")
-        } else if (whitelist.status == dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN) {
-            notes += "Сеть не отвечает вообще — подбор не имеет смысла"
-            progress.log("whitelist: сеть не работает")
-        } else {
-            progress.log("whitelist: обычный режим, UDP-скан как обычно")
+        when {
+            whitelist.isWhitelist() -> {
+                notes += "Белые списки активны (default-deny): использую MASQUE TCP 443"
+                progress.log("whitelist: ACTIVE — проверяю MASQUE TCP")
+            }
+            spec.whitelistForce -> {
+                progress.log("whitelist: принудительно проверяю MASQUE TCP")
+            }
+            whitelist.status == dev.warpscout.core.tune.WhitelistStatus.UNCLEAR && !whitelist.udpCloudflareOk -> {
+                notes += "Результат неоднозначный, UDP к WARP не ответил: вместо UDP-скана проверяю MASQUE TCP 443"
+                progress.log("whitelist: UNCLEAR + UDP-WARP=false — перехожу к проверке MASQUE TCP")
+            }
+            whitelist.status == dev.warpscout.core.tune.WhitelistStatus.NETWORK_DOWN -> {
+                notes += "Сеть не отвечает вообще — подбор не имеет смысла"
+                progress.log("whitelist: сеть не работает")
+            }
+            else -> progress.log("whitelist: обычный режим, UDP-скан как обычно")
         }
 
         // Сохранённую конфигурацию пробуем первой: проверить одну точку — секунды, полный
