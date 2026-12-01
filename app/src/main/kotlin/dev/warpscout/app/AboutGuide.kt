@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.google.android.material.R as MaterialR
 
@@ -147,13 +148,33 @@ object AboutGuide {
             isClickable = true
             isFocusable = true
             if (selectableBackground != 0) setBackgroundResource(selectableBackground)
-            setOnClickListener {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/+fVPYG28PDxA1MDli")))
-                }
-            }
+            setOnClickListener { openTelegramSupport(context) }
         }
         container.addView(supportLink, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+
+    fun showHelpDialog(context: Context, onTroubleshoot: (TroubleshootAction) -> Unit) {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.about_title)
+            .setMessage(R.string.about_quick_help_body)
+            .setPositiveButton(R.string.about_help_troubleshoot) { _, _ ->
+                showTroubleshooting(context, onTroubleshoot)
+            }
+            .setNeutralButton(R.string.about_support_telegram) { _, _ -> openTelegramSupport(context) }
+            .setNegativeButton(R.string.close_label, null)
+            .show()
+    }
+
+    /** Open the invite through Telegram's deep link; never silently fall back to a browser. */
+    fun openTelegramSupport(context: Context) {
+        val invite = "fVPYG28PDxA1MDli"
+        val intents = listOf(
+            Intent(Intent.ACTION_VIEW, Uri.parse("tg://join?invite=$invite")),
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/+$invite")).setPackage("org.telegram.messenger"),
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/+$invite")).setPackage("org.thunderdog.challegram"),
+        )
+        val opened = intents.any { intent -> runCatching { context.startActivity(intent) }.isSuccess }
+        if (!opened) Toast.makeText(context, R.string.telegram_app_missing, Toast.LENGTH_LONG).show()
     }
 
     private fun showTroubleshooting(context: Context, onTroubleshoot: (TroubleshootAction) -> Unit) {

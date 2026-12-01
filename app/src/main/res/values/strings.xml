@@ -757,6 +757,7 @@
     <string name="second_state_failed">⚠ Сейчас: не поднялся — свой сервер не ответил, эти сайты идут через WARP.</string>
     <string name="second_apps_warn">⚠ Через туннель идут только выбранные приложения — второй выход работает только в них. Для ChatGPT, Claude, Gemini, Grok отметьте в «Маршрутах» их приложения и браузер: браузер пойдёт через туннель только к нужным сайтам, а не целиком. Приложение целиком через второй выход — там же кнопка «Само» в его строке → «Второй выход».</string>
     <string name="simple_update_desc">Проверить обновления</string>
+    <string name="simple_help_desc">Справка и поддержка</string>
     <!-- С 1.10.32 — в две строки: в одну скорость упиралась в кольцо кнопки. -->
     <string name="simple_rate">↓ %1$s\n↑ %2$s</string>
     <string name="simple_tunnel_title">Туннелирование</string>
@@ -1001,6 +1002,9 @@
     <string name="group_reset_summary">Вернуть всё как после установки</string>
     <string name="about_title">О приложении</string>
     <string name="about_summary">Что делают вкладки и основные настройки</string>
+    <string name="about_quick_help_body">WilyScout подбирает доступную точку Cloudflare WARP, подключает VPN и помогает проверить, почему не открываются сайты или приложения. Выберите «Не работает? Найти причину» для проверки и подходящего действия. Для связи с поддержкой откройте Telegram.</string>
+    <string name="about_help_troubleshoot">Не работает? Найти причину</string>
+    <string name="telegram_app_missing">Не удалось открыть Telegram. Установите приложение Telegram и попробуйте ещё раз.</string>
     <string name="about_home_title">Главная</string>
     <string name="about_home_summary">Подключение и состояние туннеля</string>
     <string name="about_home_body">ПОДКЛЮЧЕНИЕ\nКнопка включает или выключает VPN-туннель. Если рабочей точки ещё нет, приложение сначала запустит подбор. Android обычно разрешает только один активный VPN.\n\nТЕКУЩИЙ ВЫХОД\nКарточка показывает состояние соединения, сервер и путь трафика: через WARP, Proton VPN или выбранный второй выход.\n\nРЕЗЕРВНЫЕ ТОЧКИ\nСписки Wi-Fi и мобильной сети содержат подходящие точки для этих сетей. Свои WireGuard/AmneziaWG-профили хранятся отдельно; нажатие выбирает такой профиль как дополнительный выход.</string>

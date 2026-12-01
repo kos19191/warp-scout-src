@@ -52,6 +52,17 @@
                 android:textAppearance="?attr/textAppearanceTitleLarge"
                 android:textStyle="bold" />
 
+            <ImageButton
+                android:id="@+id/simpleHelp"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/simple_help_desc"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_help_outline"
+                android:tint="?attr/colorOnSurfaceVariant" />
+
             <!-- Обновления (с 1.10.31; было «Отправить журнал» — он теперь только в расширенном виде):
                  по нажатию проверить последний релиз и скачать его в «Загрузки» (с 1.10.32 ставит
                  человек нажатием на файл — см. Updater). -->

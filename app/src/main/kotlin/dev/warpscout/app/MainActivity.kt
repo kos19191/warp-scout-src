@@ -6035,8 +6035,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // «Туннелирование» (с 1.10.31) — на месте карточки скорости: приложения, сайты, списки.
         s.simpleCardTunnel.setOnClickListener { showAppsSheet() }
         s.simpleCardBackup.setOnClickListener { showBackupSheet() }
-        // Проверка обновлений остаётся в шапке; подбор доступен на главной странице расширенного
-        // режима и со схемы маршрута.
+        // В шапке есть быстрый вход в справку/поддержку рядом с проверкой обновлений.
+        s.simpleHelp.setOnClickListener { AboutGuide.showHelpDialog(this, ::handleTroubleshoot) }
         s.simpleUpdate.setOnClickListener { checkForUpdate() }
         s.simpleVersion.text = binding.textVersion.text
         // Один и тот же тумблер «Расширенный режим» в обоих видах (с 1.10.30): в упрощённом он
