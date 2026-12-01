@@ -1964,13 +1964,14 @@ class WarpVpnService : VpnService() {
 
     /**
      * Маршруты из снимка настроек вместо маршрутов конфига (с 1.10.33). null — менять нечего:
-     * снимок от прежней версии (поля нет) или маршруты уже совпадают. Строка «маршруты: …» — при
+     * старый снимок без routesConfigured или маршруты уже совпадают. Пустой список в новом снимке
+     * намеренный (например, браузеру пока нечего направлять в туннель). Строка «маршруты: …» — при
      * каждом подъёме: по ней в журнале видно, в каком режиме поднялся туннель.
      */
     private fun routesFromSettings(cfg: WarpConfig): Pair<WarpConfig, String>? = runCatching {
         val s = serviceSettings()
+        if (!s.routesConfigured) return@runCatching null
         val wanted = SplitRoutes.prefixesOf(s.routes)
-        if (wanted.isEmpty()) return@runCatching null
         if (s.routesNote.isNotBlank()) TunnelDebug.stage("маршруты: ${s.routesNote}")
         val had = SplitRoutes.prefixesOf(cfg.allowedIps)
         if (wanted == had) return@runCatching null
@@ -2459,23 +2460,43 @@ class WarpVpnService : VpnService() {
 
     /**
      * Таблица выхода по приложениям на эту сессию (см. AppExitTable): пакеты → uid установленных
-     * приложений. null — правил нет или Android старше 10: владельца соединения система сообщает VPN
-     * только с Android 10 (ConnectivityManager.getConnectionOwnerUid). [auto] — включён автовыбор
-     * выхода (эксперимент, с 1.10.43): таблица нужна и без ручных правил — автоправила ставит замер.
+     * приложений. Android 10+ сообщает владельца через ConnectivityManager.getConnectionOwnerUid;
+     * если владелец неизвестен, адресный второй выход безопасно не применяется. [auto] — включён
+     * автовыбор выхода (эксперимент, с 1.10.43): таблица нужна и без ручных правил — автоправила ставит замер.
      */
     private fun buildAppExits(rules: Map<String, Int>, auto: Boolean = false): AppExitTable? {
-        if (rules.isEmpty() && !auto) return null
-        if (Build.VERSION.SDK_INT < 29) {
+        val settings = serviceSettings()
+        val addressScopedPackages = settings.addressScopedApps
+        val restrictAddressRouting = settings.addressScopedRouting
+        if (rules.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
+        if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || auto)) {
             TunnelDebug.stage(
                 if (rules.isEmpty()) "автовыбор выхода: нужен Android 10 или новее — выключен"
-                else "выход по приложениям: нужен Android 10 или новее — у всех приложений «Само»"
+                else "выход по приложениям: нужен Android 10 или новее — ручные правила недоступны"
             )
-            return null
         }
-        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return null
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        if (cm == null) {
+            TunnelDebug.stage("выходы приложений: Android не предоставил владельца соединения; адресный второй выход выключен безопасно")
+            return AppExitTable(
+                emptyMap(),
+                owner = { _, _, _ -> -1 },
+                addressScopedUids = emptySet(),
+                restrictAddressRouting = restrictAddressRouting,
+            )
+        }
         val byUid = HashMap<Int, Int>()
         val names = HashMap<Int, String>()
         val missing = ArrayList<String>()
+        val addressScopedUids = LinkedHashSet<Int>()
+        addressScopedPackages.forEach { pkg ->
+            val info = runCatching {
+                @Suppress("DEPRECATION")
+                packageManager.getApplicationInfo(pkg, 0)
+            }.getOrNull() ?: return@forEach
+            addressScopedUids += info.uid
+            names.putIfAbsent(info.uid, runCatching { packageManager.getApplicationLabel(info).toString() }.getOrDefault(pkg))
+        }
         // «Только второй выход» (с 1.10.44-beta1): TikTok с выходом «Второй выход» при упавшем втором
         // выходе не уходит в WARP — см. AppServices.strictSecond.
         val strict = HashSet<Int>()
@@ -2492,7 +2513,7 @@ class WarpVpnService : VpnService() {
             names[info.uid] = runCatching { packageManager.getApplicationLabel(info).toString() }.getOrDefault(pkg)
             if (rule == AppExit.SECOND && dev.warpscout.core.lists.AppServices.strictSecond(pkg)) strict += info.uid
         }
-        if (byUid.isEmpty() && !auto) {
+        if (byUid.isEmpty() && !auto && addressScopedUids.isEmpty() && !restrictAddressRouting) {
             TunnelDebug.stage("выход по приложениям: выбранных приложений нет на телефоне (${missing.joinToString(", ")})")
             return null
         }
@@ -2517,6 +2538,8 @@ class WarpVpnService : VpnService() {
             names = names,
             log = { line -> TunnelDebug.stage(line) },
             strict = strict,
+            addressScopedUids = addressScopedUids,
+            restrictAddressRouting = restrictAddressRouting,
         )
     }
 

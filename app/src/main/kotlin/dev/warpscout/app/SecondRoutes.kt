@@ -25,9 +25,10 @@ import dev.warpscout.core.tunnel.ExitRouter
  */
 object SecondRoutes {
 
-    /** Списки по умолчанию: всё, что отказывает российским адресам, и ИИ-сервисы. */
-    val SOURCES: List<String> = listOf("ru-ip-blocked", "openai", "claude", "google-ai")
-    val DEFAULT_SOURCES: Set<String> = SOURCES.toSet()
+    /** Любой список можно назначить второму выходу; остальные выбранные адреса остаются на WARP. */
+    val SOURCES: List<String> = AllowLists.ALL.map { it.id }
+    /** Начальные списки второго выхода: закрытые для РФ сервисы и ИИ. */
+    val DEFAULT_SOURCES: Set<String> = setOf("ru-ip-blocked", "openai", "claude", "google-ai")
 
     /** По нему проверяется страна второго выхода; его адреса идут во второй выход всегда. */
     const val CHECK_HOST = "chatgpt.com"

@@ -24,6 +24,7 @@ class Prefs(private val context: Context) {
     private val sp = context.getSharedPreferences("warpscout", Context.MODE_PRIVATE)
 
     init {
+        val freshInstall = sp.all.isEmpty()
         // Начальные экраны (с 1.10.44, в бете — с 1.10.44-beta6) — только после новой установки. Решаем
         // один раз, при первом создании Prefs и до переносов ниже (они пишут свои отметки): настроек ещё
         // нет — приложение только что поставили, экраны покажем; есть — оно обновилось (в том числе с
@@ -69,6 +70,18 @@ class Prefs(private val context: Context) {
                 edit.putStringSet("junk", HashSet(stored).apply { add(JunkLibrary.chrome().name) })
             }
             edit.apply()
+        }
+        // Beta3-6: понятный стартовый профиль задаём только при чистой установке. Обновление
+        // сохраняет все существующие маршруты и выбор пользователя без миграции поверх них.
+        if (freshInstall) {
+            sp.edit()
+                .putInt("routesMode", 2)
+                .putStringSet(
+                    "allowBlock",
+                    (dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS + "ru-ip-blocked").toSet()
+                )
+                .putBoolean("considerWhitelist", false)
+                .apply()
         }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
@@ -419,7 +432,7 @@ class Prefs(private val context: Context) {
 
     /** 0 = весь трафик, 1 = встроенный whitelist-пресет, 2 = по спискам allow-domains, 3 = вручную. */
     var routesMode: Int
-        get() = sp.getInt("routesMode", 0)
+        get() = sp.getInt("routesMode", 2)
         set(v) {
             sp.edit().putInt("routesMode", v.coerceIn(0, 3)).apply()
             // Маршруты сервис берёт из снимка (с 1.10.33) — снимок следует за настройкой.
@@ -517,6 +530,24 @@ class Prefs(private val context: Context) {
     var appsUnticked: Set<String>
         get() = sp.getStringSet("appsUnticked", emptySet()).orEmpty()
         set(v) = sp.edit().putStringSet("appsUnticked", v.toSet()).apply()
+
+    /** Приложения, которые добавлены автоматически из выбранных списков, а не вручную. */
+    var appsListAuto: Set<String>
+        get() = sp.getStringSet("appsListAuto", emptySet()).orEmpty()
+        set(v) = sp.edit().putStringSet("appsListAuto", v.toSet()).apply()
+
+    /** Установленные браузеры, найденные на экране приложений; сохраняем для VPN-процесса. */
+    var browserPackages: Set<String>
+        get() = sp.getStringSet("browserPackages", emptySet()).orEmpty()
+        set(v) {
+            sp.edit().putStringSet("browserPackages", v.toSet()).apply()
+            pushToService()
+        }
+
+    /** Установленные приложения, связанные с включёнными списками; используется для маршрутизации по UID. */
+    var appsListRouteScope: Set<String>
+        get() = sp.getStringSet("appsListRouteScope", emptySet()).orEmpty()
+        set(v) = sp.edit().putStringSet("appsListRouteScope", v.toSet()).apply()
 
     /**
      * С 1.10.44 (в бете — с 1.10.44-beta4): приложения, которым «второй выход по умолчанию» уже поставлен
@@ -784,7 +815,7 @@ class Prefs(private val context: Context) {
      * мимо туннеля. По умолчанию включено.
      */
     var featSecondWhole: Boolean
-        get() = sp.getBoolean("featSecondWhole", true)
+        get() = sp.getBoolean("featSecondWhole", false)
         set(v) {
             sp.edit().putBoolean("featSecondWhole", v).apply()
             pushToService()
@@ -1023,9 +1054,24 @@ class Prefs(private val context: Context) {
     /** Сети выбранных приложений собраны под нынешний выбор (или собирать нечего). */
     fun appNetsReady(): Boolean = appNetsLists().isEmpty() || (appNetsText.isNotBlank() && appNetsSig == appNetsSignature())
 
-    /** Выбранные браузеры (только в режиме «только выбранные»). */
-    fun selectedBrowsers(): List<String> =
-        if (appsMode == APPS_ONLY) Browsers.among(context, appsSelected) else emptyList()
+    /** Браузеры, которые реально включены в туннель при текущем режиме приложений. */
+    fun selectedBrowsers(): List<String> = when (appsMode) {
+        APPS_ONLY -> browserPackages.filter { it in appsSelected }
+        APPS_EXCEPT -> browserPackages.filter { it !in appsSelected }
+        else -> browserPackages.toList()
+    }
+
+    /** Пакеты, для которых адреса могут выбирать WARP/второй выход: браузеры плюс связанные приложения. */
+    fun addressScopedApps(): Set<String> {
+        val browserRulesOn = featBrowserSites || routesMode == 2 || routesMode == 3
+        val browsers = if (browserRulesOn) selectedBrowsers().toSet() else emptySet()
+        val includedListApps = when (appsMode) {
+            APPS_ONLY -> appsListRouteScope.intersect(appsSelected)
+            APPS_EXCEPT -> appsListRouteScope - appsSelected
+            else -> appsListRouteScope
+        }
+        return browsers + includedListApps
+    }
 
     /** Выбранные приложения, сетей которых мы не знаем (не браузеры и не известные сервисы). */
     fun unknownSelectedApps(): List<String> {
@@ -1035,13 +1081,10 @@ class Prefs(private val context: Context) {
         }.sorted()
     }
 
-    /**
-     * Браузер должен идти только к нужным сайтам: переключатель включён, «только выбранные», среди
-     * них есть браузер, а сайты — «все» или «всё, кроме российских сетей» (иначе маршруты и так
-     * неполные: там браузер уже идёт только к выбранным сайтам).
-     */
+    /** Если включён адресный режим браузеров и в «только выбранные» отмечен хотя бы один браузер,
+     * для него объединяем отмеченные списки и свои сайты независимо от основного режима адресов. */
     fun browserSitesWanted(): Boolean =
-        featBrowserSites && appsMode == APPS_ONLY && (routesMode == 0 || routesMode == 1) && selectedBrowsers().isNotEmpty()
+        selectedBrowsers().isNotEmpty() && (featBrowserSites || routesMode == 2 || routesMode == 3)
 
     /**
      * То же, и сети выбранных приложений собраны. Пока не собраны — по-старому (браузер целиком):
@@ -1109,10 +1152,18 @@ class Prefs(private val context: Context) {
         // Основной выход Proton: весь захваченный Android VPN-трафик должен попасть в tun,
         // после чего сервис отправит его напрямую во второй WireGuard data plane.
         if (primaryProton && ProtonFree.isProton(secondProtonConf)) return "0.0.0.0/0, ::/0"
-        // «Второй выход» — приложение целиком (с 1.10.44-beta1): весь трафик выбранных приложений.
+        // Полный захват выбранных приложений — только по отдельному явному переключателю.
         if (runCatching { secondWholeActive() }.getOrDefault(false)) return onlyUsable("0.0.0.0/0, ::/0")
         val parts = routeParts()
         return onlyUsable(parts.all())
+    }
+
+    /** Маршруты, которые нужны именно VpnService: плюс адреса второго выхода, чтобы браузерные
+     * соединения из выбранных списков/сайтов действительно дошли до диспетчера и выбрали выход. */
+    fun allowedIpsForTunnel(): String {
+        val base = allowedIps()
+        if (primaryProton || !secondExitOn || secondCidrs.isBlank() || addressScopedApps().isEmpty()) return base
+        return onlyUsable(dev.warpscout.core.config.SplitRoutes.union(base, secondCidrs))
     }
 
     /**
@@ -1128,7 +1179,12 @@ class Prefs(private val context: Context) {
         // «Мои сайты» (с 1.10.31) — их адреса; до первой сборки — весь трафик. Прежний ручной
         // список переносится сам (см. migrateManualRoutes) — и здесь тоже: туннель может
         // подняться после обновления раньше, чем откроют экран (автозапуск, плитка).
-        val own = if (routesMode == 3) tunnelSitesCidrs.ifBlank { migrateManualRoutes(); tunnelSitesCidrs } else tunnelSitesCidrs
+        val own = when {
+            browser && tunnelSites.isNotBlank() && tunnelSitesSig != tunnelSites.trim() -> ""
+            browser -> tunnelSitesCidrs
+            routesMode == 3 -> tunnelSitesCidrs.ifBlank { migrateManualRoutes(); tunnelSitesCidrs }
+            else -> tunnelSitesCidrs
+        }
         // Для браузера — только списки, собранные под нынешние отметки: устаревшие могли включать
         // то, с чего галочку уже сняли.
         val lists = if (browser && !listsReady()) "" else allowedIpsText
@@ -1207,7 +1263,11 @@ class Prefs(private val context: Context) {
             base
         }
         val added = usable(parts.video)
-        return if (added > 0) "$withApps + сети Google для видео YouTube: $added" else withApps
+        val withVideo = if (added > 0) "$withApps + сети Google для видео YouTube: $added" else withApps
+        val second = if (secondExitOn && secondCidrs.isNotBlank() && addressScopedApps().isNotEmpty()) {
+            " + адреса второго выхода для браузеров и связанных приложений: ${usable(split.prefixesOf(secondCidrs))}"
+        } else ""
+        return withVideo + second
     }
 
     /**
@@ -1295,13 +1355,16 @@ class Prefs(private val context: Context) {
             secondPeers = runCatching { SecondProton.candidates(context, this) }.getOrDefault(emptyList()),
             // Маршруты «Туннелирования» (с 1.10.33): сервис ставит их любому конфигу при подъёме —
             // и точке из подбора, и сохранённому для автоподъёма.
-            routes = if (primaryProtonNow) "0.0.0.0/0, ::/0" else runCatching { allowedIps() }.getOrDefault(""),
+            routes = if (primaryProtonNow) "0.0.0.0/0, ::/0" else runCatching { allowedIpsForTunnel() }.getOrDefault(""),
+            routesConfigured = true,
             routesNote = if (primaryProtonNow) "основной выход Proton VPN — весь трафик напрямую" else runCatching { routesNote() }.getOrDefault(""),
             abroadSearch = featAbroadSearch,
             tgSecond = featTgSecond && !primaryProtonNow,
             // Выход по приложениям (с 1.10.39): сервис читает его при подъёме туннеля. Только
             // действующие правила — при выключенном втором выходе их нет.
             appExits = if (primaryProtonNow) emptyList() else dev.warpscout.core.tunnel.AppExit.encodeAll(appExitsActive()),
+            addressScopedApps = if (primaryProtonNow) emptyList() else addressScopedApps().sorted(),
+            addressScopedRouting = !primaryProtonNow,
             // Эксперимент (с 1.10.43): автовыбор выхода для приложений с «Само».
             appAuto = featAppAuto && !primaryProtonNow,
             // Обход DPI в туннеле (с 1.10.49-beta3) рассчитан на WARP; в режиме Proton-direct его отключаем.

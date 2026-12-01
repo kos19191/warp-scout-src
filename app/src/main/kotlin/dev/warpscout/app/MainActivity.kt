@@ -647,6 +647,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.checkByLists = binding.checkListChecks.isChecked
         prefs.allowBlockIds = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
         prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
+        syncListLinkedApps(updateUi = false)
         prefs.enabledJunk = junkChecks.filter { it.isChecked }.map { it.tag.toString() }.toSet()
     }
 
@@ -1324,6 +1325,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 val rules = prefs.appExitsActive().keys
                 if (rules.isNotEmpty()) prefs.appsSelected = alignWithExits(prefs.appsMode, prefs.appsSelected, rules)
             }
+            syncListLinkedApps(updateUi = false)
             // Строки в «Все приложения» — без отметок, только выход (с 1.10.39): перестраиваем.
             rebuildAppsList()
             updateAppsState()
@@ -1380,20 +1382,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 }
             )
         }
-        binding.tunnelKindGroup.check(
-            when (prefs.routesMode) {
-                3 -> R.id.btnKindSites
-                2 -> R.id.btnKindLists
-                else -> R.id.btnKindApps
-            }
-        )
-        showTunnelPanel(
-            when (prefs.routesMode) {
-                3 -> KIND_SITES
-                2 -> KIND_LISTS
-                else -> KIND_APPS
-            }
-        )
+        // Вкладка «Туннелирование» всегда открывается на приложениях: это главный уровень выбора.
+        // Сайты и списки остаются самостоятельными настройками назначения и не подменяют раздел.
+        binding.tunnelKindGroup.check(R.id.btnKindApps)
+        showTunnelPanel(KIND_APPS)
         binding.editTunnelSites.doAfterTextChanged { text ->
             val value = text?.toString().orEmpty()
             if (value == prefs.tunnelSites) return@doAfterTextChanged
@@ -1449,7 +1441,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val listRoutes = routeCount(prefs.allowedIpsText)
             // Сколько маршрутов получит туннель: к собранным добавляются сети Google для видео
             // YouTube (с 1.10.33), а без IPv6 v6-маршруты не выпускаются.
-            val liveRoutes = runCatching { routeCount(prefs.allowedIps()) }.getOrDefault(0)
+            val liveRoutes = runCatching { routeCount(prefs.allowedIpsForTunnel()) }.getOrDefault(0)
             val browserWanted = runCatching { prefs.browserSitesWanted() }.getOrDefault(false)
             val browserActive = browserWanted && runCatching { prefs.browserSitesActive() }.getOrDefault(false)
             // «Второй выход» — приложение целиком (с 1.10.44-beta1): маршруты — весь трафик выбранных.
@@ -1845,6 +1837,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 if (!::binding.isInitialized) return@runOnUiThread
                 appEntries = loaded
                 otherProfileCopies = copies
+                prefs.browserPackages = Browsers.among(this, loaded.map { it.pkg }).toSet()
                 if (loaded.size != before) {
                     rebuildAppsList()
                     updateAppsState()
@@ -1852,6 +1845,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 val shown = runCatching { applyDefaultApps() }.onFailure { t ->
                     TunnelDebug.error("приложения по умолчанию: " + SafeMode.describe(t))
                 }.getOrNull()
+                runCatching { syncListLinkedApps() }.onFailure { t ->
+                    TunnelDebug.error("приложения по спискам: " + SafeMode.describe(t))
+                }
                 // С 1.10.44 (в бете — с 1.10.44-beta4): TikTok, ChatGPT, Claude, Gemini, Grok — второй выход
                 // по умолчанию.
                 runCatching { applySecondDefaults(shown) }.onFailure { t ->
@@ -1879,7 +1875,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun applyDefaultApps(): String? {
         if (!uiReady() || appEntries.isEmpty()) return null
-        val found = DefaultApps.find(appEntries.map { Triple(it.pkg, it.label, it.system) }, packageName)
+        val serviceDefaults = DefaultApps.find(appEntries.map { Triple(it.pkg, it.label, it.system) }, packageName).keys
+        // Браузеры включаются в режим приложений, но остаются «по адресам» (AUTO): им не ставим
+        // per-app «Второй выход», который означал бы весь браузер целиком.
+        val found = serviceDefaults + Browsers.among(this, appEntries.map { it.pkg }).toSet()
         val first = !prefs.appsDefaultsDone
         if (first) prefs.appsDefaultsDone = true
         if (found.isEmpty()) return null
@@ -1889,7 +1888,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             modeChanged = true
         }
         if (prefs.appsMode != Prefs.APPS_ONLY) return null
-        val add = found.keys - prefs.appsSelected - prefs.appsUnticked
+        val add = found - prefs.appsSelected - prefs.appsUnticked
         if (add.isEmpty() && !modeChanged) return null
         prefs.appsSelected = prefs.appsSelected + add
         runCatching { ServiceSettingsStore.syncFromPrefs(this) }
@@ -1985,7 +1984,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // С 1.10.44 (в бете — с 1.10.44-beta4) — и у приложений «второй выход по умолчанию» (SecondDefaults): галочку,
         // снятую до того, как правило поставилось, правило не вернёт.
         val secondDefault = SecondDefaults.wants(pkg)
-        if (!secondDefault && DefaultApps.familyOf(pkg, app?.label.orEmpty(), app?.system ?: false) == null) return
+        val isDefaultApp = DefaultApps.familyOf(pkg, app?.label.orEmpty(), app?.system ?: false) != null
+        val isDefaultBrowser = Browsers.isBrowser(this, pkg)
+        val listLinked = AppServices.serviceOf(pkg)?.lists?.any { it in prefs.allowBlockIds || it in prefs.secondSources } == true
+        if (!secondDefault && !isDefaultApp && !isDefaultBrowser && !listLinked) return
+        prefs.appsListAuto = prefs.appsListAuto - pkg
         prefs.appsUnticked = if (checked) prefs.appsUnticked - pkg else prefs.appsUnticked + pkg
     }
 
@@ -2010,10 +2013,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         matched.take(APP_ROWS_LIMIT).forEach { app ->
             val title = if (app.system) getString(R.string.app_row_system, app.label) else app.label
+            val addressLists = buildSet {
+                if (prefs.routesMode == 2 || browserHoldsRoutes()) addAll(prefs.allowBlockIds)
+                if (prefs.secondExitOn) addAll(prefs.secondSources)
+            }
+            val linkedList = AppServices.serviceOf(app.pkg)?.lists?.firstOrNull { it in addressLists }
+            val linkedTitle = linkedList?.let { id ->
+                dev.warpscout.core.lists.AllowLists.byId[id]?.title
+            }
+            val displayTitle = when {
+                linkedTitle != null -> getString(R.string.app_row_list_policy, title, linkedTitle)
+                app.pkg in prefs.appsListAuto -> getString(R.string.app_row_list_auto, title)
+                Browsers.isBrowser(this, app.pkg) && runCatching { prefs.browserSitesWanted() }.getOrDefault(false) ->
+                    getString(R.string.app_row_browser_policy, title, browserRulesLabel())
+                else -> title
+            }
             if (prefs.appsMode == Prefs.APPS_ALL) {
                 // «Все приложения»: отметок нет — название и выход.
                 val label = android.widget.TextView(this).apply {
-                    text = title
+                    text = displayTitle
                     textSize = 15f
                     minHeight = (48 * resources.displayMetrics.density).toInt()
                     gravity = android.view.Gravity.CENTER_VERTICAL
@@ -2022,7 +2040,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 return@forEach
             }
             val row = MaterialCheckBox(this).apply {
-                text = title
+                text = displayTitle
                 tag = app.pkg
                 isChecked = app.pkg in selected
                 setOnClickListener {
@@ -2032,7 +2050,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                         (prefs.appsMode == Prefs.APPS_EXCEPT && isChecked)
                     if (out && app.pkg in prefs.appExits) {
                         prefs.appExits = prefs.appExits - app.pkg
-                        appExitButtons[app.pkg]?.text = exitLabel(AppExit.AUTO)
+                        appExitButtons[app.pkg]?.text = exitLabelFor(app.pkg, AppExit.AUTO)
                     }
                     saveAppsSelection()
                 }
@@ -2847,6 +2865,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 val mode = position.coerceIn(0, 3)
                 if (mode == prefs.routesMode) return
                 prefs.routesMode = mode
+                syncListLinkedApps()
                 refreshRoutesState()
                 updateTunnelSummary()
                 // «Только мои сайты» / «Только из списков» — сразу показываем, где их выбирать.
@@ -3735,10 +3754,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val chosen = prefs.secondSources
         SecondRoutes.SOURCES.forEach { id ->
             val cb = MaterialCheckBox(this).apply {
-                text = getString(secondSourceTitle(id))
+                text = dev.warpscout.core.lists.AllowLists.byId[id]?.title ?: getString(secondSourceTitle(id))
                 isChecked = id in chosen
                 setOnClickListener {
                     prefs.secondSources = secondChecks.filter { it.value.isChecked }.keys.toSet()
+                    syncListLinkedApps()
                     updateSecondState()
                     markSettingsDirty(getString(R.string.dirty_second_sources))
                 }
@@ -4879,6 +4899,52 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         else -> 0
     }
 
+    /**
+     * Включить связанные приложения, когда выбран их список (например, список YouTube → приложение YouTube).
+     * Ручной выбор сильнее: запомненное ручное снятие галочки не отменяем, а автоматическое включение
+     * снимаем, если список перестал быть активным. Только в «Только выбранные» меняем состав пакетов.
+     */
+    private fun syncListLinkedApps(updateUi: Boolean = true): Boolean {
+        if (appEntries.isEmpty()) return false
+        val priorAuto = prefs.appsListAuto
+        val activeLists = buildSet {
+            if (prefs.routesMode == 2 || browserHoldsRoutes()) addAll(prefs.allowBlockIds)
+            if (prefs.secondExitOn) addAll(prefs.secondSources)
+        }
+        val linked = LinkedHashSet<String>()
+        appEntries.forEach { app ->
+            val service = AppServices.serviceOf(app.pkg) ?: return@forEach
+            if (service.lists.any { it in activeLists }) linked += app.pkg
+        }
+        val linkedServices = linked.toList()
+        AppServices.companionsFor(linkedServices).forEach { joined ->
+            if (appEntries.any { it.pkg == joined.companion.pkg }) linked += joined.companion.pkg
+        }
+        val nextScope = linked.toSet()
+        val manualBase = prefs.appsSelected - priorAuto
+        val manual = if (prefs.appsMode == Prefs.APPS_ONLY) manualBase + prefs.appExits.keys else manualBase
+        val nextAuto = if (prefs.appsMode == Prefs.APPS_ONLY) nextScope - manual - prefs.appsUnticked else emptySet()
+        val nextSelected = if (prefs.appsMode == Prefs.APPS_ONLY) manual + nextAuto else manual
+        val changed = nextAuto != priorAuto || nextSelected != prefs.appsSelected || nextScope != prefs.appsListRouteScope
+        if (!changed) return false
+        prefs.appsListRouteScope = nextScope
+        prefs.appsListAuto = nextAuto
+        prefs.appsSelected = nextSelected
+        runCatching { ServiceSettingsStore.syncFromPrefs(this) }
+        if (updateUi && uiReady()) {
+            rebuildAppsList()
+            updateAppsState()
+            updateTunnelSummary()
+        }
+        if (nextAuto != priorAuto) {
+            val names = nextAuto.map { labelOfPackage(it) }.sortedBy { it.lowercase() }
+            TunnelDebug.stage(
+                "приложения по спискам: " + if (names.isEmpty()) "автоматические отметки сняты" else names.joinToString(", ")
+            )
+        }
+        return true
+    }
+
     /** Подписи выпадающего списка режимов маршрутов (порядок = значение Prefs.routesMode). */
     private fun routeLabels(): List<String> = listOf(
         getString(R.string.route_all_dd),
@@ -4905,6 +4971,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     prefs.allowBlockIds = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
                     prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
                     if (prefs.routesMode != 2 && !browserHoldsRoutes()) binding.spinnerRoutes.setSelection(2)
+                    syncListLinkedApps()
                     refreshRoutesState()
                     updateTunnelSummary()
                     markSettingsDirty(getString(R.string.dirty_lists))
@@ -6615,6 +6682,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     )
 
+    /** Точный понятный режим адресных правил браузера, отдельно от общего выхода приложения. */
+    private fun browserRulesLabel(): String {
+        val lists = (prefs.allowBlockIds.ifEmpty {
+            dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS.toSet()
+        }).any { dev.warpscout.core.lists.AllowLists.byId.containsKey(it) }
+        val sites = prefs.tunnelSites.isNotBlank()
+        return getString(
+            when {
+                lists && sites -> R.string.browser_rules_both
+                lists -> R.string.browser_rules_lists
+                sites -> R.string.browser_rules_sites
+                else -> R.string.browser_rules_none
+            }
+        )
+    }
+
+    /** Для браузера «Само» показывает выбранный режим списков/сайтов, а не неоднозначное «Само». */
+    private fun exitLabelFor(pkg: String, rule: Int): String =
+        if (rule == AppExit.AUTO && Browsers.isBrowser(this, pkg) && runCatching { prefs.browserSitesWanted() }.getOrDefault(false)) {
+            browserRulesLabel()
+        } else exitLabel(rule)
+
     /** «Aurora Store — второй выход, Telegram — WARP». */
     private fun exitsSummary(rules: Map<String, Int>): String = rules.entries
         .sortedBy { labelOfPackage(it.key).lowercase() }
@@ -6652,7 +6741,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val menu = popup.menu
         // Номера пунктов — правило + 1: пункт с номером 0 у меню значит «без номера».
         val telegram = AppServices.serviceOf(pkg)?.title == "Telegram"
-        menu.add(0, AppExit.AUTO + 1, 0, getString(if (telegram) R.string.app_exit_menu_auto_tg else R.string.app_exit_menu_auto))
+        val autoLabel = when {
+            telegram -> getString(R.string.app_exit_menu_auto_tg)
+            Browsers.isBrowser(this, pkg) && runCatching { prefs.browserSitesWanted() }.getOrDefault(false) -> browserRulesLabel()
+            else -> getString(R.string.app_exit_menu_auto)
+        }
+        menu.add(0, AppExit.AUTO + 1, 0, autoLabel)
         menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
         menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
         menu.setGroupCheckable(0, true, true)
@@ -6690,7 +6784,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         main.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         row.addView(main)
         val button = layoutInflater.inflate(R.layout.item_exit_button, row, false) as com.google.android.material.button.MaterialButton
-        button.text = exitLabel(rule)
+        button.text = exitLabelFor(pkg, rule)
         button.setOnClickListener { v ->
             showExitMenu(v, pkg, prefs.appExits[pkg] ?: AppExit.AUTO) { picked -> pickExitAdvanced(pkg, picked) }
         }
@@ -6724,8 +6818,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             warnExitPartial(pkg, rule)
         }
-        appExitButtons[pkg]?.text = exitLabel(rule)
-        TunnelDebug.stage("выход приложения: ${labelOfPackage(pkg)} — ${exitLabel(rule)}")
+        appExitButtons[pkg]?.text = exitLabelFor(pkg, rule)
+        TunnelDebug.stage("выход приложения: ${labelOfPackage(pkg)} — ${exitLabelFor(pkg, rule)}")
         updateAppsState()
         markSettingsDirty(getString(R.string.dirty_app_exits))
     }
@@ -7416,7 +7510,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun welcomePreset(apps: List<WelcomeScreens.App>): Set<String> {
         val defaults = runCatching {
-            DefaultApps.find(apps.map { Triple(it.pkg, it.label, it.system) }, packageName).keys
+            DefaultApps.find(apps.map { Triple(it.pkg, it.label, it.system) }, packageName).keys +
+                Browsers.among(this, apps.map { it.pkg }).toSet()
         }.getOrDefault(emptySet())
         val second = apps.map { it.pkg }.filter { SecondDefaults.wants(it) }
         return WelcomeApps.preset(
@@ -7724,7 +7819,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 val rule = exits[app.pkg] ?: AppExit.AUTO
                 row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
                 if (exitsOn) {
-                    row.appExit.text = exitLabel(rule)
+                    row.appExit.text = exitLabelFor(app.pkg, rule)
                     row.appExit.setOnClickListener { v ->
                         showExitMenu(v, app.pkg, exits[app.pkg] ?: AppExit.AUTO) { picked -> pickExit(app.pkg, picked) }
                     }

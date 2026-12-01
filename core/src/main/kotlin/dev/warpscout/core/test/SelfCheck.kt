@@ -853,6 +853,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             a.PROBES.all { p -> dev.warpscout.core.lists.AppServices.SERVICES.any { it.title == p.service } }
         )
         expect("настройки сервиса: автовыбор переживает JSON", ServiceSettings.fromJson(ServiceSettings(appAuto = true).toJson())?.appAuto, true)
+        expect(
+            "настройки сервиса: приложения адресных правил переживают JSON",
+            ServiceSettings(
+                addressScopedApps = listOf("org.mozilla.firefox", "com.google.android.youtube"),
+                addressScopedRouting = true,
+            ).let { settings ->
+                ServiceSettings.fromJson(settings.toJson())?.let { it.addressScopedApps to it.addressScopedRouting }
+            },
+            listOf("org.mozilla.firefox", "com.google.android.youtube") to true,
+        )
         expect("настройки сервиса: старый снимок — автовыбор выключен", ServiceSettings.fromJson("{}")?.appAuto, false)
         expect("автоподъём: разрешение после ручного выключения переживает JSON",
             ServiceSettings.fromJson(ServiceSettings(autoStartAfterManualStop = true).toJson())?.autoStartAfterManualStop, true)
@@ -975,6 +985,45 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("автоправила: IPv6 — по адресу", t.decide(v6, v6.size, 0), 0)
         val o = syn(42000, "8.8.8.8")
         expect("автоправила: другое приложение — по адресу", t.decide(o, o.size, 0), 0)
+
+        // Списки/сайты задают адресный выход браузеру и связанным приложениям; остальным
+        // пакетам эти адреса не должны назначать второй выход. Ручной выход приложения выше.
+        val browserUid = 10600
+        val linkedUid = 10601
+        val unrelatedUid = 10602
+        val routeOwners = mapOf(43000 to browserUid, 43001 to linkedUid, 43002 to unrelatedUid)
+        val scoped = dev.warpscout.core.tunnel.AppExitTable(
+            emptyMap(),
+            owner = { _, local, _ -> routeOwners[local.port] ?: -1 },
+            addressScopedUids = setOf(browserUid, linkedUid),
+            restrictAddressRouting = true,
+        )
+        val browserFlow = syn(43000, "203.0.113.10")
+        val linkedFlow = syn(43001, "203.0.113.10")
+        val unrelatedFlow = syn(43002, "203.0.113.10")
+        expect("адресный выход: браузер — по выбранному адресу", scoped.decide(browserFlow, browserFlow.size, 1), 1)
+        expect("адресный выход: приложение из списка — по адресу списка", scoped.decide(linkedFlow, linkedFlow.size, 1), 1)
+        expect("адресный выход: прочее приложение не уходит во второй по адресу", scoped.decide(unrelatedFlow, unrelatedFlow.size, 1), 0)
+        val unknownOwner = dev.warpscout.core.tunnel.AppExitTable(
+            emptyMap(),
+            owner = { _, _, _ -> -1 },
+            restrictAddressRouting = true,
+        )
+        expect("адресный выход: неизвестный UID безопасно остаётся в WARP", unknownOwner.decide(browserFlow, browserFlow.size, 1), 0)
+        val nobodyScoped = dev.warpscout.core.tunnel.AppExitTable(
+            emptyMap(),
+            owner = { _, _, _ -> unrelatedUid },
+            restrictAddressRouting = true,
+        )
+        expect("адресный выход: пустой scope не отправляет списки во второй выход", nobodyScoped.decide(unrelatedFlow, unrelatedFlow.size, 1), 0)
+        val appOverride = dev.warpscout.core.tunnel.AppExitTable(
+            mapOf(unrelatedUid to e.SECOND),
+            owner = { _, local, _ -> routeOwners[local.port] ?: -1 },
+            addressScopedUids = setOf(browserUid, linkedUid),
+            restrictAddressRouting = true,
+        )
+        expect("адресный выход: ручное правило приложения выше адресного scope", appOverride.decide(unrelatedFlow, unrelatedFlow.size, 0), 1)
+
         val manual = dev.warpscout.core.tunnel.AppExitTable(mapOf(insta to e.WARP), owner = { _, local, _ -> whose[local.port] ?: -1 })
         manual.setAuto(mapOf(insta to e.SECOND))
         check("автоправила: при ручном «Всегда WARP» не действуют", manual.autoRules().isEmpty())
@@ -1301,7 +1350,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "1.1.1.0/24, 104.18.32.47/32, 91.108.4.0/22, 149.154.160.0/20")
         check("маршруты: браузер — режим отмечен", browser.browser)
         expect("маршруты: браузер без сайтов — только сети приложений", r.compose(0, true, "", "", preset, tg, false).all(), tg)
-        expect("маршруты: браузер, но выбрать нечего — весь трафик", r.compose(0, true, "", "", preset, "", false).all(), "0.0.0.0/0, ::/0")
+        expect("маршруты: браузер без правил — напрямую, не полный туннель", r.compose(0, true, "", "", preset, "", false).all(), "")
         // Сеть приложения, уже накрытая сайтами, второй раз не добавляется.
         expect("маршруты: накрытая сеть приложения не повторяется", r.compose(2, false, "91.108.0.0/16", "", preset, tg, false).apps,
             listOf("149.154.160.0/20"))
@@ -1443,6 +1492,17 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("как Chrome: имя сайта кириллицей или пустое — не профиль",
             JunkLibrary.byName("chrome:аптека.рф") == null && JunkLibrary.byName("chrome:") == null && JunkLibrary.byName("chrome:a b") == null)
         expect("как Chrome: в подборе", JunkLibrary.defaultPool().count { it.name == "chrome:apteka.ru" }, 1)
+        check(
+            "SNI: расширенный пул — корректные уникальные hostname",
+            JunkLibrary.SNI_DOMAINS.size == JunkLibrary.SNI_DOMAINS.toSet().size &&
+                JunkLibrary.SNI_DOMAINS.all { it.matches(Regex("(?i)^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")) }
+        )
+        check(
+            "SNI: добавлены домены из VLESS universal, без IP и непристойного hostname",
+            listOf("www.cloudflare.com", "passport.yandex.ru", "push.vk.ru", "sw-api.telemetryapi.org")
+                .all { it in JunkLibrary.SNI_DOMAINS } &&
+                "fuck.rkn" !in JunkLibrary.SNI_DOMAINS && "1.3.3.7" !in JunkLibrary.SNI_DOMAINS
+        )
         expect("как Chrome: сервис пробует первым", JunkLibrary.serviceOrder().map { it.name }.take(2), listOf("chrome:apteka.ru", "tls-fixed"))
         expect("как Chrome: «без шума» — последним", JunkLibrary.serviceOrder().last().name, "none")
         val rendered = WgConf.renderJunk(profile.i1)
@@ -2834,9 +2894,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("настройки сервиса: старый снимок — автоподъём включён", oldSettings?.autoStart, true)
         expect("настройки сервиса: старый снимок — DNS через туннель", oldSettings?.dnsInTunnel, true)
         // 1.10.33: маршруты «Туннелирования» — в снимке; сервис ставит их любому конфигу.
-        val withRoutes = ServiceSettings(routes = "91.108.4.0/22, 192.178.0.0/15, 2a00:1450::/32", routesNote = "сайты из списков: 2 + сети Google для видео YouTube: 1")
+        val withRoutes = ServiceSettings(
+            routes = "91.108.4.0/22, 192.178.0.0/15, 2a00:1450::/32",
+            routesConfigured = true,
+            routesNote = "сайты из списков: 2 + сети Google для видео YouTube: 1",
+        )
         expect("настройки сервиса: маршруты без потерь", ServiceSettings.fromJson(withRoutes.toJson()), withRoutes)
-        expect("настройки сервиса: старый снимок — маршрутов нет (как в конфиге)", oldSettings?.routes, "")
+        val emptyRoutes = ServiceSettings(routes = "", routesConfigured = true)
+        expect("настройки сервиса: намеренно пустые маршруты переживают JSON", ServiceSettings.fromJson(emptyRoutes.toJson()), emptyRoutes)
+        expect("настройки сервиса: старый снимок — маршруты остаются из конфига", oldSettings?.routesConfigured, false)
+        expect("настройки сервиса: старый снимок — адресный scope выключен", oldSettings?.addressScopedRouting, false)
 
         // Подбор: из одинаково открывшихся выше та, через которую быстрее качается.
         fun fast(host: String, kbps: Int): Candidate {

@@ -402,10 +402,12 @@ data class ServiceSettings(
      * Маршруты туннеля (AllowedIPs) по нынешнему «Туннелированию» — с 1.10.33. Сервис ставит их
      * любому конфигу при подъёме: точки из подбора и конфиг для автоподъёма несли маршруты своего
      * времени, и «переключение из топа» поднимало точку не в том режиме, что выбран (журнал 23.11:
-     * 56 маршрутов «всё, кроме российских сетей» при выбранных списках). Пусто — как в конфиге
-     * (снимок от прежней версии).
+     * 56 маршрутов «всё, кроме российских сетей» при выбранных списках). Пустое значение при
+     * [routesConfigured] означает намеренно пустой набор, иначе для старого снимка берутся маршруты конфига.
      */
     val routes: String = "",
+    /** Различает намеренно пустой список маршрутов и старый снимок без настроек маршрутов. */
+    val routesConfigured: Boolean = false,
     /** Те же маршруты словами — строка в журнал при подъёме («сайты из списков: 679 + …»). */
     val routesNote: String = "",
     /**
@@ -425,6 +427,10 @@ data class ServiceSettings(
      * 2 — целиком через второй выход. Приложения без строки — «Само», по адресам.
      */
     val appExits: List<String> = emptyList(),
+    /** Приложения, для которых адресные правила сайтов/списков могут выбирать выход (браузеры и приложения, связанные с выбранным списком). */
+    val addressScopedApps: List<String> = emptyList(),
+    /** Новое поведение: второй выход по адресу разрешён только этим приложениям; пустой список — никому. */
+    val addressScopedRouting: Boolean = false,
     /**
      * Эксперимент «автовыбор выхода для приложений» (с 1.10.43, см. AppAuto): приложения с выходом
      * «Само» сервис сам ведёт через второй выход, если их сервис через WARP не открывается или заметно
@@ -477,10 +483,13 @@ data class ServiceSettings(
         "primaryProton" to JsonVal.bool(primaryProton),
         "secondPeers" to JsonVal.arr(secondPeers.map { JsonVal.str(it) }),
         "routes" to JsonVal.str(routes),
+        "routesConfigured" to JsonVal.bool(routesConfigured),
         "routesNote" to JsonVal.str(routesNote),
         "abroadSearch" to JsonVal.bool(abroadSearch),
         "tgSecond" to JsonVal.bool(tgSecond),
         "appExits" to JsonVal.arr(appExits.map { JsonVal.str(it) }),
+        "addressScopedApps" to JsonVal.arr(addressScopedApps.map { JsonVal.str(it) }),
+        "addressScopedRouting" to JsonVal.bool(addressScopedRouting),
         "appAuto" to JsonVal.bool(appAuto),
         "dpiBypass" to JsonVal.bool(dpiBypass),
         "dpiPlans" to JsonVal.arr(dpiPlans.map { JsonVal.str(it) }),
@@ -527,14 +536,17 @@ data class ServiceSettings(
                 secondViaWarp = obj.bool("secondViaWarp") ?: true,
                 primaryProton = obj.bool("primaryProton") ?: false,
                 secondPeers = strings(obj, "secondPeers"),
-                // Нет поля (снимок от прежней версии) — маршруты остаются как в конфиге.
+                // Нет поля routesConfigured (снимок от прежней версии) — маршруты остаются как в конфиге.
                 routes = obj.str("routes").orEmpty(),
+                routesConfigured = obj.bool("routesConfigured") ?: false,
                 routesNote = obj.str("routesNote").orEmpty(),
                 // Нет поля (снимок от прежней версии) — включено, как и по умолчанию.
                 abroadSearch = obj.bool("abroadSearch") ?: true,
                 tgSecond = obj.bool("tgSecond") ?: true,
                 // Нет поля (снимок от прежней версии) — у всех приложений «Само».
                 appExits = strings(obj, "appExits"),
+                addressScopedApps = strings(obj, "addressScopedApps"),
+                addressScopedRouting = obj.bool("addressScopedRouting") ?: false,
                 // Нет поля (снимок от прежней версии) — эксперимент выключен.
                 appAuto = obj.bool("appAuto") ?: false,
                 // Нет поля (снимок от прежней версии) — обход включён, но планов нет: ничего не меняется.

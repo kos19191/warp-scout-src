@@ -14,12 +14,21 @@ import dev.warpscout.core.junk.SniSettings
  */
 object JunkLibrary {
 
-    /** Домены для SNI в QUIC-маске — тот же белый список, что использует генератор. */
+    /**
+     * Домены для SNI в QUIC-маске и MASQUE. Исходный набор расширен уникальными hostname из SNI
+     * VLESS-конфигов `zieng2/wl/vless_universal.txt` (проверенный снимок на 2026-11-19). Не добавляем
+     * IP-литералы и `fuck.rkn`: SNI ожидает имя хоста, а непристойная строка не подходит в UI/трафик.
+     * Наличие в конфиге — сигнал, что hostname используется, но не гарантия доступности в каждой сети.
+     */
     val SNI_DOMAINS = listOf(
         "akbars.ru", "babyblog.ru", "deepseek.com", "dnevnik.ru", "edimdoma.ru", "is74.ru", "ivi.ru",
         "kopilkaurokov.ru", "naked-science.ru", "nplus1.ru", "obrazovaka.ru", "pypi.org", "sdamgia.ru",
         "skyeng.ru", "uchi.ru", "videouroki.net", "yaklass.ru", "youdo.com", "youla.ru", "zakon.ru",
-        "zdorovie.ru", "zdorovieinfo.ru", "znaika.ru", "zoon.ru"
+        "zdorovie.ru", "zdorovieinfo.ru", "znaika.ru", "zoon.ru",
+        "www.cloudflare.com", "sw-api.telemetryapi.org", "smart-api02.burevestnik.io",
+        "smart-api01.burevestnik.io", "144.hexdey.com", "h5.smart-life.agency", "e2.cdnwh.icu",
+        "passport.yandex.ru", "bcw2jtya3m9.hat.yachts", "push.vk.ru", "vkvd754.okcdn.ru",
+        "easystatic.org", "crm.hourtley.com"
     )
 
     /** Фиксированный TLS-like шаблон — «1 вариант» генератора (точный байт-на-байт, см. JunkTemplates). */

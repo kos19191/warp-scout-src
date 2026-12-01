@@ -63,8 +63,12 @@ object TunnelRoutes {
         val appPrefixes = SplitRoutes.prefixesOf(appNets)
         val apps = if (base.isEmpty()) appPrefixes.distinct() else SplitRoutes.missing(raw, appPrefixes)
         val withApps = (base + apps).joinToString(", ")
-        // Ни сайтов, ни сетей приложений (браузер, но выбрать нечего) — весь трафик.
-        if (SplitRoutes.prefixesOf(withApps).isEmpty()) return Parts(FULL, emptyList(), emptyList(), false)
+        // В браузерном адресном режиме пустой/ещё не собранный набор означает «пока напрямую»,
+        // а не незаметный полный туннель. Старые режимы приложений сохраняют безопасный fallback.
+        if (SplitRoutes.prefixesOf(withApps).isEmpty()) {
+            if (browser) return Parts("", emptyList(), emptyList(), true)
+            return Parts(FULL, emptyList(), emptyList(), false)
+        }
         val video = if (youtube) SplitRoutes.missing(withApps, AllowLists.YOUTUBE_VIDEO_NETS) else emptyList()
         return Parts(raw, apps, video, browser)
     }

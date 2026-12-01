@@ -143,6 +143,8 @@ class FlowKey private constructor(
  * @param names  uid → название приложения для журнала
  * @param strict uid приложений «только второй выход» (с 1.10.44-beta1, TikTok): их правило
  *               [AppExit.SECOND] без запасного пути через WARP — см. [lastStrict]
+ * @param addressScopedUids uid браузеров и приложений, связанных с выбранными списками.
+ * @param restrictAddressRouting ограничивает адресный второй выход этими uid; пустой набор и неизвестный uid безопасно идут через WARP.
  */
 class AppExitTable(
     rules: Map<Int, Int>,
@@ -152,6 +154,10 @@ class AppExitTable(
     private val maxFlows: Int = 4096,
     private val clock: () -> Long = System::currentTimeMillis,
     private val strict: Set<Int> = emptySet(),
+    /** UID'ы, для которых адресные списки/сайты могут менять выход: браузеры и связанные приложения. */
+    private val addressScopedUids: Set<Int> = emptySet(),
+    /** Ограничивает маршрутизацию по адресу даже при пустом наборе UID (например, Android не знает владельца). */
+    private val restrictAddressRouting: Boolean = false,
 ) {
     private val rules: Map<Int, Int> = rules.filterValues { it == AppExit.WARP || it == AppExit.SECOND }
     private val anyWarp = this.rules.values.any { it == AppExit.WARP }
@@ -205,7 +211,7 @@ class AppExitTable(
     /** Действующие автоправила. */
     fun autoRules(): Map<Int, Int> = auto
 
-    val isEmpty: Boolean get() = rules.isEmpty() && auto.isEmpty()
+    val isEmpty: Boolean get() = rules.isEmpty() && auto.isEmpty() && addressScopedUids.isEmpty() && !restrictAddressRouting
 
     /**
      * Последний [decide] отправил пакет приложения «только второй выход» во второй выход (с
@@ -271,26 +277,31 @@ class AppExitTable(
 
     /**
      * Куда отправить пакет. [base] — решение по адресу ([ExitRouter.route]: 0 — WARP, 1 — второй
-     * выход); правило приложения его перекрывает. Владельца спрашиваем, только если ответ может
-     * что-то поменять: адрес ведёт во второй выход, а у кого-то «Всегда WARP», — или адрес ведёт в
-     * WARP, а у кого-то «Второй выход». DNS (порт 53) — как решил адрес: запросов много, каждый —
+     * выход). Ручное правило приложения выше; адресный выбор второго выхода применяется только к
+     * [addressScopedUids] (браузеры и приложения, связанные с выбранными списками). Остальные приложения
+     * сохраняют основной выход по адресу. DNS (порт 53) — как решил адрес: запросов много, каждый —
      * новое соединение, а ответы DNS от страны выхода почти не зависят.
      */
     fun decide(p: ByteArray, len: Int, base: Int): Int {
         lastStrict = false
-        if (disabled) return base
+        // Без определения владельца адресное правило не должно случайно отправить не-браузерное
+        // приложение во второй выход: безопасный запасной путь — основной WARP.
+        if (disabled) return if (restrictAddressRouting && base == 1) 0 else base
         // Часы — только пока доживают соединения снятого правила (см. lingerSecond): это редкость.
         if ((lingerSecond || lingerWarp) && clock() > lingerUntil) {
             lingerSecond = false
             lingerWarp = false
         }
-        val need = (base == 1 && (anyWarp || autoWarp || lingerWarp)) || (base == 0 && (anySecond || autoSecond || lingerSecond))
+        val need = (base == 1 && (anyWarp || autoWarp || lingerWarp || restrictAddressRouting)) ||
+            (base == 0 && (anySecond || autoSecond || lingerSecond))
         if (!need) return base
         return try {
             val key = FlowKey.of(p, len) ?: return base
             if (key.dport == 53 || key.sport == 53) return base
             val code = flows[key] ?: lookup(key, p, len).also { flows[key] = it }
             val rule = code and RULE_MASK
+            val uid = (code ushr RULE_BITS) - 1
+            val addressBase = if (!restrictAddressRouting || uid in addressScopedUids) base else 0
             when (rule) {
                 AppExit.WARP -> {
                     if (base != 0) movedToWarp++
@@ -300,7 +311,6 @@ class AppExitTable(
                 AppExit.SECOND, SECOND_STRICT -> {
                     if (base != 1) movedToSecond++
                     if (rule == SECOND_STRICT) lastStrict = true
-                    val uid = (code ushr RULE_BITS) - 1
                     if (uid >= 0) {
                         val n = perUid.getOrPut(uid) { LongArray(2) }
                         n[0]++
@@ -309,7 +319,7 @@ class AppExitTable(
                     1
                 }
 
-                else -> base
+                else -> addressBase
             }
         } catch (e: Exception) {
             base
