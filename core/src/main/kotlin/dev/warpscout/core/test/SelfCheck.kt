@@ -11,6 +11,7 @@ import dev.warpscout.core.lists.ListSide
 import dev.warpscout.core.report.ConfigExport
 import dev.warpscout.core.tunnel.ExitRouter
 import dev.warpscout.core.tunnel.Keepalive
+import dev.warpscout.core.tunnel.MasqueTransport
 import dev.warpscout.core.tunnel.StallDetector
 import dev.warpscout.core.tune.CachedPoint
 import dev.warpscout.core.tunnel.IpPacket
@@ -217,6 +218,35 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 parts = Scoring.evaluate(tlsOnly, junkSurvived = false)
             )
             check("whitelist: один TLS-ответ не делает WG-конфигурацию рабочей", !tlsOnlyCandidate.usable)
+
+            val masqueEndpoints = listOf(
+                Endpoint("162.159.198.1", 443),
+                Endpoint("162.159.198.2", 443),
+                Endpoint("162.159.198.3", 443)
+            )
+            val tried = mutableListOf<Endpoint>()
+            val masqueLogs = mutableListOf<String>()
+            val opened = MasqueTransport.tryEndpoints(
+                masqueEndpoints, sni = "yandex.ru", maxAttempts = 2,
+                log = { masqueLogs += it }
+            ) { endpoint ->
+                tried += endpoint
+                if (endpoint == masqueEndpoints.first()) error("connection refused")
+                "channel:${endpoint.render()}"
+            }
+            expect("MASQUE: ошибка первого endpoint не завершает перебор", tried, masqueEndpoints.take(2))
+            expect("MASQUE: возвращается первый канал, который открылся", opened, "channel:${masqueEndpoints[1].render()}")
+            check("MASQUE: ошибка первого endpoint попала в журнал", masqueLogs.any { it.contains("connection refused") })
+
+            val allFailed = mutableListOf<Endpoint>()
+            val noneOpened = MasqueTransport.tryEndpoints(
+                masqueEndpoints, sni = "yandex.ru", maxAttempts = 3
+            ) { endpoint ->
+                allFailed += endpoint
+                error("unreachable")
+            }
+            expect("MASQUE: при отказах перебираются все разрешённые попытки", allFailed, masqueEndpoints)
+            expect("MASQUE: при отказе всех endpoint возвращается null", noneOpened, null)
         }
         section("отмена подбора") {
             scanCancel()

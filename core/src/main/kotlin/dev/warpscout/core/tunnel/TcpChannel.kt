@@ -168,15 +168,24 @@ object MasqueTransport {
         sni: String,
         maxAttempts: Int = 8,
         log: (String) -> Unit = {}
-    ): TcpChannel? {
-        val endpoints = buildEndpoints().take(maxAttempts)
-        for (ep in endpoints) {
-            log("MASQUE: пробуем $ep (SNI=$sni)…")
-            return try {
-                TcpChannel(ep, sni, settings, log = log)
+    ): TcpChannel? = tryEndpoints(buildEndpoints(), sni, maxAttempts, log) { endpoint ->
+        TcpChannel(endpoint, sni, settings, log = log)
+    }
+
+    /** Перебирает кандидатов по порядку и возвращает первый открывшийся канал. */
+    internal fun <T> tryEndpoints(
+        endpoints: List<Endpoint>,
+        sni: String,
+        maxAttempts: Int,
+        log: (String) -> Unit = {},
+        open: (Endpoint) -> T
+    ): T? {
+        for (endpoint in endpoints.take(maxAttempts.coerceAtLeast(0))) {
+            log("MASQUE: пробуем $endpoint (SNI=$sni)…")
+            try {
+                return open(endpoint)
             } catch (e: Exception) {
-                log("MASQUE: $ep не répondu: ${e.message?.take(100)}")
-                null
+                log("MASQUE: $endpoint не ответил: ${e.message?.take(100)}")
             }
         }
         log("MASQUE: ни один endpoint не ответил")
