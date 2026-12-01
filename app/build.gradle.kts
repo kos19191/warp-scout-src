@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3: import and edit a config as the custom second exit.
-        versionCode = 111
-        versionName = "1.10.51-beta3"
+        // Beta3-1: independent HTTPS baseline diagnostics before VPN endpoint checks.
+        versionCode = 112
+        versionName = "1.10.51-beta3-1"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
