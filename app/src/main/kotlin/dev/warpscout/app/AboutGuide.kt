@@ -1,6 +1,8 @@
 package dev.warpscout.app
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.util.TypedValue
 import android.view.View
 import android.widget.ImageView
@@ -11,6 +13,22 @@ import com.google.android.material.R as MaterialR
 
 /** Builds the expandable, tab-by-tab guide shown inside Settings → About the app. */
 object AboutGuide {
+    enum class TroubleshootAction {
+        RESCAN_AND_CONNECT,
+        CHECK_AVAILABILITY,
+        RECONNECT_CURRENT,
+        CHECK_DPI,
+        RESCAN_FOR_STABILITY,
+        OPEN_SECOND_EXIT,
+    }
+
+    private data class TroubleshootingCase(
+        val title: Int,
+        val details: Int,
+        val actionLabel: Int,
+        val action: TroubleshootAction,
+    )
+
     private data class Section(
         val key: String,
         val title: Int,
@@ -19,7 +37,12 @@ object AboutGuide {
         val icon: Int,
     )
 
-    fun attach(context: Context, prefs: Prefs, container: LinearLayout) {
+    fun attach(
+        context: Context,
+        prefs: Prefs,
+        container: LinearLayout,
+        onTroubleshoot: (TroubleshootAction) -> Unit,
+    ) {
         container.removeAllViews()
         val density = context.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
@@ -103,5 +126,58 @@ object AboutGuide {
                 container.addView(View(context).apply { setBackgroundColor(outline) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
             }
         }
+
+        val troubleshootButton = TextView(context).apply {
+            text = context.getString(R.string.troubleshoot_button)
+            setTextAppearance(MaterialR.style.TextAppearance_Material3_TitleSmall)
+            setTextColor(accent)
+            setPadding(dp(12), dp(18), dp(12), dp(18))
+            isClickable = true
+            isFocusable = true
+            if (selectableBackground != 0) setBackgroundResource(selectableBackground)
+            setOnClickListener { showTroubleshooting(context, onTroubleshoot) }
+        }
+        container.addView(troubleshootButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val supportLink = TextView(context).apply {
+            text = context.getString(R.string.about_support_telegram)
+            setTextAppearance(MaterialR.style.TextAppearance_Material3_TitleSmall)
+            setTextColor(accent)
+            setPadding(dp(12), dp(18), dp(12), dp(18))
+            isClickable = true
+            isFocusable = true
+            if (selectableBackground != 0) setBackgroundResource(selectableBackground)
+            setOnClickListener {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/+fVPYG28PDxA1MDli")))
+                }
+            }
+        }
+        container.addView(supportLink, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun showTroubleshooting(context: Context, onTroubleshoot: (TroubleshootAction) -> Unit) {
+        val cases = listOf(
+            TroubleshootingCase(R.string.troubleshoot_connect_title, R.string.troubleshoot_connect_details, R.string.troubleshoot_scan_action, TroubleshootAction.RESCAN_AND_CONNECT),
+            TroubleshootingCase(R.string.troubleshoot_permission_title, R.string.troubleshoot_permission_details, R.string.troubleshoot_permission_action, TroubleshootAction.RESCAN_AND_CONNECT),
+            TroubleshootingCase(R.string.troubleshoot_internet_title, R.string.troubleshoot_internet_details, R.string.troubleshoot_check_action, TroubleshootAction.CHECK_AVAILABILITY),
+            TroubleshootingCase(R.string.troubleshoot_network_title, R.string.troubleshoot_network_details, R.string.troubleshoot_reconnect_action, TroubleshootAction.RECONNECT_CURRENT),
+            TroubleshootingCase(R.string.troubleshoot_site_title, R.string.troubleshoot_site_details, R.string.troubleshoot_dpi_action, TroubleshootAction.CHECK_DPI),
+            TroubleshootingCase(R.string.troubleshoot_slow_title, R.string.troubleshoot_slow_details, R.string.troubleshoot_stability_action, TroubleshootAction.RESCAN_FOR_STABILITY),
+            TroubleshootingCase(R.string.troubleshoot_second_title, R.string.troubleshoot_second_details, R.string.troubleshoot_second_action, TroubleshootAction.OPEN_SECOND_EXIT),
+        )
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.troubleshoot_title)
+            .setItems(cases.map { context.getString(it.title) }.toTypedArray()) { _, index ->
+                val item = cases[index]
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+                    .setTitle(item.title)
+                    .setMessage(item.details)
+                    .setPositiveButton(item.actionLabel) { _, _ -> onTroubleshoot(item.action) }
+                    .setNegativeButton(R.string.close_label, null)
+                    .show()
+            }
+            .setNegativeButton(R.string.close_label, null)
+            .show()
     }
 }

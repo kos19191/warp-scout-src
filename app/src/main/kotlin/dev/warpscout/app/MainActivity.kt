@@ -1081,6 +1081,76 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         toast(getString(R.string.quick_config_ready))
     }
 
+    /** Выполнить явно выбранный пользователем безопасный сценарий из «Не работает?». */
+    private fun handleTroubleshoot(action: AboutGuide.TroubleshootAction) {
+        val needsWarpRoute = action in setOf(
+            AboutGuide.TroubleshootAction.RESCAN_AND_CONNECT,
+            AboutGuide.TroubleshootAction.CHECK_AVAILABILITY,
+            AboutGuide.TroubleshootAction.RECONNECT_CURRENT,
+            AboutGuide.TroubleshootAction.RESCAN_FOR_STABILITY,
+        )
+        if (prefs.primaryProton && needsWarpRoute) {
+            openTroubleshootSecondExit()
+            banner(getString(R.string.troubleshoot_primary_proton_guard))
+            return
+        }
+        when (action) {
+            AboutGuide.TroubleshootAction.RESCAN_AND_CONNECT -> {
+                showPage(TAB_START)
+                startScan(autoConnect = true)
+            }
+            AboutGuide.TroubleshootAction.CHECK_AVAILABILITY -> {
+                if (tunnel.supported && tunnel.isUp) {
+                    showPage(TAB_BYPASS)
+                    bypassGroups?.open(GROUP_BYPASS_AVAIL)
+                    checkAvailabilityNow()
+                } else {
+                    showPage(TAB_START)
+                    startScan(autoConnect = true)
+                }
+            }
+            AboutGuide.TroubleshootAction.RECONNECT_CURRENT -> {
+                if (!tunnel.supported) {
+                    banner(getString(R.string.tunnel_unavailable), error = true)
+                    return
+                }
+                val cfg = currentConfig()
+                if (cfg == null) {
+                    showPage(TAB_START)
+                    startScan(autoConnect = true)
+                    return
+                }
+                if (engine.running) {
+                    banner(getString(R.string.scan_busy_scan))
+                    return
+                }
+                if (!tunnel.ensurePermission(this)) {
+                    pendingVpnPermissionAction = { handleTroubleshoot(action) }
+                    banner(getString(R.string.vpn_permission_requesting))
+                    return
+                }
+                connectWithFallback(cfg)
+            }
+            AboutGuide.TroubleshootAction.CHECK_DPI -> {
+                showPage(TAB_BYPASS)
+                bypassGroups?.open(GROUP_BYPASS_DPI)
+                checkDpiNow()
+            }
+            AboutGuide.TroubleshootAction.RESCAN_FOR_STABILITY -> {
+                binding.radioTunnelPriorityStability.isChecked = true
+                showPage(TAB_START)
+                startScan(autoConnect = true)
+            }
+            AboutGuide.TroubleshootAction.OPEN_SECOND_EXIT -> openTroubleshootSecondExit()
+        }
+    }
+
+    private fun openTroubleshootSecondExit() {
+        showPage(TAB_BYPASS)
+        bypassGroups?.open(GROUP_BYPASS_SECOND)
+        binding.bypassSecondHead.post { binding.bypassSecondHead.requestFocus() }
+    }
+
     /** Разделы «Настроек» гармошкой (с 1.10.49-beta5); null — не собрались, всё раскрыто. */
     private var settingsGroups: SettingsAccordion? = null
 
@@ -1108,7 +1178,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 binding.root.findViewWithTag("groupAboutArrow"),
             )
             runCatching {
-                AboutGuide.attach(this, prefs, binding.root.findViewWithTag<LinearLayout>("aboutSections"))
+                AboutGuide.attach(
+                    this,
+                    prefs,
+                    binding.root.findViewWithTag<LinearLayout>("aboutSections"),
+                    ::handleTroubleshoot,
+                )
             }.onFailure { t -> TunnelDebug.error("справка: не удалось построить разделы — " + SafeMode.describe(t)) }
             settingsGroups = accordion
             if (!prefs.priorityStrategySeen) {
