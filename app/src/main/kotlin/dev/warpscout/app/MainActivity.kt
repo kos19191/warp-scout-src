@@ -1331,10 +1331,35 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         binding.checkAppsSystem.setOnCheckedChangeListener { _, _ -> rebuildAppsList() }
         binding.editAppSearch.doAfterTextChanged { rebuildAppsList() }
+        // При открытой клавиатуре держим поле поиска у верхнего края прокручиваемой области,
+        // чтобы под ним оставались строки приложений, а не скрытый клавиатурой список.
+        binding.editAppSearch.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                binding.pageApps.postDelayed({ keepAppSearchAboveKeyboard() }, 250L)
+                binding.pageApps.postDelayed({ keepAppSearchAboveKeyboard() }, 550L)
+            }
+        }
+        binding.pageApps.viewTreeObserver.addOnGlobalLayoutListener {
+            if (binding.editAppSearch.hasFocus()) {
+                val visible = android.graphics.Rect()
+                binding.root.getWindowVisibleDisplayFrame(visible)
+                val keyboardOpen = binding.root.rootView.height - visible.bottom >
+                    (160 * resources.displayMetrics.density).toInt()
+                if (keyboardOpen) binding.pageApps.post { keepAppSearchAboveKeyboard() }
+            }
+        }
         rebuildAppsList()
         runCatching { setupTunnelTab() }.onFailure { t ->
             TunnelDebug.error("вкладка «Маршруты»: " + SafeMode.describe(t))
         }
+    }
+
+    /** Прокрутить вкладку так, чтобы поиск оказался сверху, а список — под ним. */
+    private fun keepAppSearchAboveKeyboard() {
+        if (!binding.editAppSearch.hasFocus() || binding.pageApps.visibility != View.VISIBLE) return
+        val rect = android.graphics.Rect(0, 0, binding.tilAppSearch.width, binding.tilAppSearch.height)
+        binding.pageApps.offsetDescendantRectToMyCoords(binding.tilAppSearch, rect)
+        binding.pageApps.scrollTo(0, (binding.pageApps.scrollY + rect.top).coerceAtLeast(0))
     }
 
     // ------------------------------------------------ туннелирование: сайты и списки (с 1.10.31)
@@ -6564,19 +6589,27 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
     /**
-     * «Второй выход» у приложения, адресов которого мы не знаем, а маршруты туннеля — не «весь
-     * трафик»: Android пускает в туннель только адреса из маршрутов, и такое приложение пойдёт через
-     * второй выход только к ним. У известных приложений свои адреса в маршрутах (AppServices).
+     * Android применяет IP-маршруты ко всему VPN, а не к отдельному приложению. Поэтому явное
+     * правило «Второй выход» гарантирует любые адреса только при полном маршруте либо когда
+     * secondWholeActive() расширяет его в режиме «только выбранные». В остальных режимах нельзя
+     * незаметно расширить маршруты: это поменяло бы выход и для других приложений.
      */
-    private fun exitPartialFor(pkg: String, rule: Int): Boolean {
-        if (rule != AppExit.SECOND || AppServices.serviceOf(pkg) != null) return false
+    private fun exitPartialFor(rule: Int, appsMode: Int = prefs.appsMode): Boolean {
+        if (rule != AppExit.SECOND) return false
         val browser = runCatching { prefs.browserSitesWanted() }.getOrDefault(false)
-        return browser || prefs.routesMode == 2 || prefs.routesMode == 3
+        val partialRoutes = prefs.routesMode != 0 || browser
+        if (!partialRoutes) return false
+        // Учитываем и ещё не сохранённое правило в шторке: в режиме «только выбранные» оно
+        // активирует полный маршрут, если включена соответствующая опция.
+        if (prefs.featSecondWhole && appsMode == Prefs.APPS_ONLY) return false
+        return true
     }
 
     /** Предупредить сразу при выборе (строка тоже подписана). */
-    private fun warnExitPartial(pkg: String, rule: Int) {
-        if (exitPartialFor(pkg, rule)) toast(getString(R.string.app_exit_partial_toast, prefs.routesModeName(), labelOfPackage(pkg)))
+    private fun warnExitPartial(pkg: String, rule: Int, appsMode: Int = prefs.appsMode) {
+        if (exitPartialFor(rule, appsMode)) {
+            toast(getString(R.string.app_exit_partial_toast, prefs.routesModeName(), labelOfPackage(pkg)))
+        }
     }
 
     /** Меню выхода приложения: три варианта, нынешний отмечен. Для Telegram «Само» — с вопросом. */
@@ -7649,7 +7682,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     row.appExit.setOnClickListener { v ->
                         showExitMenu(v, app.pkg, exits[app.pkg] ?: AppExit.AUTO) { picked -> pickExit(app.pkg, picked) }
                     }
-                    if (exitPartialFor(app.pkg, rule)) {
+                    if (exitPartialFor(rule, mode)) {
                         row.appPackage.text = getString(R.string.app_exit_row_partial, row.appPackage.text)
                     }
                 } else {
@@ -7691,7 +7724,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     Prefs.APPS_ONLY -> selected.add(pkg)
                     Prefs.APPS_EXCEPT -> selected.remove(pkg)
                 }
-                warnExitPartial(pkg, rule)
+                warnExitPartial(pkg, rule, mode)
             }
             sheet.appsCount.text = countText()
             adapter.notifyDataSetChanged()
