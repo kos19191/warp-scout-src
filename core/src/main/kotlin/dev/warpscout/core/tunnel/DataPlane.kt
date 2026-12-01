@@ -275,6 +275,8 @@ class DataPlane(
      */
     private val timerWake = Object()
     private var timerKicked = false
+    @Volatile
+    private var timerSleepingIdle = false
 
     /** Сколько раз ПОДРЯД не удалось отправить пакет: несколько подряд = сеть ушла. */
     private val sendFailures = java.util.concurrent.atomic.AtomicInteger(0)
@@ -764,10 +766,13 @@ class DataPlane(
                 // попросит пересогласование сам (см. tunToUdp).
                 warnedExpiry = false
                 val sleep = (nextKeepaliveAt - now).coerceIn(250L, 60_000L)
+                timerSleepingIdle = true
                 try {
                     sleepTimer(sleep)
                 } catch (e: InterruptedException) {
                     return
+                } finally {
+                    timerSleepingIdle = false
                 }
                 continue
             }
@@ -955,9 +960,9 @@ class DataPlane(
             val age = sessionAgeMs()
             if (age >= settings.rejectAfterMs) {
                 rekey()
-            } else if (age > settings.rekeyAfterMs) {
+            } else if (age >= settings.rekeyAfterMs) {
                 val now = System.currentTimeMillis()
-                if (lastUserTrafficAt == 0L || now - lastUserTrafficAt >= settings.rekeyAfterMs) {
+                if (timerSleepingIdle || lastUserTrafficAt == 0L || now - lastUserTrafficAt >= settings.rekeyAfterMs) {
                     // Сначала отметка «трафик идёт», потом будильник: проснувшись, таймер должен
                     // увидеть трафик, а не тишину, — иначе он снова уснул бы до keepalive.
                     lastUserTrafficAt = now

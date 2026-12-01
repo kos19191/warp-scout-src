@@ -38,7 +38,7 @@ class DesignAndSettingsTest {
 
     @Test
     fun `DesktopStore persists design style, tones, uiScale, window size, tuningPriority and considerWhitelist`(@TempDir dir: Path) {
-        val store = DesktopStore(dir.toFile())
+        val store = DesktopStore(DesktopPaths(dir.toFile()))
         val saved = DesktopSettings(
             designStyle = DesignStyle.GLASS,
             softTone = SoftTone.MINT,

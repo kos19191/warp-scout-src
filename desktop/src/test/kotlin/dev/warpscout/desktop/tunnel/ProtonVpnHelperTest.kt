@@ -254,11 +254,11 @@ class ProtonVpnHelperTest {
         assertEquals(0x40, t256[0].toInt() and 0xFF)
         assertTrue(unsignedMemcmp(t256, t255) > 0, "TAI64N must strictly increase across 255->256s wrap")
 
-        // Проверяем строгую монотонность подряд идущих вызовов nextTai64n() даже в пределах 1 мс.
-        var prev = dev.warpscout.core.wg.Wg.nextTai64n()
+        // Проверяем строгую монотонность подряд идущих вызовов freshTai64n() даже в пределах 1 мс.
+        var prev = dev.warpscout.core.wg.Wg.freshTai64n()
         repeat(50) {
-            val cur = dev.warpscout.core.wg.Wg.nextTai64n()
-            assertTrue(unsignedMemcmp(cur, prev) > 0, "nextTai64n() must always be strictly greater by memcmp")
+            val cur = dev.warpscout.core.wg.Wg.freshTai64n()
+            assertTrue(unsignedMemcmp(cur, prev) > 0, "freshTai64n() must always be strictly greater by memcmp")
             prev = cur
         }
     }
