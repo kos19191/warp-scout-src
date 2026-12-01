@@ -315,6 +315,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             setupBypassGroups()
             setupAppsListFold()
             fillFromPrefs()
+            if ((prefs.secondExitOn || prefs.primaryProton) && protonKeyLine() != null) {
+                runCatching { ProtonExpiryNotice.ensureScheduled(this, prefs.protonKeyExpires, prefs.protonKeyPublic) }
+                    .onFailure { TunnelDebug.stage("Proton: напоминание о сроке не запланировано (${it.javaClass.simpleName})") }
+            }
             buildJunkChecks()
             buildResourceList()
             setupButtons()
@@ -373,6 +377,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             secondSetupUntil = savedInstanceState?.getLong(STATE_SECOND_SETUP, 0L) ?: 0L
             protonAutoSetupUntil = savedInstanceState?.getLong(STATE_PROTON_AUTO_SETUP, 0L) ?: 0L
             protonAutoSetupRequested = savedInstanceState?.getBoolean(STATE_PROTON_AUTO_REQUESTED, false) ?: false
+            protonRenewAfterTunnel = savedInstanceState?.getBoolean(STATE_PROTON_RENEW_WAIT, false) ?: false
             protonAutoSetupUpSince = 0L
             // Начальные экраны (бета, с 1.10.44-beta6): после новой установки, один раз. Не открылись —
             // не пытаемся при каждом запуске: экран и без них работает.
@@ -388,6 +393,34 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (screenResumed && uiReady()) handleProtonRenewalIntent()
+    }
+
+    private fun handleProtonRenewalIntent() {
+        if (intent?.action != ACTION_PROTON_RENEW) return
+        intent.action = null
+        requestAutomaticProtonRenewal()
+    }
+
+    /** Нажатие в уведомлении — подтверждение: запросить новый бесплатный ключ и подобрать сервер самому. */
+    private fun requestAutomaticProtonRenewal() {
+        if (tunnel.supported && !tunnel.isUp) {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.proton_need_tunnel_title)
+                .setMessage(R.string.proton_renew_need_tunnel)
+                .setPositiveButton(R.string.proton_need_tunnel_on) { _, _ ->
+                    if (tunnel.isUp) {
+                        launchAutomaticProtonConnect()
+                    } else {
+                        protonRenewAfterTunnel = true
+                        beginSecondSetup()
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        } else {
+            launchAutomaticProtonConnect()
+        }
     }
 
     override fun onDestroy() {
@@ -478,10 +511,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // Итог автовыбора выхода (эксперимент, с 1.10.43): сервис мог намерить новое, пока экран был закрыт.
             renderAppAuto()
             // Кнопка уведомления о недоступности Proton сразу открывает получение нового ключа.
-            if (intent?.action == ACTION_PROTON_RENEW) {
-                intent.action = null
-                startProtonConnect()
-            }
+            handleProtonRenewalIntent()
         }.onFailure { t ->
             TunnelDebug.error("обновление экрана: " + SafeMode.describe(t))
             runCatching { banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true) }
@@ -976,6 +1006,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             outState.putLong(STATE_PROTON_AUTO_SETUP, protonAutoSetupUntil)
             outState.putBoolean(STATE_PROTON_AUTO_REQUESTED, protonAutoSetupRequested)
         }
+        if (protonRenewAfterTunnel) outState.putBoolean(STATE_PROTON_RENEW_WAIT, true)
     }
 
     /** Открыть показанный конфиг в текстовом редакторе и сохранить его как ручной второй выход. */
@@ -6625,6 +6656,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.secondProtonLast = r.server.name
         prefs.secondProtonConf = r.conf
         prefs.secondProfile = 1
+        runCatching {
+            ProtonExpiryNotice.clear(this)
+            ProtonExpiryNotice.schedule(this, r.expiresAt, r.wgPublic)
+        }.onFailure { TunnelDebug.stage("Proton: напоминание о сроке не запланировано (${it.javaClass.simpleName})") }
         binding.editSecondConf.setText(r.conf)
         refreshSecondProfileChoices()
         if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
@@ -7165,6 +7200,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var protonAutoSetupUntil = 0L
     private var protonAutoSetupUpSince = 0L
     private var protonAutoSetupRequested = false
+    private var protonRenewAfterTunnel = false
 
     /** Файл второго выхода выбран из начальных экранов: применить сразу, без «Сохранить и применить». */
     private var secondConfApplyNow = false
@@ -7394,8 +7430,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             return
         }
         if (tunnel.isUp && !connecting && !engine.running) {
-            TunnelDebug.stage("второй выход: туннель работает — открываю выбор Proton")
-            openProtonConnect()
+            if (protonRenewAfterTunnel) {
+                protonRenewAfterTunnel = false
+                TunnelDebug.stage("Proton: туннель работает — запрашиваю новый бесплатный ключ и подбираю сервер")
+                launchAutomaticProtonConnect()
+            } else {
+                TunnelDebug.stage("второй выход: туннель работает — открываю выбор Proton")
+                openProtonConnect()
+            }
             return
         }
         secondSetupUntil = System.currentTimeMillis() + SECOND_SETUP_WAIT_MS
@@ -7411,6 +7453,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val now = System.currentTimeMillis()
         if (now > secondSetupUntil) {
             secondSetupUntil = 0L
+            protonRenewAfterTunnel = false
             TunnelDebug.stage("второй выход: туннель за 15 минут не заработал — выбор Proton не открываю")
             return
         }
@@ -7424,8 +7467,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         if (now - secondSetupUpSince < 2_000L || !screenResumed || isFinishing) return
         secondSetupUntil = 0L
-        TunnelDebug.stage("второй выход: туннель заработал — открываю выбор Proton")
-        openProtonConnect()
+        val renew = protonRenewAfterTunnel
+        protonRenewAfterTunnel = false
+        if (renew) {
+            TunnelDebug.stage("Proton: туннель заработал — запрашиваю новый бесплатный ключ и подбираю сервер")
+            launchAutomaticProtonConnect()
+        } else {
+            TunnelDebug.stage("второй выход: туннель заработал — открываю выбор Proton")
+            openProtonConnect()
+        }
     }
 
     private fun openProtonConnect() {
@@ -8743,6 +8793,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val STATE_SECOND_SETUP = "warpscout.welcome.second"
         const val STATE_PROTON_AUTO_SETUP = "warpscout.proton.auto.until"
         const val STATE_PROTON_AUTO_REQUESTED = "warpscout.proton.auto.requested"
+        const val STATE_PROTON_RENEW_WAIT = "warpscout.proton.renew.wait"
 
         /** Сколько «Настроить» второй выход ждёт подключения туннеля: первый подбор — минута-другая. */
         const val SECOND_SETUP_WAIT_MS = 15 * 60_000L

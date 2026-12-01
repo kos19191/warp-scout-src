@@ -11,8 +11,8 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-4 refresh: notify when every Proton server fails and offer a new connection.
-        versionCode = 117
+        // Beta3-4 refresh: expiry reminders and one-tap automatic free Proton replacement.
+        versionCode = 118
         versionName = "1.10.51-beta3-4"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».

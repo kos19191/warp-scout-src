@@ -296,6 +296,16 @@ class Prefs(private val context: Context) {
         get() = sp.getLong("protonKeyExpires", 0L)
         set(v) = sp.edit().putLong("protonKeyExpires", v).apply()
 
+    /** Последний ключ, для которого уже показали напоминание об окончании срока. */
+    var protonExpiryNoticeSent: String
+        get() = sp.getString("protonExpiryNoticeSent", "").orEmpty()
+        set(v) = sp.edit().putString("protonExpiryNoticeSent", v).apply()
+
+    /** Ключ, для которого поставлена отложенная задача напоминания. */
+    var protonExpiryNoticeScheduled: String
+        get() = sp.getString("protonExpiryNoticeScheduled", "").orEmpty()
+        set(v) = sp.edit().putString("protonExpiryNoticeScheduled", v).apply()
+
     var protonKeyPublic: String
         get() = sp.getString("protonKeyPublic", "").orEmpty()
         set(v) = sp.edit().putString("protonKeyPublic", v).apply()

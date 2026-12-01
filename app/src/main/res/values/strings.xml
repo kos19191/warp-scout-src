@@ -709,8 +709,12 @@
     <string name="second_proton_builtin">встроенный</string>
     <string name="second_proton_now">Сейчас: %1$s</string>
     <string name="proton_down_title">Proton VPN не отвечает</string>
-    <string name="proton_down_text">Не удалось подключиться к Proton после перебора серверов. Автоповтор продолжится; можно получить новый ключ и выбрать сервер.</string>
-    <string name="proton_down_action">Подключить Proton заново</string>
+    <string name="proton_down_text">Не удалось подключиться к Proton после перебора серверов. Автоповтор продолжится. Нажми «Получить новый» — приложение запросит бесплатный ключ и выберет сервер само.</string>
+    <string name="proton_down_action">Получить новый Proton</string>
+    <string name="proton_expiry_channel">Proton VPN — напоминания</string>
+    <string name="proton_expiry_title">Срок ключа Proton заканчивается</string>
+    <string name="proton_expiry_text">Ключ действует до %1$s. Нажми, чтобы получить новый бесплатный ключ и автоматически выбрать сервер.</string>
+    <string name="proton_expiry_action">Получить новый Proton</string>
     <string name="country_nl">Нидерланды</string>
     <string name="country_pl">Польша</string>
     <string name="country_ro">Румыния</string>
@@ -974,6 +978,7 @@
     <!-- Proton кнопкой при выключенном туннеле (с 1.10.45) -->
     <string name="proton_need_tunnel_title">Сначала включи туннель</string>
     <string name="proton_need_tunnel_msg">Proton из России закрыт, поэтому ключ WilyScout получает через свой туннель, а он сейчас выключен: без него запрос, скорее всего, не дойдёт (так выглядит ошибка «Unable to resolve host vpn-api.proton.me»).\n\n«Включить туннель» — включу его и сам открою выбор способа, как только туннель заработает. Нужен режим «весь трафик» или «всё, кроме российских сетей».</string>
+    <string name="proton_renew_need_tunnel">Чтобы автоматически запросить бесплатный ключ у Proton и подобрать сервер, сначала нужно включить туннель. Он не заработает сам — подключите его и повторите.</string>
     <string name="proton_need_tunnel_wait">Туннель ещё подключается. Proton из России закрыт, и ключ WilyScout получает только через работающий туннель — открою выбор способа, как только он заработает.</string>
     <string name="proton_need_tunnel_foreign">Сейчас работает VPN другого приложения (интерфейс %1$s). Когда включится туннель WilyScout, Android его отключит: два VPN сразу не работают. Если у того приложения включена «Постоянная VPN», сначала сними её в настройках VPN.</string>
     <string name="proton_need_tunnel_on">Включить туннель</string>
