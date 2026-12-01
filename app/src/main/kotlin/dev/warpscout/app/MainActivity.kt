@@ -7632,6 +7632,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Выход приложений (с 1.10.39): кнопка в строке, когда есть второй выход и Android 10+.
         val exits = start.exits.toMutableMap()
         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
+        var keyboardCompact = false
+        var imeWasOpen = false
+        fun setKeyboardCompact(compact: Boolean) {
+            if (keyboardCompact == compact) return
+            keyboardCompact = compact
+            val visibility = if (compact) View.GONE else View.VISIBLE
+            sheet.sheetTitle.visibility = visibility
+            sheet.sheetHint.visibility = visibility
+            sheet.sheetKindGroup.visibility = visibility
+            sheet.appsModeGroup.visibility = visibility
+            sheet.appsExitHint.visibility = if (exitsOn && !compact) View.VISIBLE else View.GONE
+        }
         // Выбор выхода в строке; задаётся ниже, когда готов список (строки ссылаются на него раньше).
         var pickExit: (String, Int) -> Unit = { _, _ -> }
         var apps: List<AppEntry> = appEntries
@@ -7707,7 +7719,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // С 1.10.39 список нужен и в «Все приложения», когда есть второй выход: там выбирают выход.
             val needsList = mode != Prefs.APPS_ALL || exitsOn
             sheet.appsListBox.visibility = if (needsList) View.VISIBLE else View.GONE
-            sheet.appsExitHint.visibility = if (exitsOn) View.VISIBLE else View.GONE
+            sheet.appsExitHint.visibility = if (exitsOn && !keyboardCompact) View.VISIBLE else View.GONE
             visibleApps = if (needsList) visibleList() else emptyList()
             adapter.notifyDataSetChanged()
             sheet.appsCount.text = countText()
@@ -7772,6 +7784,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             refresh()
         }
         sheet.appsSearch.doAfterTextChanged { refresh() }
+        sheet.appsSearch.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                // Освобождаем место под результатами: поиск становится первым видимым полем,
+                // а не уезжает за клавиатуру вслед за длинным описанием и переключателями.
+                setKeyboardCompact(true)
+                sheet.root.postDelayed({
+                    val visible = android.graphics.Rect()
+                    sheet.root.getWindowVisibleDisplayFrame(visible)
+                    val keyboardOpen = resources.displayMetrics.heightPixels - visible.bottom >
+                        (160 * resources.displayMetrics.density).toInt()
+                    if (!keyboardOpen) setKeyboardCompact(false)
+                }, 500L)
+            } else {
+                setKeyboardCompact(false)
+            }
+        }
 
         // Что настраиваем: приложения, сайты или списки. Открываем там, что сейчас действует.
         fun showKind(kind: Int) {
@@ -7872,7 +7900,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
         }.onFailure { t -> TunnelDebug.error("шторка «Туннелирование»: не раскрылась целиком — " + SafeMode.describe(t)) }
         dialog.setOnDismissListener { updateSimple() }
+        val adjustForKeyboard = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        dialog.window?.setSoftInputMode(adjustForKeyboard)
         dialog.show()
+        // У BottomSheetDialog своё окно: явно просим его уменьшить доступную область над IME.
+        dialog.window?.setSoftInputMode(adjustForKeyboard)
+        sheet.root.viewTreeObserver.addOnGlobalLayoutListener {
+            val visible = android.graphics.Rect()
+            sheet.root.getWindowVisibleDisplayFrame(visible)
+            val keyboardOpen = resources.displayMetrics.heightPixels - visible.bottom >
+                (160 * resources.displayMetrics.density).toInt()
+            if (keyboardOpen) {
+                imeWasOpen = true
+                if (sheet.appsSearch.hasFocus()) setKeyboardCompact(true)
+            } else if (imeWasOpen) {
+                imeWasOpen = false
+                setKeyboardCompact(false)
+            }
+        }
     }
 
     /** Выбор в шторке «Туннелирование»: приложения + режим маршрутов + свои сайты + списки + выход приложений. */
