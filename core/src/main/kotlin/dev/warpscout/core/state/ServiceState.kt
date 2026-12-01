@@ -447,6 +447,8 @@ data class ServiceSettings(
     val dpiOverrides: List<String> = emptyList(),
     /** Своя стратегия — строка ByeDPI (см. DpiStrategy). */
     val dpiCustom: String = "",
+    /** Показывать значок приложения в системной строке состояния при активном туннеле. */
+    val showStatusIcon: Boolean = false,
 ) {
 
     /** Решение для автозапуска после загрузки/обновления с учётом явного разрешения после ручной остановки. */
@@ -485,6 +487,7 @@ data class ServiceSettings(
         "dpiStrategy" to JsonVal.str(dpiStrategy),
         "dpiOverrides" to JsonVal.arr(dpiOverrides.map { JsonVal.str(it) }),
         "dpiCustom" to JsonVal.str(dpiCustom),
+        "showStatusIcon" to JsonVal.bool(showStatusIcon),
     ).render()
 
     companion object {
@@ -541,6 +544,7 @@ data class ServiceSettings(
                 dpiStrategy = obj.str("dpiStrategy")?.takeIf { it.isNotBlank() } ?: "auto",
                 dpiOverrides = strings(obj, "dpiOverrides"),
                 dpiCustom = obj.str("dpiCustom").orEmpty(),
+                showStatusIcon = obj.bool("showStatusIcon") ?: false,
             )
         }
     }

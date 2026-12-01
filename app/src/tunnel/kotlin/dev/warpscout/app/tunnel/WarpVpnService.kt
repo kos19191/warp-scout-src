@@ -786,6 +786,14 @@ class WarpVpnService : VpnService() {
         // startForegroundService: требования «покажи уведомление за 5 с» у них нет. Обрабатываем
         // их раньше всего остального — иначе уведомление на миг сменилось бы на «Поднимаю туннель…»
         // у работающего туннеля.
+        if (intent?.action == ACTION_REFRESH_NOTIFICATION) {
+            if (plane == null && !starting && !TunnelState.wanted) {
+                runCatching { stopSelf(startId) }
+                return START_NOT_STICKY
+            }
+            postNotificationNow(TunnelState.status)
+            return START_STICKY
+        }
         if (intent?.action == ACTION_PROBE) {
             handleProbe(intent, startId)
             return START_NOT_STICKY
@@ -4755,15 +4763,18 @@ class WarpVpnService : VpnService() {
             },
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
-        val n = NotificationCompat.Builder(this, CHANNEL)
+        val showStatusIcon = dev.warpscout.app.status.ServiceSettingsStore.read(this)?.showStatusIcon == true
+        val notificationChannel = if (showStatusIcon) STATUS_ICON_CHANNEL else CHANNEL
+        val n = NotificationCompat.Builder(this, notificationChannel)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
-            // Пустая иконка: значок приложения в строке состояния не появляется (см. ic_stat_blank).
-            .setSmallIcon(R.drawable.ic_stat_blank)
+            // По выбору пользователя: пустая иконка сохраняет прежнее поведение, иначе показываем
+            // монохромный значок WilyScout рядом с часами (системный VPN-маркер Android остаётся).
+            .setSmallIcon(if (showStatusIcon) R.drawable.ic_tile_tunnel else R.drawable.ic_stat_blank)
             .setOngoing(true)
             .setSilent(true)
             .setShowWhen(false)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(if (showStatusIcon) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentIntent(open)
             .addAction(0, getString(R.string.notif_stop), stopPi)
@@ -4804,6 +4815,16 @@ class WarpVpnService : VpnService() {
         // IMPORTANCE_MIN: уведомление сворачивается в самый низ шторки и молчит.
         mgr.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_MIN).apply {
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+            }
+        )
+        // IMPORTANCE_MIN не показывает уведомление в строке состояния. Отдельный тихий LOW-канал
+        // включается только по выбору человека; обычный канал и его прежнее поведение не меняем.
+        mgr.createNotificationChannel(
+            NotificationChannel(STATUS_ICON_CHANNEL, getString(R.string.notif_channel_icon), NotificationManager.IMPORTANCE_LOW).apply {
                 setShowBadge(false)
                 enableVibration(false)
                 setSound(null, null)
@@ -6745,6 +6766,7 @@ class WarpVpnService : VpnService() {
 
         const val ACTION_START = "dev.warpscout.app.tunnel.START"
         const val ACTION_STOP = "dev.warpscout.app.tunnel.STOP"
+        const val ACTION_REFRESH_NOTIFICATION = "dev.warpscout.app.tunnel.REFRESH_NOTIFICATION"
 
         /** Проверить точку рядом с работающим туннелем (см. handleProbe). */
         const val ACTION_PROBE = "dev.warpscout.app.tunnel.PROBE"
@@ -6793,6 +6815,7 @@ class WarpVpnService : VpnService() {
          */
         const val EXTRA_REQUESTED_AT = "requestedAt"
         private const val CHANNEL = "warpscout.tunnel.quiet"
+        private const val STATUS_ICON_CHANNEL = "warpscout.tunnel.status_icon"
         private const val LEGACY_CHANNEL = "warpscout.tunnel"
         private const val NOTIF_ID = 4200
 
@@ -6879,6 +6902,15 @@ class WarpVpnService : VpnService() {
         fun requestLinkCheck(context: Context) {
             runCatching {
                 context.startService(Intent(context, WarpVpnService::class.java).apply { action = ACTION_CHECK })
+            }
+        }
+
+        /** Перерисовать уведомление туннеля после изменения только его статусного значка. */
+        fun refreshNotification(context: Context) {
+            runCatching {
+                context.startService(Intent(context, WarpVpnService::class.java).apply {
+                    action = ACTION_REFRESH_NOTIFICATION
+                })
             }
         }
 

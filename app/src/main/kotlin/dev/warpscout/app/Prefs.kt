@@ -109,6 +109,14 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    /** Показывать ли значок WilyScout в строке состояния, пока туннель активен (по умолчанию скрыт). */
+    var showStatusIcon: Boolean
+        get() = sp.getBoolean("showStatusIcon", false)
+        set(v) {
+            sp.edit().putBoolean("showStatusIcon", v).apply()
+            pushToService()
+        }
+
     var checkResources: Boolean
         get() = sp.getBoolean("resources", true)
         set(v) = sp.edit().putBoolean("resources", v).apply()
@@ -1293,6 +1301,7 @@ class Prefs(private val context: Context) {
             dpiStrategy = dpiStrategy,
             dpiOverrides = dpiOverrides,
             dpiCustom = dpiCustom,
+            showStatusIcon = showStatusIcon,
         )
     }
 

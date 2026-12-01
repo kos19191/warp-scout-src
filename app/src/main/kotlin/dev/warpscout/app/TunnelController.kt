@@ -90,6 +90,9 @@ interface TunnelController {
      */
     fun requestSpeedTest() {}
 
+    /** Обновить текущее foreground-уведомление после изменения его значка в настройках. */
+    fun refreshNotification() {}
+
     /** Адреса второго выхода обновились: сервис меняет таблицу на лету, не переподключаясь. */
     fun reloadSecondRoutes() {}
 

@@ -174,6 +174,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
 
     override fun requestSpeedTest() = WarpVpnService.requestSpeedTest(context)
 
+    override fun refreshNotification() = WarpVpnService.refreshNotification(context)
+
     override fun reloadSecondRoutes() {
         // Сервис читает адреса из общего снимка настроек, а не из Prefs интерфейса: сначала его
         // обновить, иначе сервис перечитал бы прежние адреса.

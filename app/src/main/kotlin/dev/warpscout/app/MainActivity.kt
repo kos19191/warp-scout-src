@@ -484,6 +484,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.editKeepalive.setText(prefs.keepalive.toString())
         binding.editMtu.setText(prefs.mtu.toString())
         binding.switchIpv6.isChecked = prefs.enableIpv6
+        binding.switchStatusIcon.isChecked = prefs.showStatusIcon
         binding.switchResources.isChecked = prefs.checkResources
         binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
         binding.switchTunnelVerify.isEnabled = tunnel.supported
@@ -2638,6 +2639,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (isChecked == prefs.enableIpv6) return@setOnCheckedChangeListener
             prefs.enableIpv6 = isChecked
             markSettingsDirty("IPv6")
+        }
+        binding.switchStatusIcon.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked == prefs.showStatusIcon) return@setOnCheckedChangeListener
+            prefs.showStatusIcon = isChecked
+            if (tunnel.active) tunnel.refreshNotification()
         }
         binding.dnsSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {

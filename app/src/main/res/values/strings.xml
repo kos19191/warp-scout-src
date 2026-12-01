@@ -54,6 +54,8 @@
     <string name="label_mtu">MTU</string>
     <string name="switch_whitelist">Split-tunnel: whitelist путей обхода</string>
     <string name="switch_ipv6">Отдавать IPv6-адрес</string>
+    <string name="switch_status_icon">Показывать значок приложения сверху</string>
+    <string name="switch_status_icon_note">Значок появится рядом с часами, пока туннель работает. Выключено — значок скрыт; системный значок VPN Android остаётся.</string>
 
     <string name="section_checks">Что проверять</string>
     <string name="switch_resources">При подборе проверять и без VPN — для сравнения</string>
@@ -170,6 +172,7 @@
     <string name="tile_reconnecting">Переподключается</string>
     <string name="tile_no_config">Сначала проверь сеть в приложении</string>
     <string name="notif_channel">Туннель (тихий)</string>
+    <string name="notif_channel_icon">Туннель — значок в строке состояния</string>
     <string name="notif_stop">Отключить</string>
     <string name="tunnel_trying">Пробую точку %1$d из %2$d: %3$s…</string>
     <string name="endpoint_now">Точка входа: %1$s\nВыход: %2$s</string>
