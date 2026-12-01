@@ -495,7 +495,7 @@ fun HeroPowerRing(
     onClick: () -> Unit
 ) {
     val warp = LocalWarpColors.current
-    val shieldBitmap = remember { loadAppIconBitmap("icons/warpscout-icon.png") }
+    val shieldBitmap = rememberFoxShieldBitmap()
 
     // Плавный переход прогресса подбора (300 мс, 1-в-1 с PowerOrbView)
     val smoothProgress by animateFloatAsState(
@@ -1378,7 +1378,8 @@ fun RouteMiniMapCard(
     }
     val exitRegion = state.tunnel.exitInfo.regionLabel().takeIf { it != "не определён" } ?: "WARP"
     val secondLabel = when {
-        hasSecond && state.settings.secondExitName.isNotBlank() -> state.settings.secondExitName
+        hasSecond && state.tunnel.secondExitServer.isNotBlank() -> state.tunnel.secondExitServer
+        hasSecond && state.tunnel.secondExitViaWarp -> "Double-Hop"
         hasSecond -> "Второй выход"
         else -> null
     }
