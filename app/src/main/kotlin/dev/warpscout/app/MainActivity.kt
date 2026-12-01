@@ -48,12 +48,15 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
+const val ACTION_PROTON_RENEW = "dev.warpscout.app.action.PROTON_RENEW"
+
 /**
  * Шесть вкладок: первая — быстрый путь («проверить → сгенерировать → подключить») с настройками по
  * умолчанию, остальные пять — то же самое, но по частям, на случай когда быстрый путь не сработал.
  * Всё тяжёлое (подбор, скан, проверка ресурсов, запись файлов) делает [Engine] на своём потоке,
  * сюда прилетают только строки лога и готовый отчёт.
  */
+
 class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     private lateinit var binding: ActivityMainBinding
@@ -382,6 +385,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onDestroy() {
         welcome?.dismiss()
         welcome = null
@@ -469,6 +477,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             updateSecondState()
             // Итог автовыбора выхода (эксперимент, с 1.10.43): сервис мог намерить новое, пока экран был закрыт.
             renderAppAuto()
+            // Кнопка уведомления о недоступности Proton сразу открывает получение нового ключа.
+            if (intent?.action == ACTION_PROTON_RENEW) {
+                intent.action = null
+                startProtonConnect()
+            }
         }.onFailure { t ->
             TunnelDebug.error("обновление экрана: " + SafeMode.describe(t))
             runCatching { banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true) }

@@ -516,6 +516,10 @@ class WarpVpnService : VpnService() {
     private val secondRetryLock = Object()
     private var secondRetryKick = false
 
+    /** Не повторять уведомление о недоступном Proton до успешного восстановления второго выхода. */
+    @Volatile
+    private var protonDownNotified = false
+
     /** Площадка за рубежом, для которой Telegram в этой сессии уже сравнивали со вторым выходом (с 1.10.50-beta1). */
     @Volatile
     private var tgAbroadComparedSite = ""
@@ -1624,6 +1628,10 @@ class WarpVpnService : VpnService() {
                                 TunnelDebug.ok("второй выход поднят: $label")
                                 // Повторная попытка удалась — очередь снова принимает пакеты (с 1.10.50-beta1).
                                 lane2.paused = false
+                                if (protonDownNotified) {
+                                    protonDownNotified = false
+                                    clearProtonDownNotice()
+                                }
                                 val rounds = retryRound.getAndSet(0)
                                 if (rounds > 0) {
                                     TunnelDebug.stage("второй выход снова работает: $label (с $rounds-го повтора) — его сайты и приложения снова идут через него")
@@ -1762,6 +1770,10 @@ class WarpVpnService : VpnService() {
                         // ждём, очередь на паузе: сайты второго выхода идут через WARP, «только второй выход» ждёт.
                         lane2.paused = true
                         TunnelState.second = TunnelStatus.SECOND_FAILED
+                        if (ProtonFree.isProton(serviceSettings().secondConf) && !protonDownNotified) {
+                            protonDownNotified = true
+                            postProtonDownNotice()
+                        }
                         val round = retryRound.incrementAndGet()
                         val delay = SecondRetry.delayMs(round)
                         TunnelDebug.stage(
@@ -3088,6 +3100,46 @@ class WarpVpnService : VpnService() {
             .setContentIntent(open)
             .build()
         runCatching { notifyManager().notify(NOTIF_TG_NOTE_ID, n) }
+    }
+
+    /** Уведомить один раз, когда все серверы Proton исчерпаны; автоматические повторы продолжаются. */
+    private fun postProtonDownNotice() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notifyManager().createNotificationChannel(
+                NotificationChannel(
+                    TelegramChoiceMemory.ASK_CHANNEL, getString(R.string.tg_ask_channel), NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+            )
+        }
+        val open = android.app.PendingIntent.getActivity(
+            this, 4204,
+            Intent(this, dev.warpscout.app.MainActivity::class.java)
+                .setAction(dev.warpscout.app.ACTION_PROTON_RENEW)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val text = getString(R.string.proton_down_text)
+        val notice = NotificationCompat.Builder(this, TelegramChoiceMemory.ASK_CHANNEL)
+            .setContentTitle(getString(R.string.proton_down_title))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setSmallIcon(R.drawable.ic_tile_tunnel)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .addAction(0, getString(R.string.proton_down_action), open)
+            .build()
+        runCatching { notifyManager().notify(NOTIF_PROTON_DOWN_ID, notice) }
+            .onFailure { TunnelDebug.stage("Proton: уведомление о недоступности не показалось (${it.javaClass.simpleName})") }
+    }
+
+    /** Убрать предупреждение после восстановления связи с Proton. */
+    private fun clearProtonDownNotice() {
+        runCatching { notifyManager().cancel(NOTIF_PROTON_DOWN_ID) }
     }
 
     /** Строка о замере для сравнения: «проверка Telegram через Москву (для сравнения): …». */
@@ -6824,6 +6876,9 @@ class WarpVpnService : VpnService() {
 
         /** Уведомление «Telegram закреплён за WARP, а медиа не грузится» (с 1.10.44-beta1). */
         private const val NOTIF_TG_NOTE_ID = 4202
+
+        /** Proton Free: серверы не ответили, можно получить новый ключ/сервер. */
+        private const val NOTIF_PROTON_DOWN_ID = 4204
 
         /** Не чаще раза в 6 часов — об одном и том же. */
         private const val TG_PINNED_WARN_GAP_MS = 6 * 60 * 60_000L
