@@ -151,6 +151,18 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             endpointPool()
         }
         section("выбор транспорта при неоднозначной проверке белых списков") {
+            val http403 = dev.warpscout.core.tune.InternetBaseline.Result(
+                host = "example.test", stage = "OK", dnsMs = 12, tcpMs = 20, tlsMs = 31,
+                httpStatus = 403, detail = "сервер вернул HTTP 403"
+            ).line()
+            check("HTTPS baseline: HTTP 403 отделён от DNS/TCP/TLS отказа",
+                http403.contains("DNS 12ms") && http403.contains("TCP 20ms") &&
+                    http403.contains("TLS 31ms") && http403.contains("HTTP 403"))
+            val tlsFailure = dev.warpscout.core.tune.InternetBaseline.Result(
+                host = "example.test", stage = "TLS", dnsMs = 12, tcpMs = 20, detail = "сертификат не подтверждён"
+            ).line()
+            check("HTTPS baseline: при TLS-ошибке успешный TCP не скрывается",
+                tlsFailure.contains("TCP 20ms") && tlsFailure.contains("TLS ошибка") && tlsFailure.contains("HTTP —"))
             val unclearUdpBlocked = dev.warpscout.core.tune.WhitelistResult(
                 status = dev.warpscout.core.tune.WhitelistStatus.UNCLEAR,
                 tcpWhitelistOk = true,

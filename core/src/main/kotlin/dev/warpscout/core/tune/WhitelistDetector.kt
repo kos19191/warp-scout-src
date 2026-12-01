@@ -110,6 +110,30 @@ object WhitelistDetector {
     fun detect(settings: NetSettings, sink: ProgressSink): WhitelistResult {
         val notes = mutableListOf<String>()
 
+        // Сначала независимый baseline: он не подтверждает VPN, но помогает отличить
+        // отсутствие обычного интернета/ошибку DNS от отказа конкретных WARP endpoints.
+        val baseline = InternetBaseline.run(settings, sink::isCancelled)
+        baseline.forEach { result ->
+            val line = result.line()
+            notes += line
+            sink.log(line)
+        }
+        val httpResponded = baseline.count { it.httpStatus != null }
+        val httpSuccess = baseline.count { it.httpStatus in 200..399 }
+        notes += "HTTPS baseline: HTTP-ответ получен от $httpResponded из ${baseline.size} контрольных endpoints; " +
+            "$httpSuccess вернули 2xx/3xx. Это не диагноз фильтрации"
+        sink.log("HTTPS baseline завершён: HTTP-ответы $httpResponded/${baseline.size}, 2xx/3xx $httpSuccess; проверяю VPN отдельно")
+        if (sink.isCancelled()) {
+            notes += "Проверка отменена во время HTTPS baseline; остальные сетевые пробы не запускались"
+            return WhitelistResult(
+                status = WhitelistStatus.UNCLEAR,
+                tcpWhitelistOk = false,
+                udpCloudflareOk = false,
+                tcpForeignOk = false,
+                notes = notes
+            )
+        }
+
         // 1. Whitelist-домены по TCP 443 — должны открываться, если сеть вообще жива.
         val tcpWhitelist = testTcpHosts(WHITELIST_HOSTS, WHITELIST_PORT, settings)
         notes += "TCP connect к whitelist-доменам: ${tcpWhitelist.successCount}/${tcpWhitelist.tested} прошли " +

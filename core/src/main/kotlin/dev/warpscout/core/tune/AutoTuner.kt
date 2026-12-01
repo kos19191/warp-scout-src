@@ -238,6 +238,7 @@ class AutoTuner(
         // WG/UDP-подбор: пустая UDP-проба не доказывает блокировку, TLS не подтверждает WG-туннель,
         // а рабочего WireGuard-over-TCP транспорта в сервисе пока нет.
         val whitelist = if (spec.considerWhitelist) WhitelistDetector.detect(spec.net, progress) else null
+        notes += whitelist?.notes.orEmpty()
         val whitelistMode = spec.considerWhitelist && whitelist?.shouldUseMasque(force = spec.whitelistForce) == true
         when {
             !spec.considerWhitelist -> progress.log("белые списки: предварительная проверка выключена — подбор как в 1.10.50")
