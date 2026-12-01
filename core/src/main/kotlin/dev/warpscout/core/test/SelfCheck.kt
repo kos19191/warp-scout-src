@@ -2409,6 +2409,22 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val ids = Presets.SERVICE_CHECKS.map { it.id }
         expect("доступность: восемь сервисов", ids.size, 8)
         check("доступность: коды сервисов не повторяются", ids.toSet().size == ids.size && ids.none { it.isBlank() })
+        // Проверки сайтов говорят именно об HTTP-эндпоинте; 5xx — отказ, а 3xx принимается
+        // только там, где это разрешает диапазон конкретного сервиса.
+        val httpChecks = Presets.SERVICE_CHECKS.filterNot { it.url.startsWith("tcp://") }
+        check("доступность: все HTTP-сервисы отвергают серверную ошибку 500",
+            httpChecks.all { !dev.warpscout.core.net.ResourceProber.judge(it, 500, "").ok })
+        val wa = Presets.SERVICE_CHECKS.first { it.id == "whatsapp" }
+        expect("доступность: основной WhatsApp-чек не переименован", wa.name, "WhatsApp")
+        expect("доступность: основной WhatsApp-чек остаётся прежним", wa.url, "https://web.whatsapp.com/")
+        check("доступность: WhatsApp 302 — только HTTP-эндпоинт ответил",
+            dev.warpscout.core.net.ResourceProber.judge(wa, 302, "").ok)
+        val waExtra = Presets.SERVICE_EXTRA_CHECKS["whatsapp"].orEmpty()
+        check("доступность: доп. WhatsApp-проверки привязаны к прежней галочке",
+            waExtra.size == 4 && waExtra.map { it.url }.containsAll(listOf(
+                "https://www.whatsapp.com/", "https://wa.me/",
+                "tcp://g.whatsapp.net:443", "tcp://mmg.whatsapp.net:443"
+            )))
         val discord = Presets.SERVICE_CHECKS.first { it.id == "discord" }
         check(
             "доступность: чужой ответ вместо API — не «открылся»",

@@ -104,6 +104,20 @@ object Presets {
         ResourceCheck("Google", "https://www.google.com/generate_204", 200..299, id = "google", hint = "служебная страница")
     )
 
+    /**
+     * Дополнительные точки одного сервиса: управляются той же галочкой, но показываются отдельно.
+     * WhatsApp проверяется веб-страницей, ссылочным доменом и TCP-доступностью своих messaging/media
+     * хостов. Это даёт более полезный диагноз, но открытый TCP-порт всё ещё не доказывает доставку сообщения.
+     */
+    val SERVICE_EXTRA_CHECKS: Map<String, List<ResourceCheck>> = mapOf(
+        "whatsapp" to listOf(
+            ResourceCheck("WhatsApp site", "https://www.whatsapp.com/", 200..399),
+            ResourceCheck("WhatsApp links", "https://wa.me/", 200..399),
+            ResourceCheck("WhatsApp messaging host (TCP)", "tcp://g.whatsapp.net:443"),
+            ResourceCheck("WhatsApp media host (TCP)", "tcp://mmg.whatsapp.net:443"),
+        )
+    )
+
     /** Сколько своих сайтов проверять, не больше: каждая проверка — запрос и секунды ожидания. */
     const val CUSTOM_CHECKS_MAX = 20
 
