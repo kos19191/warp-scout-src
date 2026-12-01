@@ -120,6 +120,7 @@ fun main(args: Array<String>) {
     controller = DesktopController(
         store = store,
         autoConnectRequested = autoConnect,
+        noAutoElevate = noAutoElevate,
         onTrayNotify = { title, message -> trayRef?.notify(title, message) },
         onRelaunchElevated = { extraArgs ->
             if (isLinux) {

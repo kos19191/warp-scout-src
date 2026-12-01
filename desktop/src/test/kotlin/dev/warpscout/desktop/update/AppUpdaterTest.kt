@@ -107,7 +107,7 @@ class AppUpdaterTest {
         """.trimIndent()
 
         val current = BuildInfo(version = "1.10.25", buildTimeUtc = "2026-11-25T13:00:00Z")
-        val withPre = AppUpdater.checkForUpdate(current, includePrereleases = true) { sampleJson }
+        val withPre = AppUpdater.checkForUpdate(current, includePrereleases = true, forLinux = false) { sampleJson }
         assertTrue(withPre.ok)
         assertTrue(withPre.updateAvailable)
         assertEquals("1.10.26", withPre.release?.version)
@@ -115,9 +115,52 @@ class AppUpdaterTest {
         assertNotNull(withPre.release?.portableAsset)
         assertNotNull(withPre.release?.checksumsAsset)
 
-        val stableOnly = AppUpdater.checkForUpdate(current, includePrereleases = false) { sampleJson }
+        val stableOnly = AppUpdater.checkForUpdate(current, includePrereleases = false, forLinux = false) { sampleJson }
         assertTrue(stableOnly.ok)
         assertFalse(stableOnly.updateAvailable, "Stable v1.10.24 is older than current 1.10.25")
+    }
+
+    @Test
+    fun `Windows updater ignores Linux preview releases and Linux updater ignores Windows releases`() {
+        val mixedJson = """
+            [
+              {
+                "tag_name": "desktop-linux-preview",
+                "name": "WilyScout Desktop 1.10.52 (Linux x64)",
+                "html_url": "https://github.com/kos19191/warp-scout-src/releases/tag/desktop-linux-preview",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2026-12-01T04:00:00Z",
+                "assets": [
+                  {"name": "WilyScout-1.10.52-linux-x64.deb", "browser_download_url": "https://example/deb", "size": 100, "updated_at": "2026-12-01T04:00:00Z"},
+                  {"name": "WilyScout-1.10.52-linux-x64-portable.tar.gz", "browser_download_url": "https://example/tgz", "size": 100, "updated_at": "2026-12-01T04:00:00Z"}
+                ]
+              },
+              {
+                "tag_name": "desktop-windows-preview",
+                "name": "WilyScout Desktop 1.10.51 (Windows)",
+                "html_url": "https://github.com/kos19191/warp-scout-src/releases/tag/desktop-windows-preview",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2026-12-01T03:00:00Z",
+                "assets": [
+                  {"name": "WilyScout-1.10.51-windows-x64.msi", "browser_download_url": "https://example/msi", "size": 100, "updated_at": "2026-12-01T03:00:00Z"},
+                  {"name": "WilyScout-1.10.51-windows-x64-portable.zip", "browser_download_url": "https://example/zip", "size": 100, "updated_at": "2026-12-01T03:00:00Z"}
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val curWin = BuildInfo(version = "1.10.50", buildTimeUtc = "2026-12-01T01:00:00Z")
+        val winRes = AppUpdater.checkForUpdate(curWin, includePrereleases = true, forLinux = false) { mixedJson }
+        assertTrue(winRes.ok && winRes.updateAvailable)
+        assertEquals("desktop-windows-preview", winRes.release?.tagName)
+        assertTrue(winRes.release?.portableAsset?.name?.endsWith(".zip") == true)
+
+        val linRes = AppUpdater.checkForUpdate(curWin, includePrereleases = true, forLinux = true) { mixedJson }
+        assertTrue(linRes.ok && linRes.updateAvailable)
+        assertEquals("desktop-linux-preview", linRes.release?.tagName)
+        assertTrue(linRes.release?.portableAsset?.name?.endsWith(".tar.gz") == true)
     }
 
     @Test
@@ -157,7 +200,7 @@ class AppUpdaterTest {
               }
             ]
         """.trimIndent()
-        val parsed = AppUpdater.parseReleasesJson(json)
+        val parsed = AppUpdater.parseReleasesJson(json, forLinux = false)
         assertEquals("WarpScout-1.10.27-windows-x64.msi", parsed.single().msiAsset?.name)
     }
 
@@ -298,18 +341,32 @@ class AppUpdaterTest {
         val check = AppUpdater.checkForUpdate(
             current = cur,
             includePrereleases = true,
+            previewTag = "desktop-windows-preview",
+            forLinux = false,
             fetcher = { url ->
                 when {
                     "/releases/tags/desktop-windows-preview" in url -> desktopTagObj
                     "/releases?" in url -> androidOnlyList
                     else -> null
                 }
-            },
-            previewTag = "desktop-windows-preview"
+            }
         )
         assertTrue(check.ok)
         assertTrue(check.updateAvailable)
         assertEquals("1.10.35", check.release?.version)
         assertEquals("WilyScout-1.10.35-windows-x64.msi", check.release?.msiAsset?.name)
+    }
+
+    @Test
+    fun `ProcessCommandRunner Win32 TokenElevation check works on Windows CI runner`() {
+        assumeTrue(WindowsAutostart.isWindows(), "Windows-only test")
+        val runner = ProcessCommandRunner()
+        // На GitHub Actions windows-latest раннер работает под Администратором — Win32 TokenElevation должен вернуть true
+        // мгновенно (без запуска cmd.exe / net session).
+        val t0 = System.nanoTime()
+        val elevated = runner.isElevated()
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertTrue(elevated, "Expected elevated token on Windows CI runner")
+        assertTrue(elapsedMs < 3000L, "Win32 TokenElevation check should be fast, took ${elapsedMs}ms")
     }
 }

@@ -1,7 +1,47 @@
 package dev.warpscout.desktop.tunnel
 
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.IntByReference
+import com.sun.jna.ptr.PointerByReference
+import com.sun.jna.win32.StdCallLibrary
 import java.io.File
 import java.util.concurrent.TimeUnit
+
+private interface Advapi32Elevation : StdCallLibrary {
+    fun OpenProcessToken(
+        processHandle: Pointer?,
+        desiredAccess: Int,
+        tokenHandle: PointerByReference
+    ): Boolean
+
+    fun GetTokenInformation(
+        tokenHandle: Pointer?,
+        tokenInformationClass: Int,
+        tokenInformation: Pointer?,
+        tokenInformationLength: Int,
+        returnLength: IntByReference
+    ): Boolean
+
+    companion object {
+        const val TOKEN_QUERY = 0x0008
+        const val TOKEN_ELEVATION = 20
+        val INSTANCE: Advapi32Elevation by lazy {
+            Native.load("advapi32", Advapi32Elevation::class.java)
+        }
+    }
+}
+
+private interface Kernel32Elevation : StdCallLibrary {
+    fun GetCurrentProcess(): Pointer?
+    fun CloseHandle(handle: Pointer?): Boolean
+
+    companion object {
+        val INSTANCE: Kernel32Elevation by lazy {
+            Native.load("kernel32", Kernel32Elevation::class.java)
+        }
+    }
+}
 
 data class CommandResult(
     val exitCode: Int,
@@ -71,10 +111,40 @@ class ProcessCommandRunner : CommandRunner {
             }
             return false
         }
-        // `net session` завершается с кодом 0 только в повышенном (Administrator) процессе.
-        val res = run(listOf("cmd.exe", "/c", "net session >nul 2>&1"), timeoutMs = 4000L)
-        return res.ok
+        // 1. Основная, мгновенная и 100% точная проверка через Win32 API:
+        // OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY) + GetTokenInformation(TokenElevation).
+        // В отличие от `net session`, не зависит от службы LanmanServer (Server) и локали Windows.
+        isWindowsProcessElevatedViaWin32()?.let { return it }
+
+        // 2. Резервный путь (если JNA недоступен): `fltmc` не требует службы Server, затем `net session`.
+        if (run(listOf("cmd.exe", "/c", "fltmc >nul 2>&1"), timeoutMs = 4000L).ok) return true
+        return run(listOf("cmd.exe", "/c", "net session >nul 2>&1"), timeoutMs = 4000L).ok
     }
+
+    private fun isWindowsProcessElevatedViaWin32(): Boolean? = runCatching {
+        val proc = Kernel32Elevation.INSTANCE.GetCurrentProcess() ?: return@runCatching null
+        val hTokenRef = com.sun.jna.ptr.PointerByReference()
+        if (!Advapi32Elevation.INSTANCE.OpenProcessToken(proc, Advapi32Elevation.TOKEN_QUERY, hTokenRef)) {
+            return@runCatching null
+        }
+        val hToken = hTokenRef.value ?: return@runCatching null
+        try {
+            val buf = com.sun.jna.Memory(4L)
+            buf.clear()
+            val returnLen = com.sun.jna.ptr.IntByReference()
+            val ok = Advapi32Elevation.INSTANCE.GetTokenInformation(
+                hToken,
+                Advapi32Elevation.TOKEN_ELEVATION,
+                buf,
+                4,
+                returnLen
+            )
+            if (!ok) return@runCatching null
+            buf.getInt(0L) != 0
+        } finally {
+            Kernel32Elevation.INSTANCE.CloseHandle(hToken)
+        }
+    }.getOrNull()
 
     override fun runElevated(executable: String, args: List<String>, timeoutMs: Long): CommandResult {
         if (isElevated()) {

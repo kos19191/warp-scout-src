@@ -185,6 +185,7 @@ class DesktopController(
     val store: DesktopStore,
     private val runner: CommandRunner = ProcessCommandRunner(),
     private val autoConnectRequested: Boolean = false,
+    private val noAutoElevate: Boolean = false,
     private val onTrayNotify: (title: String, message: String) -> Unit = { _, _ -> },
     private val onRelaunchElevated: (extraArgs: List<String>) -> String? = { "Перезапуск с правами администратора недоступен." },
     private val onExitForUpdate: () -> Unit = {}
@@ -345,7 +346,10 @@ class DesktopController(
             showBanner("Ожидаю подтверждения прав администратора в системном окне…")
             return
         }
-        val args = if (autoConnect) listOf("--autoconnect") else emptyList()
+        val args = buildList {
+            if (autoConnect) add("--autoconnect")
+            add("--no-elevate")
+        }
         if (WindowsAutostart.isLinux()) {
             showBanner("Открываю запрос пароля администратора (Polkit / pkexec)…")
             appendLog("Запрашиваю права root через pkexec для перезапуска WilyScout…")
@@ -647,9 +651,9 @@ class DesktopController(
                 if (s.settings.backendMode == TunnelBackendMode.BUILTIN_WINTUN) {
                     val elevated = runCatching { runner.isElevated() }.getOrDefault(false)
                     _state.update { it.copy(isElevated = elevated) }
-                    if (!elevated && s.settings.autoElevateUac && WindowsAutostart.isWindows()) {
+                    if (!elevated && !noAutoElevate && s.settings.autoElevateUac && WindowsAutostart.isWindows()) {
                         appendLog("Запрашиваю права администратора (UAC) для запуска встроенного туннеля…")
-                        if (onRelaunchElevated(listOf("--autoconnect")) == null) {
+                        if (onRelaunchElevated(listOf("--autoconnect", "--no-elevate")) == null) {
                             return@execute
                         }
                     }

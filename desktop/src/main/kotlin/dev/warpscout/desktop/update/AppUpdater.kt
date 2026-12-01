@@ -177,6 +177,7 @@ object AppUpdater {
         current: BuildInfo = BuildInfo.current,
         includePrereleases: Boolean = true,
         previewTag: String = defaultPreviewTag(),
+        forLinux: Boolean = WindowsAutostart.isLinux(),
         fetcher: (String) -> String? = ::httpGetText
     ): UpdateCheckResult {
         val tagUrl = "https://api.github.com/repos/${current.githubRepo}/releases/tags/$previewTag"
@@ -198,7 +199,7 @@ object AppUpdater {
 
         val byTag = LinkedHashMap<String, ReleaseInfo>()
         for (body in bodies) {
-            for (rel in parseReleasesJson(body)) {
+            for (rel in parseReleasesJson(body, forLinux = forLinux)) {
                 if (rel.msiAsset == null && rel.portableAsset == null) continue
                 if (!includePrereleases && rel.prerelease) continue
                 val existing = byTag[rel.tagName]
@@ -213,7 +214,8 @@ object AppUpdater {
             return UpdateCheckResult(
                 ok = true,
                 updateAvailable = false,
-                message = "Подходящих Windows-релизов на GitHub не найдено"
+                message = if (forLinux) "Подходящих Linux-релизов на GitHub не найдено"
+                else "Подходящих Windows-релизов на GitHub не найдено"
             )
         }
 
@@ -269,7 +271,7 @@ object AppUpdater {
         return m.groupValues[1].split('.').mapNotNull { it.toIntOrNull() }
     }
 
-    fun parseReleasesJson(json: String): List<ReleaseInfo> {
+    fun parseReleasesJson(json: String, forLinux: Boolean = WindowsAutostart.isLinux()): List<ReleaseInfo> {
         val root = runCatching { parseJson(json) }.getOrNull() ?: return emptyList()
         val items = when (root) {
             is JsonVal.Arr -> root.items
@@ -300,12 +302,22 @@ object AppUpdater {
                 )
             }.sortedByDescending { it.updatedAtEpochMs }
 
-            val msi = assets.firstOrNull { it.name.endsWith(".msi", ignoreCase = true) }
-                ?: assets.firstOrNull { it.name.endsWith(".deb", ignoreCase = true) }
-            val zip = assets.firstOrNull {
-                it.name.endsWith(".zip", ignoreCase = true) && "portable" in it.name.lowercase()
-            } ?: assets.firstOrNull { it.name.endsWith(".zip", ignoreCase = true) }
-                ?: assets.firstOrNull { it.name.endsWith(".tar.gz", ignoreCase = true) }
+            // Строго разделяем артефакты Windows (.msi/.zip) и Linux (.deb/.tar.gz),
+            // чтобы Windows-клиент никогда не пытался скачать desktop-linux-preview (.tar.gz) и наоборот.
+            val msi = if (forLinux) {
+                assets.firstOrNull { it.name.endsWith(".deb", ignoreCase = true) }
+            } else {
+                assets.firstOrNull { it.name.endsWith(".msi", ignoreCase = true) }
+            }
+            val zip = if (forLinux) {
+                assets.firstOrNull {
+                    it.name.endsWith(".tar.gz", ignoreCase = true) && "portable" in it.name.lowercase()
+                } ?: assets.firstOrNull { it.name.endsWith(".tar.gz", ignoreCase = true) }
+            } else {
+                assets.firstOrNull {
+                    it.name.endsWith(".zip", ignoreCase = true) && "portable" in it.name.lowercase()
+                } ?: assets.firstOrNull { it.name.endsWith(".zip", ignoreCase = true) }
+            }
             val sums = assets.firstOrNull { it.name.equals("SHA256SUMS.txt", ignoreCase = true) }
 
             val version = extractVersion(msi?.name, zip?.name, title, tag)
