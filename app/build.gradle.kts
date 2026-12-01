@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-2: extra WhatsApp HTTP/TCP reachability probes under the existing service selection.
-        versionCode = 113
-        versionName = "1.10.51-beta3-2"
+        // Beta3-3: on-demand DNS and CIDR-whitelist diagnostics.
+        versionCode = 114
+        versionName = "1.10.51-beta3-3"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

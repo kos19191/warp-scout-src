@@ -2007,6 +2007,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     @Volatile
     private var dpiChecking = false
 
+    @Volatile
+    private var networkDiagnosticRunning = false
+
     /** «Стратегия обхода» и «Прокси для Telegram» (с 1.10.49-beta4) — в своих файлах. */
     private var dpiPanel: DpiStrategyPanel? = null
     private var tgPanel: TelegramProxyPanel? = null
@@ -2069,6 +2072,59 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 }
             }
         }, "warpscout-dpi-strategy").apply { isDaemon = true }.start()
+    }
+
+    /** Manually compare DNS and whitelist/control endpoints on the un-tunneled network. */
+    private fun runNetworkDiagnostic(dnsOnly: Boolean, uploadOnly: Boolean = false) {
+        if (networkDiagnosticRunning) return
+        if (engine.running || Availability.processBound(this)) {
+            banner(getString(R.string.network_diag_busy))
+            return
+        }
+        val ownUp = tunnel.supported && (tunnel.isUp || tunnel.active)
+        if (ownUp || ForeignVpn.find(this, ownUp = false) != null) {
+            banner(getString(R.string.network_diag_vpn), error = true)
+            return
+        }
+
+        networkDiagnosticRunning = true
+        binding.btnDnsDiagnostic.isEnabled = false
+        binding.btnWhitelistDiagnostic.isEnabled = false
+        binding.btnUploadDiagnostic.isEnabled = false
+        binding.textNetworkDiagnostic.visibility = View.VISIBLE
+        binding.textNetworkDiagnostic.text = getString(R.string.network_diag_running)
+        val app = applicationContext
+        Thread({
+            val result = runCatching {
+                if (dnsOnly) NetworkDiagnostics.dnsReport()
+                else if (uploadOnly) NetworkDiagnostics.uploadReport()
+                else NetworkDiagnostics.whitelistReport { line ->
+                    runOnUiThread {
+                        if (::binding.isInitialized && networkDiagnosticRunning) {
+                            binding.textNetworkDiagnostic.text = getString(R.string.network_diag_running) + "\n" + line
+                        }
+                    }
+                }
+            }
+            runOnUiThread {
+                networkDiagnosticRunning = false
+                if (!::binding.isInitialized || isFinishing || isDestroyed) return@runOnUiThread
+                binding.btnDnsDiagnostic.isEnabled = true
+                binding.btnWhitelistDiagnostic.isEnabled = true
+                binding.btnUploadDiagnostic.isEnabled = true
+                result.onSuccess { lines ->
+                    val report = lines.joinToString("\n")
+                    binding.textNetworkDiagnostic.text = report
+                    lines.forEach { TunnelDebug.note("Сетевая диагностика: $it") }
+                    banner(getString(R.string.network_diag_done))
+                }.onFailure { t ->
+                    val message = SafeMode.describe(t)
+                    binding.textNetworkDiagnostic.text = getString(R.string.network_diag_failed, message)
+                    TunnelDebug.problem("Сетевая диагностика: $message")
+                    banner(getString(R.string.network_diag_failed, message), error = true)
+                }
+            }
+        }, if (dnsOnly) "warpscout-dns-audit" else "warpscout-cidr-audit").apply { isDaemon = true }.start()
     }
 
     /**
@@ -2928,6 +2984,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
             }
         }
+        binding.btnDnsDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = true) }
+        binding.btnWhitelistDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = false) }
+        binding.btnUploadDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = false, uploadOnly = true) }
 
         binding.btnTop3Forget.setOnClickListener {
             // Список — подсказка из прошлого скана, а не настройка: убрать его должно быть так же

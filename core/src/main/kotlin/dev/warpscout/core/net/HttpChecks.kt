@@ -6,6 +6,7 @@ import dev.warpscout.core.model.ResourceCheck
 import dev.warpscout.core.model.ResourceResult
 import java.io.BufferedReader
 import java.net.HttpURLConnection
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URI
@@ -100,6 +101,10 @@ class DohClient(private val endpoint: String = "https://cloudflare-dns.com/dns-q
 
 enum class DnsVerdict { SAME, DIFFERENT, UNAVAILABLE }
 
+/** Keep the system side aligned with the A-only DoH queries used by [DnsInspector]. */
+internal fun systemAAnswers(addresses: List<InetAddress>): List<String> =
+    addresses.filterIsInstance<Inet4Address>().map { it.hostAddress }
+
 data class DnsCheck(val domain: String, val system: List<String>, val cloudflareDoH: List<String>, val googleDoH: List<String>, val verdict: DnsVerdict) {
     val suspicious: Boolean get() = verdict == DnsVerdict.DIFFERENT
 }
@@ -114,7 +119,8 @@ class DnsInspector(
      * не сменой endpoint'а, а правильными DNS в конфиге.
      */
     fun check(domains: List<String>): List<DnsCheck> = domains.map { d ->
-        val sys = runCatching { InetAddress.getAllByName(d).map { it.hostAddress } }.getOrElse { emptyList() }
+        // DoH asks only for A records; do not compare the system resolver's AAAA answers to them.
+        val sys = runCatching { systemAAnswers(InetAddress.getAllByName(d).toList()) }.getOrElse { emptyList() }
         val a = cf.resolveA(d)
         val b = gg.resolveA(d)
         val verdict = when {

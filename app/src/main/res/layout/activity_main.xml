@@ -1087,6 +1087,61 @@
 
                 <View style="@style/SettingsGroupDivider" />
 
+                <LinearLayout
+                    android:id="@+id/networkDiagGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/network_diag_title"
+                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/network_diag_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnDnsDiagnostic"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/network_diag_dns_button" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnWhitelistDiagnostic"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/network_diag_whitelist_button" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnUploadDiagnostic"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/network_diag_upload_button" />
+
+                    <TextView
+                        android:id="@+id/textNetworkDiagnostic"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textIsSelectable="true"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
                 <!--
                   ── режут DPI или адрес (с 1.10.49-beta2, бета) ──
                   YouTube, Discord и др. напрямую через провайдера: как есть и с приёмами обхода DPI

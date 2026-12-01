@@ -2724,6 +2724,17 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         )
         expect("DNS в туннеле: без маршрутов ничего не придумываем", SplitRoutes.withDns("", listOf("1.1.1.1")), "")
 
+        // DNS audit compares A records; IPv6 system answers must not be mistaken for poisoned DNS.
+        val mixedSystemAnswers = listOf(
+            java.net.InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)),
+            java.net.InetAddress.getByAddress(ByteArray(16).also { it[0] = 0x20; it[1] = 0x01; it[2] = 0x0d; it[3] = 0xb8.toByte(); it[15] = 1 }),
+        )
+        expect(
+            "DNS audit: A-запрос сравнивается только с IPv4, AAAA не даёт ложное расхождение",
+            dev.warpscout.core.net.systemAAnswers(mixedSystemAnswers),
+            listOf("1.1.1.1")
+        )
+
         // Проверка «умного» DNS: запрос A-записи и разбор ответа.
         val q = dev.warpscout.core.net.SmartDnsCheck.buildQuery(0x1234, "chatgpt.com")
         expect("DNS-запрос: длина", q.size, 29)
