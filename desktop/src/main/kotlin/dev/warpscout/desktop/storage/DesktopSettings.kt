@@ -2,6 +2,7 @@ package dev.warpscout.desktop.storage
 
 import dev.warpscout.core.config.ConfTarget
 import dev.warpscout.core.lists.AllowLists
+import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.desktop.tunnel.ByeDpiPac
 import dev.warpscout.desktop.tunnel.ByeDpiPresets
 import dev.warpscout.desktop.tunnel.SecondExitCatalog
@@ -10,6 +11,39 @@ enum class ThemeMode(val title: String) {
     DARK("Тёмная"),
     LIGHT("Светлая"),
     SYSTEM("Системная")
+}
+
+/** 4 стиля дизайна из WilyScout 1.10.51-beta2-r4. */
+enum class DesignStyle(val title: String, val subtitle: String) {
+    PREMIUM("Премиум", "Тёмный, оранжевое свечение и неоновое кольцо"),
+    SOFT("Нежный", "Пастельные палитры, акварель и мягкие карточки"),
+    GLASS("Стекло", "Матовое стекло поверх двухцветного неона"),
+    CLASSIC("Классический", "Строгий минималистичный вид")
+}
+
+/** 6 пастельных оттенков дизайна «Нежный» (из tools/design_palettes.py). */
+enum class SoftTone(val title: String, val pastelHex: Long, val deepHex: Long, val partnerHex: Long) {
+    LAVENDER("Лаванда", 0xFFC9B8F2, 0xFF6B55C0, 0xFFF4BCD2),
+    MINT("Мята", 0xFFA9E4D0, 0xFF2E8A6E, 0xFFB5D3F5),
+    PEACH("Персик", 0xFFFFCAB0, 0xFFC8633A, 0xFFF7C2D4),
+    SKY("Небо", 0xFFB3D1F6, 0xFF3A73BD, 0xFFCBBDF3),
+    ROSE("Роза", 0xFFF6BED2, 0xFFBD4C77, 0xFFFFD3B8),
+    VANILLA("Ваниль", 0xFFF2DE9A, 0xFF94700C, 0xFFB5E5D3)
+}
+
+/** 5 неоновых сочетаний дизайна «Стекло» (из tools/design_palettes.py). */
+enum class GlassTone(
+    val title: String,
+    val neonAHex: Long,
+    val neonBHex: Long,
+    val lightAHex: Long,
+    val lightBHex: Long
+) {
+    CYBER("Киберпанк", 0xFF22E1FF, 0xFFFF3DF2, 0xFF0096B8, 0xFFC215B8),
+    AURORA("Аврора", 0xFF3DFFB0, 0xFF4D8DFF, 0xFF0E9F6E, 0xFF2E63D6),
+    SUNSET("Закат", 0xFFFF4D8D, 0xFFFFB443, 0xFFDB2266, 0xFFD97706),
+    VIOLET("Ультрафиолет", 0xFFA066FF, 0xFF38CFFF, 0xFF7434E0, 0xFF0284C7),
+    ACID("Кислота", 0xFFC8FF3D, 0xFF2BF5D0, 0xFF4D8A06, 0xFF0B8F80)
 }
 
 enum class TunnelBackendMode(val title: String, val subtitle: String) {
@@ -59,9 +93,33 @@ data class NetworkDpiProfile(
     val testedAtMs: Long = 0L
 )
 
+val TuningPriority.title: String
+    get() = when (this) {
+        TuningPriority.LEGACY -> "Универсальный"
+        TuningPriority.SPEED -> "Скорость"
+        TuningPriority.AVAILABILITY -> "Доступность"
+        TuningPriority.ABROAD -> "Зарубеж"
+        TuningPriority.STABILITY -> "Стабильность"
+    }
+
+val TuningPriority.hint: String
+    get() = when (this) {
+        TuningPriority.LEGACY -> "Сбалансированный подбор: доступность сайтов, площадка выхода и скорость."
+        TuningPriority.SPEED -> "Минимальный пинг и максимальная пропускная способность."
+        TuningPriority.AVAILABILITY -> "Приоритет точкам, через которые открывается больше проверяемых сервисов."
+        TuningPriority.ABROAD -> "Приоритет зарубежным узлам Cloudflare (мимо российских дата-центров)."
+        TuningPriority.STABILITY -> "Устойчивый поток данных и профиль шума без обрывов под нагрузкой."
+    }
+
 /** Все пользовательские настройки десктопного приложения. */
 data class DesktopSettings(
     val theme: ThemeMode = ThemeMode.DARK,
+    val designStyle: DesignStyle = DesignStyle.PREMIUM,
+    val softTone: SoftTone = SoftTone.LAVENDER,
+    val glassTone: GlassTone = GlassTone.CYBER,
+    val uiScale: Float = 1.0f,
+    val windowWidthDp: Int = 540,
+    val windowHeightDp: Int = 750,
     val minimizeToTrayOnClose: Boolean = !dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux(),
     val autostartWindows: Boolean = false,
     val autoConnectOnStart: Boolean = false,
@@ -86,6 +144,8 @@ data class DesktopSettings(
     val includeSipJunk: Boolean = true,
     val checkResources: Boolean = true,
     val verifyThroughTunnel: Boolean = true,
+    val tuningPriority: TuningPriority = TuningPriority.LEGACY,
+    val considerWhitelist: Boolean = true,
     val autoScheduleHours: Int = 0,
     val autoApplyScheduled: Boolean = false,
 
@@ -103,13 +163,14 @@ data class DesktopSettings(
     val builtAllowedIps: String = "",
     val manualAllowedIps: String = "0.0.0.0/0, ::/0",
 
-    // Второй выход (свой WireGuard/AmneziaWG сервер для выбранных списков и сайтов)
+    // Второй выход (свой WireGuard/AmneziaWG/ProtonVPN сервер для выбранных списков и сайтов)
     val secondExitEnabled: Boolean = false,
     val secondExitConf: String = "",
     val secondExitListIds: List<String> = SecondExitCatalog.DEFAULT_LIST_IDS,
     val secondExitViaWarp: Boolean = true,
     val secondExitDomains: String = "",
     val secondExitCidrs: String = "",
+    val protonCountry: String = "NL",
 
     // Встроенный обход DPI (ByeDPI / ciadpi.exe — локальный SOCKS5-прокси без драйвера ядра)
     val byeDpiPresetId: String = ByeDpiPresets.DEFAULT_ID,

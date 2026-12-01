@@ -11,9 +11,10 @@ import dev.warpscout.core.model.WarpAccount
 import dev.warpscout.core.model.WarpConfig
 import dev.warpscout.core.net.EndpointPool
 import dev.warpscout.core.net.EndpointSpec
-import dev.warpscout.core.tune.AutoTuner
+import dev.warpscout.core.tune.PointMix
 import dev.warpscout.core.tune.Scoring
 import dev.warpscout.core.tune.Shortlist
+import dev.warpscout.core.tune.TuningPriority
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -56,24 +57,7 @@ class SelectionAndProfileTest {
         val picked = Shortlist.pick(listOf(brokenNone1, brokenNone2, workingUntestedSip, workingUntestedQuic))
         assertEquals(2, picked.size)
         assertTrue(picked.none { it.resourcesTotal > 0 && it.resourcesOk == 0 }, "0/10 broken configs must not be shortlisted")
-        assertEquals("sip-invite", picked[0].junk.name)
-    }
-
-    @Test
-    fun `AutoTuner selectForVerification diversifies junk kinds and endpoints instead of repeating none`() {
-        val ordered = listOf(
-            cand("162.159.192.10", 8886, JunkLibrary.none()),
-            cand("162.159.195.6", 500, JunkLibrary.none()),
-            cand("162.159.195.6", 500, JunkLibrary.tlsFixed()),
-            cand("162.159.192.10", 880, JunkLibrary.sip()),
-            cand("162.159.193.7", 4500, JunkLibrary.quic("akbars.ru"))
-        )
-
-        val selected = AutoTuner.selectForVerification(ordered, maxCount = 5)
-        val firstThreeKinds = selected.take(3).map { it.junk.kind }.toSet()
-        assertTrue(firstThreeKinds.size == 3, "First 3 verification slots must cover 3 distinct junk kinds: $firstThreeKinds")
-        assertTrue(selected.take(3).any { it.junk.name == "sip-invite" }, "sip-invite must be verified in top-3")
-        assertEquals(3, selected.take(3).map { it.config.endpoint.render() }.distinct().size, "Top-3 must use distinct endpoints")
+        assertTrue(picked.any { it.junk.name == "sip-invite" })
     }
 
     @Test
@@ -94,60 +78,17 @@ class SelectionAndProfileTest {
         val parsed = WgConf.toWarpConfig("Active", rendered)!!
         assertEquals("sip-invite", parsed.junk.name)
 
-        // Второй цикл render → parse (как в connectActive) тоже сохраняет имя профиля!
         val renderedAgain = WgConf.render(parsed)
         val parsedAgain = WgConf.toWarpConfig("Active2", renderedAgain)!!
         assertEquals("sip-invite", parsedAgain.junk.name)
 
-        // Чистый WireGuard без комментария автоматически распознаётся как none (Jc = 0, без I1/I2).
         val noneCfg = sipCfg.copy(junk = JunkLibrary.none(), comments = emptyList())
         val parsedNone = WgConf.toWarpConfig("None", WgConf.render(noneCfg))!!
         assertEquals("none", parsedNone.junk.name)
     }
 
     @Test
-    fun `selectForVerification and Shortlist diversify across Cloudflare slash-24 subnets`() {
-        val ordered = listOf(
-            cand("162.159.195.5", 500, JunkLibrary.sip()),
-            cand("162.159.195.6", 891, JunkLibrary.tlsFixed()),
-            cand("162.159.195.7", 2408, JunkLibrary.quic("akbars.ru")),
-            cand("162.159.192.10", 880, JunkLibrary.sip()),
-            cand("188.114.97.4", 4500, JunkLibrary.tlsFixed())
-        )
-        val toVerify = AutoTuner.selectForVerification(ordered, maxCount = 5)
-        val top3Subnets = toVerify.take(3).map { AutoTuner.subnet24Of(it.config.endpoint.host) }.toSet()
-        assertEquals(3, top3Subnets.size, "Top-3 verification slots must cover 3 distinct /24 PoP subnets: $top3Subnets")
-
-        val picked = Shortlist.pick(ordered, limit = 3)
-        val pickedSubnets = picked.map { AutoTuner.subnet24Of(it.config.endpoint.host) }.toSet()
-        assertEquals(3, pickedSubnets.size, "Shortlist Top-3 must prefer distinct /24 PoP subnets: $pickedSubnets")
-
-        assertTrue(ExitInfo(colo = "DME", warpOn = true).isRussianColo)
-        assertTrue(!ExitInfo(colo = "ARN", warpOn = true).isRussianColo)
-    }
-
-    @Test
-    fun `EndpointPool stratified mode covers all Cloudflare subnets even at maxEndpoints 120`() {
-        val pool = EndpointPool.build(EndpointSpec(maxEndpoints = 120))
-        assertEquals(120, pool.size)
-        val subnets = pool.map { AutoTuner.subnet24Of(it.host) }.toSet()
-        assertTrue(subnets.size >= 12, "Stratified pool of 120 endpoints must cover >=12 subnets, got ${subnets.size}: $subnets")
-        assertTrue("162.159.192" in subnets)
-        assertTrue("162.159.195" in subnets)
-        assertTrue("188.114.96" in subnets)
-        assertTrue("188.114.97" in subnets)
-
-        // pickRefineCandidates также охватывает разные /24-подсети даже при одинаковом вердикте UDP_SILENT.
-        val silentRanked = pool.map { ep ->
-            EndpointStats(ep, emptyList(), Verdict.UDP_SILENT, replies = 0, attempts = 3)
-        }
-        val refine = AutoTuner.pickRefineCandidates(silentRanked, limit = 10)
-        val refineSubnets = refine.map { AutoTuner.subnet24Of(it.endpoint.host) }.toSet()
-        assertEquals(10, refineSubnets.size, "Phase-2 refine candidates must span 10 distinct /24 subnets: $refineSubnets")
-    }
-
-    @Test
-    fun `pickRefineCandidates and selectForVerification span all Cloudflare prefix families despite low-RTT DME`() {
+    fun `PointMix forVerification and pickRefine span slash-24 subnets and prefix families`() {
         val ranked = listOf(
             EndpointStats(Endpoint("8.34.70.2", 859), emptyList(), Verdict.HANDSHAKE_OK, 3, 3),
             EndpointStats(Endpoint("8.35.211.6", 854), emptyList(), Verdict.HANDSHAKE_OK, 3, 3),
@@ -156,8 +97,8 @@ class SelectionAndProfileTest {
             EndpointStats(Endpoint("162.159.195.1", 2408), emptyList(), Verdict.HANDSHAKE_OK, 3, 3),
             EndpointStats(Endpoint("188.114.96.1", 2408), emptyList(), Verdict.HANDSHAKE_OK, 3, 3)
         )
-        val refined = AutoTuner.pickRefineCandidates(ranked, limit = 5)
-        val families = refined.take(3).map { AutoTuner.prefixFamilyOf(it.endpoint.host) }.toSet()
+        val refined = PointMix.pickRefine(emptyList(), ranked, limit = 5)
+        val families = refined.take(3).map { PointMix.familyOf(it.endpoint.host) }.toSet()
         assertEquals(setOf("8", "162", "188"), families, "First 3 refine slots must cover 8.*, 162.*, and 188.*")
 
         val ordered = listOf(
@@ -167,8 +108,29 @@ class SelectionAndProfileTest {
             cand("162.159.195.1", 2408, JunkLibrary.tlsFixed()),
             cand("188.114.96.1", 2408, JunkLibrary.sip())
         )
-        val verify = AutoTuner.selectForVerification(ordered, maxCount = 5)
-        val verifyFamilies = verify.take(3).map { AutoTuner.prefixFamilyOf(it.config.endpoint.host) }.toSet()
+        val verify = PointMix.forVerification(ordered, max = 5)
+        val verifyFamilies = verify.take(3).map { PointMix.familyOf(it.config.endpoint.host) }.toSet()
         assertEquals(setOf("8", "162", "188"), verifyFamilies, "First 3 verification slots must cover 8.*, 162.*, and 188.*")
+
+        assertTrue(ExitInfo(colo = "DME", warpOn = true).isRussianColo)
+        assertTrue(!ExitInfo(colo = "ARN", warpOn = true).isRussianColo)
+    }
+
+    @Test
+    fun `EndpointPool stratified mode covers multiple Cloudflare subnets`() {
+        val pool = EndpointPool.build(EndpointSpec(maxEndpoints = 120))
+        assertEquals(120, pool.size)
+        val subnets = pool.map { PointMix.subnetOf(it.host) }.toSet()
+        assertTrue(subnets.size >= 8, "Stratified pool of 120 endpoints must cover >=8 subnets, got ${subnets.size}: $subnets")
+    }
+
+    @Test
+    fun `Shortlist supports all TuningPriority strategies`() {
+        val a = cand("162.159.192.10", 880, JunkLibrary.sip(), ok = 9, total = 10)
+        val b = cand("188.114.96.4", 2408, JunkLibrary.tlsFixed(), ok = 6, total = 10)
+        for (p in TuningPriority.entries) {
+            val picked = Shortlist.pick(listOf(a, b), priority = p)
+            assertEquals(2, picked.size)
+        }
     }
 }

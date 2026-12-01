@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.warpscout.core.config.SplitRoutes
@@ -524,11 +525,160 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                // Конфиг второго сервера (.conf)
+                // --- Встроенное получение ключа ProtonVPN (без аккаунта или вход с SRP+2FA) ---
+                var showProtonLogin by remember { mutableStateOf(false) }
+                var protonUser by remember { mutableStateOf("") }
+                var protonPass by remember { mutableStateOf("") }
+                var proton2fa by remember { mutableStateOf("") }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = warp.surfaceHigh.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.VpnKey, contentDescription = null, tint = warp.blue, modifier = Modifier.size(16.dp))
+                                Text(
+                                    "Ключ ProtonVPN (встроенный генератор)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("NL" to "🇳🇱 NL", "US" to "🇺🇸 US", "JP" to "🇯🇵 JP", "RO" to "🇷🇴 RO", "PL" to "🇵🇱 PL").forEach { (code, label) ->
+                                FilterChip(
+                                    selected = s.protonCountry.equals(code, ignoreCase = true),
+                                    onClick = { controller.updateSettings { it.copy(protonCountry = code) } },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { controller.fetchProtonKeyWithoutAccount(s.protonCountry) },
+                                enabled = !state.protonBusy,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = warp.blue, contentColor = Color.White),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                if (state.protonBusy && !showProtonLogin) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(Modifier.width(5.dp))
+                                Text("Получить ключ без аккаунта", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { showProtonLogin = !showProtonLogin },
+                                enabled = !state.protonBusy,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text(if (showProtonLogin) "Скрыть вход" else "Свой аккаунт", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        if (showProtonLogin || state.protonNeedsTwoFactor) {
+                            OutlinedTextField(
+                                value = protonUser,
+                                onValueChange = { protonUser = it },
+                                label = { Text("Логин / Email Proton") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedTextField(
+                                value = protonPass,
+                                onValueChange = { protonPass = it },
+                                label = { Text("Пароль Proton") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = MaterialTheme.typography.bodySmall
+                            )
+                            if (state.protonNeedsTwoFactor) {
+                                OutlinedTextField(
+                                    value = proton2fa,
+                                    onValueChange = { proton2fa = it.filter { ch -> ch.isDigit() } },
+                                    label = { Text("6-значный код 2FA (TOTP)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textStyle = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        controller.loginProtonAndFetchKey(
+                                            username = protonUser.trim(),
+                                            password = protonPass,
+                                            twoFactorCode = if (state.protonNeedsTwoFactor) proton2fa.trim() else null,
+                                            preferCountry = s.protonCountry
+                                        )
+                                    },
+                                    enabled = !state.protonBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (state.protonBusy) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        if (state.protonNeedsTwoFactor) "Подтвердить 2FA и получить ключ" else "Войти и выпустить ключ",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                if (state.protonNeedsTwoFactor) {
+                                    TextButton(onClick = {
+                                        proton2fa = ""
+                                        controller.cancelProtonTwoFactor()
+                                    }) {
+                                        Text("Отмена", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.protonStatus.isNotBlank()) {
+                            Text(
+                                text = state.protonStatus,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = warp.blue
+                            )
+                        }
+                    }
+                }
+
+                // Конфиг второго сервера (.conf или Amnezia vpn://)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
-                            val file = DesktopPlatform.chooseOpenFile("Выберите .conf второго выхода")
+                            val file = DesktopPlatform.chooseOpenFile("Выберите .conf или ключ Amnezia")
                             if (file != null && file.isFile) {
                                 runCatching { file.readText(Charsets.UTF_8) }
                                     .onSuccess { controller.importSecondExitConf(it) }
@@ -554,7 +704,7 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
                     ) {
                         Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Вставить из буфера", style = MaterialTheme.typography.labelSmall)
+                        Text("Вставить .conf / vpn://", style = MaterialTheme.typography.labelSmall)
                     }
                 }
 
@@ -565,7 +715,7 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = (if (parsedSecond.isProton) "✓ ProtonVPN · ${parsedSecond.serverLabel}" else "✓ WireGuard") +
+                            text = (if (parsedSecond.isProton) "✓ ProtonVPN · ${parsedSecond.serverLabel}" else "✓ WireGuard / AWG") +
                                 " · ${parsedSecond.endpoint} · IP ${parsedSecond.clientIpv4}",
                             style = MaterialTheme.typography.labelSmall,
                             color = warp.ok,
@@ -577,8 +727,8 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
                 OutlinedTextField(
                     value = s.secondExitConf,
                     onValueChange = { v -> controller.updateSettings { it.copy(secondExitConf = v) } },
-                    label = { Text("Клиентский конфиг второго сервера ([Interface]/[Peer])") },
-                    placeholder = { Text("[Interface]\nPrivateKey = ...\nAddress = 10.2.0.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = 185.107.56.138:51820") },
+                    label = { Text("Конфиг 2-го сервера (.conf или ключ Amnezia vpn://…)") },
+                    placeholder = { Text("[Interface]\nPrivateKey = ...\n...\nили вставьте ключ Amnezia: vpn://...") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                     maxLines = 6,

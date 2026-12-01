@@ -1,5 +1,6 @@
 package dev.warpscout.desktop.tunnel
 
+import dev.warpscout.core.config.AmneziaKey
 import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.model.WarpConfig
 import dev.warpscout.core.net.DohClient
@@ -154,6 +155,10 @@ object SecondExitCatalog {
         "ru-ip-blocked" to listOf(
             "grok.com", "www.grok.com", "assets.grok.com",
             "x.ai", "accounts.x.ai", "auth.x.ai", "api.x.ai", "imagine-public.x.ai"
+        ),
+        "tiktok" to listOf(
+            "tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com",
+            "vt.tiktok.com", "tiktokcdn.com", "tiktokv.com", "muscdn.com", "musical.ly"
         )
     )
 
@@ -176,6 +181,13 @@ object SecondExitCatalog {
             title = "Gemini / Google AI",
             allowListId = "google-ai",
             extraHosts = EXTRA_HOSTS["google-ai"].orEmpty()
+        ),
+        SecondExitCategory(
+            id = "tiktok",
+            title = "TikTok",
+            allowListId = "tiktok",
+            extraHosts = EXTRA_HOSTS["tiktok"].orEmpty(),
+            note = "TikTok и его CDN целиком через второй выход"
         ),
         SecondExitCategory(
             id = "ru-ip-blocked",
@@ -381,16 +393,36 @@ object SecondExitCatalog {
 object ProtonVpnHelper {
     const val PROTON_WG_DOWNLOADS_URL = "https://account.protonvpn.com/downloads#wireguard-configuration"
 
+    /**
+     * Принимает как обычный `.conf` WireGuard/AmneziaWG, так и ключ AmneziaVPN `vpn://...`
+     * (из ядра v1.10.51 `AmneziaKey`), возвращая готовый `.conf` и человеческое название протокола/сервера.
+     */
+    fun normalizeConfInput(rawInput: String): Pair<String, String?> {
+        val trimmed = rawInput.trim()
+        if (AmneziaKey.looksLike(trimmed)) {
+            return when (val decoded = AmneziaKey.decode(trimmed)) {
+                is AmneziaKey.Result.Conf -> {
+                    val header = "# ${decoded.name.ifBlank { decoded.protocol }} (${decoded.protocol})\n"
+                    (header + decoded.text) to null
+                }
+                is AmneziaKey.Result.Unsupported -> "" to decoded.reason
+            }
+        }
+        return trimmed to null
+    }
+
     fun inspectConf(confText: String): ProtonConfInfo? {
-        val parsed = WgConf.toWarpConfig("ProtonVPN", confText) ?: return null
-        val lower = confText.lowercase()
+        val (normalized, err) = normalizeConfInput(confText)
+        if (err != null || normalized.isBlank()) return null
+        val parsed = WgConf.toWarpConfig("ProtonVPN", normalized) ?: return null
+        val lower = normalized.lowercase()
         val isProton = ("netshield" in lower) ||
             ("bouncing" in lower) ||
             ("vpn accelerator" in lower) ||
             ("proton" in lower) ||
             (parsed.account.ipv4 == "10.2.0.2" && parsed.dns.contains("10.2.0.1"))
 
-        val serverLabel = extractServerLabel(confText)
+        val serverLabel = extractServerLabel(normalized)
             ?: if (isProton) "ProtonVPN" else parsed.endpoint.host
 
         return ProtonConfInfo(

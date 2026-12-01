@@ -1,7 +1,11 @@
 package dev.warpscout.desktop.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -10,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -20,6 +26,9 @@ import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.report.ConfigExport
 import dev.warpscout.desktop.engine.DesktopController
 import dev.warpscout.desktop.engine.DesktopUiState
+import dev.warpscout.desktop.storage.DesignStyle
+import dev.warpscout.desktop.storage.GlassTone
+import dev.warpscout.desktop.storage.SoftTone
 import dev.warpscout.desktop.storage.ThemeMode
 import dev.warpscout.desktop.tunnel.EngineLocator
 import dev.warpscout.desktop.update.AppUpdater
@@ -28,6 +37,7 @@ import dev.warpscout.desktop.update.AppUpdater
  * Вкладка «Настройки»: движок AmneziaWG, параметры сети (DNS/MTU/Keepalive/IPv6),
  * поведение Windows (автозапуск, трей, расписание, тема), экспорт/импорт конфига и резервные копии.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
     val warp = LocalWarpColors.current
@@ -329,9 +339,116 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
             }
         }
 
-        // --- 3. Windows, трей и внешний вид ---
+        // --- 3. Оформление, дизайн и шрифты для ПК ---
         WarpCard {
-            SectionHeader(title = "Приложение и Windows")
+            SectionHeader(
+                title = "Оформление и шрифты для ПК",
+                subtitle = "4 стиля из WilyScout 1.10.51, палитры оттенков и плавный масштаб интерфейса."
+            )
+
+            Text("Стиль интерфейса", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DesignStyle.entries.forEach { style ->
+                    val selected = s.designStyle == style
+                    FilterChip(
+                        selected = selected,
+                        onClick = { controller.updateSettings { it.copy(designStyle = style) } },
+                        label = { Text(style.title, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Text(
+                text = s.designStyle.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (s.designStyle == DesignStyle.SOFT) {
+                Text("Пастельный оттенок", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SoftTone.entries.forEach { tone ->
+                        val selected = s.softTone == tone
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { controller.updateSettings { it.copy(softTone = tone) } },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            else warp.surfaceHigh.copy(alpha = 0.45f),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) Color(tone.deepHex) else warp.cardStroke
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(Color(tone.pastelHex), Color(tone.partnerHex))
+                                            )
+                                        )
+                                )
+                                Text(tone.title, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            } else if (s.designStyle == DesignStyle.GLASS) {
+                Text("Неоновое сочетание", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassTone.entries.forEach { tone ->
+                        val selected = s.glassTone == tone
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { controller.updateSettings { it.copy(glassTone = tone) } },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            else warp.surfaceHigh.copy(alpha = 0.45f),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) Color(tone.neonAHex) else warp.cardStroke
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(Color(tone.neonAHex), Color(tone.neonBHex))
+                                            )
+                                        )
+                                )
+                                Text(tone.title, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
             Text("Тема оформления", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -345,8 +462,31 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
                 }
             }
 
+            Text(
+                "Масштаб шрифта и интерфейса (${(s.uiScale * 100).toInt()}% · также Ctrl + / - / 0)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0.90f to "90%", 1.00f to "100%", 1.10f to "110%", 1.20f to "120%").forEach { (sc, label) ->
+                    val selected = kotlin.math.abs(s.uiScale - sc) < 0.025f
+                    FilterChip(
+                        selected = selected,
+                        onClick = { controller.setUiScale(sc) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // --- 3b. Система, трей и расписание ---
+        WarpCard {
+            val isLinux = dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux()
+            SectionHeader(title = if (isLinux) "Приложение и Linux" else "Приложение и Windows")
+
             SettingSwitchRow(
-                title = "Запускать вместе с Windows",
+                title = if (isLinux) "Запускать вместе с Linux" else "Запускать вместе с Windows",
                 subtitle = "Сразу сворачивается в системный трей",
                 checked = s.autostartWindows,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(autostartWindows = v) } }

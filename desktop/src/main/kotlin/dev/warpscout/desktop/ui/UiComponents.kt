@@ -28,13 +28,14 @@ import javax.imageio.ImageIO
 @Composable
 fun WarpCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = LocalWarpColors.current.surfaceCard,
-    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+    containerColor: Color = LocalWarpColors.current.cardBg,
+    borderColor: Color = LocalWarpColors.current.cardStroke,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val warp = LocalWarpColors.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(warp.cardCornerDp),
         color = containerColor,
         border = BorderStroke(1.dp, borderColor)
     ) {

@@ -53,42 +53,54 @@ object Wg {
         val mac1Key: ByteArray
     )
 
-    private val lastTai64nNs = java.util.concurrent.atomic.AtomicLong(0L)
-
     /**
-     * TAI64N (12 байт, big-endian), строго по спецификации WireGuard и `wireguard-linux` (`noise.c`):
-     *  • байты 0..7: big-endian u64 = `0x400000000000000a + seconds_since_1970`;
-     *  • байты 8..11: big-endian u32 = `nanoseconds` (0..999_999_999).
+     * TAI64N (12 байт) — метка времени в инициации, ровно как её пишет WireGuard: 8 байт секунд
+     * TAI64 (2^62 + 10 + секунды Unix) и 4 байта наносекунд, оба числа старшим байтом вперёд.
      *
-     * Сервер WireGuard (в т.ч. ProtonVPN на ядре Linux) защищается от replay-атак простым
-     * беззнаковым побайтовым сравнением `memcmp(new_ts, last_ts, 12) > 0`. Поэтому порядок байт
-     * обязан быть big-endian — иначе при переходе младшего байта секунды `255 → 0` (каждые 256 с)
-     * сервер начинает отвергать все новые инициации и rekey как «устаревшие».
+     * Раньше здесь были секунды младшим байтом вперёд и нулевые наносекунды. Сервер WireGuard
+     * (ядро Linux, wireguard-go, amneziawg-go, boringtun) принимает инициацию, только если её метка
+     * больше прошлой принятой от этого ключа, и сравнивает байты по порядку. У метки «младшим байтом
+     * вперёд» первым стоит младший байт секунд, а он прокручивается каждые 256 с: новая метка
+     * то и дело оказывалась «меньше» старой, и rekey отвергался как повтор. Пять повторов
+     * инициации в пределах одной секунды к тому же несли одну и ту же метку. WARP метку не
+     * проверяет — поэтому на нём этого не было видно (Диагностика-8: 174 rekey подряд), а свой
+     * сервер второго выхода через несколько минут переставал пересогласовываться.
      */
-    fun tai64n(millis: Long = System.currentTimeMillis(), extraNanos: Int = 0): ByteArray {
-        val secBase = Math.floorDiv(millis, 1000L)
-        val remMs = Math.floorMod(millis, 1000L)
-        val totalNs = remMs * 1_000_000L + extraNanos.coerceIn(0, 999_999)
-        val sec = 0x400000000000000aL + secBase + (totalNs / 1_000_000_000L)
-        val nsec = (totalNs % 1_000_000_000L).toInt()
+    fun tai64n(millis: Long = System.currentTimeMillis()): ByteArray =
+        tai64nAt(Math.floorDiv(millis, 1000L), (Math.floorMod(millis, 1000L) * 1_000_000L).toInt())
+
+    /** Начало шкалы TAI64 (2^62) плюс 10 с разницы TAI−UTC — так считает WireGuard. */
+    private const val TAI64_BASE = 0x400000000000000aL
+
+    private fun tai64nAt(unixSeconds: Long, nanos: Int): ByteArray {
         val out = ByteArray(12)
-        for (i in 0 until 8) {
-            out[i] = (sec ushr (56 - i * 8)).toByte()
+        var sec = TAI64_BASE + unixSeconds
+        for (i in 7 downTo 0) {
+            out[i] = (sec and 0xff).toByte()
+            sec = sec ushr 8
         }
-        out[8] = (nsec ushr 24).toByte()
-        out[9] = (nsec ushr 16).toByte()
-        out[10] = (nsec ushr 8).toByte()
-        out[11] = nsec.toByte()
+        var ns = nanos
+        for (i in 11 downTo 8) {
+            out[i] = (ns and 0xff).toByte()
+            ns = ns ushr 8
+        }
         return out
     }
 
-    /** Строго монотонный TAI64N (защита от одинаковых миллисекунд и отката часов ОС по NTP). */
-    fun nextTai64n(): ByteArray {
-        val nowNs = System.currentTimeMillis() * 1_000_000L
-        val monoNs = lastTai64nNs.updateAndGet { prev -> if (nowNs > prev) nowNs else prev + 1L }
-        val ms = Math.floorDiv(monoNs, 1_000_000L)
-        val subNs = Math.floorMod(monoNs, 1_000_000L).toInt()
-        return tai64n(ms, subNs)
+    /** Последняя выданная метка, наносекунды Unix: следующая обязана быть строго больше. */
+    private val lastStampNanos = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * Метка для новой инициации: строго больше любой, выданной в этом процессе раньше.
+     *
+     * Часы дают миллисекунды, а две инициации на одном ключе (повтор у туннеля, проба дозора рядом
+     * с rekey) могут попасть в одну миллисекунду — тогда сервер отверг бы вторую как повтор. Если
+     * часы не сдвинулись (или ушли назад), берём прошлую метку плюс наносекунду.
+     */
+    fun freshTai64n(): ByteArray {
+        val now = System.currentTimeMillis() * 1_000_000L
+        val stamp = lastStampNanos.updateAndGet { prev -> if (now > prev) now else prev + 1 }
+        return tai64nAt(Math.floorDiv(stamp, 1_000_000_000L), Math.floorMod(stamp, 1_000_000_000L).toInt())
     }
 
     private fun aeadKey(counter: Long = 0): ByteArray = ByteArray(12) // nonce = 0 (4 байта нуля + le64(0))
@@ -146,7 +158,8 @@ object Wg {
         ck = Blake2s.hmac(temp, byteArrayOf(0x01))
         key = Blake2s.hmac(temp, ck + byteArrayOf(0x02))
 
-        val ts = timestamp ?: nextTai64n()
+        // Метка — монотонная на процесс: см. [freshTai64n] и [tai64n].
+        val ts = timestamp ?: freshTai64n()
         require(ts.size == 12) { "TAI64N = 12 байт" }
         val encryptedTimestamp = Crypto.chacha20Poly1305Seal(key, aeadKey(), ts, h)
         encryptedTimestamp.copyInto(buf, 88)                        // 28 байт: 12 + 16(tag)
@@ -179,43 +192,39 @@ object Wg {
     )
 
     /**
-     * Скользящее окно защиты от повторов (RFC 6479, глубина 2048 пакетов — как в эталонном WireGuard).
+     * Скользящее окно защиты от повторов (RFC 6479, 2048 номеров — как в эталонном WireGuard; с
+     * 1.10.49-beta1, перенесено из версии для компьютера).
      *
-     * Позволяет принимать переупорядоченные UDP-пакеты (обычное явление при параллельных потоках
-     * Telegram/YouTube и ECMP-маршрутизации у провайдера), отбрасывая только настоящие повторы и
-     * пакеты старше 2048 номеров. Кольцо из 64 слов (4096 бит) гарантирует, что очистка новых слов
-     * никогда не затрёт биты внутри активного 2048-пакетного окна.
+     * Раньше пакет с номером не больше последнего принятого отбрасывался. Но UDP по дороге часто
+     * переставляет пакеты местами (Wi-Fi, мобильная сеть, несколько маршрутов у оператора): опоздавший
+     * пакет терялся, TCP считал это потерей и сбавлял скорость — так тормозили медиа Telegram и
+     * загрузки. Теперь отбрасываются только настоящие повторы и пакеты старше 2048 номеров. Кольцо из
+     * 64 слов (4096 бит) — очистка новых слов не задевает биты внутри действующего окна.
      */
     class ReplayWindow {
         private var last: Long = -1L
         private val bitmap = LongArray(RING_WORDS)
 
-        /** Проверяет, допустим ли [counter] (без изменения состояния — вызывать до проверки AEAD). */
+        /** Можно ли принять [counter] (состояние не меняет — вызывать до проверки тега AEAD). */
         fun isAcceptable(counter: Long): Boolean {
             if (counter < 0L) return false
             if (last < 0L || counter > last) return true
-            val diff = last - counter
-            if (diff >= WINDOW_SIZE) return false
+            if (last - counter >= WINDOW_SIZE) return false
             val word = ((counter ushr 6) and RING_MASK).toInt()
             val bit = 1L shl (counter.toInt() and 63)
             return (bitmap[word] and bit) == 0L
         }
 
-        /** Фиксирует успешно расшифрованный [counter] (вызывать ТОЛЬКО после проверки тега AEAD!). */
+        /** Отметить принятый [counter] — ТОЛЬКО после проверки тега: поддельный пакет окно не сдвинет. */
         fun mark(counter: Long) {
             if (counter < 0L) return
             if (last < 0L) {
                 bitmap.fill(0L)
-                val word = ((counter ushr 6) and RING_MASK).toInt()
-                bitmap[word] = 1L shl (counter.toInt() and 63)
                 last = counter
-                return
-            }
-            if (counter > last) {
+            } else if (counter > last) {
                 val oldWord = last ushr 6
                 val newWord = counter ushr 6
-                val wordDiff = newWord - oldWord
-                if (wordDiff >= RING_WORDS) {
+                if (newWord - oldWord >= RING_WORDS) {
                     bitmap.fill(0L)
                 } else {
                     var w = oldWord + 1L
@@ -230,8 +239,6 @@ object Wg {
             bitmap[word] = bitmap[word] or (1L shl (counter.toInt() and 63))
         }
 
-        fun highest(): Long = last
-
         companion object {
             const val WINDOW_SIZE: Long = 2048L
             private const val RING_WORDS: Int = 64
@@ -240,15 +247,16 @@ object Wg {
     }
 
     /**
-     * Ключи сессии + счётчики. Отправитель увеличивает [sendCounter] на каждый пакет,
-     * получатель проверяет счётчик по скользящему окну [replayWindow] (защита от повторов RFC 6479).
+     * Ключи сессии + счётчики. Отправитель увеличивает [sendCounter] на каждый пакет; получатель
+     * проверяет номер по скользящему окну [replayWindow] (RFC 6479), [receiveCounter] — наибольший
+     * принятый номер. Окно — одно на сессию: копии сессии (`copy`) делят его.
      */
     data class Session(
         val receiveKey: ByteArray,
         val sendKey: ByteArray,
         val sendCounter: Long = 0,
         val receiveCounter: Long = -1L,
-        val replayWindow: ReplayWindow = ReplayWindow()
+        val replayWindow: ReplayWindow = ReplayWindow(),
     )
 
     /**
@@ -346,11 +354,9 @@ object Wg {
         buildTransport(receiverIndex, session.copy(sendCounter = counter), ByteArray(0)).first
 
     /**
-     * Приём transport-пакета: проверяет тип, индекс, скользящее окно повторов (RFC 6479) и AEAD-тег.
-     * `null` — пакет не наш (шум, повтор, слишком старый пакет или битый тег).
-     *
-     * Важно: окно обновляется ТОЛЬКО после успешной проверки Poly1305-тега, чтобы поддельный
-     * пакет с большим счётчиком не мог сдвинуть окно и заблокировать настоящий трафик.
+     * Приём transport-пакета: проверяет тип, индекс, номер по окну повторов (RFC 6479) и тег.
+     * `null` — пакет не наш (шум, повтор, слишком старый номер, битый тег). Окно сдвигается только
+     * после проверки тега Poly1305.
      */
     fun openTransport(packet: ByteArray, receiverIndex: Int, session: Session): Pair<ByteArray, Session>? {
         if (packet.size < 32 || Crypto.readLe32(packet, 0) != TYPE_TRANSPORT) return null
@@ -361,10 +367,23 @@ object Wg {
         val data = packet.copyOfRange(16, packet.size)
         val plain = Crypto.chacha20Poly1305Open(session.receiveKey, nonce, data, Crypto.EMPTY_AAD) ?: return null
         session.replayWindow.mark(counter)
-        val nextHighest = maxOf(session.receiveCounter, counter)
-        return plain to session.copy(receiveCounter = nextHighest)
+        return plain to session.copy(receiveCounter = maxOf(session.receiveCounter, counter))
     }
 
     /** Публичный ключ → «sender index» (KEYID), как в WireGuard: первые 4 байта le32 от HASH(pub). */
     fun keyId(publicKey: ByteArray): Int = Crypto.readLe32(Blake2s.hash(publicKey), 0)
+
+    /**
+     * Пересчитать mac1 рукопожатия после замены типа сообщения (AmneziaWG: H1 у инициации, H2 у
+     * ответа). mac1 считается по байтам сообщения вместе с типом, поэтому сервер AmneziaWG ждёт его
+     * посчитанным уже по своему типу, а наша проверка ответа — по стандартному. [receiverStatic] —
+     * публичный ключ получателя: для инициации — ключ сервера, для ответа — наш. mac2 не трогаем:
+     * он нужен только под нагрузкой (cookie), и без cookie посчитать его заново нечем.
+     */
+    fun remac1(msg: ByteArray, receiverStatic: ByteArray) {
+        val macOff = msg.size - 32
+        if (macOff <= 0 || receiverStatic.size != KEY_LEN) return
+        val key = Blake2s.hash(LABEL_MAC1 + receiverStatic)
+        Blake2s.mac(key, msg.copyOfRange(0, macOff)).copyInto(msg, macOff)
+    }
 }

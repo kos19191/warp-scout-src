@@ -18,10 +18,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.warpscout.core.dpi.DpiOutcome
 import dev.warpscout.core.net.DnsVerdict
+import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.desktop.engine.DesktopController
 import dev.warpscout.desktop.engine.DesktopUiState
 import dev.warpscout.desktop.engine.Formatters
 import dev.warpscout.desktop.storage.DesktopPoolMode
+import dev.warpscout.desktop.storage.hint
+import dev.warpscout.desktop.storage.title
 import dev.warpscout.desktop.tunnel.ByeDpiPac
 import dev.warpscout.desktop.tunnel.ByeDpiPresets
 import dev.warpscout.desktop.tunnel.MtProtoSecretKind
@@ -142,6 +145,43 @@ fun ScanScreen(state: DesktopUiState, controller: DesktopController) {
                     selected = s.includeSipJunk,
                     onClick = { controller.updateSettings { it.copy(includeSipJunk = !it.includeSipJunk) } },
                     label = { Text("SIP", style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            Text("Приоритет подбора (ядро 1.10.51)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                TuningPriority.entries.forEach { prio ->
+                    FilterChip(
+                        selected = s.tuningPriority == prio,
+                        onClick = { controller.updateSettings { it.copy(tuningPriority = prio) } },
+                        label = { Text(prio.title, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+            Text(
+                text = s.tuningPriority.hint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Учитывать белые списки (SNI из сети)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    Text("Если провайдер ограничивает сеть белым списком — подбирает SNI-шум с учётом разрешённых доменов", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = s.considerWhitelist,
+                    onCheckedChange = { v -> controller.updateSettings { it.copy(considerWhitelist = v) } }
                 )
             }
 

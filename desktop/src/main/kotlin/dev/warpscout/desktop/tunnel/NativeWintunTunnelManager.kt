@@ -543,6 +543,23 @@ class NativeWintunTunnelManager(
                 settings = NetSettings(attempts = 4, timeoutMs = 1500),
                 onTunnelUp = { upLatch.countDown() },
                 screenOn = { true }, // На ПК экран не усыпляет радиомодем.
+                onSuspect = { reason ->
+                    if (!cancelRequested.get() && !fatalTriggered.get()) {
+                        onLog("[WARP] $reason — проверяю связь пробой данных…")
+                        val p = primaryPlane
+                        if (p != null) {
+                            val before = p.probeReplies
+                            p.sendDataProbe()
+                            Thread({
+                                runCatching { Thread.sleep(3_500L) }
+                                if (!cancelRequested.get() && primaryPlane === p && p.probeReplies == before) {
+                                    onLog("[WARP] Проба данных не ответила за 3.5 с — переключаю точку входа")
+                                    if (fatalTriggered.compareAndSet(false, true)) triggerAutoFailover()
+                                }
+                            }, "ws-desktop-suspect-probe").apply { isDaemon = true; start() }
+                        }
+                    }
+                },
                 log = { msg -> onLog("[WARP] $msg") },
                 onFatal = { reason ->
                     if (fatalTriggered.compareAndSet(false, true) && !cancelRequested.get()) {
@@ -630,6 +647,7 @@ class NativeWintunTunnelManager(
                         settings = NetSettings(attempts = 5, timeoutMs = 1800),
                         onTunnelUp = { latch.countDown() },
                         screenOn = { true },
+                        freshStall = true,
                         log = { msg -> onLog("[Второй выход] $msg") },
                         onFatal = { reason ->
                             onLog("Второй выход отключился ($reason) — трафик возвращён в WARP")

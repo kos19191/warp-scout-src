@@ -63,6 +63,8 @@ import dev.warpscout.desktop.tunnel.WindowsNetConfigurator
 import dev.warpscout.desktop.tunnel.WindowsTunnelManager
 import dev.warpscout.desktop.tunnel.WintunLoader
 import dev.warpscout.desktop.update.AppUpdater
+import dev.warpscout.desktop.tunnel.DesktopProtonClient
+import dev.warpscout.desktop.tunnel.ProtonKeyFetchResult
 import dev.warpscout.desktop.tunnel.ProtonVpnHelper
 import dev.warpscout.desktop.tunnel.SecondExitCatalog
 import dev.warpscout.desktop.tunnel.SecondExitPreset
@@ -137,6 +139,9 @@ data class DesktopUiState(
     val cachedListStamps: Map<String, Long> = emptyMap(),
     val secondExitBusy: Boolean = false,
     val secondExitStatus: String = "",
+    val protonBusy: Boolean = false,
+    val protonNeedsTwoFactor: Boolean = false,
+    val protonStatus: String = "",
 
     // Уведомление-баннер на текущем экране
     val banner: String? = null,
@@ -185,6 +190,8 @@ class DesktopController(
     private val onExitForUpdate: () -> Unit = {}
 ) {
     private val elevateInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var pendingProton2faSession: dev.warpscout.core.proton.ProtonApi.Session? = null
     private val _state = MutableStateFlow(DesktopUiState())
     val state: StateFlow<DesktopUiState> = _state.asStateFlow()
 
@@ -829,7 +836,7 @@ class DesktopController(
 
                 runCatching { Report.writeAll(result.report, store.paths.reportsDir) }
 
-                val picked = Shortlist.pick(result.report.candidates)
+                val picked = Shortlist.pick(result.report.candidates, priority = settings.tuningPriority)
                 val nowMs = System.currentTimeMillis()
                 val newShortlist = picked.map { c ->
                     ShortlistEntry(
@@ -1461,9 +1468,14 @@ class DesktopController(
      * включает его и при необходимости сразу заполняет маршруты (для Telegram — мгновенно без DoH).
      */
     fun importSecondExitConf(confText: String, preset: SecondExitPreset? = null, applyNow: Boolean = false): Boolean {
-        val info = ProtonVpnHelper.inspectConf(confText)
+        val (normalizedConf, decodeErr) = ProtonVpnHelper.normalizeConfInput(confText)
+        if (decodeErr != null) {
+            showBanner("Ключ Amnezia: $decodeErr", isError = true)
+            return false
+        }
+        val info = ProtonVpnHelper.inspectConf(normalizedConf)
         if (info == null) {
-            showBanner("Не удалось прочитать конфиг: нужны [Interface] PrivateKey и [Peer] PublicKey + Endpoint", isError = true)
+            showBanner("Не удалось прочитать конфиг: нужны [Interface] PrivateKey и [Peer] PublicKey + Endpoint (или ключ vpn://…)", isError = true)
             return false
         }
         val cur = _state.value.settings
@@ -1471,7 +1483,7 @@ class DesktopController(
             val nextListIds = when (preset) {
                 SecondExitPreset.ALL_FOREIGN -> listOf(SecondExitCatalog.ALL_FOREIGN_ID)
                 SecondExitPreset.TELEGRAM -> listOf("telegram")
-                SecondExitPreset.AI -> listOf("openai", "claude", "google-ai", "ru-ip-blocked")
+                SecondExitPreset.AI -> listOf("openai", "claude", "google-ai", "tiktok", "ru-ip-blocked")
                 SecondExitPreset.SOCIAL_MEDIA -> listOf("youtube", "discord", "twitter", "meta")
                 null -> s.secondExitListIds.ifEmpty { SecondExitCatalog.DEFAULT_LIST_IDS }
             }
@@ -1481,7 +1493,7 @@ class DesktopController(
             }
             s.copy(
                 secondExitEnabled = true,
-                secondExitConf = confText.trim(),
+                secondExitConf = normalizedConf.trim(),
                 secondExitListIds = nextListIds,
                 secondExitCidrs = nextCidrs
             )
@@ -1498,6 +1510,127 @@ class DesktopController(
             applySettingsAndReconnect()
         }
         return true
+    }
+
+    /** Получает бесплатный WireGuard-ключ ProtonVPN одной кнопкой без аккаунта (через ядро 1.10.51). */
+    fun fetchProtonKeyWithoutAccount(preferCountry: String = _state.value.settings.protonCountry) {
+        if (_state.value.protonBusy) return
+        updateSettings { it.copy(protonCountry = preferCountry) }
+        _state.update {
+            it.copy(
+                protonBusy = true,
+                protonNeedsTwoFactor = false,
+                protonStatus = "Запрашиваю бесплатный ключ ProtonVPN ($preferCountry)…"
+            )
+        }
+        auxWorker.execute {
+            try {
+                val res = DesktopProtonClient.fetchWithoutAccount(preferCountry) { msg ->
+                    appendLog(msg)
+                    _state.update { it.copy(protonStatus = msg) }
+                }
+                handleProtonFetchResult(res)
+            } finally {
+                _state.update { it.copy(protonBusy = false) }
+            }
+        }
+    }
+
+    /** Входит в аккаунт ProtonVPN (SRP + 2FA) и выпускает WireGuard-ключ для Второго выхода. */
+    fun loginProtonAndFetchKey(
+        username: String,
+        password: String,
+        twoFactorCode: String? = null,
+        preferCountry: String = _state.value.settings.protonCountry
+    ) {
+        if (_state.value.protonBusy) return
+        if (pendingProton2faSession == null && (username.isBlank() || password.isBlank())) {
+            showBanner("Введите логин и пароль аккаунта ProtonVPN", isError = true)
+            return
+        }
+        updateSettings { it.copy(protonCountry = preferCountry) }
+        _state.update {
+            it.copy(
+                protonBusy = true,
+                protonStatus = if (twoFactorCode.isNullOrBlank()) "Вхожу в аккаунт ProtonVPN…" else "Проверяю код 2FA…"
+            )
+        }
+        auxWorker.execute {
+            try {
+                val res = DesktopProtonClient.loginAndFetch(
+                    username = username,
+                    password = password,
+                    pendingTwoFactorSession = pendingProton2faSession,
+                    twoFactorCode = twoFactorCode,
+                    preferCountry = preferCountry
+                ) { msg ->
+                    appendLog(msg)
+                    _state.update { it.copy(protonStatus = msg) }
+                }
+                handleProtonFetchResult(res)
+            } finally {
+                _state.update { it.copy(protonBusy = false) }
+            }
+        }
+    }
+
+    fun cancelProtonTwoFactor() {
+        pendingProton2faSession = null
+        _state.update { it.copy(protonNeedsTwoFactor = false, protonStatus = "") }
+    }
+
+    private fun handleProtonFetchResult(res: ProtonKeyFetchResult) {
+        when (res) {
+            is ProtonKeyFetchResult.Success -> {
+                pendingProton2faSession = null
+                _state.update {
+                    it.copy(
+                        protonNeedsTwoFactor = false,
+                        protonStatus = "Ключ получен: ${res.serverName} (${res.country}) · ${res.source}"
+                    )
+                }
+                importSecondExitConf(res.confText, preset = null, applyNow = currentTunnelUp)
+            }
+            is ProtonKeyFetchResult.NeedsTwoFactor -> {
+                pendingProton2faSession = res.pendingSession
+                _state.update {
+                    it.copy(
+                        protonNeedsTwoFactor = true,
+                        protonStatus = res.message
+                    )
+                }
+                showBanner(res.message)
+            }
+            is ProtonKeyFetchResult.Failure -> {
+                pendingProton2faSession = null
+                _state.update {
+                    it.copy(
+                        protonNeedsTwoFactor = false,
+                        protonStatus = res.reason
+                    )
+                }
+                appendLog(res.reason, LogLevel.WARN)
+                showBanner(res.reason, isError = true)
+            }
+        }
+    }
+
+    fun setUiScale(scale: Float) {
+        val clamped = (Math.round(scale * 20f) / 20f).coerceIn(0.85f, 1.30f)
+        updateSettings { it.copy(uiScale = clamped) }
+    }
+
+    fun adjustUiScale(delta: Float) {
+        setUiScale(_state.value.settings.uiScale + delta)
+    }
+
+    fun saveWindowSize(widthDp: Int, heightDp: Int) {
+        val w = widthDp.coerceIn(460, 1920)
+        val h = heightDp.coerceIn(600, 1400)
+        val cur = _state.value.settings
+        if (kotlin.math.abs(cur.windowWidthDp - w) >= 8 || kotlin.math.abs(cur.windowHeightDp - h) >= 8) {
+            updateSettings { it.copy(windowWidthDp = w, windowHeightDp = h) }
+        }
     }
 
     /** Применяет готовый пресет доменов/подсетей для Второго выхода (Telegram, ChatGPT/AI, YouTube/Discord). */
@@ -1975,7 +2108,9 @@ class DesktopController(
             enableIpv6Address = s.enableIpv6,
             checkBaselineResources = s.checkResources,
             verifyThroughTunnel = s.verifyThroughTunnel,
-            cachedStart = cachedStart
+            cachedStart = cachedStart,
+            tunnelPriority = s.tuningPriority,
+            considerWhitelist = s.considerWhitelist
         )
     }
 

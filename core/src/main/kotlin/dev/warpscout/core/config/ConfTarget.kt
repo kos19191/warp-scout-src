@@ -119,4 +119,163 @@ object SplitRoutes {
     /** Обратная задача: из конфига вытащить маршруты (для «показать, что реально попадёт в туннель»). */
     fun prefixesOf(allowedIps: String): List<String> =
         allowedIps.split(',').map { it.trim() }.filter { it.isNotEmpty() && it.contains('/') }
+
+    /**
+     * DNS-серверы конфига — в маршруты туннеля, если маршруты раздельные.
+     *
+     * Зачем. При «весь трафик» DNS и так идёт через туннель. А в режиме «только нужные сайты»
+     * адрес DNS (1.1.1.1, 8.8.8.8…) в маршруты обычно не входит — запросы идут мимо туннеля, и с
+     * августа 2026 их ответы подменяет оператор (об этом пишут и в NetFix): сайт «из списка»
+     * получает чужой адрес, и маршрут к нему уже не помогает. Маршрут /32 (/128) к самому DNS
+     * отправляет запросы внутрь туннеля, где подменять их некому.
+     *
+     * Уже покрытые адреса и полный туннель не трогаем: строка возвращается как была.
+     */
+    fun withDns(allowedIps: String, dns: List<String>): String {
+        val prefixes = prefixesOf(allowedIps)
+        if (prefixes.isEmpty()) return allowedIps
+        val v4All = prefixes.any { it.replace(" ", "") == "0.0.0.0/0" }
+        val v6All = prefixes.any { it.replace(" ", "") == "::/0" }
+        val add = ArrayList<String>()
+        for (raw in dns) {
+            val ip = raw.trim()
+            if (ip.isEmpty()) continue
+            if (ip.contains(':')) {
+                if (v6All || prefixes.any { it.substringBefore('/').trim().equals(ip, ignoreCase = true) }) continue
+                add += "$ip/128"
+            } else {
+                val addr = v4ToInt(ip) ?: continue
+                if (v4All || prefixes.any { coversV4(it, addr) }) continue
+                add += "$ip/32"
+            }
+        }
+        if (add.isEmpty()) return allowedIps
+        return (prefixes + add).distinct().joinToString(", ")
+    }
+
+    /**
+     * Каких подсетей из [extra] нет в маршрутах (с 1.10.33). Нужна, чтобы к уже собранным маршрутам
+     * добавить сети, без которых сервис из списка не работает (видео YouTube, см.
+     * `AllowLists.EXTRA_PREFIXES`): маршруты, собранные прежней версией, их не содержали.
+     *
+     * Пустые маршруты и полный туннель (по семействам: 0.0.0.0/0, ::/0) — ничего не добавляем, там и
+     * так идёт всё. IPv4-сеть, которую уже накрывает более широкий префикс, — тоже.
+     */
+    fun missing(allowedIps: String, extra: List<String>): List<String> {
+        val prefixes = prefixesOf(allowedIps)
+        if (prefixes.isEmpty()) return emptyList()
+        val norm = prefixes.map { it.replace(" ", "").lowercase() }.toHashSet()
+        val v4All = "0.0.0.0/0" in norm
+        val v6All = "::/0" in norm
+        // IPv4-префиксы маршрутов — разобранными один раз: маршрутов сотни, а зовут это при каждой
+        // сборке конфига и сводки на экране.
+        val v4Nets = prefixes.mapNotNull { q ->
+            if (q.contains(':')) return@mapNotNull null
+            val bits = q.substringAfter('/', "").trim().toIntOrNull()?.takeIf { it in 0..32 } ?: return@mapNotNull null
+            val base = v4ToInt(q.substringBefore('/').trim()) ?: return@mapNotNull null
+            base to bits
+        }
+        val out = ArrayList<String>()
+        for (raw in extra) {
+            val p = raw.replace(" ", "").lowercase()
+            if (!p.contains('/') || p in norm || p in out) continue
+            if (p.contains(':')) {
+                if (v6All) continue
+            } else {
+                if (v4All) continue
+                val bits = p.substringAfter('/').toIntOrNull()?.takeIf { it in 0..32 } ?: continue
+                val addr = v4ToInt(p.substringBefore('/')) ?: continue
+                val covered = v4Nets.any { (base, qBits) ->
+                    qBits <= bits && (qBits == 0 || (base and (-1 shl (32 - qBits))) == (addr and (-1 shl (32 - qBits))))
+                }
+                if (covered) continue
+            }
+            out += p
+        }
+        return out
+    }
+
+    /** Маршруты и недостающие подсети из [extra] (см. [missing]); добавить нечего — строка как была. */
+    fun withExtra(allowedIps: String, extra: List<String>): String {
+        val add = missing(allowedIps, extra)
+        if (add.isEmpty()) return allowedIps
+        return (prefixesOf(allowedIps) + add).joinToString(", ")
+    }
+
+    /**
+     * Маршруты из частей (с 1.10.35): первая непустая часть — основа, к ней добавляется то, чего в
+     * ней ещё нет (повторы и сети, которые накрывает более широкий префикс, — пропускаются, см.
+     * [missing]). Все части пустые — пустая строка: что делать с пустым выбором, решает вызывающий.
+     * Нужна, чтобы к сайтам добавить сети выбранных приложений: браузер — только к сайтам, а
+     * Telegram, Instagram, YouTube — целиком.
+     */
+    fun union(vararg parts: String): String {
+        var acc = ""
+        for (part in parts) {
+            val prefixes = prefixesOf(part)
+            if (prefixes.isEmpty()) continue
+            acc = if (prefixesOf(acc).isEmpty()) prefixes.distinct().joinToString(", ") else withExtra(acc, prefixes)
+        }
+        return acc
+    }
+
+    /**
+     * Подсети [cidrs] без адресов [hosts] (IPv4, с 1.10.36): подсеть, в которую попал адрес,
+     * заменяется её остатком — по одной соседней подсети на каждый бит (/20 без одного адреса —
+     * 12 подсетей). Нужно замеру через Москву, пока Telegram идёт через второй выход: адрес замера
+     * идёт мимо второго выхода, остальной Telegram — через него. IPv6 и записи без маски — как есть.
+     */
+    fun excludeHosts(cidrs: List<String>, hosts: Collection<String>): List<String> {
+        val addrs = hosts.mapNotNull { v4ToInt(it.trim()) }.distinct()
+        if (addrs.isEmpty()) return cidrs
+        var out = cidrs
+        for (addr in addrs) {
+            val next = ArrayList<String>(out.size + 32)
+            for (raw in out) {
+                val item = raw.trim()
+                if (!coversV4(item, addr)) {
+                    next += raw
+                    continue
+                }
+                val bits = item.substringAfter('/', "").trim().toIntOrNull() ?: continue
+                // Соседи адреса на каждой длине от bits+1 до 32: вместе это подсеть без него.
+                for (len in bits + 1..32) {
+                    val mask = -1 shl (32 - len)
+                    val sibling = (addr and mask) xor (1 shl (32 - len))
+                    next += "${v4ToText(sibling)}/$len"
+                }
+            }
+            out = next
+        }
+        return out
+    }
+
+    /** Число → «a.b.c.d». */
+    private fun v4ToText(v: Int): String =
+        "${(v ushr 24) and 0xFF}.${(v ushr 16) and 0xFF}.${(v ushr 8) and 0xFF}.${v and 0xFF}"
+
+    /** «a.b.c.d» → число; null — не IPv4. */
+    private fun v4ToInt(ip: String): Int? {
+        val parts = ip.split('.')
+        if (parts.size != 4) return null
+        var out = 0
+        for (p in parts) {
+            val b = p.trim().toIntOrNull() ?: return null
+            if (b !in 0..255) return null
+            out = (out shl 8) or b
+        }
+        return out
+    }
+
+    /** Префикс IPv4 «сеть/длина» накрывает адрес. */
+    private fun coversV4(prefix: String, addr: Int): Boolean {
+        val net = prefix.substringBefore('/').trim()
+        if (net.contains(':')) return false
+        val bits = prefix.substringAfter('/', "").trim().toIntOrNull() ?: return false
+        if (bits !in 0..32) return false
+        val base = v4ToInt(net) ?: return false
+        if (bits == 0) return true
+        val mask = -1 shl (32 - bits)
+        return (base and mask) == (addr and mask)
+    }
 }

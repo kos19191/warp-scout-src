@@ -166,9 +166,9 @@ object WgConf {
             allowedIps = peer.get("AllowedIPs") ?: "0.0.0.0/0, ::/0",
             dns = iface.get("DNS")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList(),
             mtu = intKey("MTU", 1280),
-            persistentKeepalive = peer.get("PersistentKeepalive")?.trim()?.toIntOrNull(),
-            enableIpv6Address = addr.size > 1,
-            comments = if (inferredName != "imported") listOf("профиль шума: $inferredName") else emptyList()
+            // У AmneziaWG 3 интервал бывает диапазоном («25-35»): берём нижнюю границу (с 1.10.49-beta1).
+            persistentKeepalive = peer.get("PersistentKeepalive")?.trim()?.substringBefore('-')?.trim()?.toIntOrNull(),
+            enableIpv6Address = addr.size > 1
         )
     }
 
@@ -210,7 +210,7 @@ object WgConf {
 
     /** Только маршруты + список доменов комментарием: для «у меня уже есть WG, добавь маршруты». */
     fun renderRoutes(cfg: WarpConfig): String = buildString {
-        appendLine("# WarpScout: каналы туннелирования для «${cfg.name}»")
+        appendLine("# WilyScout: каналы туннелирования для «${cfg.name}»")
         appendLine("# Сервер (Endpoint): ${cfg.endpoint.render()}")
         appendLine("# Домены здесь уже развёрнуты в IP: WireGuard не умеет правила по именам, только маршруты.")
         appendLine("# Собранные адреса устаревают (CDN меняет IP) — обнови списки, если что-то из этого перестало открываться.")

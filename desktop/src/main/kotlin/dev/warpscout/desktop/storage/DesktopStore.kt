@@ -4,6 +4,7 @@ import dev.warpscout.core.config.ConfTarget
 import dev.warpscout.core.json.JsonVal
 import dev.warpscout.core.json.parseJson
 import dev.warpscout.core.lists.AllowLists
+import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.desktop.tunnel.ByeDpiPresets
 import java.io.File
 
@@ -131,6 +132,12 @@ class DesktopStore(val paths: DesktopPaths) {
     companion object {
         fun settingsToJson(s: DesktopSettings): JsonVal.Obj = JsonVal.obj(
             "theme" to JsonVal.str(s.theme.name),
+            "designStyle" to JsonVal.str(s.designStyle.name),
+            "softTone" to JsonVal.str(s.softTone.name),
+            "glassTone" to JsonVal.str(s.glassTone.name),
+            "uiScale" to JsonVal.num(s.uiScale.toDouble()),
+            "windowWidthDp" to JsonVal.num(s.windowWidthDp),
+            "windowHeightDp" to JsonVal.num(s.windowHeightDp),
             "minimizeToTrayOnClose" to JsonVal.bool(s.minimizeToTrayOnClose),
             "autostartWindows" to JsonVal.bool(s.autostartWindows),
             "autoConnectOnStart" to JsonVal.bool(s.autoConnectOnStart),
@@ -151,6 +158,8 @@ class DesktopStore(val paths: DesktopPaths) {
             "includeSipJunk" to JsonVal.bool(s.includeSipJunk),
             "checkResources" to JsonVal.bool(s.checkResources),
             "verifyThroughTunnel" to JsonVal.bool(s.verifyThroughTunnel),
+            "tuningPriority" to JsonVal.str(s.tuningPriority.name),
+            "considerWhitelist" to JsonVal.bool(s.considerWhitelist),
             "autoScheduleHours" to JsonVal.num(s.autoScheduleHours),
             "autoApplyScheduled" to JsonVal.bool(s.autoApplyScheduled),
             "dnsPresetIndex" to JsonVal.num(s.dnsPresetIndex),
@@ -169,6 +178,7 @@ class DesktopStore(val paths: DesktopPaths) {
             "secondExitViaWarp" to JsonVal.bool(s.secondExitViaWarp),
             "secondExitDomains" to JsonVal.str(s.secondExitDomains),
             "secondExitCidrs" to JsonVal.str(s.secondExitCidrs),
+            "protonCountry" to JsonVal.str(s.protonCountry),
             "byeDpiPresetId" to JsonVal.str(s.byeDpiPresetId),
             "byeDpiPort" to JsonVal.num(s.byeDpiPort),
             "byeDpiCustomArgs" to JsonVal.str(s.byeDpiCustomArgs),
@@ -205,6 +215,12 @@ class DesktopStore(val paths: DesktopPaths) {
                 o.arr(key)?.items?.mapNotNull { (it as? JsonVal.Str)?.v } ?: fallback
             return DesktopSettings(
                 theme = o.str("theme")?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.theme,
+                designStyle = o.str("designStyle")?.let { runCatching { DesignStyle.valueOf(it) }.getOrNull() } ?: d.designStyle,
+                softTone = o.str("softTone")?.let { runCatching { SoftTone.valueOf(it) }.getOrNull() } ?: d.softTone,
+                glassTone = o.str("glassTone")?.let { runCatching { GlassTone.valueOf(it) }.getOrNull() } ?: d.glassTone,
+                uiScale = o.num("uiScale")?.toFloat()?.coerceIn(0.85f, 1.35f) ?: d.uiScale,
+                windowWidthDp = o.num("windowWidthDp")?.toInt()?.coerceIn(460, 1920) ?: d.windowWidthDp,
+                windowHeightDp = o.num("windowHeightDp")?.toInt()?.coerceIn(600, 1400) ?: d.windowHeightDp,
                 minimizeToTrayOnClose = o.bool("minimizeToTrayOnClose") ?: d.minimizeToTrayOnClose,
                 autostartWindows = o.bool("autostartWindows") ?: d.autostartWindows,
                 autoConnectOnStart = o.bool("autoConnectOnStart") ?: d.autoConnectOnStart,
@@ -225,6 +241,8 @@ class DesktopStore(val paths: DesktopPaths) {
                 includeSipJunk = o.bool("includeSipJunk") ?: d.includeSipJunk,
                 checkResources = o.bool("checkResources") ?: d.checkResources,
                 verifyThroughTunnel = o.bool("verifyThroughTunnel") ?: d.verifyThroughTunnel,
+                tuningPriority = o.str("tuningPriority")?.let { runCatching { TuningPriority.valueOf(it) }.getOrNull() } ?: d.tuningPriority,
+                considerWhitelist = o.bool("considerWhitelist") ?: d.considerWhitelist,
                 autoScheduleHours = o.num("autoScheduleHours")?.toInt()?.coerceIn(0, 168) ?: d.autoScheduleHours,
                 autoApplyScheduled = o.bool("autoApplyScheduled") ?: d.autoApplyScheduled,
                 dnsPresetIndex = o.num("dnsPresetIndex")?.toInt()?.coerceAtLeast(0) ?: d.dnsPresetIndex,
@@ -243,6 +261,7 @@ class DesktopStore(val paths: DesktopPaths) {
                 secondExitViaWarp = o.bool("secondExitViaWarp") ?: d.secondExitViaWarp,
                 secondExitDomains = o.str("secondExitDomains") ?: d.secondExitDomains,
                 secondExitCidrs = o.str("secondExitCidrs") ?: d.secondExitCidrs,
+                protonCountry = o.str("protonCountry")?.takeIf { it.isNotBlank() } ?: d.protonCountry,
                 byeDpiPresetId = o.str("byeDpiPresetId")?.let { ByeDpiPresets.normalizeId(it) } ?: d.byeDpiPresetId,
                 byeDpiPort = o.num("byeDpiPort")?.toInt()?.coerceIn(1024, 65535) ?: d.byeDpiPort,
                 byeDpiCustomArgs = o.str("byeDpiCustomArgs") ?: d.byeDpiCustomArgs,

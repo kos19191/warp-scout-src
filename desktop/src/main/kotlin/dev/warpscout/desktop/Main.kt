@@ -4,12 +4,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.delay
 import dev.warpscout.desktop.engine.DesktopController
 import dev.warpscout.desktop.storage.DesktopPaths
 import dev.warpscout.desktop.storage.DesktopStore
@@ -161,10 +167,24 @@ fun main(args: Array<String>) {
     application {
         var windowVisible by remember { mutableStateOf(!startMinimized) }
         var awtFrame by remember { mutableStateOf<Frame?>(null) }
+        val initSettings = remember { controller.state.value.settings }
         val windowState = rememberWindowState(
-            size = DpSize(468.dp, 710.dp),
+            size = DpSize(
+                initSettings.windowWidthDp.coerceIn(460, 1920).dp,
+                initSettings.windowHeightDp.coerceIn(620, 1400).dp
+            ),
             position = WindowPosition(Alignment.Center)
         )
+
+        // Запоминаем размер окна с небольшим дебаунсом при перетаскивании краёв.
+        LaunchedEffect(windowState.size) {
+            delay(650L)
+            val w = windowState.size.width.value.toInt()
+            val h = windowState.size.height.value.toInt()
+            if (w >= 460 && h >= 600) {
+                controller.saveWindowSize(w, h)
+            }
+        }
 
         val exitAll = remember {
             {
@@ -276,11 +296,32 @@ fun main(args: Array<String>) {
             state = windowState,
             title = "WilyScout",
             icon = windowIcon,
-            resizable = true
+            resizable = true,
+            onKeyEvent = { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed) {
+                    when (ev.key) {
+                        Key.Equals, Key.NumPadAdd -> {
+                            controller.adjustUiScale(+0.05f)
+                            true
+                        }
+                        Key.Minus, Key.NumPadSubtract -> {
+                            controller.adjustUiScale(-0.05f)
+                            true
+                        }
+                        Key.Zero, Key.NumPad0 -> {
+                            controller.setUiScale(1.0f)
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
         ) {
             LaunchedEffect(window) {
                 awtFrame = window
-                window.minimumSize = Dimension(420, 620)
+                window.minimumSize = Dimension(460, 620)
             }
             LaunchedEffect(windowVisible) {
                 if (windowVisible) {
