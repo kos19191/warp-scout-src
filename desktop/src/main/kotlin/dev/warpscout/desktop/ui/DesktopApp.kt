@@ -98,7 +98,7 @@ fun DesktopApp(
                                             TunnelPhase.CONNECTING -> "Подключение…"
                                             TunnelPhase.RECONNECTING -> "Переподключение…"
                                             TunnelPhase.ERROR -> "Ошибка"
-                                            TunnelPhase.OFF -> "Windows · v${state.update.currentVersion}"
+                                            TunnelPhase.OFF -> "${if (dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux()) "Linux" else "Windows"} · v${state.update.currentVersion}"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -62,7 +62,7 @@ data class NetworkDpiProfile(
 /** Все пользовательские настройки десктопного приложения. */
 data class DesktopSettings(
     val theme: ThemeMode = ThemeMode.DARK,
-    val minimizeToTrayOnClose: Boolean = true,
+    val minimizeToTrayOnClose: Boolean = !dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux(),
     val autostartWindows: Boolean = false,
     val autoConnectOnStart: Boolean = false,
     val disconnectOnExit: Boolean = true,

@@ -105,4 +105,55 @@ class LinuxTunnelTest {
         cfg.cleanupAdapter("WilyScout")
         assertEquals(original, resolv.readText(), "Original /etc/resolv.conf must be restored on tunnel stop")
     }
+
+    @Test
+    fun `buildLinuxElevationCommand uses Polkit wrapper with fallback XAUTHORITY and omits user DBUS`() {
+        val env = mapOf(
+            "DISPLAY" to ":0",
+            "DBUS_SESSION_BUS_ADDRESS" to "unix:path=/run/user/1000/bus",
+            "XDG_RUNTIME_DIR" to "/run/user/1000"
+        )
+        val cmd = WindowsAutostart.buildLinuxElevationCommand(
+            exe = "/opt/wilyscout/bin/WilyScout",
+            extraArgs = listOf("--autoconnect", "--elevated-marker=/tmp/m.tmp"),
+            env = env,
+            userHome = "/home/mint",
+            rootWrapperPath = "/opt/wilyscout/bin/wilyscout-root",
+            fileExists = { it == "/home/mint/.Xauthority" }
+        )
+
+        assertEquals("pkexec", cmd[0])
+        assertEquals("/opt/wilyscout/bin/wilyscout-root", cmd[1])
+        assertTrue("--user-home=/home/mint" in cmd)
+        assertTrue("--display=:0" in cmd)
+        assertTrue("--xauthority=/home/mint/.Xauthority" in cmd)
+        assertTrue("--autoconnect" in cmd)
+        assertTrue("--elevated-marker=/tmp/m.tmp" in cmd)
+        assertTrue(cmd.none { "DBUS_SESSION_BUS_ADDRESS" in it }, "User DBUS must not leak into root GUI process")
+        assertTrue(cmd.none { "XDG_RUNTIME_DIR" in it }, "User XDG_RUNTIME_DIR must not leak into X11 root process")
+    }
+
+    @Test
+    fun `buildLinuxElevationCommand falls back to pkexec env for portable build with explicit XAUTHORITY`() {
+        val env = mapOf(
+            "DISPLAY" to ":0",
+            "XAUTHORITY" to "/run/user/1000/xauth_abc",
+            "DBUS_SESSION_BUS_ADDRESS" to "unix:path=/run/user/1000/bus"
+        )
+        val cmd = WindowsAutostart.buildLinuxElevationCommand(
+            exe = "/home/mint/WilyScout/bin/WilyScout",
+            extraArgs = listOf("--autoconnect"),
+            env = env,
+            userHome = "/home/mint",
+            rootWrapperPath = null,
+            fileExists = { it == "/run/user/1000/xauth_abc" }
+        )
+
+        assertEquals(listOf("pkexec", "env"), cmd.take(2))
+        assertTrue("DISPLAY=:0" in cmd)
+        assertTrue("XAUTHORITY=/run/user/1000/xauth_abc" in cmd)
+        assertTrue("WILY_USER_HOME=/home/mint" in cmd)
+        assertTrue("/home/mint/WilyScout/bin/WilyScout" in cmd)
+        assertTrue(cmd.none { it.startsWith("DBUS_SESSION_BUS_ADDRESS=") })
+    }
 }

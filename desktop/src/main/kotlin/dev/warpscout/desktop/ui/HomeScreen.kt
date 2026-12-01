@@ -108,8 +108,10 @@ fun HomeScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                val isLinux = dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux()
                 Text(
-                    "Встроенный туннель создаёт виртуальный сетевой адаптер Wintun. Нажмите кнопку ниже — Windows запросит UAC, и туннель поднимется сам.",
+                    if (isLinux) "Встроенный туннель создаёт сетевой интерфейс /dev/net/tun и маршруты. Нажмите кнопку ниже — Linux запросит пароль администратора (Polkit / pkexec), и туннель поднимется сам."
+                    else "Встроенный туннель создаёт виртуальный сетевой адаптер Wintun. Нажмите кнопку ниже — Windows запросит UAC, и туннель поднимется сам.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

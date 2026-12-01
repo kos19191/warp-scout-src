@@ -173,11 +173,21 @@ object WindowsAutostart {
         }
     }
 
-    private fun resolveLaunchCommand(): String? {
+    internal fun resolveLaunchCommand(): String? {
         val jpackageApp = System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }
         if (jpackageApp != null && File(jpackageApp).exists()) return jpackageApp
         val cmd = ProcessHandle.current().info().command().orElse(null)
         if (cmd != null && (cmd.lowercase().endsWith("wilyscout.exe") || cmd.lowercase().endsWith("warpscout.exe") || cmd.lowercase().endsWith("/wilyscout")) && File(cmd).exists()) return cmd
+        if (isLinux()) {
+            // Если процесс запущен через встроенный runtime (lib/runtime/bin/java), находим соседний bin/WilyScout.
+            val javaHome = System.getProperty("java.home")?.let { File(it) }
+            val siblingApp = javaHome?.parentFile?.parentFile?.let { File(it, "bin/WilyScout") }
+            if (siblingApp != null && siblingApp.isFile && siblingApp.canExecute()) {
+                return siblingApp.absolutePath
+            }
+            val debApp = File("/opt/wilyscout/bin/WilyScout")
+            if (debApp.isFile && debApp.canExecute()) return debApp.absolutePath
+        }
         val cwd = System.getProperty("user.dir") ?: "."
         for (exeName in listOf("WilyScout.exe", "WarpScout.exe", "bin/WilyScout", "WilyScout")) {
             val localExe = File(cwd, exeName)
@@ -208,18 +218,183 @@ object WindowsAutostart {
         }.getOrDefault(false)
     }
 
+    internal fun resolveLinuxXAuthority(
+        env: Map<String, String> = System.getenv(),
+        userHome: String? = null,
+        fileExists: (String) -> Boolean = { File(it).isFile }
+    ): String? {
+        val fromEnv = env["XAUTHORITY"]?.takeIf { it.isNotBlank() && fileExists(it) }
+        if (fromEnv != null) return fromEnv
+        if (!userHome.isNullOrBlank()) {
+            val candidate = File(userHome, ".Xauthority").absolutePath
+            if (fileExists(candidate)) return candidate
+        }
+        return null
+    }
+
+    /**
+     * Формирует команду `pkexec` для запуска GUI WilyScout от root на Linux:
+     * - если установлен `.deb`-пакет с Polkit policy (`/opt/wilyscout/bin/wilyscout-root`), используем его
+     *   (`org.freedesktop.policykit.exec.allow_gui=true`);
+     * - иначе используем `pkexec env ... <exe>` с явным `DISPLAY` и `XAUTHORITY` (включая fallback `$HOME/.Xauthority`);
+     * - НЕ передаём `DBUS_SESSION_BUS_ADDRESS` от обычного пользователя root-процессу (это ломает GTK/трей на Linux Mint).
+     */
+    internal fun buildLinuxElevationCommand(
+        exe: String,
+        extraArgs: List<String>,
+        env: Map<String, String> = System.getenv(),
+        userHome: String? = env["WILY_USER_HOME"]?.takeIf { it.isNotBlank() }
+            ?: System.getProperty("user.home")?.takeIf { it.isNotBlank() },
+        rootWrapperPath: String? = File(exe).parentFile
+            ?.let { File(it, "wilyscout-root") }
+            ?.takeIf { it.isFile && it.canExecute() }
+            ?.absolutePath,
+        fileExists: (String) -> Boolean = { File(it).isFile }
+    ): List<String> {
+        val display = env["DISPLAY"]?.takeIf { it.isNotBlank() }
+        val wayland = env["WAYLAND_DISPLAY"]?.takeIf { it.isNotBlank() }
+        val xauth = resolveLinuxXAuthority(env, userHome, fileExists)
+        val xdgConfig = env["XDG_CONFIG_HOME"]?.takeIf { it.isNotBlank() }
+            ?: userHome?.let { File(it, ".config").absolutePath }
+        val xdgRuntime = if (display == null && wayland != null) env["XDG_RUNTIME_DIR"]?.takeIf { it.isNotBlank() } else null
+
+        if (!rootWrapperPath.isNullOrBlank()) {
+            val cmd = mutableListOf("pkexec", rootWrapperPath)
+            if (!userHome.isNullOrBlank()) cmd += "--user-home=$userHome"
+            if (display != null) cmd += "--display=$display"
+            if (xauth != null) cmd += "--xauthority=$xauth"
+            if (wayland != null) cmd += "--wayland-display=$wayland"
+            if (xdgRuntime != null) cmd += "--xdg-runtime-dir=$xdgRuntime"
+            cmd += extraArgs
+            return cmd
+        }
+
+        val envPairs = ArrayList<String>()
+        if (display != null) envPairs += "DISPLAY=$display"
+        if (xauth != null) envPairs += "XAUTHORITY=$xauth"
+        if (wayland != null) envPairs += "WAYLAND_DISPLAY=$wayland"
+        if (xdgRuntime != null) envPairs += "XDG_RUNTIME_DIR=$xdgRuntime"
+        if (!xdgConfig.isNullOrBlank()) envPairs += "XDG_CONFIG_HOME=$xdgConfig"
+        if (!userHome.isNullOrBlank()) envPairs += "WILY_USER_HOME=$userHome"
+        for (langKey in listOf("LANG", "LC_ALL")) {
+            env[langKey]?.takeIf { it.isNotBlank() }?.let { envPairs += "$langKey=$it" }
+        }
+        return listOf("pkexec", "env") + envPairs + listOf(exe) + extraArgs
+    }
+
+    private fun grantLocalRootX11Access() {
+        val display = System.getenv("DISPLAY")?.takeIf { it.isNotBlank() } ?: return
+        runCatching {
+            val pb = ProcessBuilder("xhost", "+SI:localuser:root")
+            pb.environment()["DISPLAY"] = display
+            val proc = pb.start()
+            proc.waitFor(2, TimeUnit.SECONDS)
+        }
+    }
+
+    data class LinuxElevationOutcome(
+        val handoffReady: Boolean,
+        val cancelled: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    /**
+     * Запускает повышенный экземпляр WilyScout через `pkexec` и ждёт реального подтверждения
+     * запуска нового окна (`HANDOFF` в [markerFile]), не убивая родителя раньше времени.
+     *
+     * Почему это критично на Linux Mint / Ubuntu:
+     * 1) `polkitd` проверяет сессию родительского процесса при показе диалога пароля — если родитель
+     *    сразу сделал `exitProcess(0)`, Polkit отклоняет запрос;
+     * 2) если пользователь нажал «Отмена» или X11 не пустил root-окно, старое окно остаётся живым
+     *    и показывает точную причину вместо молчаливого исчезновения.
+     */
+    fun relaunchElevatedLinuxWithHandoff(
+        extraArgs: List<String>,
+        markerFile: File,
+        timeoutMs: Long = 60_000L
+    ): LinuxElevationOutcome {
+        val exe = resolveLaunchCommand()
+            ?: return LinuxElevationOutcome(false, errorMessage = "Не удалось определить путь к бинарнику WilyScout.")
+        if (!File(exe).canExecute()) {
+            return LinuxElevationOutcome(false, errorMessage = "Файл $exe не является исполняемым.")
+        }
+
+        // Разрешаем локальному root доступ к текущему X11 DISPLAY (безопаснее, чем xhost +).
+        grantLocalRootX11Access()
+
+        runCatching {
+            markerFile.parentFile?.mkdirs()
+            markerFile.writeText("", Charsets.UTF_8)
+            markerFile.setReadable(true, false)
+            markerFile.setWritable(true, false)
+        }
+
+        val fullArgs = extraArgs + "--elevated-marker=${markerFile.absolutePath}"
+        val cmd = buildLinuxElevationCommand(exe, fullArgs)
+        val proc = try {
+            ProcessBuilder(cmd)
+                .redirectErrorStream(true)
+                .start()
+        } catch (e: Exception) {
+            return LinuxElevationOutcome(
+                false,
+                errorMessage = "Не удалось запустить pkexec (${e.message}). Запустите через терминал: sudo -E WILY_USER_HOME=\"\$HOME\" \"$exe\""
+            )
+        }
+
+        val outputBuf = StringBuilder()
+        Thread {
+            runCatching {
+                proc.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
+                    var line: String?
+                    while (r.readLine().also { line = it } != null) {
+                        synchronized(outputBuf) {
+                            if (outputBuf.length < 4000) outputBuf.appendLine(line)
+                        }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; name = "wilyscout-pkexec-out"; start() }
+
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val markerText = runCatching { if (markerFile.isFile) markerFile.readText(Charsets.UTF_8) else "" }.getOrDefault("")
+            if ("HANDOFF" in markerText) {
+                return LinuxElevationOutcome(handoffReady = true)
+            }
+            if (!proc.isAlive) {
+                val code = proc.exitValue()
+                val out = synchronized(outputBuf) { outputBuf.toString().trim() }
+                if (code == 126 || code == 127 && "dismissed" in out.lowercase()) {
+                    return LinuxElevationOutcome(false, cancelled = true, errorMessage = "Запрос пароля администратора отменён.")
+                }
+                val detail = out.lines().takeLast(3).joinToString(" · ").take(260)
+                return LinuxElevationOutcome(
+                    false,
+                    errorMessage = buildString {
+                        append("Перезапуск от администратора завершился с кодом $code")
+                        if (detail.isNotBlank()) append(": $detail")
+                        append(". Можно запустить в терминале: sudo -E WILY_USER_HOME=\"\$HOME\" \"$exe\"")
+                    }
+                )
+            }
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        return LinuxElevationOutcome(
+            false,
+            errorMessage = "Истекло время ожидания запуска WilyScout с правами администратора. Попробуйте из терминала: sudo -E WILY_USER_HOME=\"\$HOME\" \"$exe\""
+        )
+    }
+
     private fun relaunchElevatedLinux(extraArgs: List<String>): Boolean {
         val exe = resolveLaunchCommand() ?: return false
         if (!File(exe).canExecute()) return false
-        val envPairs = ArrayList<String>()
-        for (k in listOf("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS")) {
-            val v = System.getenv(k)
-            if (!v.isNullOrBlank()) envPairs += "$k=$v"
-        }
-        val userHome = System.getenv("WILY_USER_HOME")?.takeIf { it.isNotBlank() }
-            ?: System.getProperty("user.home")?.takeIf { it.isNotBlank() }
-        if (userHome != null) envPairs += "WILY_USER_HOME=$userHome"
-        val cmd = listOf("pkexec", "env") + envPairs + listOf(exe) + extraArgs
+        grantLocalRootX11Access()
+        val cmd = buildLinuxElevationCommand(exe, extraArgs)
         return runCatching {
             ProcessBuilder(cmd).start()
             true

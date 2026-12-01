@@ -171,7 +171,7 @@ data class DesktopUiState(
         }
     val backendTitle: String
         get() = when (settings.backendMode) {
-            TunnelBackendMode.BUILTIN_WINTUN -> "Встроенный туннель (Wintun)"
+            TunnelBackendMode.BUILTIN_WINTUN -> if (WindowsAutostart.isLinux()) "Встроенный туннель (/dev/net/tun)" else "Встроенный туннель (Wintun)"
             TunnelBackendMode.EXTERNAL_AWG -> engine.kind.title
         }
 }
@@ -181,9 +181,10 @@ class DesktopController(
     private val runner: CommandRunner = ProcessCommandRunner(),
     private val autoConnectRequested: Boolean = false,
     private val onTrayNotify: (title: String, message: String) -> Unit = { _, _ -> },
-    private val onRelaunchElevated: (extraArgs: List<String>) -> Boolean = { false },
+    private val onRelaunchElevated: (extraArgs: List<String>) -> String? = { "Перезапуск с правами администратора недоступен." },
     private val onExitForUpdate: () -> Unit = {}
 ) {
+    private val elevateInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
     private val _state = MutableStateFlow(DesktopUiState())
     val state: StateFlow<DesktopUiState> = _state.asStateFlow()
 
@@ -331,12 +332,27 @@ class DesktopController(
         }
     }
 
-    /** Перезапускает WarpScout с правами администратора (UAC) и сразу подключается. */
+    /** Перезапускает WilyScout с правами администратора (UAC / Polkit pkexec) и сразу подключается. */
     fun relaunchAsAdministrator(autoConnect: Boolean = true) {
+        if (!elevateInProgress.compareAndSet(false, true)) {
+            showBanner("Ожидаю подтверждения прав администратора в системном окне…")
+            return
+        }
         val args = if (autoConnect) listOf("--autoconnect") else emptyList()
-        val ok = onRelaunchElevated(args)
-        if (!ok) {
-            showBanner("Запрос прав администратора отменён или недоступен. Запустите WilyScout.exe правой кнопкой → «От имени администратора».", isError = true)
+        if (WindowsAutostart.isLinux()) {
+            showBanner("Открываю запрос пароля администратора (Polkit / pkexec)…")
+            appendLog("Запрашиваю права root через pkexec для перезапуска WilyScout…")
+        }
+        auxWorker.execute {
+            try {
+                val err = onRelaunchElevated(args)
+                if (err != null) {
+                    appendLog(err, LogLevel.WARN)
+                    showBanner(err, isError = true)
+                }
+            } finally {
+                elevateInProgress.set(false)
+            }
         }
     }
 
@@ -626,7 +642,7 @@ class DesktopController(
                     _state.update { it.copy(isElevated = elevated) }
                     if (!elevated && s.settings.autoElevateUac && WindowsAutostart.isWindows()) {
                         appendLog("Запрашиваю права администратора (UAC) для запуска встроенного туннеля…")
-                        if (onRelaunchElevated(listOf("--autoconnect"))) {
+                        if (onRelaunchElevated(listOf("--autoconnect")) == null) {
                             return@execute
                         }
                     }

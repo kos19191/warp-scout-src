@@ -80,12 +80,80 @@ jobs:
           echo "VERSION=$VER" >> "$GITHUB_ENV"
           mkdir -p out-linux
 
-          # 1. .deb пакет
+          # 1. .deb пакет — добавляем Polkit policy (allow_gui=true), wilyscout-root и ciadpi
           DEB=$(find desktop/build/compose/binaries/main/deb -name '*.deb' | head -n 1)
           test -n "$DEB"
-          cp "$DEB" "out-linux/WilyScout-${VER}-linux-x64.deb"
+          DEB_STAGE="/tmp/wilyscout-deb-repack"
+          rm -rf "$DEB_STAGE"
+          dpkg-deb -R "$DEB" "$DEB_STAGE"
 
-          # 2. Портативный .tar.gz (работает на Arch / Fedora / Ubuntu / Debian / Manjaro)
+          WILY_BIN_REL=$(cd "$DEB_STAGE" && find . -type f -name 'WilyScout' | head -n 1 | sed 's|^\./||')
+          test -n "$WILY_BIN_REL"
+          WILY_BIN_DIR_REL=$(dirname "$WILY_BIN_REL")
+          WILY_BIN_ABS="/$WILY_BIN_REL"
+          WILY_ROOT_ABS="/$WILY_BIN_DIR_REL/wilyscout-root"
+          echo "Found .deb binary: $WILY_BIN_ABS (wrapper: $WILY_ROOT_ABS)"
+
+          cp desktop/src/main/resources/native/linux-x86-64/ciadpi "$DEB_STAGE/$WILY_BIN_DIR_REL/ciadpi"
+          chmod 0755 "$DEB_STAGE/$WILY_BIN_DIR_REL/ciadpi"
+
+          cat > "$DEB_STAGE/$WILY_BIN_DIR_REL/wilyscout-root" <<EOF
+          #!/usr/bin/env bash
+          set -euo pipefail
+          ARGS=()
+          for arg in "\$@"; do
+            case "\$arg" in
+              --user-home=*) export WILY_USER_HOME="\${arg#--user-home=}" ;;
+              --display=*) export DISPLAY="\${arg#--display=}" ;;
+              --xauthority=*) export XAUTHORITY="\${arg#--xauthority=}" ;;
+              --wayland-display=*) export WAYLAND_DISPLAY="\${arg#--wayland-display=}" ;;
+              --xdg-runtime-dir=*) export XDG_RUNTIME_DIR="\${arg#--xdg-runtime-dir=}" ;;
+              *) ARGS+=("\$arg") ;;
+            esac
+          done
+          if [ -z "\${XAUTHORITY:-}" ] && [ -n "\${WILY_USER_HOME:-}" ] && [ -f "\${WILY_USER_HOME}/.Xauthority" ]; then
+            export XAUTHORITY="\${WILY_USER_HOME}/.Xauthority"
+          fi
+          if [ -n "\${WILY_USER_HOME:-}" ] && [ -z "\${XDG_CONFIG_HOME:-}" ]; then
+            export XDG_CONFIG_HOME="\${WILY_USER_HOME}/.config"
+          fi
+          # Не передаём пользовательский D-Bus в root-процесс (ломает GTK/трей на Linux Mint / Ubuntu).
+          unset DBUS_SESSION_BUS_ADDRESS || true
+          exec "${WILY_BIN_ABS}" "\${ARGS[@]}"
+          EOF
+          chmod 0755 "$DEB_STAGE/$WILY_BIN_DIR_REL/wilyscout-root"
+
+          mkdir -p "$DEB_STAGE/usr/share/polkit-1/actions"
+          cat > "$DEB_STAGE/usr/share/polkit-1/actions/dev.warpscout.wilyscout.policy" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE policyconfig PUBLIC
+           "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+           "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+          <policyconfig>
+            <vendor>WilyScout</vendor>
+            <vendor_url>https://github.com/kos19191/warp-scout-src</vendor_url>
+            <action id="dev.warpscout.wilyscout.run">
+              <description>Run WilyScout with VPN network privileges</description>
+              <description xml:lang="ru">Запуск WilyScout с правами настройки VPN-туннеля</description>
+              <message>Authentication is required to create the WilyScout VPN tunnel (/dev/net/tun) and configure routes.</message>
+              <message xml:lang="ru">Требуется пароль администратора для создания VPN-туннеля WilyScout (/dev/net/tun) и настройки маршрутов.</message>
+              <icon_name>wilyscout</icon_name>
+              <defaults>
+                <allow_any>auth_admin</allow_any>
+                <allow_inactive>auth_admin</allow_inactive>
+                <allow_active>auth_admin_keep</allow_active>
+              </defaults>
+              <annotate key="org.freedesktop.policykit.exec.path">${WILY_ROOT_ABS}</annotate>
+              <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+            </action>
+          </policyconfig>
+          EOF
+          chmod 0644 "$DEB_STAGE/usr/share/polkit-1/actions/dev.warpscout.wilyscout.policy"
+
+          dpkg-deb --root-owner-group -b "$DEB_STAGE" "out-linux/WilyScout-${VER}-linux-x64.deb"
+          dpkg-deb -c "out-linux/WilyScout-${VER}-linux-x64.deb" | grep -E '(wilyscout-root|polkit-1|ciadpi|WilyScout$)'
+
+          # 2. Портативный .tar.gz (работает на Arch / Fedora / Ubuntu / Debian / Manjaro / Mint)
           APP_DIR="desktop/build/compose/binaries/main/app/WilyScout"
           test -d "$APP_DIR"
           STAGE="/tmp/WilyScout-${VER}-linux-x64"
@@ -100,14 +168,22 @@ jobs:
           set -euo pipefail
           DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
           if [ "$(id -u)" -ne 0 ] && command -v pkexec >/dev/null 2>&1; then
-            exec pkexec env \
-              DISPLAY="${DISPLAY:-}" \
-              WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
-              XAUTHORITY="${XAUTHORITY:-}" \
-              XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
-              XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
-              WILY_USER_HOME="$HOME" \
-              "$DIR/bin/WilyScout" "$@"
+            XAUTH="${XAUTHORITY:-}"
+            if [ -z "$XAUTH" ] && [ -f "$HOME/.Xauthority" ]; then
+              XAUTH="$HOME/.Xauthority"
+            fi
+            if [ -n "${DISPLAY:-}" ] && command -v xhost >/dev/null 2>&1; then
+              xhost +SI:localuser:root >/dev/null 2>&1 || true
+            fi
+            ENV_ARGS=("WILY_USER_HOME=$HOME" "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}")
+            [ -n "${DISPLAY:-}" ] && ENV_ARGS+=("DISPLAY=$DISPLAY")
+            [ -n "$XAUTH" ] && ENV_ARGS+=("XAUTHORITY=$XAUTH")
+            if [ -z "${DISPLAY:-}" ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+              ENV_ARGS+=("WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
+              [ -n "${XDG_RUNTIME_DIR:-}" ] && ENV_ARGS+=("XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR")
+            fi
+            [ -n "${LANG:-}" ] && ENV_ARGS+=("LANG=$LANG")
+            exec pkexec env "${ENV_ARGS[@]}" "$DIR/bin/WilyScout" "$@"
           fi
           exec "$DIR/bin/WilyScout" "$@"
           EOF

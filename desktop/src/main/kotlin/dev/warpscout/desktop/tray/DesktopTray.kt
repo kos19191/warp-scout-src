@@ -48,10 +48,13 @@ class DesktopTray(
 
     private var lastPhase: TunnelPhase? = null
     private var lastMenuSignature: String = ""
+    @Volatile
+    private var lastLeftClickMs: Long = 0L
 
     fun install(): Boolean {
         if (!SystemTray.isSupported()) return false
         return runCatching {
+            val isLinux = dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux()
             itemPrimary.addActionListener { controller.onPrimaryButtonClick() }
             itemNext.addActionListener { controller.switchToNextEndpoint() }
             itemCheck.addActionListener {
@@ -85,7 +88,12 @@ class DesktopTray(
                 addMouseListener(object : MouseAdapter() {
                     override fun mouseClicked(e: MouseEvent) {
                         if (e.button == MouseEvent.BUTTON1) {
-                            onToggleWindow()
+                            val now = System.currentTimeMillis()
+                            if (now - lastLeftClickMs < 400L) return
+                            lastLeftClickMs = now
+                            // На Linux (Cinnamon/XEmbed) клик по иконке трея часто дублируется оконным
+                            // менеджером: поэтому всегда открываем и поднимаем окно, не сворачивая обратно.
+                            if (isLinux) onShowWindow() else onToggleWindow()
                         }
                     }
                 })
