@@ -143,8 +143,7 @@ object DesktopProtonClient {
             fontScale = "1.0",
             storageGb = 128.0,
             darkMode = true,
-            keyboards = listOf("en", "ru"),
-            nameHash = System.getProperty("user.name").orEmpty().hashCode().toLong()
+            keyboards = listOf("en", "ru")
         )
         return ProtonApi(http = http, device = device, log = log)
     }
