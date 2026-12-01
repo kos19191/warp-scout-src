@@ -3102,7 +3102,7 @@ class WarpVpnService : VpnService() {
         runCatching { notifyManager().notify(NOTIF_TG_NOTE_ID, n) }
     }
 
-    /** Уведомить один раз, когда все серверы Proton исчерпаны; автоматические повторы продолжаются. */
+    /** Уведомить один раз, когда перебор серверов Proton не дал подключения; повторы продолжаются. */
     private fun postProtonDownNotice() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             notifyManager().createNotificationChannel(

@@ -709,7 +709,7 @@
     <string name="second_proton_builtin">встроенный</string>
     <string name="second_proton_now">Сейчас: %1$s</string>
     <string name="proton_down_title">Proton VPN не отвечает</string>
-    <string name="proton_down_text">Проверил серверы Proton — сейчас ни один не подключился. Автоповтор продолжится; можно получить новый ключ и выбрать сервер.</string>
+    <string name="proton_down_text">Не удалось подключиться к Proton после перебора серверов. Автоповтор продолжится; можно получить новый ключ и выбрать сервер.</string>
     <string name="proton_down_action">Подключить Proton заново</string>
     <string name="country_nl">Нидерланды</string>
     <string name="country_pl">Польша</string>
