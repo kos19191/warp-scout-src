@@ -38,6 +38,12 @@ object AboutGuide {
         val icon: Int,
     )
 
+    private var sectionAccordion: SettingsAccordion? = null
+
+    fun collapseAll() {
+        sectionAccordion?.closeAll()
+    }
+
     fun attach(
         context: Context,
         prefs: Prefs,
@@ -71,6 +77,7 @@ object AboutGuide {
         val accordion = SettingsAccordion(prefs) { open ->
             context.getString(if (open) R.string.group_expanded else R.string.group_collapsed)
         }
+        sectionAccordion = accordion
 
         sections.forEachIndexed { index, section ->
             val heading = LinearLayout(context).apply {

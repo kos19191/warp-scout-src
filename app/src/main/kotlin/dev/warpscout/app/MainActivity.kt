@@ -299,6 +299,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             SystemBars.keepClear(binding.root)
 
             prefs = Prefs(this)
+            // На каждом входе в приложение и каждый раздел начинать с закрытых сворачиваемых пунктов.
+            prefs.settingsOpen = emptySet()
             // Убедиться, что ежедневный фоновый подбор действительно зарегистрирован: WorkManager
             // сохраняет работу между перезагрузками, а KEEP не сдвигает её срок при каждом открытии.
             runCatching {
@@ -924,6 +926,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         runCatching {
             val safe = index.coerceIn(0, pages.size - 1)
             selectedTab = safe
+            when (safe) {
+                TAB_ROUTES -> appsListFold?.closeAll()
+                TAB_BYPASS -> bypassGroups?.closeAll()
+                TAB_CONFIG -> {
+                    settingsGroups?.closeAll()
+                    AboutGuide.collapseAll()
+                }
+            }
             pages.forEachIndexed { i, page ->
                 page.visibility = if (i == safe) View.VISIBLE else View.GONE
             }
@@ -1155,9 +1165,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var settingsGroups: SettingsAccordion? = null
 
     /**
-     * «Настройки» гармошкой: видны заголовки, раскрытые разделы запоминаются. Не собралось —
-     * разделы остаются раскрытыми (так они лежат в разметке): спрятать настройки хуже, чем
-     * показать их все сразу.
+     * «Настройки» гармошкой: при входе видны только заголовки. Не собралось — разделы остаются
+     * раскрытыми (так они лежат в разметке): спрятать настройки хуже, чем показать их все сразу.
      */
     private fun setupSettingsGroups() {
         val accordion = SettingsAccordion(prefs) { open ->
@@ -1171,12 +1180,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             accordion.add(GROUP_UPDATES, binding.groupUpdatesHead, binding.groupUpdatesBody, binding.groupUpdatesArrow)
             accordion.add(GROUP_THEME, binding.groupThemeHead, binding.groupThemeBody, binding.groupThemeArrow)
             accordion.add(GROUP_RESET, binding.groupResetHead, binding.groupResetBody, binding.groupResetArrow)
+            val aboutHead = binding.root.findViewWithTag<View>("groupAboutHead")
             accordion.add(
                 GROUP_ABOUT,
-                binding.root.findViewWithTag("groupAboutHead"),
+                aboutHead,
                 binding.root.findViewWithTag("groupAboutBody"),
                 binding.root.findViewWithTag("groupAboutArrow"),
             )
+            aboutHead.setOnClickListener {
+                if (!accordion.isOpen(GROUP_ABOUT)) AboutGuide.collapseAll()
+                accordion.toggle(GROUP_ABOUT)
+            }
             runCatching {
                 AboutGuide.attach(
                     this,
@@ -1186,10 +1200,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 )
             }.onFailure { t -> TunnelDebug.error("справка: не удалось построить разделы — " + SafeMode.describe(t)) }
             settingsGroups = accordion
-            if (!prefs.priorityStrategySeen) {
-                accordion.open(GROUP_AUTO)
-                prefs.priorityStrategySeen = true
-            }
         }.onFailure { t ->
             runCatching { accordion.showAll() }
             TunnelDebug.error("разделы настроек: " + SafeMode.describe(t))
@@ -1233,10 +1243,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var bypassGroups: SettingsAccordion? = null
 
     /**
-     * «Обход» гармошкой, как «Настройки» (с 1.10.49-beta8, человек попросил «компактнее с раскрытием»):
-     * видны заголовки «Доступность», «Режут DPI или адрес?», «Прокси для Telegram» и «Второй выход»,
-     * нажатие раскрывает раздел, раскрытые запоминаются (тот же [Prefs.settingsOpen]). Сначала всё
-     * свёрнуто. Не собралось — разделы остаются раскрытыми, как в разметке.
+     * «Обход» гармошкой, как «Настройки» (с 1.10.49-beta8): видны заголовки «Доступность»,
+     * «Режут DPI или адрес?», «Прокси для Telegram» и «Второй выход». При повторном входе всё свёрнуто.
+     * Не собралось — разделы остаются раскрытыми, как в разметке.
      */
     private fun setupBypassGroups() {
         val accordion = SettingsAccordion(prefs) { open ->
@@ -1258,10 +1267,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var appsListFold: SettingsAccordion? = null
 
     /**
-     * Список приложений в «Маршрутах» сворачивается (с 1.10.49-beta6, человек попросил): виден заголовок
-     * с итогом — сколько отмечено и у скольких свой выход, нажатие раскрывает поиск и строки. Раскрыт ли
-     * список, помнит [Prefs.settingsOpen] (ключ [GROUP_APPS_LIST]) — как разделы «Настроек»: вкладка
-     * открывается такой, какой её оставили. Сначала список свёрнут. Не собралось — список остаётся
+     * Список приложений в «Маршрутах»: виден заголовок с итогом — сколько отмечено и у скольких свой
+     * выход; при каждом входе во вкладку список начинается свёрнутым. Не собралось — список остаётся
      * раскрытым, как в разметке: спрятать выбор приложений хуже, чем показать его.
      */
     private fun setupAppsListFold() {
