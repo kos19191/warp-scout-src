@@ -352,6 +352,7 @@ fun RouteMiniMapCard(
             .clickable(onClick = onOpenRoutes),
         shape = RoundedCornerShape(warp.cardCornerDp),
         color = warp.mapBg,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, warp.cardStroke)
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -512,6 +513,7 @@ private fun RouteNodeChip(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
         color = warp.cardBg.copy(alpha = if (warp.isDark) 0.90f else 0.94f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(
             width = if (active) 1.2.dp else 1.dp,
             color = if (active) accent.copy(alpha = 0.55f) else warp.cardStroke

@@ -118,9 +118,11 @@ fun DesktopApp(
                     // --- Компактный режим (540×750 по умолчанию): аккуратный топ-бар + нижняя навигация ---
                     Scaffold(
                         containerColor = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         topBar = {
                             Surface(
                                 color = warp.navBg,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 tonalElevation = 0.dp
                             ) {
                                 Column {
@@ -195,6 +197,7 @@ fun DesktopApp(
                         bottomBar = {
                             Surface(
                                 color = warp.navBg,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 tonalElevation = 0.dp
                             ) {
                                 Column {
@@ -272,6 +275,7 @@ private fun DesktopSideRail(
             .width(214.dp)
             .fillMaxHeight(),
         color = warp.navBg,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp
     ) {
         Column(
@@ -362,6 +366,7 @@ private fun DesktopSideRail(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = warp.cardBg,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(1.dp, warp.cardStroke),
                     modifier = Modifier.fillMaxWidth()
                 ) {

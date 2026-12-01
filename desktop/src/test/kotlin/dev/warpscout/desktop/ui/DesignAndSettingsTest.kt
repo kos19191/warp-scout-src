@@ -1,5 +1,6 @@
 package dev.warpscout.desktop.ui
 
+import androidx.compose.ui.graphics.luminance
 import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.desktop.storage.*
 import dev.warpscout.desktop.tunnel.ProtonVpnHelper
@@ -20,16 +21,25 @@ class DesignAndSettingsTest {
                         val resolved = resolveDesignTheme(style, tone, GlassTone.CYBER, dark)
                         assertEquals(dark, resolved.semantic.isDark)
                         assertEquals(style, resolved.semantic.designStyle)
+                        val lum = resolved.colorScheme.onSurface.luminance()
+                        if (dark) assertTrue(lum > 0.5f, "$style/$tone dark onSurface must be light (lum=$lum)")
+                        else assertTrue(lum < 0.25f, "$style/$tone light onSurface must be dark (lum=$lum)")
                     }
                     DesignStyle.GLASS -> GlassTone.entries.forEach { tone ->
                         val resolved = resolveDesignTheme(style, SoftTone.LAVENDER, tone, dark)
                         assertEquals(dark, resolved.semantic.isDark)
                         assertEquals(style, resolved.semantic.designStyle)
+                        val lum = resolved.colorScheme.onSurface.luminance()
+                        if (dark) assertTrue(lum > 0.5f, "$style/$tone dark onSurface must be light (lum=$lum)")
+                        else assertTrue(lum < 0.25f, "$style/$tone light onSurface must be dark (lum=$lum)")
                     }
                     else -> {
                         val resolved = resolveDesignTheme(style, SoftTone.LAVENDER, GlassTone.CYBER, dark)
                         assertEquals(dark, resolved.semantic.isDark)
                         assertEquals(style, resolved.semantic.designStyle)
+                        val lum = resolved.colorScheme.onSurface.luminance()
+                        if (dark) assertTrue(lum > 0.5f, "$style dark onSurface must be light (lum=$lum)")
+                        else assertTrue(lum < 0.25f, "$style light onSurface must be dark (lum=$lum)")
                     }
                 }
             }

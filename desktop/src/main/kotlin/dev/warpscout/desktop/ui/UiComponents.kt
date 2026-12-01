@@ -30,6 +30,7 @@ fun WarpCard(
     modifier: Modifier = Modifier,
     containerColor: Color = LocalWarpColors.current.cardBg,
     borderColor: Color = LocalWarpColors.current.cardStroke,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val warp = LocalWarpColors.current
@@ -37,6 +38,7 @@ fun WarpCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(warp.cardCornerDp),
         color = containerColor,
+        contentColor = contentColor,
         border = BorderStroke(1.dp, borderColor)
     ) {
         Column(
@@ -72,6 +74,7 @@ fun StatusPill(text: String, dotColor: Color, modifier: Modifier = Modifier) {
         modifier = modifier,
         shape = RoundedCornerShape(50),
         color = dotColor.copy(alpha = 0.14f),
+        contentColor = dotColor,
         border = BorderStroke(1.dp, dotColor.copy(alpha = 0.35f))
     ) {
         Row(

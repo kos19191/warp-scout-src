@@ -2,6 +2,7 @@ package dev.warpscout.desktop.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -648,8 +649,15 @@ fun WarpScoutTheme(
     ) {
         MaterialTheme(
             colorScheme = resolved.colorScheme,
-            typography = DesktopTypography,
-            content = content
-        )
+            typography = DesktopTypography
+        ) {
+            // Задаём корневой LocalContentColor явно: в Material 3 сам MaterialTheme его не
+            // переопределяет (остаётся Color.Black), из-за чего внутри DesignBackdrop и полупрозрачных
+            // Surface(color = warp.cardBg) тексты без явного color становились чёрными в тёмной теме.
+            CompositionLocalProvider(
+                LocalContentColor provides resolved.colorScheme.onSurface,
+                content = content
+            )
+        }
     }
 }
