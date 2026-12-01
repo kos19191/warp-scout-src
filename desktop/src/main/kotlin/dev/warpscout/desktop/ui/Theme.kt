@@ -638,7 +638,7 @@ fun WarpScoutTheme(
     }
     val resolved = resolveDesignTheme(designStyle, softTone, glassTone, isDark)
     val baseDensity = LocalDensity.current
-    val scale = uiScale.coerceIn(0.85f, 1.30f)
+    val scale = uiScale.coerceIn(0.70f, 2.00f)
     val scaledDensity = Density(
         density = baseDensity.density * scale,
         fontScale = baseDensity.fontScale * scale

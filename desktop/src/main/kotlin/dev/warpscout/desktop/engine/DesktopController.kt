@@ -1620,7 +1620,7 @@ class DesktopController(
     }
 
     fun setUiScale(scale: Float) {
-        val clamped = (Math.round(scale * 20f) / 20f).coerceIn(0.85f, 1.30f)
+        val clamped = (Math.round(scale * 100f) / 100f).coerceIn(0.70f, 2.00f)
         updateSettings { it.copy(uiScale = clamped) }
     }
 

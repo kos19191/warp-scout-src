@@ -1,5 +1,12 @@
 package dev.warpscout.desktop.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -159,11 +167,11 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
         }
 
         // --- 1. Режим туннеля (встроенный Wintun по умолчанию / внешний AmneziaWG) ---
-        WarpCard {
-            SectionHeader(
-                title = "Движок туннеля",
-                subtitle = "По умолчанию работает собственный туннель WilyScout (Wintun + ядро :core) — без сторонних программ."
-            )
+        AccordionWarpCard(
+            title = "Движок туннеля",
+            subtitle = "По умолчанию работает собственный туннель WilyScout (Wintun + ядро :core) — без сторонних программ.",
+            initiallyExpanded = true
+        ) {
 
             dev.warpscout.desktop.storage.TunnelBackendMode.entries.forEach { mode ->
                 Row(
@@ -270,8 +278,11 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
         }
 
         // --- 2. Сеть и DNS ---
-        WarpCard {
-            SectionHeader(title = "Сеть и DNS", subtitle = "Применяются при следующем подключении или по кнопке «Применить».")
+        AccordionWarpCard(
+            title = "Сеть и DNS",
+            subtitle = "Применяются при следующем подключении или по кнопке «Применить».",
+            initiallyExpanded = false
+        ) {
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Presets.DNS.take(3).forEachIndexed { idx, preset ->
@@ -345,11 +356,11 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
         }
 
         // --- 3. Оформление, дизайн и шрифты для ПК ---
-        WarpCard {
-            SectionHeader(
-                title = "Оформление и шрифты для ПК",
-                subtitle = "4 стиля из WilyScout 1.10.51, палитры оттенков и плавный масштаб интерфейса."
-            )
+        AccordionWarpCard(
+            title = "Оформление и шрифты для ПК",
+            subtitle = "4 стиля и анимации из WilyScout 1.10.51, ручной ввод масштаба 70–200% в реальном времени.",
+            initiallyExpanded = true
+        ) {
 
             Text("Стиль интерфейса", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -467,14 +478,32 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
                 }
             }
 
-            Text(
-                "Масштаб шрифта и интерфейса (${(s.uiScale * 100).toInt()}% · также Ctrl + / - / 0)",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        "Масштаб шрифта и интерфейса",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "Нажмите на процент и введите число 70–200 (меняется сразу) · Ctrl + / - / 0",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                InlinePercentScaleControl(
+                    scale = s.uiScale,
+                    onScaleChange = { controller.setUiScale(it) }
+                )
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(0.90f to "90%", 1.00f to "100%", 1.10f to "110%", 1.20f to "120%").forEach { (sc, label) ->
-                    val selected = kotlin.math.abs(s.uiScale - sc) < 0.025f
+                listOf(0.80f to "80%", 1.00f to "100%", 1.25f to "125%", 1.50f to "150%", 1.75f to "175%").forEach { (sc, label) ->
+                    val selected = kotlin.math.abs(s.uiScale - sc) < 0.015f
                     FilterChip(
                         selected = selected,
                         onClick = { controller.setUiScale(sc) },
@@ -486,9 +515,11 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
         }
 
         // --- 3b. Система, трей и расписание ---
-        WarpCard {
-            val isLinux = dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux()
-            SectionHeader(title = if (isLinux) "Приложение и Linux" else "Приложение и Windows")
+        val isLinux = dev.warpscout.desktop.tunnel.WindowsAutostart.isLinux()
+        AccordionWarpCard(
+            title = if (isLinux) "Приложение и Linux" else "Приложение и Windows",
+            initiallyExpanded = false
+        ) {
 
             SettingSwitchRow(
                 title = if (isLinux) "Запускать вместе с Linux" else "Запускать вместе с Windows",
@@ -538,11 +569,11 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
         }
 
         // --- 4. Экспорт / Импорт конфигов ---
-        WarpCard {
-            SectionHeader(
-                title = "Экспорт и импорт конфигов",
-                subtitle = "Перенос подобранной конфигурации в AmneziaWG, WireGuard или Clash."
-            )
+        AccordionWarpCard(
+            title = "Экспорт и импорт конфигов",
+            subtitle = "Перенос подобранной конфигурации в AmneziaWG, WireGuard или Clash.",
+            initiallyExpanded = false
+        ) {
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ConfTarget.entries.forEach { tgt ->
@@ -634,11 +665,11 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
         }
 
         // --- 5. Резервная копия ---
-        WarpCard {
-            SectionHeader(
-                title = "Резервная копия и файлы",
-                subtitle = "Сохраняет настройки, Топ-3, активный конфиг и ключи в один JSON-файл."
-            )
+        AccordionWarpCard(
+            title = "Резервная копия и файлы",
+            subtitle = "Сохраняет настройки, Топ-3, активный конфиг и ключи в один JSON-файл.",
+            initiallyExpanded = false
+        ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = {
@@ -705,6 +736,55 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
                 TextButton(onClick = { showImportDialog = false }) { Text("Отмена") }
             }
         )
+    }
+}
+
+@Composable
+private fun AccordionWarpCard(
+    title: String,
+    subtitle: String? = null,
+    initiallyExpanded: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val arrowDeg by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "accordionArrow"
+    )
+    WarpCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                SectionHeader(title = title, subtitle = subtitle)
+            }
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(22.dp)
+                    .rotate(arrowDeg)
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150))
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                content = content
+            )
+        }
     }
 }
 

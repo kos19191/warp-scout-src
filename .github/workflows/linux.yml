@@ -223,6 +223,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          CHANNEL=$(grep -oP 'val releaseChannel = "\K[^"]+' desktop/build.gradle.kts || echo "preview")
+          if [ "$CHANNEL" = "draft" ]; then
+            echo "Черновой Windows-канал (releaseChannel=draft) — пропускаем публикацию desktop-linux-preview, чтобы не трогать стабильный релиз."
+            exit 0
+          fi
           TAG="desktop-linux-preview"
           TITLE="WilyScout Desktop ${VERSION} (Linux x64)"
           NOTES=$(cat <<EOF

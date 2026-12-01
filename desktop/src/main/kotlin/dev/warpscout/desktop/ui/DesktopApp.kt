@@ -1,5 +1,7 @@
 package dev.warpscout.desktop.ui
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -89,6 +91,7 @@ fun DesktopApp(
                             dotColor = dotColor,
                             statusSubtitle = statusSubtitle,
                             trayAvailable = trayAvailable,
+                            onScaleChange = { controller.setUiScale(it) },
                             onToggleTheme = toggleDarkLight,
                             onMinimizeToTray = onMinimizeToTray
                         )
@@ -266,6 +269,7 @@ private fun DesktopSideRail(
     dotColor: Color,
     statusSubtitle: String,
     trayAvailable: Boolean,
+    onScaleChange: (Float) -> Unit,
     onToggleTheme: () -> Unit,
     onMinimizeToTray: () -> Unit
 ) {
@@ -372,18 +376,29 @@ private fun DesktopSideRail(
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
                             text = "Стиль: ${state.settings.designStyle.title}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = "Масштаб: ${(state.settings.uiScale * 100).toInt()}% (Ctrl +/-)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Шрифт",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            InlinePercentScaleControl(
+                                scale = state.settings.uiScale,
+                                onScaleChange = onScaleChange,
+                                compact = true
+                            )
+                        }
                     }
                 }
                 Row(
@@ -457,18 +472,24 @@ private fun ActiveTabContent(
     controller: DesktopController,
     onSelectTab: (DesktopTab) -> Unit
 ) {
-    when (activeTab) {
-        DesktopTab.HOME -> HomeScreen(
-            state = state,
-            controller = controller,
-            isWide = isWide,
-            onNavigateToScan = { onSelectTab(DesktopTab.SCAN) },
-            onNavigateToRoutes = { onSelectTab(DesktopTab.ROUTES) },
-            onNavigateToSettings = { onSelectTab(DesktopTab.SETTINGS) }
-        )
-        DesktopTab.SCAN -> ScanScreen(state = state, controller = controller)
-        DesktopTab.ROUTES -> RoutesScreen(state = state, controller = controller)
-        DesktopTab.SETTINGS -> SettingsScreen(state = state, controller = controller)
-        DesktopTab.LOG -> LogScreen(state = state, controller = controller)
+    Crossfade(
+        targetState = activeTab,
+        animationSpec = tween(durationMillis = 180),
+        label = "tabCrossfade"
+    ) { tab ->
+        when (tab) {
+            DesktopTab.HOME -> HomeScreen(
+                state = state,
+                controller = controller,
+                isWide = isWide,
+                onNavigateToScan = { onSelectTab(DesktopTab.SCAN) },
+                onNavigateToRoutes = { onSelectTab(DesktopTab.ROUTES) },
+                onNavigateToSettings = { onSelectTab(DesktopTab.SETTINGS) }
+            )
+            DesktopTab.SCAN -> ScanScreen(state = state, controller = controller)
+            DesktopTab.ROUTES -> RoutesScreen(state = state, controller = controller)
+            DesktopTab.SETTINGS -> SettingsScreen(state = state, controller = controller)
+            DesktopTab.LOG -> LogScreen(state = state, controller = controller)
+        }
     }
 }

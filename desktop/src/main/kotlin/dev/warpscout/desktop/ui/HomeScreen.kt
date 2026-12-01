@@ -397,11 +397,17 @@ private fun HeroConnectCard(
 
             StatusPill(text = statusLabel, dotColor = if (phase == TunnelPhase.OFF) warp.off else ringColor)
 
+            val scanFrac = if (state.scanning) {
+                if (state.scanTotal > 0) (state.scanDone.toFloat() / state.scanTotal.toFloat()).coerceIn(0f, 1f)
+                else 0.08f
+            } else -1f
+
             HeroPowerRing(
                 phase = phase,
                 hasConfig = state.hasConfig,
                 enabled = true,
-                ringSize = if (compact) 168.dp else 188.dp,
+                ringSize = if (compact) 176.dp else 198.dp,
+                scanProgress = scanFrac,
                 onClick = { controller.onPrimaryButtonClick() }
             )
 

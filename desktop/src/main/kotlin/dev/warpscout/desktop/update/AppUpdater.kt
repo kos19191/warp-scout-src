@@ -202,6 +202,7 @@ object AppUpdater {
             for (rel in parseReleasesJson(body, forLinux = forLinux)) {
                 if (rel.msiAsset == null && rel.portableAsset == null) continue
                 if (!includePrereleases && rel.prerelease) continue
+                if (rel.tagName.endsWith("-draft", ignoreCase = true) && !previewTag.endsWith("-draft", ignoreCase = true)) continue
                 val existing = byTag[rel.tagName]
                 if (existing == null || rel.primaryAssetEpochMs > existing.primaryAssetEpochMs) {
                     byTag[rel.tagName] = rel

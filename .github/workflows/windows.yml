@@ -269,9 +269,24 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(grep -oP 'val appVersion = "\K[^"]+' desktop/build.gradle.kts)
-          TAG="${INPUT_TAG:-desktop-windows-preview}"
+          CHANNEL=$(grep -oP 'val releaseChannel = "\K[^"]+' desktop/build.gradle.kts || echo "preview")
+          if [ -n "${INPUT_TAG:-}" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "$CHANNEL" = "draft" ]; then
+            TAG="desktop-windows-draft"
+          else
+            TAG="desktop-windows-preview"
+          fi
+          TITLE="WilyScout Desktop $VERSION (Windows)"
+          if [ "$TAG" = "desktop-windows-draft" ]; then
+            TITLE="WilyScout Desktop $VERSION Draft (Windows)"
+          fi
           {
             echo "WilyScout Desktop $VERSION (ранее WarpScout) для Windows 10/11 (x64)."
+            if [ "$TAG" = "desktop-windows-draft" ]; then
+              echo
+              echo "> **Черновая Windows-сборка** (отдельно от стабильного \`desktop-windows-preview\`): все анимации из Android v1.10.51-beta3 (Премиум-микросхема/щит/волна, Нежный-лепестки/орбиты, Стекло-двойные кометы/блик, живая карта маршрута, плавная гармошка настроек) + ручной ввод масштаба шрифта/интерфейса 70–200% в реальном времени."
+            fi
             echo
             echo "Подбирает рабочую точку Cloudflare WARP и профиль шума AmneziaWG, поднимает"
             echo "собственный системный туннель одной кнопкой (встроенное ядро :core + подписанный драйвер Wintun),"
@@ -293,4 +308,4 @@ jobs:
             # за пределы первых 10 релизов в GitHub API (и старые версии <= 1.10.34 перестают его видеть).
             gh release delete "$TAG" --cleanup-tag --yes || true
           fi
-          gh release create "$TAG" out-win/* --title "WilyScout Desktop $VERSION (Windows)" --notes-file notes.md --target "$GITHUB_SHA" --prerelease
+          gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --prerelease

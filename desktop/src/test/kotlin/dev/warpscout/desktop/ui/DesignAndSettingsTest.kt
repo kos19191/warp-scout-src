@@ -66,6 +66,11 @@ class DesignAndSettingsTest {
         assertEquals(SoftTone.MINT, loaded.softTone)
         assertEquals(GlassTone.AURORA, loaded.glassTone)
         assertEquals(1.15f, loaded.uiScale, 0.001f)
+        // Проверяем расширенный ручной диапазон 70%–200% с точностью до 1%
+        store.saveSettings(loaded.copy(uiScale = 1.73f))
+        assertEquals(1.73f, store.loadSettings().uiScale, 0.001f)
+        store.saveSettings(loaded.copy(uiScale = 0.72f))
+        assertEquals(0.72f, store.loadSettings().uiScale, 0.001f)
         assertEquals(960, loaded.windowWidthDp)
         assertEquals(820, loaded.windowHeightDp)
         assertEquals(TuningPriority.ABROAD, loaded.tuningPriority)

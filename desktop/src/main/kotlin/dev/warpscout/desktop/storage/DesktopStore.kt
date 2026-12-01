@@ -218,7 +218,7 @@ class DesktopStore(val paths: DesktopPaths) {
                 designStyle = o.str("designStyle")?.let { runCatching { DesignStyle.valueOf(it) }.getOrNull() } ?: d.designStyle,
                 softTone = o.str("softTone")?.let { runCatching { SoftTone.valueOf(it) }.getOrNull() } ?: d.softTone,
                 glassTone = o.str("glassTone")?.let { runCatching { GlassTone.valueOf(it) }.getOrNull() } ?: d.glassTone,
-                uiScale = o.num("uiScale")?.toFloat()?.coerceIn(0.85f, 1.35f) ?: d.uiScale,
+                uiScale = o.num("uiScale")?.toFloat()?.coerceIn(0.70f, 2.00f) ?: d.uiScale,
                 windowWidthDp = o.num("windowWidthDp")?.toInt()?.coerceIn(460, 1920) ?: d.windowWidthDp,
                 windowHeightDp = o.num("windowHeightDp")?.toInt()?.coerceIn(600, 1400) ?: d.windowHeightDp,
                 minimizeToTrayOnClose = o.bool("minimizeToTrayOnClose") ?: d.minimizeToTrayOnClose,
