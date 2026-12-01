@@ -226,7 +226,7 @@ object WindowsAutostart {
         val fromEnv = env["XAUTHORITY"]?.takeIf { it.isNotBlank() && fileExists(it) }
         if (fromEnv != null) return fromEnv
         if (!userHome.isNullOrBlank()) {
-            val candidate = File(userHome, ".Xauthority").absolutePath
+            val candidate = "${userHome.trimEnd('/')}/.Xauthority"
             if (fileExists(candidate)) return candidate
         }
         return null
@@ -255,7 +255,7 @@ object WindowsAutostart {
         val wayland = env["WAYLAND_DISPLAY"]?.takeIf { it.isNotBlank() }
         val xauth = resolveLinuxXAuthority(env, userHome, fileExists)
         val xdgConfig = env["XDG_CONFIG_HOME"]?.takeIf { it.isNotBlank() }
-            ?: userHome?.let { File(it, ".config").absolutePath }
+            ?: userHome?.let { "${it.trimEnd('/')}/.config" }
         val xdgRuntime = if (display == null && wayland != null) env["XDG_RUNTIME_DIR"]?.takeIf { it.isNotBlank() } else null
 
         if (!rootWrapperPath.isNullOrBlank()) {
