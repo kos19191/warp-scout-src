@@ -570,13 +570,14 @@
     <string name="avail_direct_none">Без VPN ещё не проверяли: эта проверка идёт при подборе, если включена в «Что проверять».</string>
     <string name="avail_check_now">Проверить сейчас</string>
     <string name="network_diag_title">Дополнительная диагностика сети</string>
-    <string name="network_diag_hint">Проверяет DNS, сравнивает сайты из двух групп и может отправить 64 КБ на контрольный узел. Запускай вручную без VPN. Это дополнительные признаки, не окончательный диагноз и не тест всех подсетей.</string>
+    <string name="network_diag_hint">Проверяет DNS, сравнивает сайты из двух групп и может отправить 64 КБ на контрольный узел. Это дополнительные признаки, не окончательный диагноз и не тест всех подсетей.</string>
     <string name="network_diag_dns_button">Проверить DNS</string>
     <string name="network_diag_whitelist_button">Сравнить сайты и проверить признаки белого списка</string>
     <string name="network_diag_upload_button">Проверить отправку 64 КБ</string>
     <string name="network_diag_running">Проверка выполняется…</string>
     <string name="network_diag_busy">Сначала дождись окончания подбора или проверки доступности.</string>
-    <string name="network_diag_vpn">Для проверки сети оператора отключи свой туннель и VPN других приложений, затем повтори.</string>
+    <string name="network_diag_foreign_vpn">Не могу автоматически отключить VPN другого приложения (%1$s). Отключите его в самом приложении и повторите проверку.</string>
+    <string name="network_diag_stop_timeout">Туннель ещё отключается — диагностика не запущена. Повторите через несколько секунд.</string>
     <string name="network_diag_done">Диагностика завершена. Результат ниже и в журнале.</string>
     <string name="network_diag_failed">Проверка не завершилась: %1$s</string>
     <!-- Режут DPI или адрес (с 1.10.49-beta2, бета) -->

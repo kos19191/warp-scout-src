@@ -168,7 +168,6 @@ object AboutGuide {
                 showTroubleshooting(context, onTroubleshoot)
             }
             .setNeutralButton(R.string.about_support_telegram) { _, _ -> openTelegramSupport(context) }
-            .setNegativeButton(R.string.close_label, null)
             .show()
     }
 

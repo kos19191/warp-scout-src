@@ -1217,11 +1217,7 @@ class Prefs(private val context: Context) {
     fun availabilityChecks(): List<dev.warpscout.core.model.ResourceCheck> {
         val chosen = availServices
         val services = Presets.SERVICE_CHECKS.filter { it.id in chosen }
-        val supplemental = Presets.SERVICE_EXTRA_CHECKS
-            .filterKeys { it in chosen }
-            .values
-            .flatten()
-        return services + supplemental +
+        return services +
             Presets.customChecks(availCustom) +
             runCatching { listChecks() }.getOrDefault(emptyList())
     }

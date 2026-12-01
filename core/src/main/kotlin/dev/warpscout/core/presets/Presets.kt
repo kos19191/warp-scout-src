@@ -67,7 +67,7 @@ object Presets {
         ResourceCheck("OpenAI API", "https://api.openai.com/v1/models", 200..499),
         ResourceCheck("Telegram web", "https://web.telegram.org/a/", 200..399),
         ResourceCheck("Discord", "https://discord.com/api/guilds", 200..499),
-        ResourceCheck("WhatsApp web", "https://web.whatsapp.com/", 200..399),
+        ResourceCheck("WhatsApp", "tcp://g.whatsapp.net:443|mmg.whatsapp.net:443"),
         ResourceCheck("X", "https://x.com/", 200..399),
         ResourceCheck("Cloudflare trace", "https://www.cloudflare.com/cdn-cgi/trace", 200..299)
     )
@@ -78,7 +78,8 @@ object Presets {
      *  • ChatGPT — какую страну видит сайт (trace Cloudflare): на сам адрес отвечает Cloudflare перед
      *    сайтом, а ChatGPT отказывает по стране, и раньше в списке стояло «открылся», хотя не
      *    открывался;
-     *  • Telegram — подключение к его серверам: приложению нужны они, а не сайт;
+     *  • Telegram и WhatsApp — TCP-подключение к серверам приложения (WhatsApp — к одному из
+     *    серверов сообщений или медиа), а не проверка веб-сайта;
      *  • остальные — загрузка настоящей страницы или API.
      *
      * ВАЖНО: настройка хранит id — их не менять, новые добавлять в конец.
@@ -89,7 +90,10 @@ object Presets {
             "Telegram", "tcp://149.154.167.51:443|149.154.175.53:443",
             id = "telegram", hint = "подключение к серверам Telegram"
         ),
-        ResourceCheck("WhatsApp", "https://web.whatsapp.com/", 200..399, id = "whatsapp", hint = "веб-версия"),
+        ResourceCheck(
+            "WhatsApp", "tcp://g.whatsapp.net:443|mmg.whatsapp.net:443",
+            id = "whatsapp", hint = "серверы приложения"
+        ),
         ResourceCheck(
             "ChatGPT", "https://chatgpt.com/cdn-cgi/trace", 200..299,
             id = "chatgpt", hint = "какую страну видит сайт",
@@ -102,20 +106,6 @@ object Presets {
         ),
         ResourceCheck("X (Twitter)", "https://x.com/", 200..399, id = "x", hint = "главная страница"),
         ResourceCheck("Google", "https://www.google.com/generate_204", 200..299, id = "google", hint = "служебная страница")
-    )
-
-    /**
-     * Дополнительные точки одного сервиса: управляются той же галочкой, но показываются отдельно.
-     * WhatsApp проверяется веб-страницей, ссылочным доменом и TCP-доступностью своих messaging/media
-     * хостов. Это даёт более полезный диагноз, но открытый TCP-порт всё ещё не доказывает доставку сообщения.
-     */
-    val SERVICE_EXTRA_CHECKS: Map<String, List<ResourceCheck>> = mapOf(
-        "whatsapp" to listOf(
-            ResourceCheck("WhatsApp site", "https://www.whatsapp.com/", 200..399),
-            ResourceCheck("WhatsApp links", "https://wa.me/", 200..399),
-            ResourceCheck("WhatsApp messaging host (TCP)", "tcp://g.whatsapp.net:443"),
-            ResourceCheck("WhatsApp media host (TCP)", "tcp://mmg.whatsapp.net:443"),
-        )
     )
 
     /** Сколько своих сайтов проверять, не больше: каждая проверка — запрос и секунды ожидания. */

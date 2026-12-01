@@ -2225,17 +2225,34 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }, "warpscout-dpi-strategy").apply { isDaemon = true }.start()
     }
 
-    /** Manually compare DNS and whitelist/control endpoints on the un-tunneled network. */
+    /** Диагностика DNS/белых списков/отправки на мобильной или Wi-Fi сети, без своего VPN. */
     private fun runNetworkDiagnostic(dnsOnly: Boolean, uploadOnly: Boolean = false) {
         if (networkDiagnosticRunning) return
-        if (engine.running || Availability.processBound(this)) {
-            banner(getString(R.string.network_diag_busy))
+        if (engine.running || Availability.processBound(this) || availChecking || dpiChecking) {
+            binding.networkDiagnosticsPanel.textNetworkDiagnostic.visibility = View.VISIBLE
+            binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = getString(R.string.network_diag_busy)
             return
         }
         val ownUp = tunnel.supported && (tunnel.isUp || tunnel.active)
-        if (ownUp || ForeignVpn.find(this, ownUp = false) != null) {
-            banner(getString(R.string.network_diag_vpn), error = true)
+        val foreign = ForeignVpn.find(this, ownUp = ownUp)
+        if (foreign != null) {
+            val message = getString(R.string.network_diag_foreign_vpn, foreign)
+            binding.networkDiagnosticsPanel.textNetworkDiagnostic.visibility = View.VISIBLE
+            binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = message
+            TunnelDebug.problem("Сетевая диагностика: $message")
             return
+        }
+
+        // По нажатию выключаем собственный туннель и не включаем его автоматически после проверки.
+        if (ownUp) {
+            runCatching { tunnel.stopByUser() }.onFailure { t ->
+                TunnelDebug.problem("Сетевая диагностика: не удалось выключить туннель: " + SafeMode.describe(t))
+            }
+            secondSetupUntil = 0L
+            tunnelStartedAtLocal = 0L
+            binding.btnTunnel.setText(R.string.btn_tunnel_on)
+            runCatching { renderShortlist() }
+            runCatching { updateSimple() }
         }
 
         networkDiagnosticRunning = true
@@ -2247,6 +2264,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val app = applicationContext
         Thread({
             val result = runCatching {
+                if (ownUp && !tunnel.waitStopped(12_000)) {
+                    error(getString(R.string.network_diag_stop_timeout))
+                }
+                val otherVpn = ForeignVpn.find(app, ownUp = false)
+                if (otherVpn != null) error(getString(R.string.network_diag_foreign_vpn, otherVpn))
                 if (dnsOnly) NetworkDiagnostics.dnsReport()
                 else if (uploadOnly) NetworkDiagnostics.uploadReport()
                 else NetworkDiagnostics.whitelistReport { line ->
@@ -2267,12 +2289,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     val report = lines.joinToString("\n")
                     binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = report
                     lines.forEach { TunnelDebug.note("Сетевая диагностика: $it") }
+                    TunnelDebug.note("Сетевая диагностика завершена; собственный туннель оставлен выключенным")
                     banner(getString(R.string.network_diag_done))
                 }.onFailure { t ->
                     val message = SafeMode.describe(t)
                     binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = getString(R.string.network_diag_failed, message)
                     TunnelDebug.problem("Сетевая диагностика: $message")
-                    banner(getString(R.string.network_diag_failed, message), error = true)
                 }
             }
         }, if (dnsOnly) "warpscout-dns-audit" else "warpscout-cidr-audit").apply { isDaemon = true }.start()
@@ -6522,6 +6544,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    /** Единая механика свайпа для нижних шторок «Туннелирование» и «Резервные выходы». */
+    private fun configureStandardBottomSheet(dialog: com.google.android.material.bottomsheet.BottomSheetDialog) {
+        dialog.behavior.apply {
+            isFitToContents = true
+            isHideable = true
+            isDraggable = true
+            skipCollapsed = false
+            state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+        }
+    }
+
     /**
      * Выбор резервной точки: две части — Wi-Fi и мобильная сеть, у каждой своя тройка лучших и
      * своя резервная (обе можно выбрать, находясь на Wi-Fi). Отметка только запоминает точку: если
@@ -6555,6 +6588,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         fill()
         dialog.setContentView(sheet.root)
+        configureStandardBottomSheet(dialog)
         dialog.setOnDismissListener { updateSimple() }
         dialog.show()
     }
@@ -7890,15 +7924,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }, "warpscout-apps-sheet").apply { isDaemon = true }.start()
         }
         dialog.setContentView(sheet.root)
-        // Шторка — сразу целиком (с 1.10.44-beta6). Раньше она открывалась «половинкой» (её высота зависит
-        // от высоты экрана), а «Сохранить» и «Отмена» — в самом низу шторки: с тремя кнопками навигации
-        // Android экран ниже, чем с жестами, и кнопки оставались за его краем. Не помещается шторка и
-        // целиком — список становится короче (sheet_apps), кнопки всегда видны. Вниз шторка закрывается
-        // сразу, без промежуточной «половинки».
-        runCatching {
-            dialog.behavior.skipCollapsed = true
-            dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
-        }.onFailure { t -> TunnelDebug.error("шторка «Туннелирование»: не раскрылась целиком — " + SafeMode.describe(t)) }
+        // Обе шторки раскрываются целиком и используют одинаковый drag → collapsed → hide, чтобы
+        // «Туннелирование» не смахивалось легче, чем «Резервные выходы».
+        runCatching { configureStandardBottomSheet(dialog) }
+            .onFailure { t -> TunnelDebug.error("шторка «Туннелирование»: не раскрылась целиком — " + SafeMode.describe(t)) }
         dialog.setOnDismissListener { updateSimple() }
         val adjustForKeyboard = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         dialog.window?.setSoftInputMode(adjustForKeyboard)
