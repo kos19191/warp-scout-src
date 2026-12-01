@@ -289,7 +289,6 @@
                             android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                         <TextView
-                            android:id="@+id/textTop3Hint"
                             style="@style/Text.Caption"
                             android:text="@string/top3_hint" />
 
