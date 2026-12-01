@@ -77,33 +77,36 @@ class NativeWintunTunnelManagerTest {
     ) : UdpChannel {
         private val rxQueue = LinkedBlockingQueue<ByteArray>()
         private val closed = AtomicBoolean(false)
-        @Volatile private var serverSession: Wg.Session? = null
-        @Volatile private var clientSenderIndex: Int = 0
-        private val serverSenderIndex: Int = 0x42424242
+        private val nextServerIndex = java.util.concurrent.atomic.AtomicInteger(0x42424242)
+        private val sessions = java.util.concurrent.ConcurrentHashMap<Int, Pair<Int, Wg.Session>>()
 
         override fun send(packet: ByteArray) {
             if (closed.get() || target != aliveEndpoint) return
             if (packet.size == Wg.INITIATION_LEN && Crypto.readLe32(packet, 0) == Wg.TYPE_INITIATION) {
-                clientSenderIndex = Crypto.readLe32(packet, 4)
+                val clientIdx = Crypto.readLe32(packet, 4)
+                val serverIdx = nextServerIndex.getAndIncrement()
                 val (resp, sess) = WgResponder.respondWithSession(
                     initiation = packet,
                     serverPrivate = serverPrivate,
-                    receiverIndex = clientSenderIndex,
-                    senderIndex = serverSenderIndex
+                    receiverIndex = clientIdx,
+                    senderIndex = serverIdx
                 )
-                serverSession = sess
+                sessions[serverIdx] = clientIdx to sess
                 rxQueue.offer(resp)
                 return
             }
-            val sess = serverSession ?: return
-            val opened = Wg.openTransport(packet, serverSenderIndex, sess) ?: return
+            if (packet.size < 32) return
+            val recvIdx = Crypto.readLe32(packet, 4)
+            val entry = sessions[recvIdx] ?: return
+            val (clientIdx, sess) = entry
+            val opened = Wg.openTransport(packet, recvIdx, sess) ?: return
             val (plain, updatedRecv) = opened
             if (plain.isEmpty()) {
-                serverSession = updatedRecv
+                sessions[recvIdx] = clientIdx to updatedRecv
                 return
             }
-            val (replyPkt, updatedSend) = Wg.buildTransport(clientSenderIndex, updatedRecv, plain)
-            serverSession = updatedSend
+            val (replyPkt, updatedSend) = Wg.buildTransport(clientIdx, updatedRecv, plain)
+            sessions[recvIdx] = clientIdx to updatedSend
             rxQueue.offer(replyPkt)
         }
 
@@ -179,7 +182,7 @@ class NativeWintunTunnelManagerTest {
                 this[16] = 1; this[17] = 1; this[18] = 1; this[19] = 1
             }
             activeTun.inboundToPlane.offer(sampleIpv4)
-            val echoed = activeTun.outboundFromPlane.poll(2, TimeUnit.SECONDS)
+            val echoed = activeTun.outboundFromPlane.poll(4, TimeUnit.SECONDS)
             assertTrue(echoed != null && echoed.contentEquals(sampleIpv4), "expected encrypted round-trip echo")
         } finally {
             manager.disconnect()

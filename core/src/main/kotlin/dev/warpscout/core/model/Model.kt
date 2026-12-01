@@ -338,7 +338,7 @@ data class Candidate(
      * отчёты), либо изнутри туннеля открылся хоть один сайт. «Рукопожатие есть, данных нет» и
      * молчащие точки — нет: подключение к ним кончается «вверх есть, вниз 0».
      */
-    val usable: Boolean get() = resourcesOk > 0 || (stats.replies > 0 && !stats.dataBlocked)
+    val usable: Boolean get() = resourcesOk > 0 || (resourcesTotal == 0 && stats.replies > 0 && !stats.dataBlocked)
 }
 
 data class TuningReport(
