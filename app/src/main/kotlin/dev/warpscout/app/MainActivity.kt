@@ -2088,11 +2088,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         networkDiagnosticRunning = true
-        binding.btnDnsDiagnostic.isEnabled = false
-        binding.btnWhitelistDiagnostic.isEnabled = false
-        binding.btnUploadDiagnostic.isEnabled = false
-        binding.textNetworkDiagnostic.visibility = View.VISIBLE
-        binding.textNetworkDiagnostic.text = getString(R.string.network_diag_running)
+        binding.networkDiagnosticsPanel.btnDnsDiagnostic.isEnabled = false
+        binding.networkDiagnosticsPanel.btnWhitelistDiagnostic.isEnabled = false
+        binding.networkDiagnosticsPanel.btnUploadDiagnostic.isEnabled = false
+        binding.networkDiagnosticsPanel.textNetworkDiagnostic.visibility = View.VISIBLE
+        binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = getString(R.string.network_diag_running)
         val app = applicationContext
         Thread({
             val result = runCatching {
@@ -2101,7 +2101,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 else NetworkDiagnostics.whitelistReport { line ->
                     runOnUiThread {
                         if (::binding.isInitialized && networkDiagnosticRunning) {
-                            binding.textNetworkDiagnostic.text = getString(R.string.network_diag_running) + "\n" + line
+                            binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = getString(R.string.network_diag_running) + "\n" + line
                         }
                     }
                 }
@@ -2109,17 +2109,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             runOnUiThread {
                 networkDiagnosticRunning = false
                 if (!::binding.isInitialized || isFinishing || isDestroyed) return@runOnUiThread
-                binding.btnDnsDiagnostic.isEnabled = true
-                binding.btnWhitelistDiagnostic.isEnabled = true
-                binding.btnUploadDiagnostic.isEnabled = true
+                binding.networkDiagnosticsPanel.btnDnsDiagnostic.isEnabled = true
+                binding.networkDiagnosticsPanel.btnWhitelistDiagnostic.isEnabled = true
+                binding.networkDiagnosticsPanel.btnUploadDiagnostic.isEnabled = true
                 result.onSuccess { lines ->
                     val report = lines.joinToString("\n")
-                    binding.textNetworkDiagnostic.text = report
+                    binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = report
                     lines.forEach { TunnelDebug.note("Сетевая диагностика: $it") }
                     banner(getString(R.string.network_diag_done))
                 }.onFailure { t ->
                     val message = SafeMode.describe(t)
-                    binding.textNetworkDiagnostic.text = getString(R.string.network_diag_failed, message)
+                    binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = getString(R.string.network_diag_failed, message)
                     TunnelDebug.problem("Сетевая диагностика: $message")
                     banner(getString(R.string.network_diag_failed, message), error = true)
                 }
@@ -2984,9 +2984,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
             }
         }
-        binding.btnDnsDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = true) }
-        binding.btnWhitelistDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = false) }
-        binding.btnUploadDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = false, uploadOnly = true) }
+        binding.networkDiagnosticsPanel.btnDnsDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = true) }
+        binding.networkDiagnosticsPanel.btnWhitelistDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = false) }
+        binding.networkDiagnosticsPanel.btnUploadDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = false, uploadOnly = true) }
 
         binding.btnTop3Forget.setOnClickListener {
             // Список — подсказка из прошлого скана, а не настройка: убрать его должно быть так же
