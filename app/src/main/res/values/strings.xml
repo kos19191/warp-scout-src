@@ -498,20 +498,15 @@
     <string name="feat_dns">DNS через туннель при раздельных маршрутах</string>
     <string name="feat_abroad">Искать выход за рубежом, если выход в России (на зарядке, экран выключен, раз в сутки)</string>
     <string name="consider_whitelist_title">Учитывать признаки белых списков при подборе</string>
-    <string name="consider_whitelist_summary">Перед подключением учитывает признаки белых списков. UDP/WireGuard остаётся основным; при его отказе MASQUE по HTTP/2/TCP используется только после отдельной регистрации Cloudflare WARP ниже. Рабочим подключение считается только после двустороннего IP-трафика.</string>
-    <string name="masque_profile_missing">Профиль Cloudflare MASQUE ещё не создан.</string>
+    <string name="consider_whitelist_summary">При включении в фоне создаётся отдельное устройство Cloudflare WARP и регистрируется MASQUE-ключ. Cloudflare получит версию Android, случайный серийный номер, локаль и публичный ключ; приватный ключ остаётся на устройстве в Android Keystore. Включая переключатель, вы соглашаетесь с <a href="https://www.cloudflare.com/application/terms/">Условиями Cloudflare</a>. Регистрация не включает MASQUE-резерв: он останется выключен до проверки соединения.</string>
+    <string name="masque_profile_missing">Включите переключатель выше — регистрация Cloudflare MASQUE начнётся автоматически.</string>
+    <string name="masque_profile_reenable_hint">Регистрацию запускает включение переключателя. Выключите и включите его снова.</string>
     <string name="masque_profile_ready">Профиль зарегистрирован; ключ хранится в Android Keystore. Токен регистрации не сохраняется.</string>
-    <string name="masque_register_button">Зарегистрировать устройство Cloudflare WARP</string>
-    <string name="masque_register_title">Регистрация Cloudflare WARP</string>
-    <string name="masque_register_consent">Приложение создаст отдельное устройство Cloudflare WARP (модель PC) и переключит его на MASQUE. Cloudflare получит случайный серийный номер, версию Android и публичный ключ устройства; API-запрос также передаст выбранную локаль и время принятия Условий использования: https://www.cloudflare.com/application/terms/. Приватный ключ будет создан на устройстве и сохранён зашифрованным в Android Keystore; токен регистрации не сохраняется. Нажимая «Принять условия и зарегистрировать», вы подтверждаете согласие на регистрацию и принятие Условий Cloudflare.</string>
-    <string name="masque_register_accept">Принять условия и зарегистрировать</string>
-    <string name="masque_register_cancel">Отмена</string>
-    <string name="masque_register_progress">Подключаюсь к Cloudflare…</string>
+    <string name="masque_auto_register_started">Регистрирую устройство Cloudflare в фоне…</string>
     <string name="masque_register_stage_account">Запрашиваю регистрацию устройства Cloudflare (POST /reg)…</string>
     <string name="masque_register_stage_enroll">Устройство создано; включаю MASQUE-ключ (PATCH /reg)…</string>
     <string name="masque_register_success">Cloudflare MASQUE-профиль создан и сохранён на этом устройстве.</string>
     <string name="masque_register_failed">Регистрация MASQUE не завершена: %1$s</string>
-    <string name="masque_profile_exists">Профиль уже зарегистрирован. Повторная регистрация создаст дополнительное устройство Cloudflare.</string>
     <string name="tunnel_priority_legacy">Как в 1.10.50 — доступность, выход, затем скорость</string>
     <string name="tunnel_priority_speed">Скорость — пинг и скорость загрузки</string>
     <string name="tunnel_priority_availability">Доступность — больше сайтов и сервисов открывается</string>

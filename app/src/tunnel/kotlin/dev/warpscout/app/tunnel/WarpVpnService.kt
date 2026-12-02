@@ -2012,6 +2012,10 @@ class WarpVpnService : VpnService() {
     }
 
     private fun scheduleMasqueFallback(cfg: WarpConfig, startId: Int, myEpoch: Int): Boolean {
+        if (!MASQUE_FALLBACK_E2E_VALIDATED) {
+            TunnelDebug.stage("MASQUE fallback disabled: Cloudflare auth, CONNECT-IP handshake and bidirectional IP traffic are not yet validated")
+            return false
+        }
         if (quietSession || !isWarpPeer(cfg) || serviceSettings().primaryProton ||
             !runCatching { Prefs(this).considerWhitelist }.getOrDefault(false)
         ) return false
@@ -7030,6 +7034,8 @@ class WarpVpnService : VpnService() {
     }
 
     companion object {
+        // Fail closed until real Cloudflare authentication + CONNECT-IP + bidirectional traffic tests pass.
+        private const val MASQUE_FALLBACK_E2E_VALIDATED = false
         private const val MASQUE_MARKER = "# WarpScout-Transport: MASQUE-H2"
         private const val MASQUE_FIRST_TRAFFIC_TIMEOUT_MS = 20_000L
         private const val MASQUE_RETRY_COOLDOWN_MS = 5 * 60 * 1000L

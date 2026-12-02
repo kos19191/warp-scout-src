@@ -29,8 +29,8 @@ class Prefs(private val context: Context) {
             .putInt("routesMode", 2)
             .putStringSet("allowBlock", setOf("all-blocked"))
             .putStringSet("secondSources", emptySet())
-            // По умолчанию учитывать сигналы whitelist при подборе.
-            .putBoolean("considerWhitelist", true)
+            // Регистрация Cloudflare MASQUE запускается только после явного включения пользователем.
+            .putBoolean("considerWhitelist", false)
             .apply()
     }
 
@@ -765,7 +765,7 @@ class Prefs(private val context: Context) {
 
     /** Перед UDP-подбором проверять признаки белых списков; не заменяет рабочий UDP-транспорт. */
     var considerWhitelist: Boolean
-        get() = sp.getBoolean("considerWhitelist", true)
+        get() = sp.getBoolean("considerWhitelist", false)
         set(v) = sp.edit().putBoolean("considerWhitelist", v).apply()
 
     /**

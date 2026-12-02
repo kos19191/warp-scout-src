@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-8 MASQUE registration diagnostics rebuild: upgrade the previous draft APK.
-        versionCode = 128
-        versionName = "1.10.51-beta3-8"
+        // Beta3-9: trigger Cloudflare MASQUE provisioning from explicit whitelist opt-in.
+        versionCode = 129
+        versionName = "1.10.51-beta3-9"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
