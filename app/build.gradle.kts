@@ -141,7 +141,6 @@ dependencies {
     // HTTP/2 CONNECT streams for the TCP MASQUE reserve path; CoreTLS remains pinned to the
     // Cloudflare MASQUE peer key and uses client certificate authentication.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

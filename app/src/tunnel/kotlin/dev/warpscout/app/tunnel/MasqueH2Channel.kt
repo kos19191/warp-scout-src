@@ -22,6 +22,8 @@ import java.security.KeyFactory
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.PublicKey
+import java.security.Signature
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.interfaces.ECPrivateKey
 import java.security.spec.ECPublicKeySpec
@@ -32,11 +34,16 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
+import org.bouncycastle.asn1.ASN1Encodable
+import org.bouncycastle.asn1.ASN1Integer
+import org.bouncycastle.asn1.DERBitString
+import org.bouncycastle.asn1.DERSequence
+import org.bouncycastle.asn1.DERTaggedObject
 import org.bouncycastle.asn1.x500.X500Name
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
-import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.jce.provider.BouncyCastleProvider
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
+import org.bouncycastle.asn1.x509.Time
+import org.bouncycastle.asn1.x9.X9ObjectIdentifiers
 
 /** Forces Cloudflare's required consumer SNI while the HTTP/2 :authority remains cloudflareaccess.com. */
 private class SniOverridingSocketFactory(private val delegate: javax.net.ssl.SSLSocketFactory) : javax.net.ssl.SSLSocketFactory() {
@@ -217,11 +224,23 @@ class MasqueH2Channel(
         val publicKey = KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(publicPoint, ec.params))
         val now = System.currentTimeMillis()
         val name = X500Name("CN=WarpScout MASQUE")
-        val builder = JcaX509v3CertificateBuilder(
-            name, java.math.BigInteger.valueOf(now), Date(now - 60_000), Date(now + 86_400_000), name, publicKey
-        )
-        val signer = JcaContentSignerBuilder("SHA256withECDSA").build(privateKey)
-        return JcaX509CertificateConverter().getCertificate(builder.build(signer))
+        val algorithm = AlgorithmIdentifier(X9ObjectIdentifiers.ecdsa_with_SHA256)
+        val tbs = DERSequence(arrayOf<ASN1Encodable>(
+            DERTaggedObject(true, 0, ASN1Integer(2)),
+            ASN1Integer(BigInteger.valueOf(now)),
+            algorithm,
+            name,
+            DERSequence(arrayOf<ASN1Encodable>(Time(Date(now - 60_000)), Time(Date(now + 86_400_000)))),
+            name,
+            SubjectPublicKeyInfo.getInstance(publicKey.encoded)
+        ))
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(privateKey)
+        signer.update(tbs.getEncoded("DER"))
+        val certificateDer = DERSequence(arrayOf<ASN1Encodable>(tbs, algorithm, DERBitString(signer.sign())))
+            .getEncoded("DER")
+        return CertificateFactory.getInstance("X.509")
+            .generateCertificate(java.io.ByteArrayInputStream(certificateDer)) as X509Certificate
     }
 
     private data class Point(val x: BigInteger, val y: BigInteger)
