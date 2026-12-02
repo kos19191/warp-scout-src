@@ -468,7 +468,7 @@
                   ── что проверять (с 1.10.30) ──────────────────────────────
                   Сервисы для списка «Доступность» в Журнале: отметки строятся в коде из
                   Presets.SERVICE_CHECKS, ниже — свои сайты. Те же проверки идут при подборе (через
-                  туннель трёх лучших точек) и по кнопке «Проверить сейчас».
+                  туннель трёх лучших точек) и по кнопке «Проверить доступность».
                 -->
                 <TextView
                     style="@style/SectionHeader"
@@ -858,6 +858,13 @@
                             android:text="@string/sites_hint"
                             android:textAppearance="?attr/textAppearanceBodySmall" />
 
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/sites_first_exit_label"
+                            android:textAppearance="?attr/textAppearanceTitleSmall" />
+
                         <com.google.android.material.textfield.TextInputLayout
                             style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                             android:layout_width="match_parent"
@@ -888,6 +895,36 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
                             android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:text="@string/sites_second_exit_label"
+                            android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:hint="@string/hint_second_domains">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editSecondDomains"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="top"
+                                android:inputType="textMultiLine|textNoSuggestions"
+                                android:minLines="3" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/sites_second_exit_note"
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:textColor="?attr/colorOnSurfaceVariant" />
                     </LinearLayout>
 
                     <!-- «Списки»: категории allow-domains галочками. -->
@@ -1061,6 +1098,29 @@
                         android:layout_marginTop="4dp"
                         android:text="@string/avail_check_now" />
 
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnGlobalNetworkDiagnostic"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/network_diag_global_button" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/network_diag_global_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <TextView
+                        android:id="@+id/textGlobalNetworkDiagnostic"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textIsSelectable="true"
+                        android:visibility="gone" />
+
                     <TextView
                         android:id="@+id/textAvailRoutesNote"
                         android:layout_width="match_parent"
@@ -1091,16 +1151,6 @@
                         android:textAppearance="?attr/textAppearanceBodySmall" />
 
                 </LinearLayout>
-
-                <View style="@style/SettingsGroupDivider" />
-
-                <include
-                    android:id="@+id/networkDiagnosticsPanel"
-                    layout="@layout/panel_network_diagnostics"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content" />
-
-                <View style="@style/SettingsGroupDivider" />
 
                 <!--
                   ── режут DPI или адрес (с 1.10.49-beta2, бета) ──
@@ -1621,43 +1671,6 @@
                             android:layout_height="wrap_content"
                             android:minHeight="48dp" />
                     </LinearLayout>
-
-                    <!-- Сайты второго выхода — сами, по спискам (с 1.10.31): галочки строит код. -->
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/second_sources_label"
-                        android:textAppearance="?attr/textAppearanceBodyMedium" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/second_sources_note"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
-
-                    <LinearLayout
-                        android:id="@+id/secondSourcesBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical" />
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:hint="@string/hint_second_domains">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editSecondDomains"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="top"
-                            android:inputType="textMultiLine|textNoSuggestions"
-                            android:minLines="2" />
-                    </com.google.android.material.textfield.TextInputLayout>
 
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchSecondViaWarp"

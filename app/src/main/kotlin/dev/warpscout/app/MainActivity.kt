@@ -598,7 +598,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // до телефона не дошли (журнал 23.11: те же 683 маршрута с 1.10.30 до 1.10.32).
         binding.editTunnelSites.setText(prefs.tunnelSites)
         binding.switchSecondViaWarp.isChecked = prefs.secondViaWarp
-        runCatching { buildSecondSources() }
         binding.appsGroup.check(appsButtonId(prefs.appsMode))
         binding.checkListChecks.isChecked = prefs.checkByLists
         binding.textTargetNote.text = prefs.confTargetEnum().note
@@ -641,9 +640,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // их пишут только сборки — «Обновить списки», «Найти адреса сайтов», «Сохранить и применить».
         prefs.tunnelSites = binding.editTunnelSites.text?.toString().orEmpty()
         prefs.secondViaWarp = binding.switchSecondViaWarp.isChecked
-        if (secondChecks.isNotEmpty()) {
-            prefs.secondSources = secondChecks.filter { it.value.isChecked }.keys.toSet()
-        }
         prefs.checkByLists = binding.checkListChecks.isChecked
         prefs.allowBlockIds = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
         prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
@@ -1986,7 +1982,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val secondDefault = SecondDefaults.wants(pkg)
         val isDefaultApp = DefaultApps.familyOf(pkg, app?.label.orEmpty(), app?.system ?: false) != null
         val isDefaultBrowser = Browsers.isBrowser(this, pkg)
-        val listLinked = AppServices.serviceOf(pkg)?.lists?.any { it in prefs.allowBlockIds || it in prefs.secondSources } == true
+        val listLinked = AppServices.serviceOf(pkg)?.lists?.any { it in prefs.allowBlockIds } == true
         if (!secondDefault && !isDefaultApp && !isDefaultBrowser && !listLinked) return
         prefs.appsListAuto = prefs.appsListAuto - pkg
         prefs.appsUnticked = if (checked) prefs.appsUnticked - pkg else prefs.appsUnticked + pkg
@@ -2015,7 +2011,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val title = if (app.system) getString(R.string.app_row_system, app.label) else app.label
             val addressLists = buildSet {
                 if (prefs.routesMode == 2 || browserHoldsRoutes()) addAll(prefs.allowBlockIds)
-                if (prefs.secondExitOn) addAll(prefs.secondSources)
+                if (prefs.secondExitOn) addAll(prefs.secondSources.intersect(prefs.allowBlockIds))
             }
             val linkedList = AppServices.serviceOf(app.pkg)?.lists?.firstOrNull { it in addressLists }
             val linkedTitle = linkedList?.let { id ->
@@ -2243,28 +2239,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }, "warpscout-dpi-strategy").apply { isDaemon = true }.start()
     }
 
-    /** Диагностика DNS/белых списков/отправки на мобильной или Wi-Fi сети, без своего VPN. */
-    private fun runNetworkDiagnostic(dnsOnly: Boolean, uploadOnly: Boolean = false) {
+    /** Полная диагностика напрямую через текущую сеть, без собственного VPN. */
+    private fun runGlobalNetworkDiagnostic() {
         if (networkDiagnosticRunning) return
         if (engine.running || Availability.processBound(this) || availChecking || dpiChecking) {
-            binding.networkDiagnosticsPanel.textNetworkDiagnostic.visibility = View.VISIBLE
-            binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = getString(R.string.network_diag_busy)
+            binding.textGlobalNetworkDiagnostic.visibility = View.VISIBLE
+            binding.textGlobalNetworkDiagnostic.text = getString(R.string.network_diag_busy)
             return
         }
         val ownUp = tunnel.supported && (tunnel.isUp || tunnel.active)
         val foreign = ForeignVpn.find(this, ownUp = ownUp)
         if (foreign != null) {
             val message = getString(R.string.network_diag_foreign_vpn, foreign)
-            binding.networkDiagnosticsPanel.textNetworkDiagnostic.visibility = View.VISIBLE
-            binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = message
-            TunnelDebug.problem("Сетевая диагностика: $message")
+            binding.textGlobalNetworkDiagnostic.visibility = View.VISIBLE
+            binding.textGlobalNetworkDiagnostic.text = message
+            TunnelDebug.problem("Глобальная диагностика: $message")
             return
         }
 
-        // По нажатию выключаем собственный туннель и не включаем его автоматически после проверки.
+        // Диагностика идёт мимо VPN: останавливаем свой туннель и не включаем его автоматически.
         if (ownUp) {
             runCatching { tunnel.stopByUser() }.onFailure { t ->
-                TunnelDebug.problem("Сетевая диагностика: не удалось выключить туннель: " + SafeMode.describe(t))
+                TunnelDebug.problem("Глобальная диагностика: не удалось выключить туннель: " + SafeMode.describe(t))
             }
             secondSetupUntil = 0L
             tunnelStartedAtLocal = 0L
@@ -2274,11 +2270,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         networkDiagnosticRunning = true
-        binding.networkDiagnosticsPanel.btnDnsDiagnostic.isEnabled = false
-        binding.networkDiagnosticsPanel.btnWhitelistDiagnostic.isEnabled = false
-        binding.networkDiagnosticsPanel.btnUploadDiagnostic.isEnabled = false
-        binding.networkDiagnosticsPanel.textNetworkDiagnostic.visibility = View.VISIBLE
-        binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = getString(R.string.network_diag_running)
+        binding.btnGlobalNetworkDiagnostic.isEnabled = false
+        binding.textGlobalNetworkDiagnostic.visibility = View.VISIBLE
+        binding.textGlobalNetworkDiagnostic.text = getString(R.string.network_diag_running)
         val app = applicationContext
         Thread({
             val result = runCatching {
@@ -2287,12 +2281,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 }
                 val otherVpn = ForeignVpn.find(app, ownUp = false)
                 if (otherVpn != null) error(getString(R.string.network_diag_foreign_vpn, otherVpn))
-                if (dnsOnly) NetworkDiagnostics.dnsReport()
-                else if (uploadOnly) NetworkDiagnostics.uploadReport()
-                else NetworkDiagnostics.whitelistReport { line ->
+                NetworkDiagnostics.globalReport { line ->
                     runOnUiThread {
                         if (::binding.isInitialized && networkDiagnosticRunning) {
-                            binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = getString(R.string.network_diag_running) + "\n" + line
+                            binding.textGlobalNetworkDiagnostic.text = getString(R.string.network_diag_running) + "\n" + line
                         }
                     }
                 }
@@ -2300,22 +2292,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             runOnUiThread {
                 networkDiagnosticRunning = false
                 if (!::binding.isInitialized || isFinishing || isDestroyed) return@runOnUiThread
-                binding.networkDiagnosticsPanel.btnDnsDiagnostic.isEnabled = true
-                binding.networkDiagnosticsPanel.btnWhitelistDiagnostic.isEnabled = true
-                binding.networkDiagnosticsPanel.btnUploadDiagnostic.isEnabled = true
+                binding.btnGlobalNetworkDiagnostic.isEnabled = true
                 result.onSuccess { lines ->
                     val report = lines.joinToString("\n")
-                    binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = report
-                    lines.forEach { TunnelDebug.note("Сетевая диагностика: $it") }
-                    TunnelDebug.note("Сетевая диагностика завершена; собственный туннель оставлен выключенным")
+                    binding.textGlobalNetworkDiagnostic.text = report
+                    lines.forEach { TunnelDebug.note("Глобальная диагностика: $it") }
+                    TunnelDebug.note("Глобальная диагностика завершена; собственный туннель оставлен выключенным")
                     banner(getString(R.string.network_diag_done))
                 }.onFailure { t ->
                     val message = SafeMode.describe(t)
-                    binding.networkDiagnosticsPanel.textNetworkDiagnostic.text = getString(R.string.network_diag_failed, message)
-                    TunnelDebug.problem("Сетевая диагностика: $message")
+                    binding.textGlobalNetworkDiagnostic.text = getString(R.string.network_diag_failed, message)
+                    TunnelDebug.problem("Глобальная диагностика: $message")
                 }
             }
-        }, if (dnsOnly) "warpscout-dns-audit" else "warpscout-cidr-audit").apply { isDaemon = true }.start()
+        }, "warpscout-global-network-diagnostic").apply { isDaemon = true }.start()
     }
 
     /**
@@ -3176,9 +3166,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
             }
         }
-        binding.networkDiagnosticsPanel.btnDnsDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = true) }
-        binding.networkDiagnosticsPanel.btnWhitelistDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = false) }
-        binding.networkDiagnosticsPanel.btnUploadDiagnostic.setOnClickListener { runNetworkDiagnostic(dnsOnly = false, uploadOnly = true) }
+        binding.btnGlobalNetworkDiagnostic.setOnClickListener {
+            runCatching { runGlobalNetworkDiagnostic() }.onFailure { t ->
+                networkDiagnosticRunning = false
+                TunnelDebug.problem("Глобальная диагностика: " + SafeMode.describe(t))
+                banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
+            }
+        }
 
         binding.btnTop3Forget.setOnClickListener {
             // Список — подсказка из прошлого скана, а не настройка: убрать его должно быть так же
@@ -3741,38 +3735,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 }.onFailure { TunnelDebug.stage("Proton Free: список серверов не обновился — ${it.message}") }
             }
         }.apply { isDaemon = true; name = "warpscout-proton" }.start()
-    }
-
-    /** Галочки «Через второй выход идут: …» (id списка → галочка). */
-    private val secondChecks = LinkedHashMap<String, MaterialCheckBox>()
-
-    /** Галочки источников второго выхода — по SecondRoutes.SOURCES, отметки из настроек. */
-    private fun buildSecondSources() {
-        val box = binding.secondSourcesBox
-        box.removeAllViews()
-        secondChecks.clear()
-        val chosen = prefs.secondSources
-        SecondRoutes.SOURCES.forEach { id ->
-            val cb = MaterialCheckBox(this).apply {
-                text = dev.warpscout.core.lists.AllowLists.byId[id]?.title ?: getString(secondSourceTitle(id))
-                isChecked = id in chosen
-                setOnClickListener {
-                    prefs.secondSources = secondChecks.filter { it.value.isChecked }.keys.toSet()
-                    syncListLinkedApps()
-                    updateSecondState()
-                    markSettingsDirty(getString(R.string.dirty_second_sources))
-                }
-            }
-            secondChecks[id] = cb
-            box.addView(cb)
-        }
-    }
-
-    private fun secondSourceTitle(id: String): Int = when (id) {
-        "ru-ip-blocked" -> R.string.second_src_ru_blocked
-        "openai" -> R.string.second_src_openai
-        "claude" -> R.string.second_src_claude
-        else -> R.string.second_src_google_ai
     }
 
     // ------------------------------------------- второй выход: кнопка с ходом и итогом (с 1.10.32)
@@ -4909,7 +4871,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val priorAuto = prefs.appsListAuto
         val activeLists = buildSet {
             if (prefs.routesMode == 2 || browserHoldsRoutes()) addAll(prefs.allowBlockIds)
-            if (prefs.secondExitOn) addAll(prefs.secondSources)
+            if (prefs.secondExitOn) addAll(prefs.secondSources.intersect(prefs.allowBlockIds))
         }
         val linked = LinkedHashSet<String>()
         appEntries.forEach { app ->
@@ -4953,18 +4915,53 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         getString(R.string.route_manual_dd)
     )
 
+    private val listExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
+
+    /** Небольшой выбор выхода у списка; это маршрут по доменам, а не отдельная запись приложения. */
+    private fun listExitButton(id: String, second: Boolean, onPick: (Int) -> Unit) =
+        com.google.android.material.button.MaterialButton(this).apply {
+            text = getString(if (second) R.string.list_exit_second_short else R.string.list_exit_first_short)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            minWidth = (68 * resources.displayMetrics.density).toInt()
+            minHeight = (40 * resources.displayMetrics.density).toInt()
+            val listTitle = dev.warpscout.core.lists.AllowLists.byId[id]?.title ?: id
+            contentDescription = "$listTitle: " + getString(if (second) R.string.list_exit_second else R.string.list_exit_first)
+            setOnClickListener { anchor ->
+                val popup = androidx.appcompat.widget.PopupMenu(this@MainActivity, anchor)
+                popup.menu.add(0, AppExit.WARP, 0, getString(R.string.list_exit_first))
+                popup.menu.add(0, AppExit.SECOND, 1, getString(R.string.list_exit_second))
+                popup.menu.setGroupCheckable(0, true, true)
+                popup.menu.findItem(if (second) AppExit.SECOND else AppExit.WARP)?.isChecked = true
+                popup.setOnMenuItemClickListener { item ->
+                    onPick(item.itemId)
+                    true
+                }
+                popup.show()
+            }
+        }
+
     private fun buildListsChecks() {
         binding.listsBlockBox.removeAllViews()
         binding.listsDirectBox.removeAllViews()
         listChecks.clear()
+        listExitButtons.clear()
         val wantBlock = prefs.allowBlockIds
         val wantDirect = prefs.allowDirectIds
         dev.warpscout.core.lists.AllowLists.ALL.forEach { list ->
-            val want = if (list.side == dev.warpscout.core.lists.ListSide.BLOCK) wantBlock else wantDirect
-            val box = if (list.side == dev.warpscout.core.lists.ListSide.BLOCK) binding.listsBlockBox else binding.listsDirectBox
+            val isBlock = list.side == dev.warpscout.core.lists.ListSide.BLOCK
+            val want = if (isBlock) wantBlock else wantDirect
+            val box = if (isBlock) binding.listsBlockBox else binding.listsDirectBox
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
             val cb = MaterialCheckBox(this).apply {
                 text = list.title
                 isChecked = list.id in want
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
                     // Отметили список — через туннель должны идти сайты из списков (с 1.10.31). В режиме
                     // браузера списки и так в деле — режим не трогаем (с 1.10.43, browserHoldsRoutes).
@@ -4978,7 +4975,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 }
             }
             listChecks[list.id] = cb
-            box.addView(cb)
+            row.addView(cb)
+            if (isBlock) {
+                lateinit var exit: com.google.android.material.button.MaterialButton
+                exit = listExitButton(list.id, list.id in prefs.secondSources) { rule ->
+                    val next = prefs.secondSources.toMutableSet()
+                    if (rule == AppExit.SECOND) next += list.id else next -= list.id
+                    prefs.secondSources = next
+                    exit.text = getString(if (rule == AppExit.SECOND) R.string.list_exit_second_short else R.string.list_exit_first_short)
+                    exit.contentDescription = (dev.warpscout.core.lists.AllowLists.byId[list.id]?.title ?: list.id) + ": " +
+                        getString(if (rule == AppExit.SECOND) R.string.list_exit_second else R.string.list_exit_first)
+                    syncListLinkedApps()
+                    updateSecondState()
+                    markSettingsDirty(getString(R.string.dirty_second_sources))
+                }
+                listExitButtons[list.id] = exit
+                row.addView(exit)
+            }
+            box.addView(row)
         }
     }
 
@@ -6798,10 +6812,29 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * по «Сохранить и применить». «WARP» или «Второй выход» — приложение идёт через туннель.
      */
     private fun pickExitAdvanced(pkg: String, rule: Int) {
+        val browserBulk = Browsers.isBrowser(this, pkg) && binding.spinnerRoutes.selectedItemPosition == 2 && rule != AppExit.AUTO
         val rules = prefs.appExits.toMutableMap()
-        if (rule == AppExit.AUTO) rules.remove(pkg) else rules[pkg] = rule
+        // Для браузера в режиме «по спискам» выбор выхода — массовое действие над списками,
+        // а не ручное правило приложения: браузер остаётся в режиме «по спискам» и уважает
+        // последующие индивидуальные выходы у списков.
+        if (rule == AppExit.AUTO || browserBulk) rules.remove(pkg) else rules[pkg] = rule
         prefs.appExits = rules
         if (rule != AppExit.AUTO) {
+            if (browserBulk) {
+                val next = prefs.secondSources.toMutableSet()
+                val selectedLists = prefs.allowBlockIds
+                if (rule == AppExit.SECOND) next.addAll(selectedLists) else next.removeAll(selectedLists)
+                prefs.secondSources = next
+                selectedLists.forEach { id ->
+                    listExitButtons[id]?.let { button ->
+                        button.text = getString(if (rule == AppExit.SECOND) R.string.list_exit_second_short else R.string.list_exit_first_short)
+                        button.contentDescription = (dev.warpscout.core.lists.AllowLists.byId[id]?.title ?: id) + ": " +
+                            getString(if (rule == AppExit.SECOND) R.string.list_exit_second else R.string.list_exit_first)
+                    }
+                }
+                syncListLinkedApps()
+                updateSecondState()
+            }
             when (prefs.appsMode) {
                 Prefs.APPS_ONLY -> if (pkg !in prefs.appsSelected) {
                     prefs.appsSelected = prefs.appsSelected + pkg
@@ -6816,10 +6849,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     appChecks[pkg]?.isChecked = false
                 }
             }
-            warnExitPartial(pkg, rule)
+            if (!browserBulk) warnExitPartial(pkg, rule)
         }
-        appExitButtons[pkg]?.text = exitLabelFor(pkg, rule)
-        TunnelDebug.stage("выход приложения: ${labelOfPackage(pkg)} — ${exitLabelFor(pkg, rule)}")
+        val displayRule = if (browserBulk) AppExit.AUTO else rule
+        appExitButtons[pkg]?.text = exitLabelFor(pkg, displayRule)
+        TunnelDebug.stage(
+            if (browserBulk) "выходы списков: ${labelOfPackage(pkg)} → " + exitLabel(rule) + " для выбранных списков"
+            else "выход приложения: ${labelOfPackage(pkg)} — ${exitLabelFor(pkg, displayRule)}"
+        )
         updateAppsState()
         markSettingsDirty(getString(R.string.dirty_app_exits))
     }
@@ -7535,8 +7572,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             apps = prefs.appsSelected,
             routes = prefs.routesMode,
             sites = prefs.tunnelSites,
+            secondSites = prefs.secondDomains,
             block = prefs.allowBlockIds,
             exits = prefs.appExits,
+            secondLists = prefs.secondSources,
         )
         // Выбор сделан здесь: набор по умолчанию «только выбранные» больше сам не включает.
         prefs.appsDefaultsDone = true
@@ -7753,13 +7792,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             apps = prefs.appsSelected,
             routes = prefs.routesMode,
             sites = prefs.tunnelSites,
+            secondSites = prefs.secondDomains,
             block = prefs.allowBlockIds,
             exits = prefs.appExits,
+            secondLists = prefs.secondSources,
         )
         var mode = start.appsMode
         val selected = start.apps.toMutableSet()
         // Выход приложений (с 1.10.39): кнопка в строке, когда есть второй выход и Android 10+.
         val exits = start.exits.toMutableMap()
+        val listSecond = start.secondLists.toMutableSet()
+        val blockChecks = LinkedHashMap<String, MaterialCheckBox>()
+        val listExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
         var keyboardCompact = false
         var imeWasOpen = false
@@ -7857,15 +7901,29 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Выбрали выход в строке: «Само» — убрать правило; «WARP» или «Второй выход» — приложение
         // идёт через туннель (отмечается само в «только выбранные», снимается из исключений).
         pickExit = { pkg, rule ->
-            if (rule == AppExit.AUTO) {
+            val browserBulk = Browsers.isBrowser(this, pkg) && sheet.sheetListsOn.isChecked && rule != AppExit.AUTO
+            if (rule == AppExit.AUTO || browserBulk) {
                 exits.remove(pkg)
             } else {
                 exits[pkg] = rule
+            }
+            if (rule != AppExit.AUTO) {
+                if (browserBulk) {
+                    val selectedLists = blockChecks.filterValues { it.isChecked }.keys
+                    selectedLists.forEach { id ->
+                        if (rule == AppExit.SECOND) listSecond += id else listSecond -= id
+                        listExitButtons[id]?.let { button ->
+                            button.text = getString(if (rule == AppExit.SECOND) R.string.list_exit_second_short else R.string.list_exit_first_short)
+                            button.contentDescription = (dev.warpscout.core.lists.AllowLists.byId[id]?.title ?: id) + ": " +
+                                getString(if (rule == AppExit.SECOND) R.string.list_exit_second else R.string.list_exit_first)
+                        }
+                    }
+                }
                 when (mode) {
                     Prefs.APPS_ONLY -> selected.add(pkg)
                     Prefs.APPS_EXCEPT -> selected.remove(pkg)
                 }
-                warnExitPartial(pkg, rule, mode)
+                if (!browserBulk) warnExitPartial(pkg, rule, mode)
             }
             sheet.appsCount.text = countText()
             adapter.notifyDataSetChanged()
@@ -7936,11 +7994,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.sheetPanelSites.visibility = if (kind == KIND_SITES) View.VISIBLE else View.GONE
             sheet.sheetPanelLists.visibility = if (kind == KIND_LISTS) View.VISIBLE else View.GONE
         }
-        val startKind = when (start.routes) {
-            3 -> KIND_SITES
-            2 -> KIND_LISTS
-            else -> KIND_APPS
-        }
+        val startKind = KIND_APPS
         sheet.sheetKindGroup.check(
             when (startKind) {
                 KIND_SITES -> R.id.sheetKindSites
@@ -7960,12 +8014,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             )
         }
 
-        // Сайты и списки — взаимоисключающие режимы маршрутов: включили одно — другое выключается.
+        // Сайты и списки можно включить вместе: в режиме браузера их адреса объединяются,
+        // а вне браузерного режима приоритет у выбранных списков.
         sheet.sheetSites.setText(start.sites)
-        sheet.sheetSitesOn.isChecked = start.routes == 3
+        sheet.sheetSecondSites.setText(start.secondSites)
+        sheet.sheetSitesOn.isChecked = start.routes == 3 || (start.routes == 2 && start.sites.isNotBlank())
         sheet.sheetListsOn.isChecked = start.routes == 2
-        sheet.sheetSitesOn.setOnCheckedChangeListener { _, on -> if (on) sheet.sheetListsOn.isChecked = false }
-        sheet.sheetListsOn.setOnCheckedChangeListener { _, on -> if (on) sheet.sheetSitesOn.isChecked = false }
         // Вписали первый сайт — значит, хотят именно их: переключатель включается сам.
         var sitesWereBlank = start.sites.isBlank()
         sheet.sheetSites.doAfterTextChanged { text ->
@@ -7973,23 +8027,40 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (sitesWereBlank && !blank) sheet.sheetSitesOn.isChecked = true
             sitesWereBlank = blank
         }
-        val blockChecks = LinkedHashMap<String, MaterialCheckBox>()
         dev.warpscout.core.lists.AllowLists.bySide(dev.warpscout.core.lists.ListSide.BLOCK).forEach { list ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
             val cb = MaterialCheckBox(this).apply {
                 text = list.title
                 isChecked = list.id in start.block
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             cb.setOnClickListener { if (cb.isChecked) sheet.sheetListsOn.isChecked = true }
             blockChecks[list.id] = cb
-            sheet.sheetListsBox.addView(cb)
+            row.addView(cb)
+            lateinit var exit: com.google.android.material.button.MaterialButton
+            exit = listExitButton(list.id, list.id in listSecond) { rule ->
+                if (rule == AppExit.SECOND) listSecond += list.id else listSecond -= list.id
+                exit.text = getString(if (rule == AppExit.SECOND) R.string.list_exit_second_short else R.string.list_exit_first_short)
+                exit.contentDescription = (dev.warpscout.core.lists.AllowLists.byId[list.id]?.title ?: list.id) + ": " +
+                    getString(if (rule == AppExit.SECOND) R.string.list_exit_second else R.string.list_exit_first)
+            }
+            listExitButtons[list.id] = exit
+            row.addView(exit)
+            sheet.sheetListsBox.addView(row)
         }
         runCatching { sheet.sheetListsScroll.isNestedScrollingEnabled = true }
 
         sheet.appsCancel.setOnClickListener { dialog.dismiss() }
         sheet.appsSave.setOnClickListener {
             val routes = when {
-                sheet.sheetSitesOn.isChecked -> 3
                 sheet.sheetListsOn.isChecked -> 2
+                sheet.sheetSitesOn.isChecked -> 3
                 // Выключили «только сайты/списки» — снова все сайты; «кроме российских» не трогаем.
                 start.routes == 2 || start.routes == 3 -> 0
                 else -> start.routes
@@ -7999,8 +8070,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 apps = selected.toSet(),
                 routes = routes,
                 sites = sheet.sheetSites.text?.toString().orEmpty(),
+                secondSites = sheet.sheetSecondSites.text?.toString().orEmpty(),
                 block = blockChecks.filter { it.value.isChecked }.keys.toSet(),
                 exits = exits.toMap(),
+                secondLists = listSecond.toSet(),
             )
             dialog.dismiss()
             saveTunnelSheet(now, start)
@@ -8050,9 +8123,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val apps: Set<String>,
         val routes: Int,
         val sites: String,
+        val secondSites: String = "",
         val block: Set<String>,
         /** Выход приложений (с 1.10.39): пакет → «Всегда WARP» или «Второй выход». */
         val exits: Map<String, Int> = emptyMap(),
+        /** Списки, назначенные второму выходу; остальные идут через первый (WARP). */
+        val secondLists: Set<String> = emptySet(),
     )
 
     /**
@@ -8073,7 +8149,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         removed.forEach { noteAppTick(it, checked = false) }
         added.forEach { noteAppTick(it, checked = true) }
         prefs.tunnelSites = now.sites
+        prefs.secondDomains = now.secondSites
         if (now.block != start.block) prefs.allowBlockIds = now.block
+        if (now.secondLists != start.secondLists) {
+            val changedIds = (start.secondLists - now.secondLists) + (now.secondLists - start.secondLists)
+            val merged = prefs.secondSources.toMutableSet()
+            changedIds.forEach { id -> if (id in now.secondLists) merged += id else merged -= id }
+            prefs.secondSources = merged
+        }
         prefs.routesMode = now.routes
         // Выход приложений — тоже только изменённое (с 1.10.44-beta4): пока шторка была открыта, бета
         // могла поставить «Второй выход» по умолчанию (SecondDefaults) — его не теряем.
@@ -8100,6 +8183,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             rebuildAppsList()
             updateAppsState()
             binding.editTunnelSites.setText(now.sites)
+            binding.editSecondDomains.setText(now.secondSites)
             binding.spinnerRoutes.setSelection(now.routes)
             buildListsChecks()
             binding.tunnelKindGroup.check(

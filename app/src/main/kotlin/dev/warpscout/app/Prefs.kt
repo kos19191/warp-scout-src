@@ -71,17 +71,25 @@ class Prefs(private val context: Context) {
             }
             edit.apply()
         }
-        // Beta3-6: понятный стартовый профиль задаём только при чистой установке. Обновление
-        // сохраняет все существующие маршруты и выбор пользователя без миграции поверх них.
+        // Beta3-8: стартуем с режима «только сайты из списков» и единственного большого списка
+        // Russia all. Список уже поставляется источником allow-domains — встроенную копию не создаём.
         if (freshInstall) {
             sp.edit()
                 .putInt("routesMode", 2)
-                .putStringSet(
-                    "allowBlock",
-                    (dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS + "ru-ip-blocked").toSet()
-                )
+                .putStringSet("allowBlock", setOf("all-blocked"))
+                .putStringSet("secondSources", emptySet())
                 .putBoolean("considerWhitelist", false)
                 .apply()
+        }
+        // Переводим именно прежний стартовый набор beta3-6/7 на Russia all; любые ручные
+        // настройки пользователя (включая другой режим или список) не перезаписываем.
+        if (!sp.getBoolean("russiaAllDefaultMigrated", false)) {
+            val previousDefault = (dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS + "ru-ip-blocked").toSet()
+            val oldSelection = sp.getStringSet("allowBlock", null)?.toSet()
+            if (sp.getInt("routesMode", 0) == 2 && oldSelection == previousDefault) {
+                sp.edit().putStringSet("allowBlock", setOf("all-blocked")).putStringSet("secondSources", emptySet()).apply()
+            }
+            sp.edit().putBoolean("russiaAllDefaultMigrated", true).apply()
         }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
@@ -221,10 +229,7 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
-    /**
-     * Какие списки «не работает с российских адресов» идут через второй выход (с 1.10.31). Сайты
-     * берутся из них сами — вписывать их руками не нужно; свои сайты — в [secondDomains].
-     */
+    /** Списки, которым назначен второй выход; остальные выбранные списки идут через WARP. */
     var secondSources: Set<String>
         get() = sp.getStringSet("secondSources", null) ?: SecondRoutes.DEFAULT_SOURCES
         set(v) = sp.edit().putStringSet("secondSources", v).apply()

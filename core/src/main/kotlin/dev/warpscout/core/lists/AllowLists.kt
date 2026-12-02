@@ -101,7 +101,7 @@ object AllowLists {
         AllowList("anime", "Аниме", ListSide.BLOCK, "Categories/17-anime.lst"),
         AllowList("adult", "18+", ListSide.BLOCK, "Categories/18-adult.lst"),
         AllowList("blocked", "Прочее заблокированное", ListSide.BLOCK, "Categories/19-blocked.lst"),
-        AllowList("all-blocked", "Всё заблокированное (russia-all)", ListSide.BLOCK,
+        AllowList("all-blocked", "Все заблокированные — Russia all", ListSide.BLOCK,
             "Russia/russia-all.lst"),
 
         // --- обратная сторона: то, что через туннель портится ---

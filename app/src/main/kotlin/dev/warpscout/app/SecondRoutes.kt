@@ -60,9 +60,15 @@ object SecondRoutes {
     /** Адреса собраны прежними правилами — пора собрать заново. */
     fun rulesChanged(prefs: Prefs): Boolean = prefs.secondRules != RULES
 
-    /** Что собирали — по этой подписи видно, что выбор поменялся и адреса пора собрать заново. */
+    /** Списки второго выхода только среди тех, что сейчас выбраны для туннелирования. */
+    private fun activeSources(prefs: Prefs): Set<String> =
+        if (prefs.routesMode == 2 || runCatching { prefs.browserSitesWanted() }.getOrDefault(false)) {
+            prefs.secondSources.intersect(prefs.allowBlockIds)
+        } else emptySet()
+
+    /** Что собирали — по этой подписи видно, что выбор маршрутов поменялся и адреса пора собрать заново. */
     fun signature(prefs: Prefs): String =
-        prefs.secondSources.sorted().joinToString(",") + "|" + prefs.secondDomains.trim()
+        activeSources(prefs).sorted().joinToString(",") + "|" + prefs.secondDomains.trim()
 
     /** Пора ли собирать: выбор поменялся, адресов нет или они старше суток. */
     fun needsBuild(prefs: Prefs, now: Long = System.currentTimeMillis()): Boolean =
@@ -79,7 +85,7 @@ object SecondRoutes {
      */
     fun build(context: Context, prefs: Prefs, progress: ((Int, Int) -> Unit)? = null, log: (String) -> Unit): Result {
         val repo = AllowListsRepo(context)
-        val ids = prefs.secondSources.filter { AllowLists.byId[it] != null }.sortedBy { SOURCES.indexOf(it) }
+        val ids = activeSources(prefs).filter { AllowLists.byId[it] != null }.sortedBy { SOURCES.indexOf(it) }
         val now = System.currentTimeMillis()
         val before = repo.cached()
         val need = ids.filter { id -> before[id]?.let { now - it.fetchedAt > LIST_STALE_MS } ?: true }

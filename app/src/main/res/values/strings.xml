@@ -60,7 +60,7 @@
     <string name="section_checks">Что проверять</string>
     <string name="switch_resources">При подборе проверять и без VPN — для сравнения</string>
     <string name="switch_tunnel_verify">При подборе проверять через туннель трёх лучших точек</string>
-    <string name="resources_hint">Что проверять при подборе и по кнопке «Проверить сейчас» на вкладке «Обход». Через туннель проверка идёт у трёх лучших точек: что откроется у вас, то и покажет список «Доступность».</string>
+    <string name="resources_hint">Что проверять при подборе и по кнопке «Проверить доступность» на вкладке «Обход». Через туннель проверка идёт у трёх лучших точек: что откроется у вас, то и покажет список «Доступность».</string>
 
     <string name="btn_run">Сканировать и подобрать</string>
     <string name="home_last_tune">Последний подбор</string>
@@ -566,15 +566,12 @@
     <string name="avail_when_scan">проверено %1$s, при подборе</string>
     <string name="avail_when_button">проверено %1$s, кнопкой</string>
     <string name="avail_today">сегодня в %1$s</string>
-    <string name="avail_tunnel_none">Через туннель ещё не проверяли. Подключи туннель и нажми «Проверить сейчас» — или подбор проверит сам.</string>
+    <string name="avail_tunnel_none">Через туннель ещё не проверяли. Подключи туннель и нажми «Проверить доступность» — или подбор проверит сам.</string>
     <string name="avail_direct_none">Без VPN ещё не проверяли: эта проверка идёт при подборе, если включена в «Что проверять».</string>
-    <string name="avail_check_now">Проверить сейчас</string>
-    <string name="network_diag_title">Дополнительная диагностика сети</string>
-    <string name="network_diag_hint">Проверяет DNS, сравнивает сайты из двух групп и может отправить 64 КБ на контрольный узел. Это дополнительные признаки, не окончательный диагноз и не тест всех подсетей.</string>
-    <string name="network_diag_dns_button">Проверить DNS</string>
-    <string name="network_diag_whitelist_button">Сравнить сайты и проверить признаки белого списка</string>
-    <string name="network_diag_upload_button">Проверить отправку 64 КБ</string>
-    <string name="network_diag_running">Проверка выполняется…</string>
+    <string name="avail_check_now">Проверить доступность</string>
+    <string name="network_diag_global_button">Глобальная диагностика сети</string>
+    <string name="network_diag_global_hint">Проверит DNS, доступность контрольных сайтов, признаки белого списка и отправку 64 КБ. Идёт напрямую, без VPN; собственный туннель после проверки останется выключенным.</string>
+    <string name="network_diag_running">Глобальная диагностика выполняется…</string>
     <string name="network_diag_busy">Сначала дождись окончания подбора или проверки доступности.</string>
     <string name="network_diag_foreign_vpn">Не могу автоматически отключить VPN другого приложения (%1$s). Отключите его в самом приложении и повторите проверку.</string>
     <string name="network_diag_stop_timeout">Туннель ещё отключается — диагностика не запущена. Повторите через несколько секунд.</string>
@@ -663,6 +660,13 @@
     <string name="lists_source_note">Списки загружаются из allow-domains на GitHub и кешируются на телефоне. «Обновить списки» скачивает свежие данные и пересобирает маршруты; устаревший кеш также обновляется при подборе.</string>
     <string name="sites_hint">Что должно идти через туннель: домен (chatgpt.com), ссылка, адрес (1.2.3.4) или подсеть (10.0.0.0/8) — по одному в строке. Домены превращаются в адреса через DoH; поддомены с другими адресами пишите отдельно.</string>
     <string name="hint_tunnel_sites">Сайты, адреса, подсети</string>
+    <string name="sites_first_exit_label">Первый выход (WARP)</string>
+    <string name="sites_second_exit_label">Второй выход</string>
+    <string name="sites_second_exit_note">Сайты из этого поля и списки, назначенные второму выходу, идут через второй канал. Для подключения и обновления адресов настройте второй выход на вкладке «Обход».</string>
+    <string name="list_exit_first">Первый выход (WARP)</string>
+    <string name="list_exit_second">Второй выход</string>
+    <string name="list_exit_first_short">WARP</string>
+    <string name="list_exit_second_short">2-й выход</string>
     <string name="btn_build_sites">Найти адреса сайтов</string>
     <string name="sites_state_none">Сайтов пока нет — впишите хотя бы один.</string>
     <string name="sites_state_built">Сайтов: %1$d → маршрутов: %2$d · собрано %3$s</string>
@@ -743,11 +747,11 @@
     <string name="dirty_sites">сайты в туннеле</string>
     <string name="dirty_second_sources">второй выход: списки сайтов</string>
     <string name="sheet_sites_switch">Через туннель — только эти сайты</string>
-    <string name="sheet_lists_switch">Через туннель — только сайты из отмеченных списков</string>
+    <string name="sheet_lists_switch">Через туннель — только сайты из списков</string>
     <string name="tunneling_saved_reconnect">Туннелирование сохранено — переподключаю туннель</string>
     <string name="tunneling_saved">Туннелирование сохранено — применится при включении туннеля</string>
-    <string name="second_sources_label">Через второй выход идут:</string>
-    <string name="second_sources_note">Отметьте списки для второго выхода. Совпавшие адреса браузера и связанных приложений пойдут туда; остальные выбранные списки — через WARP. Если адрес попал в оба набора, второй выход побеждает. Ручное правило приложения важнее.</string>
+    <string name="second_sources_label">Выход для списков</string>
+    <string name="second_sources_note">Выход назначается рядом с каждым списком во вкладке «Списки». Браузер в режиме «по спискам» использует назначение выбранного списка.</string>
     <string name="second_src_ru_blocked">Сайты, закрытые для российских адресов (Grok, Adobe, Canva, Atlassian и другие)</string>
     <string name="second_src_openai">ChatGPT / OpenAI</string>
     <string name="second_src_claude">Claude / Anthropic</string>
@@ -1084,7 +1088,7 @@
     <string name="design_classic_long">Классический — прежний вид</string>
     <string name="tone_label">Цвет</string>
     <!-- «Обход» гармошкой (с 1.10.49-beta8): подписи под заголовками разделов. -->
-    <string name="group_avail_summary">Что открывается через туннель и без VPN; проверить сейчас</string>
+    <string name="group_avail_summary">Что открывается через туннель и без VPN; проверка доступности и глобальная диагностика сети</string>
     <string name="group_dpi_summary">Проверка провайдера, обход DPI в туннеле, свой приём</string>
     <string name="group_tg_summary">Найти и проверить прокси MTProto, добавить в Telegram одной кнопкой</string>
     <string name="group_second_title">Второй выход</string>

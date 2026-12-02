@@ -11,8 +11,8 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-7: app-first routing safeguards and expanded SNI candidates for MASQUE fallback.
-        versionCode = 121
+        // Rebuilt beta3-7: higher Android versionCode so it can replace earlier beta APKs.
+        versionCode = 123
         versionName = "1.10.51-beta3-7"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».

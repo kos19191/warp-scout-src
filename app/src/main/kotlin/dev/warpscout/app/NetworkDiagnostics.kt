@@ -97,6 +97,24 @@ object NetworkDiagnostics {
         }
     }
 
+    /** Full direct-network audit: DNS comparison, whitelist signals/site controls, then a 64 KiB upload. */
+    fun globalReport(progress: (String) -> Unit = {}): List<String> {
+        val lines = mutableListOf<String>()
+        fun section(title: String, report: () -> List<String>) {
+            progress(title)
+            lines += ""
+            lines += "══ $title ══"
+            report().forEach { line ->
+                lines += line
+                progress(line)
+            }
+        }
+        section("DNS: системный ответ и два DoH-контроля") { dnsReport() }
+        section("Сайты и признаки белых списков") { whitelistReport(progress) }
+        section("Отправка контрольных 64 КБ") { uploadReport() }
+        return lines
+    }
+
     /** Run the existing whitelist heuristic plus real HTTPS controls from both comparison groups. */
     fun whitelistReport(progress: (String) -> Unit = {}): List<String> {
         val probe = ResourceProber()
