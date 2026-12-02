@@ -23,6 +23,17 @@ class Prefs(private val context: Context) {
 
     private val sp = context.getSharedPreferences("warpscout", Context.MODE_PRIVATE)
 
+    /** Начальные адресные настройки — одинаковые при первой установке и общем сбросе. */
+    private fun applyFirstInstallRouteDefaults() {
+        sp.edit()
+            .putInt("routesMode", 2)
+            .putStringSet("allowBlock", setOf("all-blocked"))
+            .putStringSet("secondSources", emptySet())
+            // По умолчанию учитывать сигналы whitelist при подборе.
+            .putBoolean("considerWhitelist", true)
+            .apply()
+    }
+
     init {
         val freshInstall = sp.all.isEmpty()
         // Начальные экраны (с 1.10.44, в бете — с 1.10.44-beta6) — только после новой установки. Решаем
@@ -73,13 +84,12 @@ class Prefs(private val context: Context) {
         }
         // Beta3-8: стартуем с режима «только сайты из списков» и единственного большого списка
         // Russia all. Список уже поставляется источником allow-domains — встроенную копию не создаём.
-        if (freshInstall) {
-            sp.edit()
-                .putInt("routesMode", 2)
-                .putStringSet("allowBlock", setOf("all-blocked"))
-                .putStringSet("secondSources", emptySet())
-                .putBoolean("considerWhitelist", false)
-                .apply()
+        if (freshInstall) applyFirstInstallRouteDefaults()
+        // Даже если ранняя версия/путь создания Prefs успели заполнить другие ключи до экрана,
+        // отсутствие именно выбора списков означает, что пользователь его ещё не задавал.
+        // Не подменяем пустой сохранённый выбор: проверяем contains(), а не ifEmpty().
+        if (!sp.contains("allowBlock")) {
+            sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
         }
         // Переводим именно прежний стартовый набор beta3-6/7 на Russia all; любые ручные
         // настройки пользователя (включая другой режим или список) не перезаписываем.
@@ -367,7 +377,11 @@ class Prefs(private val context: Context) {
      * ровно как при первом запуске.
      */
     fun clearAll() {
+        // Не полагаемся на следующий экземпляр Prefs для повторного применения defaults: сервис
+        // синхронизируется сразу после очистки, а экран может быть пересоздан позже. Записываем
+        // исходный выбор Russia all и режим списков прямо здесь — как на чистой установке.
         sp.edit().clear().commit()
+        applyFirstInstallRouteDefaults()
         pushToService()
     }
 
@@ -595,7 +609,7 @@ class Prefs(private val context: Context) {
         appExitsActive().filterValues { it == dev.warpscout.core.tunnel.AppExit.SECOND }.keys
 
     var allowBlockIds: Set<String>
-        get() = sp.getStringSet("allowBlock", null) ?: dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS.toSet()
+        get() = sp.getStringSet("allowBlock", null)?.toSet() ?: setOf("all-blocked")
         set(v) {
             sp.edit().putStringSet("allowBlock", v).apply()
             // Список YouTube решает, добавлять ли сети Google для видео (с 1.10.33, см. youtubeTunneled).

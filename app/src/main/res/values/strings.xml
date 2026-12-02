@@ -497,7 +497,8 @@
     <string name="feat_freeze">Менять точку, если загрузка встаёт</string>
     <string name="feat_dns">DNS через туннель при раздельных маршрутах</string>
     <string name="feat_abroad">Искать выход за рубежом, если выход в России (на зарядке, экран выключен, раз в сутки)</string>
-    <string name="consider_whitelist_title">Учитывать белые списки (ТСПУ)</string>
+    <string name="consider_whitelist_title">Учитывать признаки белых списков при подборе</string>
+    <string name="consider_whitelist_summary">Делает предварительные сетевые пробы и учитывает их результат при диагностике. Это не точный диагноз ТСПУ и не подтверждение, что VPN-туннель работает.</string>
     <string name="tunnel_priority_legacy">Как в 1.10.50 — доступность, выход, затем скорость</string>
     <string name="tunnel_priority_speed">Скорость — пинг и скорость загрузки</string>
     <string name="tunnel_priority_availability">Доступность — больше сайтов и сервисов открывается</string>

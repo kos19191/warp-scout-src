@@ -2012,6 +2012,16 @@
                         android:layout_height="wrap_content"
                         android:text="@string/consider_whitelist_title" />
 
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="16dp"
+                        android:layout_marginEnd="16dp"
+                        android:layout_marginBottom="8dp"
+                        android:text="@string/consider_whitelist_summary"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchFeatAutoStart"
                         android:layout_width="match_parent"

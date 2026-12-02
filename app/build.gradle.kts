@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Rebuilt beta3-7: higher Android versionCode so it can replace earlier beta APKs.
-        versionCode = 123
-        versionName = "1.10.51-beta3-7"
+        // Beta3-8: next Android versionCode so it upgrades beta3-7 without creating another app id.
+        versionCode = 124
+        versionName = "1.10.51-beta3-8"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
