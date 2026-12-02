@@ -41,7 +41,6 @@ import dev.warpscout.core.net.EndpointPool
 import dev.warpscout.core.net.EndpointSpec
 import dev.warpscout.core.net.ExitSite
 import dev.warpscout.core.net.NetSettings
-import dev.warpscout.core.net.HttpClient
 import dev.warpscout.core.keys.MasqueKeySource
 import dev.warpscout.core.net.SpeedTest
 import dev.warpscout.core.net.TelegramChoice
@@ -2013,12 +2012,6 @@ class WarpVpnService : VpnService() {
     }
 
     private fun scheduleMasqueFallback(cfg: WarpConfig, startId: Int, myEpoch: Int): Boolean {
-        // Keep fallback fail-closed until Cloudflare's CONNECT-IP authority, endpoint, auth profile,
-        // and peer pin are confirmed against credentials supplied by the user.
-        if (!MASQUE_CLOUDFLARE_PROFILE_VALIDATED) {
-            TunnelDebug.stage("MASQUE reserve disabled: Cloudflare endpoint and credentials are not yet verified")
-            return false
-        }
         if (quietSession || !isWarpPeer(cfg) || serviceSettings().primaryProton ||
             !runCatching { Prefs(this).considerWhitelist }.getOrDefault(false)
         ) return false
@@ -2032,41 +2025,15 @@ class WarpVpnService : VpnService() {
                 if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
                 TunnelDebug.stage("UDP/WireGuard не подтвердил рабочую сессию; переключатель белых списков включён — готовлю MASQUE H2/TCP резерв")
                 val account = MasqueKeySource(
-                    http = HttpClient(timeoutMs = 5000),
                     store = KeyVault(this).masqueAccountStore(),
-                    fetchBody = { url ->
-                        val target = java.net.URL(url)
-                        val baseNetwork = underlyingNetwork() ?: baselineNetwork
-                        val conn = (baseNetwork?.openConnection(target) as? java.net.HttpURLConnection)
-                            ?: (target.openConnection() as java.net.HttpURLConnection)
-                        try {
-                            conn.connectTimeout = 5000
-                            conn.readTimeout = 5000
-                            conn.setRequestProperty("User-Agent", "WilyScout/1.10.51")
-                            val code = conn.responseCode
-                            if (code !in 200..299) throw java.io.IOException("HTTP $code")
-                            val out = java.io.ByteArrayOutputStream()
-                            conn.inputStream.use { input ->
-                                val buffer = ByteArray(2048)
-                                while (true) {
-                                    val n = input.read(buffer)
-                                    if (n < 0) break
-                                    if (out.size() + n > 32 * 1024) throw java.io.IOException("MASQUE profile too large")
-                                    out.write(buffer, 0, n)
-                                }
-                            }
-                            out.toString(Charsets.UTF_8.name())
-                        } finally {
-                            conn.disconnect()
-                        }
-                    }
+                    mirrors = emptyList()
                 ).account { TunnelDebug.stage(it) }
                 if (!MasqueKeySource.validMasqueKeys(account)) throw IllegalStateException("MASQUE account keys are invalid")
                 if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
                 val masqueCfg = cfg.copy(
                     name = "Cloudflare MASQUE",
                     account = account,
-                    endpoint = Endpoint("162.159.198.1", 443),
+                    endpoint = Endpoint("162.159.198.2", 443),
                     junk = JunkLibrary.none(),
                     mtu = cfg.mtu.coerceIn(576, 1280),
                     comments = cfg.comments + "Cloudflare MASQUE H2/TCP reserve; client EC credentials"
@@ -7064,7 +7031,6 @@ class WarpVpnService : VpnService() {
 
     companion object {
         private const val MASQUE_MARKER = "# WarpScout-Transport: MASQUE-H2"
-        private const val MASQUE_CLOUDFLARE_PROFILE_VALIDATED = false
         private const val MASQUE_FIRST_TRAFFIC_TIMEOUT_MS = 20_000L
         private const val MASQUE_RETRY_COOLDOWN_MS = 5 * 60 * 1000L
 

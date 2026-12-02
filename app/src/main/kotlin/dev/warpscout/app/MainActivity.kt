@@ -26,6 +26,7 @@ import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.model.ResourceCheck
 import dev.warpscout.core.junk.JunkLibrary
 import dev.warpscout.core.keys.KeySource
+import dev.warpscout.core.keys.MasqueKeySource
 import dev.warpscout.core.lists.AllowListPlanner
 import dev.warpscout.core.lists.AppServices
 import dev.warpscout.core.lists.ProtonFree
@@ -744,6 +745,76 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return runCatching { "\n" + dev.warpscout.core.tunnel.AppAuto.byPointText(report, appAutoStatus()) }.getOrDefault("")
     }
 
+    /** Explicit setup prevents background tunnel recovery from silently creating a Cloudflare device. */
+    private fun setupMasqueProvisioning() {
+        val vault = KeyVault(this)
+        val setupButton = binding.buttonMasqueSetup
+        val status = binding.textMasqueSetupStatus
+
+        fun updateState() {
+            val raw = vault.masqueAccountStore().load()
+            val account = raw?.let { KeySource.parseAccount(it, "local Cloudflare vault") }
+            val ready = account != null && MasqueKeySource.validMasqueKeys(account)
+            status.setText(if (ready) R.string.masque_profile_ready else R.string.masque_profile_missing)
+            setupButton.isEnabled = !ready
+            setupButton.setText(if (ready) R.string.masque_profile_ready else R.string.masque_register_button)
+        }
+
+        updateState()
+        setupButton.setOnClickListener {
+            if (vault.masqueAccountStore().load() != null) {
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.masque_register_title)
+                    .setMessage(R.string.masque_profile_exists)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()
+                return@setOnClickListener
+            }
+
+            val consentText = android.widget.TextView(this).apply {
+                text = getString(R.string.masque_register_consent)
+                setPadding(48, 24, 48, 8)
+                autoLinkMask = android.text.util.Linkify.WEB_URLS
+                movementMethod = android.text.method.LinkMovementMethod.getInstance()
+            }
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.masque_register_title)
+                .setView(consentText)
+                .setNegativeButton(R.string.masque_register_cancel, null)
+                .setPositiveButton(R.string.masque_register_accept) { _, _ ->
+                    setupButton.isEnabled = false
+                    status.setText(R.string.masque_register_progress)
+                    Thread({
+                        val result = runCatching {
+                            vault.ensureEncryptionAvailable()
+                            val profile = MasqueAccountProvisioner(applicationContext).registerAndEnroll()
+                            val account = KeySource.parseAccount(profile, "Cloudflare official registration")
+                                ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
+                            if (!MasqueKeySource.validMasqueKeys(account)) {
+                                throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
+                            }
+                            vault.masqueAccountStore().save(profile)
+                        }
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            setupButton.isEnabled = true
+                            if (result.isSuccess) {
+                                TunnelDebug.stage("Cloudflare MASQUE device registered; credentials encrypted in Android Keystore")
+                                updateState()
+                                android.widget.Toast.makeText(this, R.string.masque_register_success, android.widget.Toast.LENGTH_LONG).show()
+                            } else {
+                                val error = result.exceptionOrNull()
+                                val detail = error?.message?.take(140) ?: error?.javaClass?.simpleName ?: "unknown error"
+                                status.text = getString(R.string.masque_register_failed, detail)
+                                TunnelDebug.error("Cloudflare MASQUE registration failed", detail)
+                            }
+                        }
+                    }, "warpscout-masque-register").apply { isDaemon = true; start() }
+                }
+                .show()
+        }
+    }
+
     /**
      * Переключатели автоматики. Сервис читает их из своего снимка при каждом решении, поэтому
      * действуют сразу; «DNS через туннель» — при следующем подъёме (это маршруты туннеля).
@@ -790,6 +861,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.switchConsiderWhitelist.isChecked = prefs.considerWhitelist
         bind(binding.switchConsiderWhitelist, getString(R.string.consider_whitelist_title),
             { prefs.considerWhitelist }, { prefs.considerWhitelist = it })
+        setupMasqueProvisioning()
         val autoStartAfterStop = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("autoStartAfterManualStop")
             ?: error("autoStartAfterManualStop switch missing from expanded settings")
         bind(binding.switchFeatAutoStart, getString(R.string.feat_autostart), { prefs.featAutoStart }, {

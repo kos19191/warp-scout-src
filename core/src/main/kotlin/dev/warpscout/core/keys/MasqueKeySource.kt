@@ -6,8 +6,8 @@ import dev.warpscout.core.net.HttpClient
 
 /**
  * MASQUE uses a separate ECDSA client certificate and address lease; it must never reuse the
- * regular WARP Curve25519 account. The configured generator mirrors return the MASQUE profile
- * format already used by the upstream config generator (privKey, peer_pub, client_ipv4/6).
+ * regular WARP Curve25519 account. User-initiated Cloudflare API registration stores the profile
+ * as privKey, peer_pub, client_ipv4, and client_ipv6. Unverified mirror defaults are empty.
  */
 class MasqueKeySource(
     private val http: HttpClient = HttpClient(timeoutMs = 5000),
@@ -41,7 +41,10 @@ class MasqueKeySource(
             progress("MASQUE: using encrypted cached credentials; mirrors unavailable")
             return cached
         }
-        throw KeySource.AllMirrorsFailed("MASQUE credentials unavailable: ${errors.joinToString("; ").take(240)}")
+        throw KeySource.AllMirrorsFailed(
+            if (mirrors.isEmpty()) "No Cloudflare MASQUE profile is registered; open Settings and register a device first"
+            else "MASQUE credentials unavailable: ${errors.joinToString("; ").take(240)}"
+        )
     }
 
     companion object {

@@ -22,6 +22,12 @@ class KeyVault(context: Context) {
 
     private val prefs = context.getSharedPreferences("warpscout_vault", Context.MODE_PRIVATE)
 
+    init {
+        // Earlier beta builds could cache a profile from unverified third-party mirrors. Never
+        // reuse that material as an official Cloudflare registration/pinning record.
+        prefs.edit().remove(LEGACY_UNVERIFIED_MASQUE_ACCOUNT).apply()
+    }
+
     private fun secretKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (ks.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
@@ -72,6 +78,16 @@ class KeyVault(context: Context) {
 
     fun clear() = prefs.edit().clear().apply()
 
+    /** Fail before creating a remote device if encrypted local credential storage is unavailable. */
+    fun ensureEncryptionAvailable() {
+        val probe = "$ALIAS_MASQUE_ACCOUNT.keystore-probe"
+        if (!put(probe, "ok") || get(probe) != "ok") {
+            prefs.edit().remove(probe).commit()
+            throw SecurityException("Android Keystore encryption failed; MASQUE registration was not started")
+        }
+        prefs.edit().remove(probe).commit()
+    }
+
     /** [AccountStore] из ядра поверх хранилища: кеш аккаунта генератора лежит в вольте. */
     fun accountStore(): AccountStore = accountStore(ALIAS_ACCOUNT, ALIAS_ACCOUNT_PLAIN)
 
@@ -99,6 +115,7 @@ class KeyVault(context: Context) {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val ALIAS_ACCOUNT = "account"
         const val ALIAS_ACCOUNT_PLAIN = "account.plain"
-        const val ALIAS_MASQUE_ACCOUNT = "masque.account"
+        const val ALIAS_MASQUE_ACCOUNT = "masque.cloudflare-api.account"
+        private const val LEGACY_UNVERIFIED_MASQUE_ACCOUNT = "masque.account"
     }
 }

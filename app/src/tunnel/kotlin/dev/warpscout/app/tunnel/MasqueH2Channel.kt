@@ -171,7 +171,7 @@ class MasqueH2Channel(
             override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
             override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {
                 if (chain.isNullOrEmpty()) throw java.security.cert.CertificateException("empty Cloudflare certificate chain")
-                val matches = chain.any { cert -> cert.publicKey.encoded.contentEquals(peerKey.encoded) }
+                val matches = chain.first().publicKey.encoded.contentEquals(peerKey.encoded)
                 if (!matches) throw java.security.cert.CertificateException("Cloudflare MASQUE peer key pin mismatch")
             }
         }
