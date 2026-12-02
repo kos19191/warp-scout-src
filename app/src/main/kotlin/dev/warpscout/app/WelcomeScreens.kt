@@ -16,7 +16,8 @@ import dev.warpscout.app.databinding.ItemAppRowBinding
 /**
  * Начальные экраны (бета, с 1.10.44-beta6). Человек попросил 25.11: «Давай сделаем в начале запуска
  * приложения пару подсказок, начальные экраны… Это окно должно быть только при первом запуске».
- * Показываются после новой установки, один раз (Prefs.welcomePending):
+ * Показываются после новой установки, один раз (Prefs.welcomePending): сначала выбор быстрого старта
+ * или настройки вручную, затем при ручном выборе:
  *
  *  1. Какие приложения пускать через туннель — список с поиском; отмечено то, что приложение отметило
  *     бы само (WelcomeApps.preset). «Сохранить» или «Пропустить».
@@ -54,6 +55,9 @@ class WelcomeScreens(
         /** Экраны закрыты — больше не показывать. [how] — для журнала. */
         fun finished(how: String)
 
+        /** Быстрый старт: закрыть приветствие и только подобрать точки, без VPN-разрешения. */
+        fun quickStart()
+
         /** «Настроить» второй выход. */
         fun setupSecond()
 
@@ -63,7 +67,7 @@ class WelcomeScreens(
 
     private var dialog: AppCompatDialog? = null
     private var views: DialogWelcomeBinding? = null
-    private var page = PAGE_APPS
+    private var page = PAGE_INTRO
     private var apps: List<App> = emptyList()
     private var loaded = false
     private var preset: Set<String> = emptySet()
@@ -102,7 +106,7 @@ class WelcomeScreens(
         padForSystemBars(v.root)
         setupApps(v)
         setupSecond(v)
-        showPage(if (startPage == PAGE_SECOND) PAGE_SECOND else PAGE_APPS)
+        showPage(startPage.coerceIn(PAGE_INTRO, PAGE_SECOND))
         d.show()
         val known = host.knownApps()
         if (known.isNotEmpty()) {
@@ -148,6 +152,7 @@ class WelcomeScreens(
             row.appCheck.visibility = View.VISIBLE
             row.appCheck.isChecked = app.pkg in checked
             // Выход приложения здесь не выбирают: второго выхода ещё нет.
+            row.appAutoStatus.visibility = View.GONE
             row.appExit.visibility = View.GONE
             row.appExit.setOnClickListener(null)
             // Иконку читаем, только когда строка видна, и запоминаем: их сотни, а видно десяток.
@@ -160,6 +165,10 @@ class WelcomeScreens(
     }
 
     private fun setupApps(v: DialogWelcomeBinding) {
+        v.welcomeIntroManual.setOnClickListener { showPage(PAGE_APPS) }
+        v.welcomeIntroSkip.setOnClickListener {
+            finish("приветствие — «Не хочу ничего решать»") { host.quickStart() }
+        }
         v.welcomeAppsList.adapter = adapter
         v.welcomeAppsList.setOnItemClickListener { _, _, position, _ ->
             val app = visible.getOrNull(position) ?: return@setOnItemClickListener
@@ -231,16 +240,18 @@ class WelcomeScreens(
         val v = views ?: return
         page = p
         hideKeyboard(v)
+        v.welcomeIntro.visibility = if (p == PAGE_INTRO) View.VISIBLE else View.GONE
         v.welcomePageApps.visibility = if (p == PAGE_APPS) View.VISIBLE else View.GONE
         v.welcomePageSecond.visibility = if (p == PAGE_SECOND) View.VISIBLE else View.GONE
-        v.welcomeStep.text = s(R.string.welcome_step, p + 1, PAGES)
+        v.welcomeStep.visibility = if (p == PAGE_INTRO) View.GONE else View.VISIBLE
+        v.welcomeStep.text = s(R.string.welcome_step, p, PAGES - 1)
     }
 
     private fun back() {
-        if (page == PAGE_SECOND) {
-            showPage(PAGE_APPS)
-        } else {
-            finish("закрыты кнопкой «Назад»") {}
+        when (page) {
+            PAGE_SECOND -> showPage(PAGE_APPS)
+            PAGE_APPS -> showPage(PAGE_INTRO)
+            else -> finish("закрыты кнопкой «Назад»") {}
         }
     }
 
@@ -264,8 +275,9 @@ class WelcomeScreens(
     }
 
     companion object {
-        const val PAGE_APPS = 0
-        const val PAGE_SECOND = 1
-        private const val PAGES = 2
+        const val PAGE_INTRO = 0
+        const val PAGE_APPS = 1
+        const val PAGE_SECOND = 2
+        private const val PAGES = 3
     }
 }

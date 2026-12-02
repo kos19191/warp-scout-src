@@ -5,6 +5,7 @@
   надёжно на всех версиях Android.
 -->
 <com.google.android.material.button.MaterialButton xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     style="@style/Widget.Material3.Button.OutlinedButton"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
@@ -12,4 +13,6 @@
     android:minWidth="0dp"
     android:paddingStart="8dp"
     android:paddingEnd="8dp"
+    app:strokeColor="#FFFF8A00"
+    app:strokeWidth="2dp"
     android:textAppearance="?attr/textAppearanceLabelMedium" />

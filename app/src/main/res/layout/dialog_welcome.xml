@@ -22,6 +22,45 @@
         android:textAppearance="?attr/textAppearanceLabelLarge"
         android:textColor="?attr/colorPrimary" />
 
+    <!-- Первый запуск: необязательный выбор сценария до двух существующих экранов. -->
+    <LinearLayout
+        android:id="@+id/welcomeIntro"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/welcome_intro_title"
+            android:textAppearance="?attr/textAppearanceHeadlineSmall" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/welcome_intro_text"
+            android:textAppearance="?attr/textAppearanceBodyMedium"
+            android:textColor="?attr/colorOnSurfaceVariant" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/welcomeIntroSkip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="@string/welcome_intro_skip" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/welcomeIntroManual"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/welcome_intro_manual" />
+    </LinearLayout>
+
     <!-- Страница 1: приложения. Отмечено то, что приложение отметило бы само (WelcomeApps.preset). -->
     <LinearLayout
         android:id="@+id/welcomePageApps"

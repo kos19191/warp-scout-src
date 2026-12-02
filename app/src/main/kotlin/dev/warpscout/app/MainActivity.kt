@@ -121,6 +121,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Кнопки выхода в строках вкладки «Туннелирование» (с 1.10.39): пакет → кнопка. */
     private val appExitButtons = HashMap<String, com.google.android.material.button.MaterialButton>()
     private val appExitStatusViews = HashMap<String, android.widget.TextView>()
+    /** Статус в шторке списка приложений упрощённого экрана, отдельно от списка вкладки «Маршруты». */
+    private val appRowExitStatusViews = HashMap<String, android.widget.TextView>()
 
     /** Список вкладки «Туннелирование» построен с кнопками выхода — чтобы перестроить, когда это меняется. */
     private var appExitsShown = false
@@ -757,7 +759,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val now = System.currentTimeMillis()
         val liveStatus = status?.takeIf { now - it.at in 0..(2 * dev.warpscout.core.tunnel.AppAuto.GAP_MS) }
         val tunnelState = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
-        appExitStatusViews.forEach { (pkg, view) ->
+        (appExitStatusViews.entries + appRowExitStatusViews.entries).forEach { (pkg, view) ->
             if (!prefs.secondExitOn || (prefs.appExits[pkg] ?: AppExit.AUTO) != AppExit.AUTO) {
                 view.visibility = View.GONE
                 return@forEach
@@ -1306,7 +1308,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         runCatching {
             accordion.add(GROUP_CONN, binding.groupConnHead, binding.groupConnBody, binding.groupConnArrow)
-            accordion.add(GROUP_AUTO, binding.groupAutoHead, binding.groupAutoBody, binding.groupAutoArrow)
             accordion.add(GROUP_EXPORT, binding.groupExportHead, binding.groupExportBody, binding.groupExportArrow)
             accordion.add(GROUP_BACKUP, binding.groupBackupHead, binding.groupBackupBody, binding.groupBackupArrow)
             accordion.add(GROUP_UPDATES, binding.groupUpdatesHead, binding.groupUpdatesBody, binding.groupUpdatesArrow)
@@ -1387,6 +1388,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             accordion.add(GROUP_BYPASS_AVAIL, binding.bypassAvailHead, binding.bypassAvailBody, binding.bypassAvailArrow)
             accordion.add(GROUP_BYPASS_DPI, binding.bypassDpiHead, binding.bypassDpiBody, binding.bypassDpiArrow)
             accordion.add(GROUP_BYPASS_TG, binding.bypassTgHead, binding.bypassTgBody, binding.bypassTgArrow)
+            accordion.add(GROUP_BYPASS_AUTO, binding.groupAutoHead, binding.groupAutoBody, binding.groupAutoArrow)
             accordion.add(GROUP_BYPASS_SECOND, binding.bypassSecondHead, binding.bypassSecondBody, binding.bypassSecondArrow)
             bypassGroups = accordion
         }.onFailure { t ->
@@ -2731,7 +2733,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * 5 точек не поднялась» сразу после «сеть чистая», плюс падения по таймауту foreground).
      * Подключение идёт строго после того, как движок закончил.
      */
-    private fun startScan(autoConnect: Boolean, mode: Int = Engine.SCAN_CURRENT) {
+    private fun startScan(
+        autoConnect: Boolean,
+        mode: Int = Engine.SCAN_CURRENT,
+        requestVpnPermission: Boolean = true,
+    ) {
         if (connecting) {
             banner(getString(R.string.scan_busy_connecting))
             return
@@ -2752,8 +2758,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         // Разрешение запрашиваем до отключения текущего туннеля и до запуска сетевых проб.
         // После ответа Android автоматически продолжаем именно тот поиск, который попросил человек.
-        if (tunnel.supported && !tunnel.ensurePermission(this)) {
-            pendingVpnPermissionAction = { startScan(autoConnect, mode) }
+        if (requestVpnPermission && tunnel.supported && !tunnel.ensurePermission(this)) {
+            pendingVpnPermissionAction = { startScan(autoConnect, mode, requestVpnPermission = true) }
             banner(getString(R.string.vpn_permission_requesting))
             return
         }
@@ -7687,7 +7693,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun maybeShowWelcome(saved: Bundle?) {
         if (!prefs.welcomePending) return
         if (welcome?.isShowing == true) return
-        val page = saved?.getInt(STATE_WELCOME_PAGE, WelcomeScreens.PAGE_APPS) ?: WelcomeScreens.PAGE_APPS
+        val page = saved?.getInt(STATE_WELCOME_PAGE, WelcomeScreens.PAGE_INTRO) ?: WelcomeScreens.PAGE_INTRO
         val checked = saved?.getStringArrayList(STATE_WELCOME_CHECKED)
         TunnelDebug.stage(
             if (saved == null) "начальные экраны: новая установка — показываю"
@@ -7722,8 +7728,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         override fun finished(how: String) {
             welcome = null
             prefs.welcomePending = false
-            if (how == "второй выход — «Пропустить»") prefs.protonAutoSetupDisabled = true
+            if (how == "второй выход — «Пропустить»" || how == "приветствие — «Не хочу ничего решать»") {
+                prefs.protonAutoSetupDisabled = true
+            }
             TunnelDebug.stage("начальные экраны: пройдены — $how")
+        }
+
+        override fun quickStart() {
+            // Только подбор точек: туннель не поднимаем, диалог разрешения VPN не открываем,
+            // автоматическую настройку второго выхода не запускаем.
+            startScan(autoConnect = false, requestVpnPermission = false)
         }
 
         override fun setupSecond() = beginAutomaticProtonSetup()
@@ -8050,10 +8064,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     ""
                 }
                 row.appPackage.text = if (joined.isEmpty()) app.pkg else getString(R.string.apps_row_companion, app.pkg, joined)
+                row.appAutoStatus.visibility = View.GONE
                 row.appCheck.isChecked = app.pkg in selected
                 // В «Все приложения» отмечать нечего — строка только для выхода (с 1.10.39).
                 row.appCheck.visibility = if (mode == Prefs.APPS_ALL) View.GONE else View.VISIBLE
                 val rule = exits[app.pkg] ?: AppExit.AUTO
+                if (exitsOn && rule == AppExit.AUTO) {
+                    appRowExitStatusViews[app.pkg] = row.appAutoStatus
+                    refreshAppExitStatusViews()
+                } else {
+                    appRowExitStatusViews.remove(app.pkg)
+                }
                 row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
                 if (exitsOn) {
                     row.appExit.text = exitLabelFor(app.pkg, rule)
@@ -9374,7 +9395,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         /** Разделы «Настроек» (ключи в Prefs.settingsOpen — не переименовывать). */
         const val GROUP_CONN = "conn"
-        const val GROUP_AUTO = "auto"
         const val GROUP_EXPORT = "export"
         const val GROUP_BACKUP = "backup"
         const val GROUP_UPDATES = "updates"
@@ -9389,6 +9409,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val GROUP_BYPASS_AVAIL = "bypass_avail"
         const val GROUP_BYPASS_DPI = "bypass_dpi"
         const val GROUP_BYPASS_TG = "bypass_tg"
+        const val GROUP_BYPASS_AUTO = "auto"
         const val GROUP_BYPASS_SECOND = "bypass_second"
 
         /** Что настраивается на вкладке «Туннелирование» и в шторке (с 1.10.31). */
