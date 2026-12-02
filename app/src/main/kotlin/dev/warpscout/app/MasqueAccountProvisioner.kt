@@ -24,14 +24,15 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Explicit, user-initiated Cloudflare WARP registration and MASQUE key enrollment.
- * Mirrors are deliberately not involved: API credentials and the peer-key pin come from
- * api.cloudflareclient.com over normal platform-verified HTTPS.
+ * Cloudflare WARP registration and MASQUE key enrollment over platform-verified HTTPS.
+ * Prefer an already-working Android VPN network as the API route (it can bypass a provider block);
+ * otherwise use a validated non-VPN network. Mirrors are deliberately not involved.
  */
 class MasqueAccountProvisioner(private val context: Context) {
 
     fun registerAndEnroll(progress: (String) -> Unit = {}): String {
-        val network = selectNonVpnNetwork()
+        val (network, routeLabel) = selectRegistrationNetwork()
+        progress("route:$routeLabel")
         val api = "$API_ROOT/$API_VERSION"
         val random = SecureRandom()
 
@@ -157,19 +158,29 @@ class MasqueAccountProvisioner(private val context: Context) {
         }
     }
 
-    private fun selectNonVpnNetwork(): Network {
+    private fun selectRegistrationNetwork(): Pair<Network, String> {
         val manager = context.getSystemService(ConnectivityManager::class.java)
             ?: throw IllegalStateException("Android network service is unavailable")
         val candidates = manager.allNetworks.mapNotNull { network ->
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
-            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-            ) network to caps else null
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) network to caps else null
         }
-        return candidates.firstOrNull { it.second.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) }?.first
-            ?: candidates.firstOrNull()?.first
-            ?: throw IllegalStateException("No non-VPN network is available for Cloudflare registration")
+        // When WARP is already connected, use its Android VPN Network for the Cloudflare API.
+        // The former non-VPN-only binding sent /reg directly through the carrier, which can time out
+        // on networks that block Cloudflare's registration host even though WARP itself works.
+        val vpn = candidates.filter { it.second.hasTransport(NetworkCapabilities.TRANSPORT_VPN) }
+        vpn.firstOrNull { it.second.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) }
+            ?.let { return it.first to "active VPN route" }
+        vpn.firstOrNull()?.let { return it.first to "active VPN route (unvalidated)" }
+        val nonVpn = candidates.filter {
+            it.second.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                !it.second.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+        nonVpn.firstOrNull { it.second.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) }
+            ?.let { return it.first to "validated direct network" }
+        nonVpn.firstOrNull()?.let { return it.first to "direct network" }
+        candidates.firstOrNull()?.let { return it.first to "available network" }
+        throw IllegalStateException("No internet network is available for Cloudflare registration")
     }
 
     private fun decodePublicKey(value: String): ByteArray {

@@ -121,6 +121,15 @@ class Prefs(private val context: Context) {
             }
             sp.edit().putBoolean("routeBuiltinRemovedMigrated", true).apply()
         }
+        // Previous builds could persist an empty selection. Seed Russia All once so the first
+        // list-routing screen after upgrade has the requested checkbox checked.
+        if (!sp.getBoolean("russiaAllEmptySelectionMigrated", false)) {
+            val selected = sp.getStringSet("allowBlock", null)?.toSet()
+            if (sp.getInt("routesMode", 2) == 2 && selected.isNullOrEmpty()) {
+                sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
+            }
+            sp.edit().putBoolean("russiaAllEmptySelectionMigrated", true).apply()
+        }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
 

@@ -495,14 +495,6 @@
     <string name="feat_dns">DNS через туннель при раздельных маршрутах</string>
     <string name="feat_abroad">Искать выход за рубежом, если выход в России (на зарядке, экран выключен, раз в сутки)</string>
     <string name="consider_whitelist_title">Учитывать признаки белых списков при подборе</string>
-    <string name="consider_whitelist_summary">При включении в фоне создаётся отдельное устройство Cloudflare WARP и регистрируется MASQUE-ключ. Cloudflare получит версию Android, случайный серийный номер, локаль и публичный ключ; приватный ключ остаётся на устройстве в Android Keystore. Включая переключатель, вы соглашаетесь с <a href="https://www.cloudflare.com/application/terms/">Условиями Cloudflare</a>. Регистрация не включает MASQUE-резерв: он останется выключен до проверки соединения.</string>
-    <string name="masque_profile_missing">Включите переключатель выше — регистрация Cloudflare MASQUE начнётся автоматически.</string>
-    <string name="masque_profile_ready">Профиль зарегистрирован; ключ хранится в Android Keystore. Токен регистрации не сохраняется.</string>
-    <string name="masque_auto_register_started">Регистрирую устройство Cloudflare в фоне…</string>
-    <string name="masque_register_stage_account">Запрашиваю регистрацию устройства Cloudflare (POST /reg)…</string>
-    <string name="masque_register_stage_enroll">Устройство создано; включаю MASQUE-ключ (PATCH /reg)…</string>
-    <string name="masque_register_success">Cloudflare MASQUE-профиль создан и сохранён на этом устройстве.</string>
-    <string name="masque_register_failed">Регистрация MASQUE не завершена: %1$s</string>
     <string name="tunnel_priority_legacy">Как в 1.10.50 — доступность, выход, затем скорость</string>
     <string name="tunnel_priority_speed">Скорость — пинг и скорость загрузки</string>
     <string name="tunnel_priority_availability">Доступность — больше сайтов и сервисов открывается</string>
@@ -522,7 +514,6 @@
     <string name="app_auto_none">Замеров ещё не было: они пойдут после подключения, при включённом экране.</string>
     <string name="feat_second_whole">«Второй выход» — приложение целиком: весь трафик выбранных приложений в туннель</string>
     <string name="feat_second_whole_short">«Второй выход» — приложение целиком</string>
-    <string name="feat_second_whole_note">Для TikTok и всех приложений с правилом «Второй выход», в том числе сервисов без известных адресов (например, 4PDA). При неполных маршрутах в туннель попадали только известные IP — неизвестные адреса шли мимо VPN. Пока у приложения стоит «Второй выход», в режиме «только выбранные приложения» туннель берёт весь трафик выбранных приложений: приложение с правилом идёт целиком через второй выход, а у остальных выбранных то, что раньше шло мимо туннеля, теперь идёт через WARP. Это нужно, потому что Android задаёт IP-маршруты общими для приложений. TikTok, если второй выход ляжет, ждёт его и через WARP не ходит. В режимах «все приложения» и «все, кроме выбранных» полный маршрут не включается, чтобы не менять выход остальных приложений.</string>
     <string name="feat_second_whole_apply">Маршруты поменяются при следующем подключении — сразу: «Сохранить и применить».</string>
     <!-- DNS: адреса по имени -->
     <string name="dns_by_name_pending">адрес по имени %1$s (ещё не получен)</string>

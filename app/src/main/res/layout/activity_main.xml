@@ -1726,14 +1726,6 @@
                         android:layout_height="wrap_content"
                         android:text="@string/feat_second_whole" />
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginBottom="6dp"
-                        android:text="@string/feat_second_whole_note"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
-
                     <!-- 1.10.43: эксперимент «выход для приложений — сам» и итог его замеров. -->
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchFeatAppAuto"
@@ -2011,28 +2003,6 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/consider_whitelist_title" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="16dp"
-                        android:layout_marginEnd="16dp"
-                        android:layout_marginBottom="8dp"
-                        android:text="@string/consider_whitelist_summary"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant"
-                        android:autoLink="web"
-                        android:linksClickable="true" />
-
-                    <TextView
-                        android:tag="masqueSetupStatus"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="16dp"
-                        android:layout_marginEnd="16dp"
-                        android:text="@string/masque_profile_missing"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
 
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchFeatAutoStart"
