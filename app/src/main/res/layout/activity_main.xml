@@ -2023,7 +2023,7 @@
                         android:textColor="?attr/colorOnSurfaceVariant" />
 
                     <TextView
-                        android:id="@+id/textMasqueSetupStatus"
+                        android:tag="masqueSetupStatus"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="16dp"
@@ -2033,7 +2033,7 @@
                         android:textColor="?attr/colorOnSurfaceVariant" />
 
                     <com.google.android.material.button.MaterialButton
-                        android:id="@+id/buttonMasqueSetup"
+                        android:tag="masqueSetupButton"
                         style="@style/Widget.Material3.Button.OutlinedButton"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

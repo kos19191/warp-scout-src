@@ -748,8 +748,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Explicit setup prevents background tunnel recovery from silently creating a Cloudflare device. */
     private fun setupMasqueProvisioning() {
         val vault = KeyVault(this)
-        val setupButton = binding.buttonMasqueSetup
-        val status = binding.textMasqueSetupStatus
+        val setupButton = binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("masqueSetupButton")
+            ?: error("masque setup button is missing from expanded settings")
+        val status = binding.root.findViewWithTag<android.widget.TextView>("masqueSetupStatus")
+            ?: error("masque setup status is missing from expanded settings")
 
         fun updateState() {
             val raw = vault.masqueAccountStore().load()
