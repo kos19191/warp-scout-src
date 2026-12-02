@@ -194,9 +194,10 @@ class MasqueH2Channel(
             .sslSocketFactory(SniOverridingSocketFactory(sslContext.socketFactory), pinningTrust)
             // TLS peer identity is the pinned Cloudflare key, while SNI/HTTP authority intentionally differ.
             .hostnameVerifier { _, _ -> true }
-            .dns(Dns { host ->
-                if (host.equals(CONNECT_AUTHORITY, ignoreCase = true)) listOf(pinnedIp)
-                else throw java.net.UnknownHostException("MASQUE client may only resolve its selected endpoint")
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    if (hostname.equals(CONNECT_AUTHORITY, ignoreCase = true)) listOf(pinnedIp)
+                    else throw java.net.UnknownHostException("MASQUE client may only resolve its selected endpoint")
             })
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
