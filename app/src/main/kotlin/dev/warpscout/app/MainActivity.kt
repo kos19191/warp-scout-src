@@ -5034,7 +5034,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 setOnClickListener {
                     // Отметили список — через туннель должны идти сайты из списков (с 1.10.31). В режиме
                     // браузера списки и так в деле — режим не трогаем (с 1.10.43, browserHoldsRoutes).
-                    prefs.allowBlockIds = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
+                    var selectedBlock = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
+                    if (selectedBlock.isEmpty()) {
+                        // Empty selection is interpreted as the safe default by route planning; reflect
+                        // that default visibly instead of leaving every checkbox off.
+                        listChecks["all-blocked"]?.isChecked = true
+                        selectedBlock = setOf("all-blocked")
+                    }
+                    prefs.allowBlockIds = selectedBlock
                     prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
                     if (prefs.routesMode != 2 && !browserHoldsRoutes()) binding.spinnerRoutes.setSelection(routeSpinnerPosition(2))
                     syncListLinkedApps()

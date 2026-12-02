@@ -143,6 +143,14 @@ class Prefs(private val context: Context) {
             }
             sp.edit().putBoolean("russiaAllLegacySelectionMigrated", true).apply()
         }
+        // Keep the visible selection consistent with the planner: list routing historically treated
+        // an empty/absent selection as the seven-list default, so an empty checkbox state did not
+        // mean "no lists". Russia All is now the explicit default. Do this on every startup rather
+        // than behind a one-shot migration marker (which may have been set while another route mode
+        // was active, before the user later switched to list routing).
+        if (sp.getInt("routesMode", 2) == 2 && sp.getStringSet("allowBlock", null).isNullOrEmpty()) {
+            sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
+        }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
 
@@ -505,7 +513,11 @@ class Prefs(private val context: Context) {
         }
         set(v) {
             val normalized = if (v == 1) 2 else v.coerceIn(0, 3)
-            sp.edit().putInt("routesMode", normalized).apply()
+            val edit = sp.edit().putInt("routesMode", normalized)
+            if (normalized == 2 && sp.getStringSet("allowBlock", null).isNullOrEmpty()) {
+                edit.putStringSet("allowBlock", setOf("all-blocked"))
+            }
+            edit.apply()
             // Маршруты сервис берёт из снимка (с 1.10.33) — снимок следует за настройкой.
             pushToService()
         }
@@ -661,9 +673,9 @@ class Prefs(private val context: Context) {
         appExitsActive().filterValues { it == dev.warpscout.core.tunnel.AppExit.SECOND }.keys
 
     var allowBlockIds: Set<String>
-        get() = sp.getStringSet("allowBlock", null)?.toSet() ?: setOf("all-blocked")
+        get() = sp.getStringSet("allowBlock", null)?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf("all-blocked")
         set(v) {
-            sp.edit().putStringSet("allowBlock", v).apply()
+            sp.edit().putStringSet("allowBlock", v.ifEmpty { setOf("all-blocked") }).apply()
             // Список YouTube решает, добавлять ли сети Google для видео (с 1.10.33, см. youtubeTunneled).
             pushToService()
         }
