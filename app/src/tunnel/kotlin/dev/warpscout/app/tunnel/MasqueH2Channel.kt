@@ -17,7 +17,7 @@ import java.io.IOException
 import java.math.BigInteger
 import java.net.InetAddress
 import java.net.Socket
-import java.net.SocketFactory
+import javax.net.SocketFactory
 import java.security.KeyFactory
 import java.security.KeyStore
 import java.security.PrivateKey

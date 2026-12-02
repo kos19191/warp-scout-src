@@ -82,7 +82,6 @@ class KeyVault(context: Context) {
             if (!put(ALIAS_MASQUE_ACCOUNT, raw)) {
                 throw SecurityException("MASQUE credentials were not cached because Android Keystore encryption failed")
             }
-            prefs.edit().remove(ALIAS_MASQUE_ACCOUNT_PLAIN).apply()
         }
     }
 
