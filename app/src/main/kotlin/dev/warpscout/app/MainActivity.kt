@@ -605,7 +605,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // до телефона не дошли (журнал 23.11: те же 683 маршрута с 1.10.30 до 1.10.32).
         binding.editTunnelSites.setText(prefs.tunnelSites)
         binding.switchSecondViaWarp.isChecked = prefs.secondViaWarp
-        binding.appsGroup.check(appsButtonId(prefs.appsMode))
+        binding.appsModeSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            listOf(R.string.apps_all, R.string.apps_only, R.string.apps_except).map { getString(it) }
+        )
+        binding.appsModeSpinner.setSelection(appsModePosition(prefs.appsMode), false)
         binding.checkListChecks.isChecked = prefs.checkByLists
         binding.textTargetNote.text = prefs.confTargetEnum().note
         updatePoolSummary()
@@ -847,46 +851,82 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return runCatching { "\n" + dev.warpscout.core.tunnel.AppAuto.byPointText(report, appAutoStatus()) }.getOrDefault("")
     }
 
-    /** Enabling whitelist mode authorizes a background Cloudflare registration; progress stays in the log. */
-    private fun setupMasqueProvisioning(): (Boolean) -> Unit {
-        val vault = KeyVault(this)
-        val inProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Enabling whitelist mode authorizes a background Cloudflare registration. */
+    private val masqueProvisioningLock = Any()
+    private var masqueProvisioningRunning = false
+    private val masqueProvisioningCallbacks = mutableListOf<(Boolean) -> Unit>()
 
+    private fun ensureMasqueProfile(onComplete: (Boolean) -> Unit = {}) {
+        val vault = KeyVault(this)
         fun hasValidProfile(): Boolean {
             val raw = vault.masqueAccountStore().load() ?: return false
             val account = KeySource.parseAccount(raw, "local Cloudflare vault") ?: return false
             return MasqueKeySource.validMasqueKeys(account)
         }
+        if (runCatching { hasValidProfile() }.getOrDefault(false)) {
+            onComplete(true)
+            return
+        }
+        val startWorker = synchronized(masqueProvisioningLock) {
+            masqueProvisioningCallbacks += onComplete
+            if (masqueProvisioningRunning) false else {
+                masqueProvisioningRunning = true
+                true
+            }
+        }
+        if (!startWorker) return
+        Thread({
+            val result = runCatching {
+                vault.ensureEncryptionAvailable()
+                val profile = MasqueAccountProvisioner(applicationContext).registerAndEnroll { stage ->
+                    TunnelDebug.stage(
+                        when (stage) {
+                            "register" -> "MASQUE registration: Cloudflare POST /reg"
+                            "enroll" -> "MASQUE registration: Cloudflare PATCH /reg (MASQUE enrollment)"
+                            else -> "MASQUE registration: $stage"
+                        }
+                    )
+                }
+                val account = KeySource.parseAccount(profile, "Cloudflare official registration")
+                    ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
+                if (!MasqueKeySource.validMasqueKeys(account)) {
+                    throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
+                }
+                vault.masqueAccountStore().save(profile)
+            }
+            result.onSuccess {
+                TunnelDebug.stage("Cloudflare MASQUE device registered; credentials encrypted in Android Keystore")
+            }.onFailure { error ->
+                TunnelDebug.error("Cloudflare MASQUE registration failed", error.message?.take(140) ?: error.javaClass.simpleName)
+            }
+            runOnUiThread {
+                val callbacks = synchronized(masqueProvisioningLock) {
+                    masqueProvisioningRunning = false
+                    masqueProvisioningCallbacks.toList().also { masqueProvisioningCallbacks.clear() }
+                }
+                callbacks.forEach { callback -> runCatching { callback(result.isSuccess) } }
+            }
+        }, "warpscout-masque-register").apply { isDaemon = true; start() }
+    }
 
-        return register@{ enabled ->
-            if (!enabled || hasValidProfile() || !inProgress.compareAndSet(false, true)) return@register
-            Thread({
-                val result = runCatching {
-                    vault.ensureEncryptionAvailable()
-                    val profile = MasqueAccountProvisioner(applicationContext).registerAndEnroll { stage ->
-                        TunnelDebug.stage(
-                            when (stage) {
-                                "register" -> "MASQUE registration: Cloudflare POST /reg"
-                                "enroll" -> "MASQUE registration: Cloudflare PATCH /reg (MASQUE enrollment)"
-                                else -> "MASQUE registration: $stage"
-                            }
-                        )
-                    }
-                    val account = KeySource.parseAccount(profile, "Cloudflare official registration")
-                        ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
-                    if (!MasqueKeySource.validMasqueKeys(account)) {
-                        throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
-                    }
-                    vault.masqueAccountStore().save(profile)
-                }
-                inProgress.set(false)
-                result.onSuccess {
-                    TunnelDebug.stage("Cloudflare MASQUE device registered; credentials encrypted in Android Keystore")
-                }.onFailure { error ->
-                    val detail = error.message?.take(140) ?: error.javaClass.simpleName
-                    TunnelDebug.error("Cloudflare MASQUE registration failed", detail)
-                }
-            }, "warpscout-masque-register").apply { isDaemon = true; start() }
+    private fun setupMasqueProvisioning(): (Boolean) -> Unit = { enabled ->
+        if (enabled) ensureMasqueProfile()
+    }
+
+    /** Из пункта «Не работает?»: получить ключ, затем повторить подбор с включённой проверкой. */
+    private fun enableWhitelistAndRescan() {
+        prefs.considerWhitelist = true
+        if (!binding.switchConsiderWhitelist.isChecked) binding.switchConsiderWhitelist.isChecked = true
+        showPage(TAB_START)
+        banner(getString(R.string.troubleshoot_whitelist_wait))
+        // Переключатель мог уже запустить регистрацию; общий helper дождётся того же результата.
+        ensureMasqueProfile { ready ->
+            if (isFinishing || isDestroyed) return@ensureMasqueProfile
+            if (!ready) {
+                banner(getString(R.string.troubleshoot_whitelist_failed), error = true)
+                return@ensureMasqueProfile
+            }
+            startScan(autoConnect = true)
         }
     }
 
@@ -1143,6 +1183,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Начальные экраны (с 1.10.44-beta6) переживают поворот: страница, отметки, ожидание туннеля.
         welcome?.takeIf { it.isShowing }?.let { w ->
             outState.putInt(STATE_WELCOME_PAGE, w.currentPage)
+            outState.putBoolean(STATE_WELCOME_MANUAL, welcomeManualSetupSelected)
             w.checkedNow()?.let { outState.putStringArrayList(STATE_WELCOME_CHECKED, it) }
         }
         if (secondSetupUntil != 0L) outState.putLong(STATE_SECOND_SETUP, secondSetupUntil)
@@ -1232,6 +1273,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             AboutGuide.TroubleshootAction.CHECK_AVAILABILITY,
             AboutGuide.TroubleshootAction.RECONNECT_CURRENT,
             AboutGuide.TroubleshootAction.RESCAN_FOR_STABILITY,
+            AboutGuide.TroubleshootAction.WHITELIST_AND_RESCAN,
         )
         if (prefs.primaryProton && needsWarpRoute) {
             openTroubleshootSecondExit()
@@ -1286,13 +1328,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 startScan(autoConnect = true)
             }
             AboutGuide.TroubleshootAction.OPEN_SECOND_EXIT -> openTroubleshootSecondExit()
+            AboutGuide.TroubleshootAction.WHITELIST_AND_RESCAN -> enableWhitelistAndRescan()
         }
     }
 
     private fun openTroubleshootSecondExit() {
-        showPage(TAB_BYPASS)
-        bypassGroups?.open(GROUP_BYPASS_SECOND)
-        binding.bypassSecondHead.post { binding.bypassSecondHead.requestFocus() }
+        showPage(TAB_ROUTES)
+        appsListFold?.open(GROUP_ROUTES_SECOND_EXIT)
+        binding.bypassSecondHead.post {
+            binding.bypassSecondHead.requestFocus()
+            binding.pageApps.smoothScrollTo(0, binding.bypassSecondHead.top)
+        }
     }
 
     /** Разделы «Настроек» гармошкой (с 1.10.49-beta5); null — не собрались, всё раскрыто. */
@@ -1376,8 +1422,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var bypassGroups: SettingsAccordion? = null
 
     /**
-     * «Обход» гармошкой, как «Настройки» (с 1.10.49-beta8): видны заголовки «Доступность»,
-     * «Режут DPI или адрес?», «Прокси для Telegram» и «Второй выход». При повторном входе всё свёрнуто.
+     * «Обход» гармошкой: доступность, DPI, Telegram и автоматика. Меню второго выхода живёт в «Маршрутах».
      * Не собралось — разделы остаются раскрытыми, как в разметке.
      */
     private fun setupBypassGroups() {
@@ -1389,7 +1434,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             accordion.add(GROUP_BYPASS_DPI, binding.bypassDpiHead, binding.bypassDpiBody, binding.bypassDpiArrow)
             accordion.add(GROUP_BYPASS_TG, binding.bypassTgHead, binding.bypassTgBody, binding.bypassTgArrow)
             accordion.add(GROUP_BYPASS_AUTO, binding.groupAutoHead, binding.groupAutoBody, binding.groupAutoArrow)
-            accordion.add(GROUP_BYPASS_SECOND, binding.bypassSecondHead, binding.bypassSecondBody, binding.bypassSecondArrow)
             bypassGroups = accordion
         }.onFailure { t ->
             runCatching { accordion.showAll() }
@@ -1411,6 +1455,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         runCatching {
             fold.add(GROUP_APPS_LIST, binding.appsListHead, binding.appsListBody, binding.appsListArrow)
+            fold.add(GROUP_ROUTES_SECOND_EXIT, binding.bypassSecondHead, binding.bypassSecondBody, binding.bypassSecondArrow)
             appsListFold = fold
         }.onFailure { t ->
             runCatching { fold.showAll() }
@@ -1449,20 +1494,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun setupApps() {
         refreshInstalledApps()
-        binding.appsGroup.setOnCheckedChangeListener { _, checkedId ->
-            if (checkedId == View.NO_ID) return@setOnCheckedChangeListener
-            prefs.appsMode = appsModeOf(checkedId)
-            // Приложение со своим выходом идёт через туннель в любом режиме (с 1.10.39): отмечаем его
-            // в «только выбранные» и убираем из исключений — чтобы отметки не расходились с делом.
-            runCatching {
-                val rules = prefs.appExitsActive().keys
-                if (rules.isNotEmpty()) prefs.appsSelected = alignWithExits(prefs.appsMode, prefs.appsSelected, rules)
+        binding.appsModeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val selectedMode = appsModeForPosition(position)
+                if (selectedMode == prefs.appsMode) return
+                prefs.appsMode = selectedMode
+                // Приложение со своим выходом идёт через туннель в любом режиме: отметки
+                // синхронизируем с фактическим правилом выхода.
+                runCatching {
+                    val rules = prefs.appExitsActive().keys
+                    if (rules.isNotEmpty()) prefs.appsSelected = alignWithExits(prefs.appsMode, prefs.appsSelected, rules)
+                }
+                syncListLinkedApps(updateUi = false)
+                rebuildAppsList()
+                updateAppsState()
+                markSettingsDirty(getString(R.string.dirty_apps_mode))
             }
-            syncListLinkedApps(updateUi = false)
-            // Строки в «Все приложения» — без отметок, только выход (с 1.10.39): перестраиваем.
-            rebuildAppsList()
-            updateAppsState()
-            markSettingsDirty(getString(R.string.dirty_apps_mode))
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
         binding.checkAppsSystem.setOnCheckedChangeListener { _, _ -> rebuildAppsList() }
         binding.editAppSearch.doAfterTextChanged { rebuildAppsList() }
@@ -1939,16 +1988,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }.apply { isDaemon = true; name = "warpscout-prepare" }.start()
     }
 
-    private fun appsModeOf(buttonId: Int): Int = when (buttonId) {
-        R.id.btnAppsOnly -> Prefs.APPS_ONLY
-        R.id.btnAppsExcept -> Prefs.APPS_EXCEPT
+    private fun appsModeForPosition(position: Int): Int = when (position) {
+        1 -> Prefs.APPS_ONLY
+        2 -> Prefs.APPS_EXCEPT
         else -> Prefs.APPS_ALL
     }
 
-    private fun appsButtonId(mode: Int): Int = when (mode) {
-        Prefs.APPS_ONLY -> R.id.btnAppsOnly
-        Prefs.APPS_EXCEPT -> R.id.btnAppsExcept
-        else -> R.id.btnAppsAll
+    private fun appsModePosition(mode: Int): Int = when (mode) {
+        Prefs.APPS_ONLY -> 1
+        Prefs.APPS_EXCEPT -> 2
+        else -> 0
     }
 
     /** Список только «запускаемых» приложений: библиотеки и сервисы без иконки пользователю не нужны. */
@@ -2040,7 +2089,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         suppressSettingsReconnect = true
         runCatching {
-            binding.appsGroup.check(appsButtonId(prefs.appsMode))
+            binding.appsModeSpinner.setSelection(appsModePosition(prefs.appsMode), false)
             rebuildAppsList()
             updateAppsState()
         }
@@ -2133,17 +2182,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.appsUnticked = if (checked) prefs.appsUnticked - pkg else prefs.appsUnticked + pkg
     }
 
+    private val appListIcons = HashMap<String, android.graphics.drawable.Drawable?>()
+
     private fun rebuildAppsList() {
         binding.appsBox.removeAllViews()
         appChecks.clear()
         appExitButtons.clear()
         appExitStatusViews.clear()
-        // Кнопка выхода в строке (с 1.10.39) — когда есть второй выход и Android 10+.
         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
         appExitsShown = exitsOn
         binding.textAppExitHint.visibility = if (exitsOn) View.VISIBLE else View.GONE
-        // В режиме «все приложения» отмечать нечего: список нужен только для выхода приложений.
-        // Без второго выхода — не тратим время на getApplicationLabel для сотни пакетов.
         if (prefs.appsMode == Prefs.APPS_ALL && !exitsOn) return
         val query = binding.editAppSearch.text?.toString()?.trim()?.lowercase().orEmpty()
         val showSystem = binding.checkAppsSystem.isChecked
@@ -2153,16 +2201,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             (showSystem || !app.system) &&
                 (query.isEmpty() || app.label.lowercase().contains(query) || app.pkg.contains(query))
         }
-        matched.take(APP_ROWS_LIMIT).forEach { app ->
+        matched.forEach { app ->
             val title = if (app.system) getString(R.string.app_row_system, app.label) else app.label
             val addressLists = buildSet {
                 if (prefs.routesMode == 2 || browserHoldsRoutes()) addAll(prefs.allowBlockIds)
                 if (prefs.secondExitOn) addAll(prefs.secondSources.intersect(prefs.allowBlockIds))
             }
             val linkedList = AppServices.serviceOf(app.pkg)?.lists?.firstOrNull { it in addressLists }
-            val linkedTitle = linkedList?.let { id ->
-                dev.warpscout.core.lists.AllowLists.byId[id]?.title
-            }
+            val linkedTitle = linkedList?.let { dev.warpscout.core.lists.AllowLists.byId[it]?.title }
             val displayTitle = when {
                 linkedTitle != null -> getString(R.string.app_row_list_policy, title, linkedTitle)
                 app.pkg in prefs.appsListAuto -> getString(R.string.app_row_list_auto, title)
@@ -2170,55 +2216,56 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     getString(R.string.app_row_browser_policy, title, browserRulesLabel())
                 else -> title
             }
-            if (prefs.appsMode == Prefs.APPS_ALL) {
-                // «Все приложения»: отметок нет — название и выход.
-                val label = android.widget.TextView(this).apply {
-                    text = displayTitle
-                    textSize = 15f
-                    minHeight = (48 * resources.displayMetrics.density).toInt()
-                    gravity = android.view.Gravity.CENTER_VERTICAL
+            val row = dev.warpscout.app.databinding.ItemAppRowBinding.inflate(layoutInflater, binding.appsBox, false)
+            row.appLabel.text = displayTitle
+            row.appPackage.text = app.pkg
+            row.appCheck.visibility = if (prefs.appsMode == Prefs.APPS_ALL) View.GONE else View.VISIBLE
+            row.appCheck.isClickable = prefs.appsMode != Prefs.APPS_ALL
+            row.appCheck.isFocusable = false
+            row.appCheck.isChecked = app.pkg in selected
+            row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
+            val rule = exits[app.pkg] ?: AppExit.AUTO
+            row.appExit.text = exitLabelFor(app.pkg, rule)
+            row.appExit.setOnClickListener { anchor ->
+                showExitMenu(anchor, app.pkg, prefs.appExits[app.pkg] ?: AppExit.AUTO) { picked ->
+                    pickExitAdvanced(app.pkg, picked)
                 }
-                binding.appsBox.addView(exitRow(label, app.pkg, exits[app.pkg] ?: AppExit.AUTO))
-                return@forEach
             }
-            val row = MaterialCheckBox(this).apply {
-                text = displayTitle
-                tag = app.pkg
-                isChecked = app.pkg in selected
-                setOnClickListener {
-                    noteAppTick(app.pkg, isChecked)
-                    // Приложение ушло из туннеля — его выход снова «Само» (с 1.10.39).
-                    val out = (prefs.appsMode == Prefs.APPS_ONLY && !isChecked) ||
-                        (prefs.appsMode == Prefs.APPS_EXCEPT && isChecked)
-                    if (out && app.pkg in prefs.appExits) {
-                        prefs.appExits = prefs.appExits - app.pkg
-                        appExitButtons[app.pkg]?.text = exitLabelFor(app.pkg, AppExit.AUTO)
+            if (exitsOn && rule == AppExit.AUTO) appExitStatusViews[app.pkg] = row.appAutoStatus
+            else row.appAutoStatus.visibility = View.GONE
+            appExitButtons[app.pkg] = row.appExit
+            val icon = appListIcons.getOrPut(app.pkg) {
+                runCatching { packageManager.getApplicationIcon(app.pkg) }.getOrNull()
+            }
+            row.appIcon.setImageDrawable(icon)
+
+            fun saveCheck(checked: Boolean) {
+                noteAppTick(app.pkg, checked)
+                val out = (prefs.appsMode == Prefs.APPS_ONLY && !checked) ||
+                    (prefs.appsMode == Prefs.APPS_EXCEPT && checked)
+                if (out && app.pkg in prefs.appExits) {
+                    prefs.appExits = prefs.appExits - app.pkg
+                    appExitButtons[app.pkg]?.text = exitLabelFor(app.pkg, AppExit.AUTO)
+                }
+                saveAppsSelection()
+            }
+            row.appCheck.setOnClickListener { saveCheck(row.appCheck.isChecked) }
+            row.root.setOnClickListener {
+                if (prefs.appsMode == Prefs.APPS_ALL) {
+                    if (exitsOn) showExitMenu(row.appExit, app.pkg, prefs.appExits[app.pkg] ?: AppExit.AUTO) { picked ->
+                        pickExitAdvanced(app.pkg, picked)
                     }
-                    saveAppsSelection()
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
+                } else row.appCheck.performClick()
             }
-            appChecks[app.pkg] = row
-            binding.appsBox.addView(if (exitsOn) exitRow(row, app.pkg, exits[app.pkg] ?: AppExit.AUTO) else row)
+            binding.appsBox.addView(row.root)
         }
         if (matched.isEmpty()) {
-            binding.appsBox.addView(
-                android.widget.TextView(this).apply {
-                    text = getString(R.string.apps_none)
-                    textSize = 12f
-                }
-            )
-        } else if (matched.size > APP_ROWS_LIMIT) {
-            binding.appsBox.addView(
-                android.widget.TextView(this).apply {
-                    text = getString(R.string.apps_more, matched.size - APP_ROWS_LIMIT)
-                    textSize = 12f
-                }
-            )
+            binding.appsBox.addView(android.widget.TextView(this).apply {
+                text = getString(R.string.apps_none)
+                textSize = 12f
+            })
         }
+        refreshAppExitStatusViews()
         updateAppsState()
     }
 
@@ -2257,6 +2304,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.tilAppSearch.visibility = if (needsList) View.VISIBLE else View.GONE
         binding.checkAppsSystem.visibility = if (needsList) View.VISIBLE else View.GONE
         binding.appsBox.visibility = if (needsList) View.VISIBLE else View.GONE
+        binding.appsRowsScroll.visibility = if (needsList) View.VISIBLE else View.GONE
         // Свёрнутый список (с 1.10.49-beta6): заголовок с итогом прячется вместе со списком. Ошибка в
         // подписи не должна мешать остальному — отметки и выходы важнее.
         runCatching {
@@ -2787,6 +2835,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.textLog.text = ""
         cancelled.set(false)
         refreshLogBox()
+        binding.textScanTimeEstimate.visibility = View.VISIBLE
         binding.progress.visibility = View.VISIBLE
         binding.progress.isIndeterminate = true
         binding.textStatus.setText(R.string.status_running)
@@ -2859,6 +2908,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         runCatching { renderShortlist() }
         updateSimple()
         binding.progress.visibility = View.GONE
+        binding.textScanTimeEstimate.visibility = View.GONE
         binding.btnStop.visibility = View.GONE
         if (mode == Engine.SCAN_MOBILE) {
             // Подбор для мобильной сети не трогает точку текущей сети: итог — тройка в «Резервной»,
@@ -3716,6 +3766,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.btnStop.isEnabled = !stopping
         binding.btnStop.setText(if (stopping) R.string.btn_stopping else R.string.btn_stop)
         binding.progress.visibility = View.VISIBLE
+        binding.textScanTimeEstimate.visibility = View.VISIBLE
         when {
             stopping -> binding.textStatus.setText(R.string.status_stopping)
             fresh -> binding.textStatus.setText(R.string.status_running)
@@ -7668,6 +7719,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Начальные экраны, пока открыты. */
     private var welcome: WelcomeScreens? = null
+    private var welcomeManualSetupSelected = false
 
     /** «Настроить» второй выход из начальных экранов ждёт подключения до этого времени (0 — не ждёт). */
     private var secondSetupUntil = 0L
@@ -7693,6 +7745,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun maybeShowWelcome(saved: Bundle?) {
         if (!prefs.welcomePending) return
         if (welcome?.isShowing == true) return
+        welcomeManualSetupSelected = saved?.getBoolean(STATE_WELCOME_MANUAL, false) ?: false
         val page = saved?.getInt(STATE_WELCOME_PAGE, WelcomeScreens.PAGE_INTRO) ?: WelcomeScreens.PAGE_INTRO
         val checked = saved?.getStringArrayList(STATE_WELCOME_CHECKED)
         TunnelDebug.stage(
@@ -7726,12 +7779,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             saveWelcomeApps(installed, preset, checked)
 
         override fun finished(how: String) {
+            val manual = welcomeManualSetupSelected
             welcome = null
             prefs.welcomePending = false
-            if (how == "второй выход — «Пропустить»" || how == "приветствие — «Не хочу ничего решать»") {
+            welcomeManualSetupSelected = false
+            if (how == "приветствие — «Не хочу ничего решать»" ||
+                (how == "второй выход — «Пропустить»" && !manual)) {
                 prefs.protonAutoSetupDisabled = true
             }
             TunnelDebug.stage("начальные экраны: пройдены — $how")
+            if (manual && how == "второй выход — «Пропустить»") {
+                // Вручную выбранный сценарий всё равно приводит к подбору с подключением; Proton
+                // настраивается после рабочего WARP, а VPN-разрешение запрашивается до сканирования.
+                beginAutomaticProtonSetup()
+            }
+        }
+
+        override fun manualSetupChosen() {
+            welcomeManualSetupSelected = true
         }
 
         override fun quickStart() {
@@ -8395,7 +8460,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // слушатели на выставление кодом не реагируют (иначе была бы плашка «изменено»).
         runCatching {
             suppressSettingsReconnect = true
-            binding.appsGroup.check(appsButtonId(now.appsMode))
+            binding.appsModeSpinner.setSelection(appsModePosition(now.appsMode), false)
             rebuildAppsList()
             updateAppsState()
             binding.editTunnelSites.setText(now.sites)
@@ -8815,21 +8880,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * только при создании экрана. Туннель и подбор это переживают, открытая вкладка остаётся.
      */
     private fun setupDesignToggle() {
-        val radios = mapOf(
-            Prefs.DESIGN_PREMIUM to binding.rbDesignPremium,
-            Prefs.DESIGN_SOFT to binding.rbDesignSoft,
-            Prefs.DESIGN_GLASS to binding.rbDesignGlass,
-            Prefs.DESIGN_CLASSIC to binding.rbDesignClassic,
+        val designs = listOf(
+            Prefs.DESIGN_PREMIUM, Prefs.DESIGN_SOFT, Prefs.DESIGN_GLASS, Prefs.DESIGN_CLASSIC,
         )
-        radios[prefs.design]?.isChecked = true
+        binding.designSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            designs.map { getString(Design.nameOf(it)) }
+        )
+        binding.designSpinner.setSelection(designs.indexOf(prefs.design).coerceAtLeast(0), false)
         renderTones(prefs.design)
-        binding.designRadios.setOnCheckedChangeListener { _, checkedId ->
-            val design = radios.entries.firstOrNull { it.value.id == checkedId }?.key ?: return@setOnCheckedChangeListener
-            if (design == prefs.design) return@setOnCheckedChangeListener
-            prefs.design = design
-            renderTones(design)
-            TunnelDebug.stage("дизайн оформления: " + getString(Design.nameOf(design)).lowercase() + toneNote(design))
-            restartForDesign()
+        binding.designSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val design = designs.getOrNull(position) ?: return
+                if (design == prefs.design) return
+                prefs.design = design
+                renderTones(design)
+                TunnelDebug.stage("дизайн оформления: " + getString(Design.nameOf(design)).lowercase() + toneNote(design))
+                restartForDesign()
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
     }
 
@@ -9360,7 +9430,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         /** Индекс выбранной вкладки переживает поворот экрана. */
         /** Сколько приложений рисуем сразу: остальные — через поиск (иначе экран «залипает»). */
-        const val APP_ROWS_LIMIT = 60
 
         /**
          * Бекап из выбранного файла — не больше 8 МБ (с 1.10.40; с 1.10.43.1 в копии ещё точки, память и
@@ -9372,6 +9441,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         /** Начальные экраны (с 1.10.44-beta6) переживают поворот: страница, отметки, ожидание туннеля. */
         const val STATE_WELCOME_PAGE = "warpscout.welcome.page"
         const val STATE_WELCOME_CHECKED = "warpscout.welcome.checked"
+        const val STATE_WELCOME_MANUAL = "warpscout.welcome.manual"
         const val STATE_SECOND_SETUP = "warpscout.welcome.second"
         const val STATE_PROTON_AUTO_SETUP = "warpscout.proton.auto.until"
         const val STATE_PROTON_AUTO_REQUESTED = "warpscout.proton.auto.requested"
@@ -9410,7 +9480,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val GROUP_BYPASS_DPI = "bypass_dpi"
         const val GROUP_BYPASS_TG = "bypass_tg"
         const val GROUP_BYPASS_AUTO = "auto"
-        const val GROUP_BYPASS_SECOND = "bypass_second"
+        const val GROUP_ROUTES_SECOND_EXIT = "routes_second_exit"
 
         /** Что настраивается на вкладке «Туннелирование» и в шторке (с 1.10.31). */
         const val KIND_APPS = 0

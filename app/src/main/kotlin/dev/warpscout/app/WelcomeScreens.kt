@@ -55,6 +55,9 @@ class WelcomeScreens(
         /** Экраны закрыты — больше не показывать. [how] — для журнала. */
         fun finished(how: String)
 
+        /** Человек выбрал ручной сценарий — сохраняем этот выбор до завершения обоих шагов. */
+        fun manualSetupChosen()
+
         /** Быстрый старт: закрыть приветствие и только подобрать точки, без VPN-разрешения. */
         fun quickStart()
 
@@ -165,7 +168,10 @@ class WelcomeScreens(
     }
 
     private fun setupApps(v: DialogWelcomeBinding) {
-        v.welcomeIntroManual.setOnClickListener { showPage(PAGE_APPS) }
+        v.welcomeIntroManual.setOnClickListener {
+            host.manualSetupChosen()
+            showPage(PAGE_APPS)
+        }
         v.welcomeIntroSkip.setOnClickListener {
             finish("приветствие — «Не хочу ничего решать»") { host.quickStart() }
         }

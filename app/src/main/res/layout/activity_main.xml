@@ -168,6 +168,16 @@
                             android:textAppearance="?attr/textAppearanceBodyMedium"
                             android:textColor="?attr/colorOnSurfaceVariant" />
 
+                        <TextView
+                            android:id="@+id/textScanTimeEstimate"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="@string/scan_time_estimate"
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:textColor="?attr/colorOnSurfaceVariant"
+                            android:visibility="gone" />
+
                         <com.google.android.material.progressindicator.LinearProgressIndicator
                             android:id="@+id/progress"
                             android:layout_width="match_parent"
@@ -603,12 +613,6 @@
                     style="@style/SectionHeader"
                     android:text="@string/section_tunneling" />
 
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/tunnel_note"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
                 <com.google.android.material.button.MaterialButtonToggleGroup
                     android:id="@+id/tunnelKindGroup"
                     android:layout_width="match_parent"
@@ -675,42 +679,18 @@
                         android:text="@string/apps_note"
                         android:textAppearance="?attr/textAppearanceBodySmall" />
 
-                    <!--
-                      Три режима списком, а не тесной группой из трёх кнопок: подписи вроде
-                      «Только выбранные» в треть ширины не влезали и обрезались. Здесь каждая
-                      строка во всю ширину и нажимается целиком.
-                    -->
-                    <RadioGroup
-                        android:id="@+id/appsGroup"
+                    <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:orientation="vertical">
+                        android:text="@string/apps_mode_label"
+                        android:textAppearance="?attr/textAppearanceLabelLarge" />
 
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/btnAppsAll"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:text="@string/apps_all"
-                            android:textSize="15sp" />
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/btnAppsOnly"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:text="@string/apps_only"
-                            android:textSize="15sp" />
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/btnAppsExcept"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:text="@string/apps_except"
-                            android:textSize="15sp" />
-                    </RadioGroup>
+                    <Spinner
+                        android:id="@+id/appsModeSpinner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp" />
 
                     <!-- С 1.10.35: браузер среди выбранных — только к нужным сайтам -->
                     <com.google.android.material.materialswitch.MaterialSwitch
@@ -811,11 +791,20 @@
                                 android:textAppearance="?attr/textAppearanceBodySmall"
                                 android:visibility="gone" />
 
-                            <LinearLayout
-                                android:id="@+id/appsBox"
+                            <androidx.core.widget.NestedScrollView
+                                android:id="@+id/appsRowsScroll"
                                 android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical" />
+                                android:layout_height="320dp"
+                                android:fillViewport="true"
+                                android:overScrollMode="ifContentScrolls"
+                                android:scrollbars="vertical">
+
+                                <LinearLayout
+                                    android:id="@+id/appsBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:orientation="vertical" />
+                            </androidx.core.widget.NestedScrollView>
                         </LinearLayout>
 
                         <View style="@style/SettingsGroupDivider" />
@@ -1019,15 +1008,281 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:text="@string/btn_save_apply" />
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <!-- Второй выход и назначение его приложениям — часть «Маршрутов». -->
+                <LinearLayout
+                    android:id="@+id/bypassSecondHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/group_second_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/section_second_exit" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/bypassSecondArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/bypassSecondBody"
+                    style="@style/SettingsGroupBody">
+
+                    <!-- С 1.10.44 (в бете — с 1.10.44-beta5): ключ Proton кнопкой, без сайта — вход в аккаунт,
+                         без аккаунта или сторонний сервис (ProtonConnect). -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnProtonConnect"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/btn_proton_connect" />
+
+                    <!-- С 1.10.39: шаги Proton внутри приложения и конфиг из скачанного файла — без
+                         копирования текста. -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnProtonGuide"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/btn_proton_guide" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSecondFile"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/btn_second_file" />
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchSecondExit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/second_switch" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/primary_exit_label"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <LinearLayout
+                        android:tag="primaryExitChoices"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnPrimaryWarp"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/primary_exit_warp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnPrimaryProton"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/primary_exit_proton" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:tag="primaryExitNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/second_profile_label"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <LinearLayout
+                        android:tag="secondProfileChoices"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnSecondProtonProfile"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/second_profile_proton" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnSecondOwnProfile"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/second_profile_own" />
+                    </LinearLayout>
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:hint="@string/hint_second_conf">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/editSecondConf"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:gravity="top"
+                            android:inputType="textMultiLine"
+                            android:minLines="3" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <!-- Proton VPN Free (с 1.10.31): конфиг узнаётся сам, сервер выбирает приложение —
+                         здесь только страна. Видно, только когда вставлен конфиг Proton. -->
+                    <LinearLayout
+                        android:id="@+id/panelSecondProton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/textSecondProton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:textColor="?attr/colorOnSurfaceVariant" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="@string/second_country_label"
+                            android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                        <Spinner
+                            android:id="@+id/spinnerSecondCountry"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchSecondViaWarp"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/second_via_warp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSecondResolve"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/btn_second_resolve" />
+
+                    <!-- Ход и итог кнопки выше (с 1.10.32): шаг 1–3 с полосой, потом цветная строка —
+                         работает ли второй выход и что делать. Раньше итог уходил в плашку на «Главной»,
+                         а отсюда её не видно. -->
+                    <com.google.android.material.progressindicator.LinearProgressIndicator
+                        android:id="@+id/progressSecond"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_s"
+                        android:indeterminate="true"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/textSecondResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/textSecondState"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <!-- ── выход для приложений — часть второго выхода (с 1.10.49-beta6 здесь; в бете 5 — в
+                         «Маршрутах», раньше — в «Настройках» → «Автоматика») ── -->
+                    <TextView
+                        style="@style/SettingsSubHeader"
+                        android:text="@string/routes_app_exit_title" />
+
+                    <!-- Автоматическая проверка пути для приложений с выходом «Само». -->
+                    <TextView
+                        android:id="@+id/textAppAuto"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:layout_marginBottom="6dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:visibility="gone" />
+
+                    <!-- Своя кнопка у второго выхода (с 1.10.49-beta6): его правки, как и раньше, применяет
+                         «Сохранить и применить» — сначала соберёт адреса, потом переподключит туннель. -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSaveSecond"
+                        style="@style/Widget.Material3.Button"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/btn_save_apply" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 
         <!--
           ══════ вкладка «Обход» (с 1.10.49-beta5) ══════
           Что открывается, что режет провайдер и чем это обойти: «Доступность», «Режут DPI или адрес?»
-          со стратегиями и «Прокси для Telegram» (раньше лежали в «Журнале» среди окон просмотра), а с
-          1.10.49-beta6 и «Второй выход» с «Выходом для приложений» (в бете 5 был в «Маршрутах») и своей
-          «Сохранить и применить» внизу. ids прежние, логика та же. С 1.10.49-beta8 — гармошкой, как
+          со стратегиями, «Прокси для Telegram» и «Подбор и автоматика». Меню второго выхода и назначение
+          выхода приложениям находятся в «Маршрутах».
+          С 1.10.49-beta8 — гармошкой, как
           «Настройки» (SettingsAccordion): видны заголовки четырёх разделов, раскрытые запоминаются.
         -->
         <ScrollView
@@ -1602,291 +1857,23 @@
                         android:text="@string/btn_apply_automation" />
                 </LinearLayout>
 
-                <View style="@style/SettingsGroupDivider" />
-
                 <!--
-                  ── второй выход (с 1.10.49-beta6 — здесь, на вкладке «Обход») ──
+                  ── второй выход (вкладка «Маршруты») ──
                   Свой сервер в другой стране для сайтов и приложений, закрытых для России: Proton, свой
                   WireGuard/AmneziaWG или ключ vpn://, какие сайты идут через него, и «Выход для
                   приложений». В бете 5 раздел был в «Маршрутах», раньше — в «Настройках»; кнопка выхода в
                   строке приложения осталась в списке приложений «Маршрутов». ids прежние.
                 -->
-                <LinearLayout
-                    android:id="@+id/bypassSecondHead"
-                    style="@style/SettingsGroupHead">
 
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
 
-                        <TextView
-                            style="@style/SettingsGroupTitle"
-                            android:text="@string/group_second_title" />
 
-                        <TextView
-                            style="@style/SettingsGroupSummary"
-                            android:text="@string/section_second_exit" />
-                    </LinearLayout>
-
-                    <ImageView
-                        android:id="@+id/bypassSecondArrow"
-                        style="@style/SettingsGroupArrow" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/bypassSecondBody"
-                    style="@style/SettingsGroupBody">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/second_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                    <!-- С 1.10.44 (в бете — с 1.10.44-beta5): ключ Proton кнопкой, без сайта — вход в аккаунт,
-                         без аккаунта или сторонний сервис (ProtonConnect). -->
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnProtonConnect"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/btn_proton_connect" />
-
-                    <!-- С 1.10.39: шаги Proton внутри приложения и конфиг из скачанного файла — без
-                         копирования текста. -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnProtonGuide"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="@string/btn_proton_guide" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnSecondFile"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
-                            android:layout_weight="1"
-                            android:text="@string/btn_second_file" />
-                    </LinearLayout>
-
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchSecondExit"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/second_switch" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/primary_exit_label"
-                        android:textAppearance="?attr/textAppearanceBodyMedium" />
-
-                    <LinearLayout
-                        android:tag="primaryExitChoices"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:tag="btnPrimaryWarp"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:checkable="true"
-                            android:text="@string/primary_exit_warp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:tag="btnPrimaryProton"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:layout_weight="1"
-                            android:checkable="true"
-                            android:text="@string/primary_exit_proton" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:tag="primaryExitNote"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/second_profile_label"
-                        android:textAppearance="?attr/textAppearanceBodyMedium" />
-
-                    <LinearLayout
-                        android:tag="secondProfileChoices"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:tag="btnSecondProtonProfile"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:checkable="true"
-                            android:text="@string/second_profile_proton" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:tag="btnSecondOwnProfile"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:layout_weight="1"
-                            android:checkable="true"
-                            android:text="@string/second_profile_own" />
-                    </LinearLayout>
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:hint="@string/hint_second_conf">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editSecondConf"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:fontFamily="monospace"
-                            android:gravity="top"
-                            android:inputType="textMultiLine"
-                            android:minLines="3" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <!-- Proton VPN Free (с 1.10.31): конфиг узнаётся сам, сервер выбирает приложение —
-                         здесь только страна. Видно, только когда вставлен конфиг Proton. -->
-                    <LinearLayout
-                        android:id="@+id/panelSecondProton"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <TextView
-                            android:id="@+id/textSecondProton"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:textAppearance="?attr/textAppearanceBodySmall"
-                            android:textColor="?attr/colorOnSurfaceVariant" />
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:text="@string/second_country_label"
-                            android:textAppearance="?attr/textAppearanceBodyMedium" />
-
-                        <Spinner
-                            android:id="@+id/spinnerSecondCountry"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp" />
-                    </LinearLayout>
-
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchSecondViaWarp"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/second_via_warp" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSecondResolve"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/btn_second_resolve" />
-
-                    <!-- Ход и итог кнопки выше (с 1.10.32): шаг 1–3 с полосой, потом цветная строка —
-                         работает ли второй выход и что делать. Раньше итог уходил в плашку на «Главной»,
-                         а отсюда её не видно. -->
-                    <com.google.android.material.progressindicator.LinearProgressIndicator
-                        android:id="@+id/progressSecond"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="@dimen/space_s"
-                        android:indeterminate="true"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:id="@+id/textSecondResult"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textAppearance="?attr/textAppearanceBodyMedium"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:id="@+id/textSecondState"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                    <!-- ── выход для приложений — часть второго выхода (с 1.10.49-beta6 здесь; в бете 5 — в
-                         «Маршрутах», раньше — в «Настройках» → «Автоматика») ── -->
-                    <TextView
-                        style="@style/SettingsSubHeader"
-                        android:text="@string/routes_app_exit_title" />
-
-                    <!-- Автоматическая проверка пути для приложений с выходом «Само». -->
-                    <TextView
-                        android:id="@+id/textAppAuto"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginBottom="6dp"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:visibility="gone" />
-
-                    <!-- Своя кнопка у второго выхода (с 1.10.49-beta6): его правки, как и раньше, применяет
-                         «Сохранить и применить» — сначала соберёт адреса, потом переподключит туннель. -->
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSaveSecond"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:text="@string/btn_save_apply" />
-                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 
         <!--
           ══════ вкладка «Настройки» ══════
           С 1.10.49-beta5 — гармошкой: видны только заголовки разделов, нажатие раскрывает раздел
-          (SettingsAccordion), раскрытые запоминаются. Второй выход и выход приложений переехали в
-          «Обход» (в бете 5 были в «Маршрутах»), поиск выхода за рубежом — в «Подбор», Telegram — в
+          (SettingsAccordion), раскрытые запоминаются. Поиск выхода за рубежом — в «Подбор», Telegram — в
           «Обход»; резервная копия пришла с «Главной», версия и обновления — из «Журнала». ids прежние.
         -->
         <ScrollView
@@ -2019,21 +2006,6 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/switch_ipv6" />
-
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchStatusIcon"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/switch_status_icon" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_marginBottom="6dp"
-                        android:text="@string/switch_status_icon_note"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
 
                     <TextView
                         style="@style/SettingsSubHeader"
@@ -2424,48 +2396,30 @@
                         android:layout_marginTop="@dimen/space_xs"
                         android:text="@string/design_label" />
 
-                    <RadioGroup
-                        android:id="@+id/designRadios"
+                    <Spinner
+                        android:id="@+id/designSpinner"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical">
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/rbDesignPremium"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:text="@string/design_premium_long"
-                            android:textSize="15sp" />
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/rbDesignSoft"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:text="@string/design_soft_long"
-                            android:textSize="15sp" />
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/rbDesignGlass"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:text="@string/design_glass_long"
-                            android:textSize="15sp" />
-
-                        <com.google.android.material.radiobutton.MaterialRadioButton
-                            android:id="@+id/rbDesignClassic"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:text="@string/design_classic_long"
-                            android:textSize="15sp" />
-                    </RadioGroup>
+                        android:minHeight="48dp" />
 
                     <TextView
                         style="@style/Text.Caption"
                         android:text="@string/design_note" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchStatusIcon"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/switch_status_icon" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginBottom="6dp"
+                        android:text="@string/switch_status_icon_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
 
                     <!--
                       Цвет (с 1.10.49-beta8): только у «Нежного» (6 пастельных) и «Стекла» (5 неоновых сочетаний).

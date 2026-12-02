@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-19: welcome quick start, app route status, automation on Bypass; draft APK.
-        versionCode = 139
-        versionName = "1.10.51-beta3-19"
+        // Beta3-20: routes UI, app selection, whitelist diagnosis and Proton onboarding; draft APK.
+        versionCode = 140
+        versionName = "1.10.51-beta3-20"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
