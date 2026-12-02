@@ -2013,6 +2013,12 @@ class WarpVpnService : VpnService() {
     }
 
     private fun scheduleMasqueFallback(cfg: WarpConfig, startId: Int, myEpoch: Int): Boolean {
+        // Keep fallback fail-closed until Cloudflare's CONNECT-IP authority, endpoint, auth profile,
+        // and peer pin are confirmed against credentials supplied by the user.
+        if (!MASQUE_CLOUDFLARE_PROFILE_VALIDATED) {
+            TunnelDebug.stage("MASQUE reserve disabled: Cloudflare endpoint and credentials are not yet verified")
+            return false
+        }
         if (quietSession || !isWarpPeer(cfg) || serviceSettings().primaryProton ||
             !runCatching { Prefs(this).considerWhitelist }.getOrDefault(false)
         ) return false
@@ -7058,6 +7064,7 @@ class WarpVpnService : VpnService() {
 
     companion object {
         private const val MASQUE_MARKER = "# WarpScout-Transport: MASQUE-H2"
+        private const val MASQUE_CLOUDFLARE_PROFILE_VALIDATED = false
         private const val MASQUE_FIRST_TRAFFIC_TIMEOUT_MS = 20_000L
         private const val MASQUE_RETRY_COOLDOWN_MS = 5 * 60 * 1000L
 

@@ -28,10 +28,9 @@ data class KeySourceConfig(
             "https://warp-vercel-murex.warp-api.cfd",
             "https://warp-netlify.warp-api.cfd"
         )
-        val MASQUE_MIRRORS = listOf(
-            "https://masque-workers.warp-api.cfd",
-            "https://masque-vercel.warp-api.cfd"
-        )
+        // Intentionally empty until the user confirms a trusted credential source and profile format.
+        // Do not fetch MASQUE private keys or peer pins from unverified third-party mirrors.
+        val MASQUE_MIRRORS = emptyList<String>()
         const val HEADER = "X-Client"
         const val HEADER_VALUE = "WARP"
     }
