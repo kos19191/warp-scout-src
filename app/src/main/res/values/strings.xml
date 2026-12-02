@@ -132,7 +132,6 @@
     <string name="btn_pick_server">из отчёта</string>
     <string name="label_routes">Какие сайты идут через туннель</string>
     <string name="route_all">Всё</string>
-    <string name="route_preset">Пресет</string>
     <string name="route_lists">Списки</string>
     <string name="route_manual">Вручную</string>
     <string name="btn_refresh_lists">Обновить списки</string>
@@ -256,9 +255,8 @@
     <string name="top3_res">открылось %1$d из %2$d</string>
     <string name="top3_already">Этот конфиг уже работает</string>
     <string name="top3_broken">Запись испорчена — убираю её из списка</string>
-    <string name="routes_dropdown_hint">Сначала выберите приложения, которые должны работать через туннель. Затем задайте адресные правила для браузеров: списки и свои сайты можно сочетать и направлять через WARP или второй выход.</string>
+    <string name="routes_dropdown_hint">Сначала выберите приложения. Для сайтов выберите весь трафик, сайты из списков (вкладка «Списки», Russia All отмечен по умолчанию) или свои сайты. Списки и свои сайты можно сочетать в режиме «Браузер — только к нужным сайтам».</string>
     <string name="route_all_dd">Все сайты</string>
-    <string name="route_preset_dd">Всё, кроме российских сетей (встроенный список)</string>
     <string name="route_lists_dd">Только сайты из списков (кнопка «Списки»)</string>
     <string name="route_manual_dd">Только мои сайты (кнопка «Сайты»)</string>
     <!-- С 1.10.49-beta8 — подпись под заголовком «Второй выход» в гармошке «Обхода». -->
@@ -373,7 +371,6 @@
     <string name="dirty_apps">приложения</string>
     <string name="dirty_junk">профили шума</string>
     <string name="import_ok">Импортировано: %1$s · %2$s</string>
-    <string name="routes_mode_preset">всё, кроме российских сетей</string>
     <string name="routes_mode_lists">сайты из списков</string>
     <string name="routes_mode_manual">мои сайты</string>
     <string name="routes_mode_all">весь трафик</string>
@@ -690,7 +687,6 @@
     <string name="tunnel_sum_routes_all">все сайты</string>
     <string name="tunnel_sum_routes_whole">весь трафик выбранных приложений (из-за «Второй выход»)</string>
     <string name="tunnel_second_whole">На «Второй выход» стоят: %1$s — они идут через второй выход целиком, поэтому туннель берёт весь трафик выбранных приложений; у остальных выбранных сайты не из списков идут через WARP, а не мимо туннеля. Выключается на вкладке «Обход»: «Второй выход» → «Выход для приложений».</string>
-    <string name="tunnel_sum_routes_preset">всё, кроме российских сетей</string>
     <string name="tunnel_sum_routes_lists">сайты из списков (маршрутов: %1$d)</string>
     <string name="tunnel_sum_routes_sites">мои сайты (маршрутов: %1$d)</string>
     <string name="tunnel_warn_apps_empty">⚠ «Только выбранные», но ни одно приложение не отмечено — пока через туннель идут все приложения.</string>
@@ -788,7 +784,6 @@
     <string name="simple_tun_apps_only">Приложений: %1$d</string>
     <string name="simple_tun_apps_except">Все, кроме %1$d</string>
     <string name="simple_tun_sites_all">все сайты</string>
-    <string name="simple_tun_sites_preset">кроме российских сетей</string>
     <string name="simple_tun_sites_lists">сайты из списков</string>
     <string name="simple_tun_sites_mine">мои сайты: %1$d</string>
     <string name="simple_tun_sites_browser">браузер — только к нужным сайтам</string>

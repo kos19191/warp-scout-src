@@ -109,6 +109,18 @@ class Prefs(private val context: Context) {
             }
             sp.edit().putBoolean("russiaAllDefaultMigrated", true).apply()
         }
+        // The former built-in routing preset is removed from the advanced selector. Its closest
+        // replacement is list routing with the user's selections plus the Russia All list enabled.
+        if (!sp.getBoolean("routeBuiltinRemovedMigrated", false)) {
+            if (sp.getInt("routesMode", 0) == 1) {
+                val selected = sp.getStringSet("allowBlock", null)?.toSet().orEmpty() + "all-blocked"
+                sp.edit()
+                    .putInt("routesMode", 2)
+                    .putStringSet("allowBlock", selected)
+                    .apply()
+            }
+            sp.edit().putBoolean("routeBuiltinRemovedMigrated", true).apply()
+        }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
 
@@ -457,11 +469,21 @@ class Prefs(private val context: Context) {
         get() = sp.getString("pinnedJunk", "").orEmpty().trim()
         set(v) = sp.edit().putString("pinnedJunk", v.trim()).apply()
 
-    /** 0 = весь трафик, 1 = встроенный whitelist-пресет, 2 = по спискам allow-domains, 3 = вручную. */
+    /** 0 = весь трафик, 2 = по спискам allow-domains, 3 = вручную; 1 мигрируется в списки. */
     var routesMode: Int
-        get() = sp.getInt("routesMode", 2)
+        get() {
+            val stored = sp.getInt("routesMode", 2).coerceIn(0, 3)
+            if (stored == 1) {
+                // Backups may restore the removed preset even after the one-time migration ran.
+                val selected = sp.getStringSet("allowBlock", null)?.toSet().orEmpty() + "all-blocked"
+                sp.edit().putInt("routesMode", 2).putStringSet("allowBlock", selected).apply()
+                return 2
+            }
+            return stored
+        }
         set(v) {
-            sp.edit().putInt("routesMode", v.coerceIn(0, 3)).apply()
+            val normalized = if (v == 1) 2 else v.coerceIn(0, 3)
+            sp.edit().putInt("routesMode", normalized).apply()
             // Маршруты сервис берёт из снимка (с 1.10.33) — снимок следует за настройкой.
             pushToService()
         }
@@ -1048,7 +1070,6 @@ class Prefs(private val context: Context) {
     fun routesModeName(): String = context.getString(
         when {
             runCatching { browserSitesActive() }.getOrDefault(false) -> R.string.routes_mode_browser
-            routesMode == 1 -> R.string.routes_mode_preset
             routesMode == 2 -> R.string.routes_mode_lists
             routesMode == 3 -> R.string.routes_mode_manual
             else -> R.string.routes_mode_all
@@ -1265,7 +1286,7 @@ class Prefs(private val context: Context) {
     fun routesNote(): String {
         if (primaryProton) return "основной выход Proton VPN: весь трафик напрямую"
         if (runCatching { secondWholeActive() }.getOrDefault(false)) {
-            val rest = if (routesMode == 1) "российские сети" else "сайты не из списков"
+            val rest = "сайты не из списков"
             return "весь трафик выбранных приложений вместо «${routesModeName()}»: на «Второй выход» стоят " +
                 "${secondWholeTitles()} — они идут целиком; у остальных выбранных $rest идут через WARP, " +
                 "а не мимо туннеля"

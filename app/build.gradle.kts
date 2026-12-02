@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-10: reset pre-disclosure whitelist preferences before automatic MASQUE enrollment.
-        versionCode = 130
-        versionName = "1.10.51-beta3-10"
+        // Beta3-11: remove the built-in route preset and default to the selected Russia All list.
+        versionCode = 131
+        versionName = "1.10.51-beta3-11"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

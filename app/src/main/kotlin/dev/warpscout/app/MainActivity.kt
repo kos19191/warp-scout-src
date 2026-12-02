@@ -556,7 +556,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.spinnerRoutes.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item, routeLabels()
         )
-        binding.spinnerRoutes.setSelection(prefs.routesMode.coerceIn(0, 3))
+        binding.spinnerRoutes.setSelection(routeSpinnerPosition(prefs.routesMode))
         binding.switchSecondExit.isChecked = prefs.secondExitOn
         // До профилей был один secondConf. Переносим его в соответствующий слот, не теряя Proton,
         // и восстанавливаем выбранный слот при следующем запуске.
@@ -623,7 +623,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.poolMode = poolModeOf(binding.poolGroup.checkedButtonId)
         prefs.autoApply = binding.checkAutoApply.isChecked
         prefs.confTarget = confTargetOf(binding.exportGroup.checkedButtonId)
-        prefs.routesMode = binding.spinnerRoutes.selectedItemPosition.coerceIn(0, 3)
+        prefs.routesMode = routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition)
         prefs.secondExitOn = binding.switchSecondExit.isChecked
         prefs.secondConf = binding.editSecondConf.text?.toString()?.trim().orEmpty()
         if (prefs.secondProfile == 1) {
@@ -1448,18 +1448,27 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 }
             )
         }
-        // Вкладка «Туннелирование» всегда открывается на приложениях: это главный уровень выбора.
-        // Сайты и списки остаются самостоятельными настройками назначения и не подменяют раздел.
-        binding.tunnelKindGroup.check(R.id.btnKindApps)
-        showTunnelPanel(KIND_APPS)
+        // При режиме «сайты из списков» сразу показываем сами списки (включая дефолтный Russia All);
+        // для остальных режимов открываем соответствующий редактор или приложения.
+        val initialKind = when (prefs.routesMode) {
+            2 -> KIND_LISTS
+            3 -> KIND_SITES
+            else -> KIND_APPS
+        }
+        binding.tunnelKindGroup.check(when (initialKind) {
+            KIND_LISTS -> R.id.btnKindLists
+            KIND_SITES -> R.id.btnKindSites
+            else -> R.id.btnKindApps
+        })
+        showTunnelPanel(initialKind)
         binding.editTunnelSites.doAfterTextChanged { text ->
             val value = text?.toString().orEmpty()
             if (value == prefs.tunnelSites) return@doAfterTextChanged
             prefs.tunnelSites = value
             // Вписали сайты — значит, через туннель должны идти они; стёрли всё — снова все сайты. В
             // режиме браузера свои сайты и так в деле — режим не трогаем (с 1.10.43, browserHoldsRoutes).
-            if (value.isNotBlank() && prefs.routesMode != 3 && !browserHoldsRoutes()) binding.spinnerRoutes.setSelection(3)
-            else if (value.isBlank() && prefs.routesMode == 3) binding.spinnerRoutes.setSelection(0)
+            if (value.isNotBlank() && prefs.routesMode != 3 && !browserHoldsRoutes()) binding.spinnerRoutes.setSelection(routeSpinnerPosition(3))
+            else if (value.isBlank() && prefs.routesMode == 3) binding.spinnerRoutes.setSelection(routeSpinnerPosition(0))
             updateSitesState()
             updateTunnelSummary()
             markSettingsDirtyLater(getString(R.string.dirty_sites))
@@ -1515,7 +1524,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val routes = when {
                 whole -> getString(R.string.tunnel_sum_routes_whole)
                 browserActive -> getString(R.string.tunnel_sum_routes_browser, liveRoutes)
-                prefs.routesMode == 1 -> getString(R.string.tunnel_sum_routes_preset)
                 prefs.routesMode == 2 -> if (listRoutes == 0) getString(R.string.tunnel_sum_routes_all)
                 else getString(R.string.tunnel_sum_routes_lists, if (liveRoutes > 0) liveRoutes else listRoutes)
                 prefs.routesMode == 3 -> if (sitesRoutes == 0) getString(R.string.tunnel_sum_routes_all)
@@ -1622,7 +1630,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 binding.btnBuildSites.isEnabled = true
                 result.onSuccess { n ->
                     if (n > 0) {
-                        if (prefs.routesMode != 3 && !browserHoldsRoutes()) binding.spinnerRoutes.setSelection(3)
+                        if (prefs.routesMode != 3 && !browserHoldsRoutes()) binding.spinnerRoutes.setSelection(routeSpinnerPosition(3))
                         toast(getString(R.string.sites_built, n))
                         markSettingsDirty(getString(R.string.dirty_sites))
                     } else {
@@ -2922,7 +2930,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // изменениях (Диагностика-8, 12:57:10). Правка — только когда значение действительно другое.
         binding.spinnerRoutes.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val mode = position.coerceIn(0, 3)
+                val mode = routeModeForSpinner(position)
                 if (mode == prefs.routesMode) return
                 prefs.routesMode = mode
                 syncListLinkedApps()
@@ -4977,13 +4985,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return true
     }
 
-    /** Подписи выпадающего списка режимов маршрутов (порядок = значение Prefs.routesMode). */
+    /** Visible selector omits the former built-in preset; persisted route-mode IDs stay backward compatible. */
     private fun routeLabels(): List<String> = listOf(
         getString(R.string.route_all_dd),
-        getString(R.string.route_preset_dd),
         getString(R.string.route_lists_dd),
         getString(R.string.route_manual_dd)
     )
+
+    private fun routeModeForSpinner(position: Int): Int = when (position.coerceIn(0, 2)) {
+        1 -> 2 // sites from lists
+        2 -> 3 // custom sites
+        else -> 0 // all sites
+    }
+
+    private fun routeSpinnerPosition(mode: Int): Int = when (mode) {
+        2 -> 1 // sites from lists
+        3 -> 2 // custom sites
+        else -> 0 // all sites (also maps legacy preset safely)
+    }
 
     private val listExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
 
@@ -5017,7 +5036,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         listExitButtons.clear()
         val wantBlock = prefs.allowBlockIds
         val wantDirect = prefs.allowDirectIds
-        dev.warpscout.core.lists.AllowLists.ALL.forEach { list ->
+        val displayLists = dev.warpscout.core.lists.AllowLists.ALL.sortedBy { if (it.id == "all-blocked") 0 else 1 }
+        displayLists.forEach { list ->
             val isBlock = list.side == dev.warpscout.core.lists.ListSide.BLOCK
             val want = if (isBlock) wantBlock else wantDirect
             val box = if (isBlock) binding.listsBlockBox else binding.listsDirectBox
@@ -5037,7 +5057,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     // браузера списки и так в деле — режим не трогаем (с 1.10.43, browserHoldsRoutes).
                     prefs.allowBlockIds = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
                     prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
-                    if (prefs.routesMode != 2 && !browserHoldsRoutes()) binding.spinnerRoutes.setSelection(2)
+                    if (prefs.routesMode != 2 && !browserHoldsRoutes()) binding.spinnerRoutes.setSelection(routeSpinnerPosition(2))
                     syncListLinkedApps()
                     refreshRoutesState()
                     updateTunnelSummary()
@@ -6882,7 +6902,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * по «Сохранить и применить». «WARP» или «Второй выход» — приложение идёт через туннель.
      */
     private fun pickExitAdvanced(pkg: String, rule: Int) {
-        val browserBulk = Browsers.isBrowser(this, pkg) && binding.spinnerRoutes.selectedItemPosition == 2 && rule != AppExit.AUTO
+        val browserBulk = Browsers.isBrowser(this, pkg) && routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition) == 2 && rule != AppExit.AUTO
         val rules = prefs.appExits.toMutableMap()
         // Для браузера в режиме «по спискам» выбор выхода — массовое действие над списками,
         // а не ручное правило приложения: браузер остаётся в режиме «по спискам» и уважает
@@ -8254,7 +8274,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             updateAppsState()
             binding.editTunnelSites.setText(now.sites)
             binding.editSecondDomains.setText(now.secondSites)
-            binding.spinnerRoutes.setSelection(now.routes)
+            binding.spinnerRoutes.setSelection(routeSpinnerPosition(now.routes))
             buildListsChecks()
             binding.tunnelKindGroup.check(
                 when (now.routes) {
@@ -8291,7 +8311,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val sitesCount = SiteList.parse(prefs.tunnelSites).total
         val browserSites = runCatching { prefs.browserSitesActive() }.getOrDefault(false)
         val sites = if (browserSites) getString(R.string.simple_tun_sites_browser) else when (prefs.routesMode) {
-            1 -> getString(R.string.simple_tun_sites_preset)
             2 -> getString(R.string.simple_tun_sites_lists)
             3 -> if (sitesCount > 0) getString(R.string.simple_tun_sites_mine, sitesCount)
             else getString(R.string.simple_tun_sites_all)
@@ -9138,7 +9157,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val sitesCount = SiteList.parse(prefs.tunnelSites).total
         val browserSites = runCatching { prefs.browserSitesActive() }.getOrDefault(false)
         return if (browserSites) getString(R.string.simple_tun_sites_browser) else when (prefs.routesMode) {
-            1 -> getString(R.string.simple_tun_sites_preset)
             2 -> getString(R.string.simple_tun_sites_lists)
             3 -> if (sitesCount > 0) getString(R.string.simple_tun_sites_mine, sitesCount) else getString(R.string.simple_tun_sites_all)
             else -> getString(R.string.simple_tun_sites_all)
