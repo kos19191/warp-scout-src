@@ -71,9 +71,13 @@ object TelegramChoice {
     }
 
     /**
-     * Через Москву плохо — есть смысл сравнить со вторым выходом: тормозит, встаёт или загрузка не
-     * пошла вовсе (при работающем соединении с Telegram — проверка медиа идёт только тогда).
+     * Аварийный переход: WARP не загрузил медиа, а второй выход загрузил. Разница скорости не важна.
      */
+    fun shouldFailover(warpVerdict: Int, secondVerdict: Int): Boolean =
+        (warpVerdict == TelegramMedia.FAIL || warpVerdict == TelegramMedia.STALL) &&
+            (secondVerdict == TelegramMedia.OK || secondVerdict == TelegramMedia.SLOW)
+
+    /** Через Москву плохо — есть смысл проверить второй выход. */
     fun poor(verdict: Int): Boolean =
         verdict == TelegramMedia.SLOW || verdict == TelegramMedia.STALL || verdict == TelegramMedia.FAIL
 

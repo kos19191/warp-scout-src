@@ -120,6 +120,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Кнопки выхода в строках вкладки «Туннелирование» (с 1.10.39): пакет → кнопка. */
     private val appExitButtons = HashMap<String, com.google.android.material.button.MaterialButton>()
+    private val appExitStatusViews = HashMap<String, android.widget.TextView>()
 
     /** Список вкладки «Туннелирование» построен с кнопками выхода — чтобы перестроить, когда это меняется. */
     private var appExitsShown = false
@@ -458,6 +459,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         stopTunnelPolling()
         tunnelHandler.removeCallbacks(bannerHide)
         tunnelHandler.removeCallbacks(simpleTick)
+        tunnelHandler.removeCallbacks(appExitStatusTick)
         // Отложенное «изменено…» — сразу, а не после ухода с экрана.
         dirtyLater?.let { tunnelHandler.removeCallbacks(it); if (!resetInProgress) it.run() }
         super.onPause()
@@ -511,8 +513,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // Список бесплатных серверов Proton — раз в неделю.
             refreshProtonIfStale()
             updateSecondState()
-            // Итог автовыбора выхода (эксперимент, с 1.10.43): сервис мог намерить новое, пока экран был закрыт.
+            // Последнее состояние автоматического перехода могло обновиться, пока экран был закрыт.
             renderAppAuto()
+            tunnelHandler.removeCallbacks(appExitStatusTick)
+            tunnelHandler.postDelayed(appExitStatusTick, 10_000L)
             // Кнопка уведомления о недоступности Proton сразу открывает получение нового ключа.
             handleProtonRenewalIntent()
         }.onFailure { t ->
@@ -620,6 +624,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.availCustom = binding.editAvailCustom.text?.toString()?.trim().orEmpty()
         saveAvailServices()
         if (binding.dnsSpinner.selectedItemPosition >= 0) prefs.dnsIndex = binding.dnsSpinner.selectedItemPosition
+        prefs.customDnsText = binding.editCustomDns.text?.toString()?.trim().orEmpty()
         prefs.poolMode = poolModeOf(binding.poolGroup.checkedButtonId)
         prefs.autoApply = binding.checkAutoApply.isChecked
         prefs.confTarget = confTargetOf(binding.exportGroup.checkedButtonId)
@@ -652,26 +657,53 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Список DNS: имя и то, что сейчас пойдёт в конфиг (адреса по имени или запасные). */
     private fun fillDnsSpinner() {
-        val index = prefs.dnsIndex.coerceIn(0, (Presets.DNS.size - 1).coerceAtLeast(0))
+        val customIndex = DnsBook.CUSTOM_INDEX
+        val index = prefs.dnsIndex.coerceIn(0, customIndex)
         binding.dnsSpinner.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
-            Presets.DNS.indices.map { DnsBook.label(this, it) }
+            Presets.DNS.indices.map { DnsBook.label(this, it) } + getString(R.string.dns_custom_choice)
         )
         binding.dnsSpinner.setSelection(index)
+        if (binding.editCustomDns.text?.toString() != prefs.customDnsText) {
+            binding.editCustomDns.setText(prefs.customDnsText)
+        }
+        updateCustomDnsVisibility()
         updateDnsNote()
+    }
+
+    private fun updateCustomDnsVisibility() {
+        val custom = DnsBook.isCustom(binding.dnsSpinner.selectedItemPosition)
+        binding.customDnsInput.visibility = if (custom) View.VISIBLE else View.GONE
+        if (custom) validateCustomDns(binding.editCustomDns.text?.toString().orEmpty())
+    }
+
+    private fun validateCustomDns(text: String) {
+        val addresses = DnsBook.parseCustom(text)
+        val layout = binding.customDnsInput
+        layout.error = when {
+            text.isBlank() -> getString(R.string.dns_custom_empty)
+            addresses.isEmpty() -> getString(R.string.dns_custom_invalid)
+            else -> null
+        }
     }
 
     /** Подпись под списком DNS: откуда адреса и что делать, если их нет. */
     private fun updateDnsNote() {
         runCatching {
             val index = prefs.dnsIndex
-            val preset = DnsBook.preset(index)
-            val note = when {
+            val note = if (DnsBook.isCustom(index)) {
+                val addresses = DnsBook.parseCustom(prefs.customDnsText)
+                if (addresses.isEmpty()) getString(R.string.dns_custom_empty_note)
+                else getString(R.string.dns_custom_note, addresses.joinToString(", "))
+            } else {
+                val preset = DnsBook.preset(index)
+                when {
                 preset.host.isBlank() -> ""
                 DnsBook.usesFallback(this, index) -> getString(R.string.dns_fallback_note, preset.name)
                 else -> {
                     val byName = DnsBook.resolved(this, preset.host)
                     if (byName.isEmpty()) "" else getString(R.string.dns_resolved_note, preset.name, preset.host, byName.joinToString(", "))
+                }
                 }
             }
             binding.textDnsNote.text = note
@@ -681,7 +713,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Найти адреса DNS по имени в фоне и обновить список (раз в сутки или по выбору набора). */
     private fun refreshDnsByName(index: Int, force: Boolean) {
-        if (DnsBook.preset(index).host.isBlank()) return
+        if (DnsBook.isCustom(index) || DnsBook.preset(index).host.isBlank()) return
         if (!force && !DnsBook.needsRefresh(this, index)) return
         val app = applicationContext
         Thread({
@@ -711,37 +743,105 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.switchFeatFreeze.isChecked = prefs.featFreezeReconnect
         binding.switchFeatDns.isChecked = prefs.featDnsInTunnel
         binding.switchFeatAbroad.isChecked = prefs.featAbroadSearch
-        binding.switchFeatTgSecond.isChecked = prefs.featTgSecond
-        binding.switchFeatAppAuto.isChecked = prefs.featAppAuto
-        binding.switchFeatSecondWhole.isChecked = prefs.featSecondWhole
         renderAppAuto()
     }
 
-    /** Итог последнего замера автовыбора выхода (файл пишет сервис) — читаем один раз на показ. */
+    /** Последние проверки доступности выходов; файл пишет VPN-сервис. */
     private fun appAutoStatus(): dev.warpscout.core.tunnel.AppAuto.Status? = runCatching {
         val f = File(filesDir, dev.warpscout.core.tunnel.AppAuto.STATUS_FILE)
         if (f.exists()) dev.warpscout.core.tunnel.AppAuto.Status.decode(f.readText()) else null
     }.getOrNull()
 
-    /**
-     * Под переключателем «выход для приложений — сам» (эксперимент, с 1.10.43): как он работает и что
-     * намерил сервис в последний раз. Выключен — ничего не показываем.
-     */
+    /** Показать выход, который сейчас отвечает, под кнопкой «Само». */
+    private fun refreshAppExitStatusViews(status: dev.warpscout.core.tunnel.AppAuto.Status? = appAutoStatus()) {
+        val now = System.currentTimeMillis()
+        val liveStatus = status?.takeIf { now - it.at in 0..(2 * dev.warpscout.core.tunnel.AppAuto.GAP_MS) }
+        val tunnelState = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+        appExitStatusViews.forEach { (pkg, view) ->
+            if (!prefs.secondExitOn || (prefs.appExits[pkg] ?: AppExit.AUTO) != AppExit.AUTO) {
+                view.visibility = View.GONE
+                return@forEach
+            }
+            view.visibility = View.VISIBLE
+            val service = AppServices.serviceOf(pkg)?.title
+            if (service == "Telegram") {
+                val s = tunnelState
+                val at = s?.tgMediaAt ?: 0L
+                val recent = at > 0L && now - at in 0..(2 * TG_MEDIA_GAP_FOR_UI_MS)
+                val route = if (s?.tgSecond == true) getString(R.string.app_auto_route_second) else getString(R.string.app_auto_route_warp)
+                val result = if (!recent) {
+                    getString(R.string.app_auto_check_pending)
+                } else when (s?.tgMedia) {
+                    dev.warpscout.core.net.TelegramMedia.OK -> getString(R.string.app_auto_status_working)
+                    dev.warpscout.core.net.TelegramMedia.SLOW -> getString(R.string.app_auto_status_slow)
+                    dev.warpscout.core.net.TelegramMedia.STALL,
+                    dev.warpscout.core.net.TelegramMedia.FAIL -> getString(R.string.app_auto_status_failed)
+                    else -> getString(R.string.app_auto_check_pending)
+                }
+                view.text = getString(R.string.app_auto_current, route, result)
+                view.setTextColor(ContextCompat.getColor(this, when {
+                    !recent -> android.R.color.darker_gray
+                    s?.tgMedia == dev.warpscout.core.net.TelegramMedia.OK -> android.R.color.holo_green_dark
+                    s?.tgMedia == dev.warpscout.core.net.TelegramMedia.SLOW -> android.R.color.holo_orange_dark
+                    else -> android.R.color.holo_red_dark
+                }))
+                return@forEach
+            }
+            val row = liveStatus?.rows?.firstOrNull { it.service.equals(service, ignoreCase = true) }
+            val text: String
+            val color: Int
+            when {
+                row == null -> {
+                    text = if (service == null || !dev.warpscout.core.tunnel.AppAuto.covers(service)) {
+                        getString(R.string.app_auto_status_default)
+                    } else getString(R.string.app_auto_check_pending)
+                    color = android.R.color.darker_gray
+                }
+                row.warp.unknown || row.second.unknown -> {
+                    text = getString(R.string.app_auto_check_pending)
+                    color = android.R.color.darker_gray
+                }
+                row.exit == AppExit.SECOND && row.second.ok -> {
+                    text = getString(R.string.app_auto_current, getString(R.string.app_auto_route_second), getString(R.string.app_auto_status_working))
+                    color = android.R.color.holo_green_dark
+                }
+                row.warp.ok -> {
+                    text = getString(R.string.app_auto_current, getString(R.string.app_auto_route_warp), getString(R.string.app_auto_status_working))
+                    color = android.R.color.holo_green_dark
+                }
+                !row.second.ok -> {
+                    text = getString(R.string.app_auto_status_both_failed)
+                    color = android.R.color.holo_red_dark
+                }
+                else -> {
+                    text = getString(R.string.app_auto_check_pending)
+                    color = android.R.color.darker_gray
+                }
+            }
+            view.text = text
+            view.setTextColor(ContextCompat.getColor(this, color))
+        }
+    }
+
+    private val TG_MEDIA_GAP_FOR_UI_MS = 5 * 60_000L
+
+    /** Сводка автоматического failover; текущий выход для каждого приложения — под кнопкой «Само». */
     private fun renderAppAuto() {
         val view = binding.textAppAuto
-        if (!prefs.featAppAuto) {
+        if (!prefs.secondExitOn) {
             view.visibility = View.GONE
+            appExitStatusViews.values.forEach { it.visibility = View.GONE }
             return
         }
         val status = appAutoStatus()
         view.text = getString(R.string.app_auto_note) + "\n" +
             (status?.let { dev.warpscout.core.tunnel.AppAuto.statusLines(it).joinToString("\n") } ?: getString(R.string.app_auto_none))
         view.visibility = View.VISIBLE
+        refreshAppExitStatusViews(status)
     }
 
-    /** Раздел отчёта «Приложения по точкам» (эксперимент, с 1.10.43) — только при включённом автовыборе. */
     private fun appsByPointSection(report: dev.warpscout.core.model.TuningReport): String {
-        if (!prefs.featAppAuto) return ""
+        if (!prefs.secondExitOn) return ""
         return runCatching { "\n" + dev.warpscout.core.tunnel.AppAuto.byPointText(report, appAutoStatus()) }.getOrDefault("")
     }
 
@@ -853,20 +953,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         bind(binding.switchFeatFreeze, getString(R.string.feat_freeze), { prefs.featFreezeReconnect }, { prefs.featFreezeReconnect = it })
         bind(binding.switchFeatDns, getString(R.string.feat_dns), { prefs.featDnsInTunnel }, { prefs.featDnsInTunnel = it })
         bind(binding.switchFeatAbroad, getString(R.string.feat_abroad), { prefs.featAbroadSearch }, { prefs.featAbroadSearch = it })
-        bind(binding.switchFeatTgSecond, getString(R.string.feat_tg_second), { prefs.featTgSecond }, { prefs.featTgSecond = it })
-        bind(binding.switchFeatAppAuto, getString(R.string.feat_app_auto_short), { prefs.featAppAuto }, {
-            prefs.featAppAuto = it
-            renderAppAuto()
-            // Включили — первый замер сразу: сервис меряет после проверки связи.
-            if (it && tunnel.supported && tunnel.isUp) runCatching { tunnel.requestLinkCheck() }
-        })
-        // «Второй выход» — приложение целиком (с 1.10.44-beta1): это маршруты туннеля — они меняются
-        // при подключении, поэтому говорим, как применить сразу.
-        bind(binding.switchFeatSecondWhole, getString(R.string.feat_second_whole_short), { prefs.featSecondWhole }, {
-            prefs.featSecondWhole = it
-            runCatching { updateTunnelSummary() }
-            if (tunnel.supported && tunnel.isUp) banner(getString(R.string.feat_second_whole_apply))
-        })
     }
 
     private fun buildJunkChecks() {
@@ -2049,6 +2135,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.appsBox.removeAllViews()
         appChecks.clear()
         appExitButtons.clear()
+        appExitStatusViews.clear()
         // Кнопка выхода в строке (с 1.10.39) — когда есть второй выход и Android 10+.
         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
         appExitsShown = exitsOn
@@ -2192,6 +2279,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             else -> getString(R.string.apps_all_state)
         } + exitsStateLine(exitsOn)
         updateTunnelSummary()
+        refreshAppExitStatusViews()
     }
 
     /** « · свой выход: 2» на карточке «Туннелирование» упрощённого экрана (с 1.10.39). */
@@ -2940,10 +3028,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             prefs.showStatusIcon = isChecked
             if (tunnel.active) tunnel.refreshNotification()
         }
+        binding.editCustomDns.doAfterTextChanged { text ->
+            val value = text?.toString()?.trim().orEmpty()
+            prefs.customDnsText = value
+            validateCustomDns(value)
+            updateDnsNote()
+            if (DnsBook.isCustom(binding.dnsSpinner.selectedItemPosition)) markSettingsDirtyLater("DNS")
+        }
         binding.dnsSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (position == prefs.dnsIndex) return
                 prefs.dnsIndex = position
+                updateCustomDnsVisibility()
                 updateDnsNote()
                 // У «умных» DNS адреса берутся по имени: спрашиваем сразу, чтобы в конфиг пошли
                 // настоящие адреса, а не запасные (или Cloudflare, если запасных нет).
@@ -3382,8 +3478,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                             Prefs.APPS_EXCEPT -> "все, кроме ${prefs.appsSelected.size}"
                             else -> "все"
                         } +
-                        ", DNS: " + DnsBook.preset(prefs.dnsIndex).name + " " +
-                        DnsBook.servers(app, prefs.dnsIndex).joinToString(", ")
+                        ", DNS: " + (if (DnsBook.isCustom(prefs.dnsIndex)) getString(R.string.dns_custom_choice) else DnsBook.preset(prefs.dnsIndex).name) + " " +
+                        prefs.dnsServers().joinToString(", ")
                 )
                 appendLine()
                 appendLine("── журнал туннеля ──")
@@ -6636,6 +6732,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return String.format(java.util.Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
     }
 
+    /** Перечитываем выходы приложений из снимка VPN-процесса, пока экран открыт. */
+    private val appExitStatusTick = object : Runnable {
+        override fun run() {
+            if (!screenResumed) return
+            runCatching { refreshAppExitStatusViews() }
+            tunnelHandler.postDelayed(this, 10_000L)
+        }
+    }
+
     /**
      * Таймер работы на кнопке — раз в секунду, только пока упрощённый экран на виду и туннель
      * работает. Перерисовывается одна строка текста; в фоне таймер стоит (см. onPause).
@@ -6812,9 +6917,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val browser = runCatching { prefs.browserSitesWanted() }.getOrDefault(false)
         val partialRoutes = prefs.routesMode != 0 || browser
         if (!partialRoutes) return false
-        // Учитываем и ещё не сохранённое правило в шторке: в режиме «только выбранные» оно
-        // активирует полный маршрут, если включена соответствующая опция.
-        if (prefs.featSecondWhole && appsMode == Prefs.APPS_ONLY) return false
+        // В режиме «только выбранные» полный маршрут включается автоматически для защиты от утечек.
+        if (appsMode == Prefs.APPS_ONLY) return false
         return true
     }
 
@@ -6825,7 +6929,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
-    /** Меню выхода приложения: три варианта, нынешний отмечен. Для Telegram «Само» — с вопросом. */
+    /** Меню выхода приложения: «Само» автоматизирует failover, фиксированные выходы — ручные. */
     private fun showExitMenu(anchor: View, pkg: String, current: Int, onPick: (Int) -> Unit) {
         val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
         val menu = popup.menu
@@ -6879,7 +6983,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             showExitMenu(v, pkg, prefs.appExits[pkg] ?: AppExit.AUTO) { picked -> pickExitAdvanced(pkg, picked) }
         }
         appExitButtons[pkg] = button
-        row.addView(button)
+        val exitColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+        }
+        exitColumn.addView(button)
+        val status = android.widget.TextView(this).apply {
+            textSize = 10f
+            gravity = android.view.Gravity.CENTER
+            visibility = View.GONE
+            setPadding(4, 0, 4, 2)
+        }
+        appExitStatusViews[pkg] = status
+        exitColumn.addView(status)
+        row.addView(exitColumn)
         return row
     }
 

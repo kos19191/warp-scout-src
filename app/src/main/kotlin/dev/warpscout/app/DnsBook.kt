@@ -33,6 +33,10 @@ object DnsBook {
     private fun sp(context: Context) =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
+    val CUSTOM_INDEX: Int get() = Presets.DNS.size
+
+    fun isCustom(index: Int): Boolean = index == CUSTOM_INDEX
+
     fun preset(index: Int): Presets.DnsPreset =
         Presets.DNS[index.coerceIn(0, Presets.DNS.size - 1)]
 
@@ -51,11 +55,34 @@ object DnsBook {
      * Если у набора нет ни тех, ни других (имя ещё ни разу не разрешилось), честно берём
      * Cloudflare: пустой список DNS в конфиге оставил бы туннель без имён вовсе.
      */
-    fun servers(context: Context, index: Int): List<String> {
+    fun servers(context: Context, index: Int, customText: String = ""): List<String> {
+        if (isCustom(index)) return parseCustom(customText).take(4).ifEmpty { Presets.DNS.first().servers }
         val p = preset(index)
         val byName = if (p.host.isBlank()) emptyList() else resolved(context, p.host)
         val all = (byName + p.servers).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         return if (all.isEmpty()) Presets.DNS.first().servers else all.take(4)
+    }
+
+    /** Parse literal IP addresses only; never resolve user input as a hostname. */
+    fun parseCustom(text: String): List<String> {
+        val entries = text.split(Regex("[,;\\s]+" )).map(String::trim).filter(String::isNotEmpty)
+        if (entries.isEmpty() || entries.size > 4) return emptyList()
+        val parsed = entries.map { value ->
+            when {
+                value.matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}")) -> {
+                    val octets = value.split('.').map { it.toIntOrNull() ?: return emptyList() }
+                    if (octets.any { it !in 0..255 }) return emptyList()
+                    octets.joinToString(".") { it.toString() }
+                }
+                ':' in value && '%' !in value -> {
+                    val address = runCatching { java.net.InetAddress.getByName(value) }.getOrNull()
+                    if (address !is java.net.Inet6Address) return emptyList()
+                    address.hostAddress.substringBefore('%')
+                }
+                else -> return emptyList()
+            }
+        }.distinct()
+        return parsed.takeIf { it.size == entries.size } ?: emptyList()
     }
 
     /** У набора пока нет своих адресов, и в конфиг идёт Cloudflare (см. [servers]). */

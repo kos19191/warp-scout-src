@@ -80,8 +80,9 @@ class MasqueDataPlane(
                     log("MASQUE: dropped malformed IP packet (${packet.size} bytes)")
                     continue
                 }
+                // TUN принимает один IP-пакет на write; объединение пакетов сломает границы пакетов.
+                // Рабочий Android-путь — FileOutputStream без буфера, поэтому записываем пакет сразу.
                 tunOutput.write(packet)
-                tunOutput.flush()
                 down.addAndGet(packet.size.toLong())
                 markUpIfBidirectional()
             }

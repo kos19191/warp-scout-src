@@ -528,16 +528,6 @@ class WarpVpnService : VpnService() {
     @Volatile
     private var protonDownNotified = false
 
-    /** Площадка за рубежом, для которой Telegram в этой сессии уже сравнивали со вторым выходом (с 1.10.50-beta1). */
-    @Volatile
-    private var tgAbroadComparedSite = ""
-
-    /**
-     * Площадка за рубежом, через которую медиа Telegram в этой сессии было плохо (с 1.10.50-beta1): с неё
-     * Telegram со второго выхода обратно в WARP не возвращаем и вопрос не снимаем (см. applyTelegramRoute).
-     */
-    @Volatile
-    private var tgAbroadPoorSite = ""
     private var tun: ParcelFileDescriptor? = null
     private var worker: Thread? = null
     private var udpSocket: DatagramSocket? = null
@@ -1182,20 +1172,16 @@ class WarpVpnService : VpnService() {
         // первого по порядку, дальше перебирает поток второго выхода (см. ниже).
         val secondList = secondCandidates(secondConfig())
         val secondCfg = secondList.firstOrNull()?.second
-        // Telegram — через второй выход с самого подъёма, только если на этой сети человек ответил
-        // «Переключить» меньше суток назад, а точка выходила через Россию (с 1.10.36, см.
-        // checkTelegramMedia). Иначе — через WARP, как всё остальное: в Москве Telegram режут не
-        // всегда, а второй выход бывает медленнее (23.11: через Мексику было «прямо тяжело»).
-        // Выход по приложениям (с 1.10.39, см. AppExit): выбор человека для Telegram в его строке
-        // («Всегда WARP» или «Второй выход») отменяет и вопрос, и автоматику ниже.
+        // Telegram «Само» начинает через штатный маршрут; аварийная проверка медиа может увести
+        // новые соединения на второй выход только если WARP не загрузил данные, а второй выход смог.
+        // Ручное правило Telegram («Всегда WARP» или «Второй выход») имеет приоритет над автоматикой.
         val primaryProton = serviceSettings().primaryProton
         val exitRules = if (primaryProton) emptyMap() else appExitRules()
         tgFixed = telegramFixed(exitRules)
-        val tgSite = if (secondCfg != null && !quietSession && !primaryProton) telegramSiteFor(cfg) else ""
         val tgWanted = when (tgFixed) {
             AppExit.SECOND -> secondCfg != null && !quietSession
-            AppExit.WARP -> false
-            else -> tgSite.isNotEmpty()
+            AppExit.WARP, AppExit.AUTO -> false
+            else -> false
         }
         val tunRoutes = runCatching { ExitRouter.of(SplitRoutes.prefixesOf(cfg.allowedIps)) }.getOrNull()
         val router = if (primaryProton) {
@@ -1210,18 +1196,11 @@ class WarpVpnService : VpnService() {
         probeHosts.clear()
         siteSaid = ""
         tgFarSaid = false
-        tgAbroadComparedSite = ""
-        tgAbroadPoorSite = ""
         // Говорим и про выключенный второй выход: иначе «две цепочки рукопожатий в журнале»
         // невозможно объяснить, не заглядывая в настройки.
         TunnelDebug.stage(if (multiExit) "второй выход включён" else "второй выход выключен")
         if (tgViaSecond && tgFixed == AppExit.SECOND) {
-            TunnelDebug.stage("Telegram — через второй выход: так выбрано в «Маршрутах» (вопросов не задаю)")
-        } else if (tgViaSecond) {
-            TunnelDebug.stage(
-                "Telegram — через второй выход: на этой сети ты ответил «Переключить» (действует сутки), " +
-                    "точка выходила через ${ExitSite.describe(tgSite)}; станет медленнее Москвы — верну через WARP"
-            )
+            TunnelDebug.stage("Telegram — через второй выход: так выбрано в «Маршрутах» (автоматика не применяется)")
         } else if (tgFixed == AppExit.WARP && multiExit) {
             TunnelDebug.stage("Telegram — всегда через WARP: так выбрано в «Маршрутах», второй выход для него выключен, вопросов не задаю")
         } else if (tgFixed == AppExit.SECOND && !quietSession) {
@@ -2510,8 +2489,7 @@ class WarpVpnService : VpnService() {
                     TunnelDebug.stage("трафик снова мимо туннеля — переподнимал меньше 15 минут назад, жду")
                 }
                 // Площадка выхода (с 1.10.34): в память — по ней перебор ставит выход за рубежом
-                // раньше московского. Выход за рубежом — Telegram снова через WARP; на второй выход
-                // его с 1.10.36 переключает только ответ человека (см. checkTelegramMedia).
+                // раньше московского. Она также входит в состояние проверки медиа Telegram.
                 val site = if (result.web == TunnelStatus.LINK_OK) ExitSite.fromSummary(result.exit) else ""
                 if (site.isNotEmpty()) {
                     TunnelState.endpoint.takeIf { it.isNotBlank() }?.let { ep ->
@@ -2532,12 +2510,10 @@ class WarpVpnService : VpnService() {
                         }
                     }
                 }
-                if (!quietSession && result.web == TunnelStatus.LINK_OK && result.tg == TunnelStatus.LINK_OK &&
-                    linkAlive(myEpoch) && tgMediaDue(site)
-                ) {
+                if (!quietSession && result.web == TunnelStatus.LINK_OK && linkAlive(myEpoch) && tgMediaDue(site)) {
                     runCatching { checkTelegramMedia(myEpoch, site) }
                 }
-                // Автовыбор выхода для приложений (эксперимент, с 1.10.43): замер — в своём потоке.
+                // Аварийная проверка выхода для приложений «Само» — в своём потоке.
                 if (!quietSession && result.web == TunnelStatus.LINK_OK && linkAlive(myEpoch)) {
                     runCatching { appAutoAfterLink(myEpoch, site) }
                 }
@@ -2647,15 +2623,10 @@ class WarpVpnService : VpnService() {
 
     // ------------------------------------------------------------ Telegram при выходе через Россию
     //
-    // Журнал 23.11: с 07:39 все точки выходили через московскую площадку Cloudflare (DME), и медиа
-    // Telegram грузилось «через раз и рывками», а проверка связи писала «Telegram ✓»: соединение
-    // открывалось, резали уже поток. С 1.10.34 Telegram при выходе через Россию сразу уходил во
-    // второй выход — но в Москве его режут не всегда, а второй выход бывает медленнее: человек
-    // написал, что через Москву было нормально, а через второй выход (Мексика) — «прямо тяжело».
-    // С 1.10.36 решает человек (ответ 23.11): Telegram идёт через Москву; проверка медиа показала
-    // «тормозит» — та же загрузка через второй выход; он заметно быстрее — вопрос с цифрами
-    // «Переключить» / «Оставить», ответ — на сутки для этой сети (см. TelegramChoice). Переключили —
-    // меряем оба пути; второй выход стал медленнее Москвы — Telegram сам возвращается через WARP.
+    // Telegram «Само» остаётся на штатном выходе, пока короткая проба медиа не подтверждает отказ
+    // через WARP. Если та же проба проходит через второй выход — новые соединения переключаются туда;
+    // после восстановления медиа через WARP новые соединения возвращаются. Скорость сама по себе
+    // не меняет маршрут, а уже открытые соединения не переносятся.
 
     /** Telegram сейчас идёт через второй выход: подсети Telegram — в таблице второго выхода. */
     @Volatile
@@ -2683,8 +2654,8 @@ class WarpVpnService : VpnService() {
     /**
      * Таблица выхода по приложениям на эту сессию (см. AppExitTable): пакеты → uid установленных
      * приложений. Android 10+ сообщает владельца через ConnectivityManager.getConnectionOwnerUid;
-     * если владелец неизвестен, адресный второй выход безопасно не применяется. [auto] — включён
-     * автовыбор выхода (эксперимент, с 1.10.43): таблица нужна и без ручных правил — автоправила ставит замер.
+     * если владелец неизвестен, адресный второй выход безопасно не применяется. [auto] означает
+     * автоматический failover: таблица нужна даже без ручных правил.
      */
     private fun buildAppExits(rules: Map<String, Int>, auto: Boolean = false): AppExitTable? {
         val settings = serviceSettings()
@@ -2765,12 +2736,11 @@ class WarpVpnService : VpnService() {
         )
     }
 
-    // ------------------------------------------------ автовыбор выхода для приложений (эксперимент, с 1.10.43)
-    // Для приложений с выходом «Само» сервис сравнивает их сервис через WARP и через второй выход
-    // (AppAuto) и ведёт приложение туда, где сервис работает: автоправилом в таблице выхода, только
-    // для новых соединений. Замер идёт своим соединением, закреплённым за выходом (TunDispatcher.pin):
-    // по адресу назначения его направлять нельзя — тем же адресом пользуется само приложение, и его
-    // живые соединения переехали бы на другой выход. Telegram — как раньше (checkTelegramMedia).
+    // ------------------------------------------------ автоматический failover выхода для приложений
+    // Для приложений «Само» сервис проверяет доступность сервиса через WARP и второй выход и уходит
+    // на второй только при отказе WARP. Решение применяется новым соединениям; пробы закреплены за
+    // выходом через TunDispatcher.pin, чтобы не менять маршрут существующих соединений. Telegram
+    // проверяется отдельно по загрузке медиа.
 
     /** Идёт замер — второй не запускаем. */
     private val appAutoBusy = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -2796,8 +2766,8 @@ class WarpVpnService : VpnService() {
     @Volatile
     private var appAutoTimerEpoch = -1
 
-    /** Как часто таймер смотрит, не пора ли мерить снова, и сколько ждать перед замером. */
-    private val APP_AUTO_TICK_MS = 5 * 60_000L
+    /** Доступность проверяется каждые 5 минут; таймер смотрит чаще, чтобы не пропустить срок. */
+    private val APP_AUTO_TICK_MS = 60_000L
     private val APP_AUTO_SETTLE_MS = 15_000L
 
     /**
@@ -2856,9 +2826,8 @@ class WarpVpnService : VpnService() {
     }
 
     /**
-     * После проверки связи (связь есть). Автовыбор выключен — снять автоправила и итог. Та же сеть и
-     * площадка, решение свежее — поставить его новой сессии сразу, без замера. Пора мерить (и экран
-     * включён, связь не медленная) — замер в своём потоке.
+     * После проверки связи или по таймеру. Та же сеть и площадка, решение свежее — оставить его;
+     * срок истёк — снова проверить здоровье сервисов и при необходимости сменить выход.
      */
     private fun appAutoAfterLink(myEpoch: Int, site: String) {
         val settings = serviceSettings()
@@ -2888,6 +2857,8 @@ class WarpVpnService : VpnService() {
             // а когда поднимется — замер заново.
             table.setAuto(emptyMap())
             appAutoAt = 0L
+            appAutoChoice = emptyMap()
+            saveAppAutoStatus(null)
             TunnelDebug.stage("автовыбор выхода: второй выход не поднят — приложения снова идут через WARP; замерю, когда поднимется")
         }
         val net = memoryNetKind()
@@ -2900,7 +2871,6 @@ class WarpVpnService : VpnService() {
             }
             return
         }
-        if (!isScreenOn() || slowRadio()) return
         if (!appAutoBusy.compareAndSet(false, true)) return
         Thread({
             try {
@@ -2915,11 +2885,7 @@ class WarpVpnService : VpnService() {
         }, "warpscout-app-exit").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
     }
 
-    /**
-     * Перед замером: пусть приложения переподключатся (после подъёма их соединения рвутся разом), а
-     * проверка связи и замер скорости закончатся — иначе они делят канал с замером через WARP, и WARP
-     * выглядит медленнее, чем есть. false — сессия кончилась, экран погас или связь медленная.
-     */
+    /** Перед короткими пробами ждём завершения проверки связи и замера скорости. */
     private fun appAutoQuiet(myEpoch: Int): Boolean {
         Thread.sleep(APP_AUTO_SETTLE_MS)
         val until = System.currentTimeMillis() + 90_000L
@@ -2927,13 +2893,12 @@ class WarpVpnService : VpnService() {
             if (!linkAlive(myEpoch)) return false
             Thread.sleep(1_000L)
         }
-        return linkAlive(myEpoch) && isScreenOn() && !slowRadio() && serviceSettings().appAuto
+        return linkAlive(myEpoch) && serviceSettings().appAuto
     }
 
     /**
-     * Таймер сессии: проверка связи идёт после подъёма, при открытии экрана и по подозрению, а экран
-     * может гореть часами (видео). Раз в 5 минут смотрим, не пора ли мерить снова (30 минут прошло,
-     * экран включён, связь есть); решает appAutoAfterLink. Кончается с сессией или выключением.
+     * Таймер сессии: проверка связи идёт после подъёма и по запросу; каждые 5 минут проверяем
+     * доступность сервисов, пока туннель работает. Кончается с сессией или выключением второго выхода.
      */
     private fun ensureAppAutoTimer(myEpoch: Int) {
         if (appAutoTimerEpoch == myEpoch) return
@@ -2945,7 +2910,11 @@ class WarpVpnService : VpnService() {
                     if (myEpoch != epoch.get() || stopped.get() || destroyed) break
                     if (!serviceSettings().appAuto) break
                     if (!linkAlive(myEpoch) || TunnelState.linkWeb != TunnelStatus.LINK_OK) continue
-                    runCatching { appAutoAfterLink(myEpoch, appAutoLastSite) }
+                    if (serviceSettings().tgSecond && tgFixed == AppExit.AUTO && tgMediaDue(appAutoLastSite)) {
+                        startLinkCheck(myEpoch, "автопроверка медиа Telegram", 0L, reconnectOnFail = false)
+                    } else {
+                        runCatching { appAutoAfterLink(myEpoch, appAutoLastSite) }
+                    }
                 }
             } catch (e: InterruptedException) {
                 // штатная остановка вместе с сервисом
@@ -2967,7 +2936,10 @@ class WarpVpnService : VpnService() {
                     d.pin(localPort, ip, port, lane)
                     pinned += Triple(localPort, ip, port)
                 },
-            )
+                maxBytes = AppAuto.PROBE_BYTES,
+                maxMs = AppAuto.PROBE_MAX_MS,
+                readTimeoutMs = AppAuto.READ_MS,
+            ).copy(kbps = -1)
         } finally {
             pinned.forEach { (localPort, ip, port) -> d.unpin(localPort, ip, port) }
         }
@@ -3076,8 +3048,9 @@ class WarpVpnService : VpnService() {
     @Volatile
     private var tgMediaCheckedSite = ""
 
-    /** Медиа проверяем не чаще раза в 30 минут (256 КБ на проверку) — или сразу, если сменилась площадка. */
-    private val TG_MEDIA_GAP_MS = 30 * 60_000L
+    /** При «Само» проверяем доступность медиа раз в 5 минут, чтобы аварийный переход не затягивался. */
+    private val TG_MEDIA_GAP_MS = 5 * 60_000L
+    private val TG_AUTO_PROBE_BYTES = 64 * 1024
 
     /** Повтор сравнения Telegram, когда второй выход не загрузил вовсе: через 3 мин, потом через 6 (с 1.10.44-beta3). */
     private val TG_RECHECK_MS = 3 * 60_000L
@@ -3125,21 +3098,6 @@ class WarpVpnService : VpnService() {
     }
 
     /**
-     * Начинать ли сессию с Telegram через второй выход (с 1.10.36 — только по ответу человека): на
-     * этой сети меньше суток назад ответили «Переключить», а эта точка выходила через Россию.
-     * Возвращает площадку; пусто — Telegram идёт через WARP, дальше решит проверка медиа.
-     */
-    private fun telegramSiteFor(cfg: WarpConfig): String = runCatching {
-        // Выход Telegram выбран вручную (с 1.10.39) — ответ на вопрос не действует.
-        if (tgFixed != AppExit.AUTO) return@runCatching ""
-        if (!serviceSettings().tgSecond || !isWarpPeer(cfg)) return@runCatching ""
-        val net = memoryNetKind()
-        if (TelegramChoiceMemory.choiceOf(this, net) != TelegramChoice.SECOND) return@runCatching ""
-        val site = SiteMemory.siteOf(this, net, cfg.endpoint.render())
-        if (ExitSite.isRussian(site)) site else ""
-    }.getOrDefault("")
-
-    /**
      * Переключить Telegram на второй выход или вернуть через WARP — на лету, как при обновлении
      * адресов второго выхода (handleSecondRoutes): туннель не переподключается. [line] — в журнал.
      * false — второго выхода в этой сессии нет или Telegram уже идёт так.
@@ -3156,28 +3114,13 @@ class WarpVpnService : VpnService() {
         return true
     }
 
-    /**
-     * После проверки связи: выход WARP оказался за рубежом — Telegram, если шёл через второй выход,
-     * снова напрямую через WARP (там его обычно не режут), а вопрос, если ждал ответа, снимается. Сам на
-     * второй выход не переключает (с 1.10.36): это решает человек, см. checkTelegramMedia.
-     *
-     * Исключение (с 1.10.50-beta1) — площадка за рубежом, через которую медиа в этой сессии уже было плохо
-     * (журнал 26.11, Франкфурт): там Telegram остаётся на втором выходе, а вопрос о нём — в силе.
-     */
+    /** После смены конфигурации второго выхода возвращаем Telegram на штатный путь, если его отключили. */
     private fun applyTelegramRoute(site: String) {
-        val abroad = ExitSite.isAbroad(site)
-        val abroadPoor = abroad && site == tgAbroadPoorSite
-        if (abroad && !abroadPoor && TunnelState.tgAskAt > 0L) clearTelegramAsk()
-        // Выход Telegram выбран вручную (с 1.10.39): сами его не переключаем.
-        if (tgFixed != AppExit.AUTO) return
-        if (!tgViaSecond) return
-        val back = when {
-            !serviceSettings().tgSecond -> "Telegram: второй выход для Telegram выключен в «Автоматике» — снова напрямую через WARP"
-            abroad && !abroadPoor -> "выход WARP за рубежом (${ExitSite.describe(site)}) — Telegram снова напрямую через WARP"
-            else -> return
+        if (ExitSite.isAbroad(site) && TunnelState.tgAskAt > 0L) clearTelegramAsk()
+        if (tgFixed != AppExit.AUTO || !tgViaSecond || serviceSettings().tgSecond) return
+        if (setTelegramViaSecond(false, "Telegram: второй выход отключён — возвращаю на штатный маршрут")) {
+            tgMediaCheckedAt = 0L
         }
-        // Путь сменился — медиа проверим заново уже по новому пути.
-        if (setTelegramViaSecond(false, back)) tgMediaCheckedAt = 0L
     }
 
     /**
@@ -3185,19 +3128,14 @@ class WarpVpnService : VpnService() {
      * экране — нет: Telegram сейчас никто не смотрит, а трафик и радио это стоит.
      */
     private fun tgMediaDue(site: String): Boolean {
-        if (!isScreenOn()) return false
-        // Загрузки по 256 КБ (и вторая — для сравнения) на медленной связи не делаем (с 1.10.40).
-        if (slowRadio()) return false
+        // Пробы короткие (64 КБ) и нужны для failover, поэтому выполняем их и на медленной сети.
         val now = System.currentTimeMillis()
         if (tgMediaCheckedAt <= 0L) return true
         if (site.isNotEmpty() && site != tgMediaCheckedSite) return true
         return now - tgMediaCheckedAt !in 0 until TG_MEDIA_GAP_MS
     }
 
-    /**
-     * Проверка медиа Telegram (см. TelegramMedia): вывод — в снимок и в журнал. С 1.10.36 — и
-     * сравнение со вторым выходом (см. начало раздела).
-     */
+    /** Проверка медиа Telegram: вывод — в снимок и журнал; при подтверждённом отказе WARP проверяем второй путь. */
     private fun checkTelegramMedia(myEpoch: Int, site: String) {
         val routes = currentRoutes()
         val tgRouted = TelegramMedia.NETS_V4.any { cidr -> routedIp(routes, cidr.substringBefore('/')) }
@@ -3233,25 +3171,9 @@ class WarpVpnService : VpnService() {
         TunnelState.setTgMedia(System.currentTimeMillis(), r.verdict, r.kbps)
         reportTelegramMedia(r, if (tgViaSecond) " (Telegram переключён на второй выход, но он сейчас не поднят)" else "", site)
         // Через Москву плохо — сравним со вторым выходом (с 1.10.36).
-        if (!tgViaSecond && ExitSite.isRussian(site) && TelegramChoice.poor(r.verdict)) {
+        if (!tgViaSecond && (r.verdict == TelegramMedia.FAIL || r.verdict == TelegramMedia.STALL)) {
             runCatching { compareWithSecond(myEpoch, site, r) }
                 .onFailure { TunnelDebug.stage("Telegram: сравнить со вторым выходом не вышло (${it.javaClass.simpleName})") }
-        }
-        // Площадка за рубежом, а медиа не грузится, встаёт или тормозит (с 1.10.50-beta1). Журнал 26.11: через
-        // Франкфурт (МегаФон, домашний Wi-Fi) загрузка «не пошла» оба раза, а через Стокгольм на Tele2 — 4 Мбит/с;
-        // раньше за рубежом второй выход для Telegram не предлагался вовсе. Теперь — как для Москвы: сравнение
-        // и вопрос (ответили на этой сети «Переключить» — сразу), раз за сессию на площадку.
-        if (!tgViaSecond && ExitSite.isAbroad(site)) {
-            if (TelegramChoice.poor(r.verdict)) {
-                tgAbroadPoorSite = site
-                if (site != tgAbroadComparedSite) {
-                    tgAbroadComparedSite = site
-                    runCatching { compareWithSecond(myEpoch, site, r) }
-                        .onFailure { TunnelDebug.stage("Telegram: сравнить со вторым выходом не вышло (${it.javaClass.simpleName})") }
-                }
-            } else if (r.verdict == TelegramMedia.OK && site == tgAbroadPoorSite) {
-                tgAbroadPoorSite = ""
-            }
         }
     }
 
@@ -3396,10 +3318,8 @@ class WarpVpnService : VpnService() {
     }
 
     /**
-     * Telegram идёт через второй выход: меряем его путь (это и видит человек) и путь через WARP —
-     * адрес замера на это время идёт мимо второго выхода. Второй выход стал медленнее Москвы —
-     * Telegram возвращается через WARP. Ответ «Переключить» действует до конца суток: если Москва
-     * снова затормозит, а второй выход окажется быстрее, Telegram переедет без вопроса.
+     * Telegram идёт через второй выход: проверяем оба пути. Как только медиа снова доступно через
+     * WARP, возвращаем новые соединения на обычный маршрут; живые соединения не переносим.
      */
     private fun checkBothWays(myEpoch: Int, site: String) {
         val label = secondLabel()
@@ -3412,57 +3332,46 @@ class WarpVpnService : VpnService() {
         if (!linkAlive(myEpoch) || !tgViaSecond) return
         val city = ExitSite.cityAcc(site).ifBlank { "WARP" }
         reportCompare(warp, city)
-        if (TelegramChoice.secondWorse(warp.verdict, warp.kbps, second.verdict, second.kbps)) {
+        if (warp.verdict != TelegramMedia.FAIL && warp.verdict != TelegramMedia.STALL) {
             val moved = setTelegramViaSecond(
                 false,
-                "Telegram: $label медленнее, чем через $city (${TelegramChoice.short(second.verdict, second.kbps)} против " +
-                    "${TelegramChoice.short(warp.verdict, warp.kbps)}) — снова через WARP"
+                "Telegram: медиа снова открывается через WARP ($city) — возвращаю на штатный выход; живые соединения не переезжают"
             )
             if (moved) TunnelState.setTgMedia(System.currentTimeMillis(), warp.verdict, warp.kbps)
         }
     }
 
     /**
-     * Через Москву медиа тормозит — та же загрузка через второй выход (с 1.10.36). Заметно быстрее —
-     * спрашиваем человека (а если на этой сети он уже ответил «Переключить», переключаем сразу).
-     * Ответил «Оставить» или вопрос уже ждёт ответа — второй выход не меряем: трафик зря.
+     * Если медиа не загрузилось/зависло через WARP, проверяем тот же ресурс через второй выход.
+     * Переключаем новые соединения только если альтернативный путь ответил; одно лишь различие
+     * скорости не вызывает переход. Возвращаемся на WARP после восстановления медиа через него.
      */
     private fun compareWithSecond(myEpoch: Int, site: String, moscow: TelegramMedia.Fetch) {
         if (tgFixed != AppExit.AUTO) return
         if (!serviceSettings().tgSecond) return
         if (secondDispatcher == null || TunnelState.second != TunnelStatus.SECOND_UP) return
-        val net = memoryNetKind()
-        val choice = TelegramChoiceMemory.choiceOf(this, net)
-        if (choice == TelegramChoice.STAY || choice == TelegramChoice.ASKED) return
         val label = secondLabel()
         val second = probeTelegram(viaSecond = true)
         if (!linkAlive(myEpoch) || tgViaSecond) return
         reportCompare(second, label)
-        val city = ExitSite.cityAcc(site)
-        val numbers = "через $city ${TelegramChoice.short(moscow.verdict, moscow.kbps)}, " +
-            "через $label ${TelegramChoice.short(second.verdict, second.kbps)}"
-        // Через второй выход не загрузилось вовсе — это не «не быстрее», а «сервер сейчас не пропускает
-        // данные» (с 1.10.44-beta3). Журнал 24.11, 14:47: сравнение пришлось на умиравший NL-FREE#125, вывод
-        // «оставляю через Москву» держался бы полчаса, хотя через минуту второй выход (Румыния) давал 3,4 Мбит/с.
-        if (second.verdict == TelegramMedia.FAIL) {
-            scheduleTelegramRecheck("Telegram: $numbers — второй выход сейчас не пропускает данные")
+        val warpLost = moscow.verdict == TelegramMedia.FAIL || moscow.verdict == TelegramMedia.STALL
+        val secondWorks = second.verdict == TelegramMedia.OK || second.verdict == TelegramMedia.SLOW
+        if (!TelegramChoice.shouldFailover(moscow.verdict, second.verdict)) {
+            if (!secondWorks) {
+                scheduleTelegramRecheck("Telegram: через WARP ${TelegramChoice.short(moscow.verdict, moscow.kbps)}, " +
+                    "через $label ${TelegramChoice.short(second.verdict, second.kbps)} — второй выход пока не подтвердил работу")
+            } else {
+                tgRecheckCount = 0
+                TunnelDebug.stage("Telegram: через WARP медиа ещё отвечает — оставляю штатный маршрут")
+            }
             return
         }
         tgRecheckCount = 0
-        if (!TelegramChoice.secondHelps(moscow.verdict, moscow.kbps, second.verdict, second.kbps)) {
-            TunnelDebug.stage("Telegram: $numbers — второй выход не быстрее, оставляю через $city")
-            return
-        }
-        if (choice == TelegramChoice.SECOND) {
-            val moved = setTelegramViaSecond(
-                true,
-                "Telegram: $numbers — переключаю на второй выход (ты ответил «Переключить», действует сутки)"
-            )
-            if (moved) TunnelState.setTgMedia(System.currentTimeMillis(), second.verdict, second.kbps)
-            return
-        }
-        askTelegramSwitch(net, site, moscow, second, label)
-        TunnelDebug.stage("Telegram: $numbers — спрашиваю, переключить ли (уведомление «Переключить» / «Оставить»)")
+        val moved = setTelegramViaSecond(
+            true,
+            "Telegram: медиа через WARP не отвечает, второй выход загрузил данные ($label) — автоматически переключаю новые соединения"
+        )
+        if (moved) TunnelState.setTgMedia(System.currentTimeMillis(), second.verdict, second.kbps)
     }
 
     /** Сколько раз подряд сравнение Telegram откладывали из-за неработающего второго выхода (с 1.10.44-beta3). */
@@ -3491,7 +3400,6 @@ class WarpVpnService : VpnService() {
             if (!wanted || tgViaSecond) return@Thread
             // Проверка медиа — при ближайшей проверке связи; сейчас — если туннель тот же и жив. Площадку за
             // рубежом сравниваем раз за сессию — повтор её разрешает (с 1.10.50-beta1).
-            tgAbroadComparedSite = ""
             tgMediaCheckedAt = 0L
             val now = epoch.get()
             if (linkAlive(now)) startLinkCheck(now, "повторное сравнение Telegram", 0L, reconnectOnFail = false)
@@ -3676,54 +3584,21 @@ class WarpVpnService : VpnService() {
         if (!running) idleStop(startId)
     }
 
-    /** Что делать, если медиа Telegram тормозит: зависит от площадки и от того, где сейчас Telegram. */
+    /** Подсказка об автоматическом failover Telegram; фиксированный выбор остаётся ручным. */
     private fun tgMediaHint(site: String): String {
-        val settings = serviceSettings()
-        // Выход Telegram выбран вручную (с 1.10.39) — подсказка о том, как его поменять.
         if (tgFixed == AppExit.WARP) {
-            return "Telegram всегда идёт через WARP — так выбрано в «Маршрутах»; если медиа тормозит, " +
-                "поставь в строке Telegram «Само» или «Второй выход»"
+            return "Telegram закреплён за WARP в «Маршрутах» — автоматический переход включается выбором «Само»"
         }
         if (tgFixed == AppExit.SECOND) {
-            return "Telegram идёт через второй выход — так выбрано в «Маршрутах»; если медиа тормозит, " +
-                "поставь в строке Telegram «WARP»"
+            return "Telegram закреплён за вторым выходом в «Маршрутах» — автоматический возврат включается выбором «Само»"
         }
-        if (!ExitSite.isRussian(site)) {
-            // С 1.10.50-beta1 за рубежом тоже сравниваем со вторым выходом (журнал 26.11, Франкфурт).
-            val city = ExitSite.cityAcc(site)
-            val where = if (city.isBlank()) "выход WARP за рубежом" else "выход WARP через $city"
-            val up = secondDispatcher != null && TunnelState.second == TunnelStatus.SECOND_UP
-            return when {
-                tgViaSecond && up -> "$where, Telegram идёт через второй выход — сравню оба пути и, если через WARP станет быстрее, верну"
-                !settings.tgSecond -> "$where, медиа Telegram через него плохо: включи «Telegram: предлагать второй выход» в «Автоматике» — " +
-                    "приложение сравнит и спросит; или выбери другую точку в «Подборе»"
-                secondConfig() == null -> "$where, медиа Telegram через него плохо: включи второй выход — приложение сравнит и предложит " +
-                    "пустить Telegram через него; или выбери другую точку в «Подборе»"
-                !up -> "$where, медиа Telegram через него плохо, а второй выход сейчас не поднят — сравнить не с чем; " +
-                    "попробуй другую точку в «Подборе»"
-                else -> "$where, медиа Telegram через него плохо — сравниваю со вторым выходом; если через него лучше, спрошу, переключить ли"
-            }
-        }
-        val city = ExitSite.cityAcc(site)
+        val city = ExitSite.cityAcc(site).ifBlank { "WARP" }
         if (tgViaSecond && TunnelState.second == TunnelStatus.SECOND_UP) {
-            return "выход WARP через $city, Telegram идёт через второй выход — сравню с путём через $city и, если там быстрее, верну"
+            return "Сейчас Telegram через второй выход; проверяю WARP через $city и верну новые соединения, когда медиа снова заработает"
         }
-        if (tgViaSecond) return "выход WARP через $city: второй выход сейчас не работает — Telegram идёт через WARP"
-        val choice = TelegramChoiceMemory.choiceOf(this, memoryNetKind())
-        val fix = when {
-            !settings.tgSecond -> "включи «Telegram: предлагать второй выход» в «Автоматике» — приложение сравнит скорость и спросит"
-            secondConfig() == null -> "включи второй выход — приложение сравнит скорость и предложит пустить Telegram через него"
-            TunnelState.second != TunnelStatus.SECOND_UP -> "второй выход сейчас не поднят — сравнить не с чем"
-            choice == TelegramChoice.STAY -> "ты ответил «Оставить» — сутки на этой сети Telegram идёт через $city"
-            choice == TelegramChoice.ASKED -> "вопрос про второй выход уже задан — ответ в уведомлении"
-            else -> "сравниваю со вторым выходом"
-        }
-        val wait = if (settings.abroadSearch) {
-            "; точку с выходом за рубежом приложение поищет само — на зарядке с погашенным экраном"
-        } else {
-            ""
-        }
-        return "выход WARP через $city: $fix$wait"
+        if (secondConfig() == null) return "Telegram через WARP ($city) не загружает медиа; настройте второй выход для автоматического перехода"
+        if (TunnelState.second != TunnelStatus.SECOND_UP) return "Telegram через WARP ($city) не загружает медиа; второй выход ещё не поднят"
+        return "Telegram через WARP ($city) не загружает медиа — проверяю второй выход и автоматически переключу новые соединения, если он отвечает"
     }
 
     /**
@@ -3731,7 +3606,7 @@ class WarpVpnService : VpnService() {
      * как ходит сам Telegram, с проверкой, что сервер — в сетях Telegram. Сокет обычный, без protect:
      * идёт через туннель, а подсети Telegram — через второй выход, если они сейчас там.
      */
-    private fun runTelegramMedia(maxBytes: Int = TelegramMedia.PROBE_BYTES): TelegramMedia.Fetch = TelegramMedia.fetch(
+    private fun runTelegramMedia(maxBytes: Int = TG_AUTO_PROBE_BYTES): TelegramMedia.Fetch = TelegramMedia.fetch(
         resolve = { host -> java.net.InetAddress.getAllByName(host).mapNotNull { it.hostAddress } },
         maxBytes = maxBytes
     )
@@ -3800,7 +3675,7 @@ class WarpVpnService : VpnService() {
      */
     private fun probeTelegram(
         viaSecond: Boolean,
-        maxBytes: Int = TelegramMedia.PROBE_BYTES
+        maxBytes: Int = TG_AUTO_PROBE_BYTES
     ): TelegramMedia.Fetch {
         if (secondDispatcher == null || viaSecond == tgViaSecond) return runTelegramMedia(maxBytes)
         try {

@@ -732,6 +732,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("Telegram: второй выход сам встаёт — не предлагаем", !c.secondHelps(slow, 300, stall, 0))
         check("Telegram: второй выход не грузит — не предлагаем", !c.secondHelps(stall, 0, fail, -1))
         check("Telegram: через Москву загрузка не пошла, через второй выход идёт — предлагаем", c.secondHelps(fail, -1, slow, 700))
+        // Автоматический аварийный переход не зависит от относительной скорости.
+        check("Telegram failover: WARP не отвечает, второй работает медленно — переключаем", c.shouldFailover(fail, slow))
+        check("Telegram failover: WARP завис, второй работает — переключаем", c.shouldFailover(stall, ok))
+        check("Telegram failover: WARP лишь медленный — не переключаем", !c.shouldFailover(slow, ok))
+        check("Telegram failover: второй тоже не отвечает — не переключаем", !c.shouldFailover(fail, fail))
         expect("Telegram: «через Москву»", dev.warpscout.core.net.ExitSite.cityAcc("DME"), "Москву")
         expect("Telegram: «через Санкт-Петербург»", dev.warpscout.core.net.ExitSite.cityAcc("LED"), "Санкт-Петербург")
         expect("Telegram: «через Уфу»", dev.warpscout.core.net.ExitSite.cityAcc("UFA"), "Уфу")
@@ -879,18 +884,14 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val e = dev.warpscout.core.tunnel.AppExit
         fun m(ok: Boolean, kbps: Int = -1, ms: Long = 500, unknown: Boolean = false) = AppAuto.Measure(ok, kbps, ms, unknown = unknown)
 
-        // Решение: открывается одним путём — им; обоими — WARP, второй выход — только если заметно лучше.
+        // Failover: WARP остаётся штатным, второй нужен лишь при отказе WARP; при восстановлении — failback.
         expect("автовыбор: через WARP открывается, через второй нет — WARP", a.decide(m(true), m(false), e.AUTO), e.AUTO)
         expect("автовыбор: через WARP не открывается, через второй да — второй выход", a.decide(m(false), m(true), e.AUTO), e.SECOND)
-        expect("автовыбор: не открывается никак — как обычно", a.decide(m(false), m(false), e.SECOND), e.AUTO)
-        expect("автовыбор: замер не показателен — как было", a.decide(m(false, unknown = true), m(true), e.SECOND), e.SECOND)
-        expect("автовыбор: оба открылись, второй втрое быстрее — второй выход", a.decide(m(true, 1_000), m(true, 3_000), e.AUTO), e.SECOND)
-        expect("автовыбор: оба открылись, второй в полтора раза быстрее — WARP", a.decide(m(true, 2_000), m(true, 3_000), e.AUTO), e.AUTO)
-        expect("автовыбор: вдвое быстрее, но разница меньше мегабита — WARP", a.decide(m(true, 400), m(true, 900), e.AUTO), e.AUTO)
-        expect("автовыбор: был второй, WARP догнал (90 %) — WARP", a.decide(m(true, 2_700), m(true, 3_000), e.SECOND), e.AUTO)
-        expect("автовыбор: был второй, WARP на 60 % — остаётся второй", a.decide(m(true, 1_800), m(true, 3_000), e.SECOND), e.SECOND)
-        expect("автовыбор: по времени — WARP 3 с, второй 1 с — второй выход", a.decide(m(true, ms = 3_000), m(true, ms = 1_000), e.AUTO), e.SECOND)
-        expect("автовыбор: по времени — 1,2 с против 0,8 с — WARP", a.decide(m(true, ms = 1_200), m(true, ms = 800), e.AUTO), e.AUTO)
+        expect("автовыбор: WARP восстановился — возврат к обычным маршрутам", a.decide(m(true), m(true), e.SECOND), e.AUTO)
+        expect("автовыбор: WARP восстановился, замер второго неясен — всё равно возврат", a.decide(m(true), m(false, unknown = true), e.SECOND), e.AUTO)
+        expect("автовыбор: не открывается ни одним путём — оставить текущий", a.decide(m(false), m(false), e.SECOND), e.SECOND)
+        expect("автовыбор: замер не показателен — оставить текущий", a.decide(m(false, unknown = true), m(true), e.SECOND), e.SECOND)
+        expect("автовыбор: только скорость второго выше — остаёмся на WARP", a.decide(m(true, 1_000), m(true, 3_000), e.AUTO), e.AUTO)
         check("автовыбор: Telegram не трогаем — у него своя проверка медиа", !a.covers("Telegram") && a.covers("Instagram") && !a.covers("Нечто"))
         check(
             "автовыбор: замеры названы как сервисы в AppServices",

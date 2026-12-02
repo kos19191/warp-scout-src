@@ -380,7 +380,7 @@ jobs:
   # пуш в main релиз не создаёт, чтобы не плодить «latest-preview»-черновики.
   release:
     name: "APK → GitHub Release"
-    needs: apk
+    needs: [core, apk]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true')
     runs-on: ubuntu-latest
     permissions:

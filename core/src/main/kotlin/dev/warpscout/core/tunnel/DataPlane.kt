@@ -517,8 +517,9 @@ class DataPlane(
             return
         }
         try {
+            // Одна запись = один IP-пакет для Android TUN; склеивать пакеты в один write нельзя.
+            // В приложении это FileOutputStream без буфера: flush() был бы no-op, не syscall, поэтому не вызываем.
             tunOutput.write(plain)
-            tunOutput.flush()
             bytesDown += plain.size
             lastUserTrafficAt = System.currentTimeMillis()
         } catch (e: java.io.IOException) {

@@ -21,8 +21,7 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
- * Эксперимент «Приложения по точкам и автовыбор выхода» (с 1.10.43; переключатель в «Автоматике»,
- * по умолчанию выключен).
+ * Автоматический аварийный выбор выхода для приложений с правилом «Само» (доступность, не скорость).
  *
  * Зачем. Человек спросил 24.11: «можно ли, чтобы при сканировании точек он ещё ранжировал доступность
  * приложений… и в зависимости от того, что мы открываем, точка менялась на более лучшую для
@@ -35,10 +34,11 @@ import javax.net.ssl.SSLSocketFactory
  *  1. [byPointText] — в отчёте подбора: как каждый сервис открылся через каждую из проверенных точек
  *     (подбор и так проверяет их изнутри туннеля), с честным «≈ одинаково», если разница — в пределах
  *     разброса одного запроса ([withinNoise]);
- *  2. автовыбор выхода: для приложений с выходом «Само» сервис сам сравнивает их сервис через WARP и
- *     через второй выход ([PROBES], [fetch]) и ведёт приложение туда, где сервис работает ([decide]) —
- *     правилом на лету и только для новых соединений (см. AppExitTable.setAuto). Telegram — как
- *     раньше, своей проверкой медиа (TelegramChoice).
+ *  2. аварийный выбор выхода: для приложений с выходом «Само» сервис регулярно проверяет их сервис
+ *     через WARP и второй выход ([PROBES], [fetch]). Пока WARP доступен, остаётся на обычных маршрутах;
+ *     если сервис через WARP недоступен, а через второй выход доступен — новые соединения идут туда
+ *     ([decide]). При восстановлении WARP возвращается к обычным маршрутам. Живые соединения не
+ *     переносятся. Telegram проверяется отдельно по загрузке медиа.
  */
 object AppAuto {
 
@@ -66,11 +66,11 @@ object AppAuto {
 
     fun probeFor(service: String): Probe? = PROBES.firstOrNull { it.service.equals(service, ignoreCase = true) }
 
-    /** Сервис под автовыбором: есть замер, и это не Telegram (у него своя проверка медиа и свой вопрос). */
+    /** Сервис под автовыбором: есть endpoint для проверки; Telegram имеет отдельную пробу медиа. */
     fun covers(service: String): Boolean = !service.equals("Telegram", ignoreCase = true) && probeFor(service) != null
 
-    /** Как часто мерить: как медиа Telegram — раз в 30 минут при включённом экране. */
-    const val GAP_MS = 30 * 60_000L
+    /** Частота повторной проверки аварийного выхода при работающем туннеле. */
+    const val GAP_MS = 5 * 60_000L
 
     /** Файл итога в filesDir: пишет сервис (процесс туннеля), читает экран. */
     const val STATUS_FILE = "app-auto.txt"
@@ -90,9 +90,9 @@ object AppAuto {
         val unknown: Boolean = false,
     )
 
-    /** Сколько читаем: на скорость хватает, а трафика — копейки (меряем раз в 30 минут). */
-    const val PROBE_BYTES = 96 * 1024
-    const val PROBE_MAX_MS = 6_000L
+    /** Для аварийного failover достаточно ответа сервиса; не качаем объём ради сравнения скорости. */
+    const val PROBE_BYTES = 16 * 1024
+    const val PROBE_MAX_MS = 3_000L
     const val CONNECT_MS = 5_000
     const val READ_MS = 4_000
 
@@ -306,47 +306,26 @@ object AppAuto {
     // ------------------------------------------------------------------ решение
 
     /**
-     * Куда вести приложение: [AppExit.AUTO] — как обычно, по адресам (почти всё — через WARP);
-     * [AppExit.SECOND] — целиком через второй выход. [current] — что решили прошлым замером.
-     *
-     *  • замер не показателен — оставляем как было;
-     *  • открывается только одним путём — им;
-     *  • не открывается никак — как обычно: второй выход не помогает;
-     *  • открывается обоими — WARP (он быстрее и без лимитов), а второй выход — только если через WARP
-     *    заметно хуже ([secondMuchBetter]); вернуться — когда WARP догнал ([warpCatchesUp]). Пороги
-     *    разные, чтобы приложение не скакало между выходами от замера к замеру.
+     * Аварийный выбор, не соревнование скорости: WARP остаётся штатным путём, пока он доступен.
+     * На второй выход уходим только при подтверждённом отказе WARP и успешной проверке второго.
+     * Если оба недоступны или замер не показателен — сохраняем прошлый выбор, не прыгаем вслепую.
+     * Когда WARP снова отвечает — возвращаем [AppExit.AUTO].
      */
     fun decide(warp: Measure, second: Measure, current: Int): Int {
-        if (warp.unknown || second.unknown) return current
-        if (warp.ok && !second.ok) return AppExit.AUTO
-        if (!warp.ok && second.ok) return AppExit.SECOND
-        if (!warp.ok) return AppExit.AUTO
-        return if (current == AppExit.SECOND) {
-            if (warpCatchesUp(warp, second)) AppExit.AUTO else AppExit.SECOND
-        } else {
-            if (secondMuchBetter(warp, second)) AppExit.SECOND else AppExit.AUTO
-        }
-    }
-
-    /** Через второй выход вдвое быстрее и хотя бы на мегабит (или ответ вдвое быстрее и на полторы секунды). */
-    fun secondMuchBetter(warp: Measure, second: Measure): Boolean {
-        if (warp.kbps > 0 && second.kbps > 0) return second.kbps >= maxOf(warp.kbps * 2, warp.kbps + 1_000)
-        return second.ms * 2 <= warp.ms && warp.ms - second.ms >= 1_500
-    }
-
-    /** WARP не хуже второго выхода больше чем на пятую часть (по скорости) или на четверть (по времени). */
-    fun warpCatchesUp(warp: Measure, second: Measure): Boolean {
-        if (warp.kbps > 0 && second.kbps > 0) return warp.kbps.toLong() * 5 >= second.kbps.toLong() * 4
-        return warp.ms * 4 <= second.ms * 5
+        if (warp.unknown) return current
+        if (warp.ok) return AppExit.AUTO
+        if (second.unknown) return current
+        if (second.ok) return AppExit.SECOND
+        return current
     }
 
     /** Почему так решили — для журнала и экрана. */
     fun why(warp: Measure, second: Measure, exit: Int): String = when {
-        warp.unknown || second.unknown -> "замер не показателен — оставляю как было"
-        exit == AppExit.SECOND && !warp.ok -> "через WARP не открывается"
-        exit == AppExit.SECOND -> "через WARP заметно медленнее"
-        !warp.ok && !second.ok -> "не открывается ни так, ни так"
-        else -> "через WARP работает"
+        warp.unknown || second.unknown -> "проверка не показательная — оставляю прежний маршрут"
+        exit == AppExit.SECOND && second.ok -> "сервис не отвечает через WARP, отвечает через второй выход"
+        !warp.ok && !second.ok -> "сервис не отвечает ни через WARP, ни через второй выход"
+        warp.ok -> "WARP отвечает; скорость сама по себе маршрут не меняет"
+        else -> "путь не подтверждён — оставляю прежний маршрут"
     }
 
     /** «✓ 8,1 Мбит/с», «✓ 640 мс», «✗ HTTP 403», «не проверено (…)». */

@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-15: enable user-opted-in Cloudflare MASQUE fallback for a real-device trial.
-        versionCode = 137
-        versionName = "1.10.51-beta3-17"
+        // Beta3-18: automatic exit failover and current-route status; next draft build.
+        versionCode = 138
+        versionName = "1.10.51-beta3-18"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

@@ -171,8 +171,12 @@ class Prefs(private val context: Context) {
         get() = sp.getInt("dns", 0)
         set(v) = sp.edit().putInt("dns", v).apply()
 
-    /** Адреса выбранного DNS для конфига: найденные по имени и запасные (см. [DnsBook]). */
-    fun dnsServers(): List<String> = DnsBook.servers(context, dnsIndex)
+    var customDnsText: String
+        get() = sp.getString("customDns", "") ?: ""
+        set(v) = sp.edit().putString("customDns", v).apply()
+
+    /** Адреса выбранного DNS для конфига: пресет или введённые вручную IP-адреса. */
+    fun dnsServers(): List<String> = DnsBook.servers(context, dnsIndex, customDnsText)
 
     var keepalive: Int
         get() = sp.getInt("keepalive", 25)
@@ -862,49 +866,6 @@ class Prefs(private val context: Context) {
         set(v) = sp.edit().putLong("appNetsAt", v).apply()
 
     /**
-     * Предлагать второй выход для Telegram, если через Москву медиа тормозит (с 1.10.36 — вопросом,
-     * см. TelegramChoice; ключ прежний, с 1.10.34, — выбор человека переживает обновление).
-     */
-    var featTgSecond: Boolean
-        get() = sp.getBoolean("featTgSecond", true)
-        set(v) {
-            sp.edit().putBoolean("featTgSecond", v).apply()
-            pushToService()
-        }
-
-    /**
-     * Эксперимент «выход для приложений — сам» (с 1.10.43, см. AppAuto): приложения с выходом «Само»
-     * туннель ведёт через второй выход, если их сервис через WARP не открывается или заметно
-     * медленнее; в отчёте подбора — «Приложения по точкам». По умолчанию выключен.
-     */
-    var featAppAuto: Boolean
-        get() = sp.getBoolean("featAppAuto", false)
-        set(v) {
-            sp.edit().putBoolean("featAppAuto", v).apply()
-            pushToService()
-        }
-
-    /**
-     * «Второй выход» — приложение целиком, без утечек (с 1.10.44-beta1, см. [secondWholeActive]).
-     *
-     * Журнал 24.11: TikTok стоял на «Второй выход», а свежие видео не открывались. Маршруты были
-     * «сайты из списков»: в туннель попадали только адреса из списков и сети приложений, собранные
-     * один раз через DoH. TikTok ходит к сотням адресов, которых там нет (его серверы и CDN меняются
-     * под каждый запрос), и эти соединения шли мимо туннеля — с российского адреса оператора; первые
-     * шесть минут сети TikTok вообще не собрались («не скачались списки tiktok»). Android решает
-     * сначала по приложению, потом по адресам, и адреса у туннеля общие: целиком приложение идёт,
-     * только если маршруты — весь трафик. Поэтому, пока у кого-то стоит «Второй выход», маршруты —
-     * весь трафик выбранных приложений; остальным выбранным сайты не из списков идут через WARP, а не
-     * мимо туннеля. По умолчанию включено.
-     */
-    var featSecondWhole: Boolean
-        get() = sp.getBoolean("featSecondWhole", false)
-        set(v) {
-            sp.edit().putBoolean("featSecondWhole", v).apply()
-            pushToService()
-        }
-
-    /**
      * Обход DPI в туннеле (с 1.10.49-beta3, см. DpiRelay): YouTube и X — напрямую с приёмом, где
      * «Проверить DPI» нашла, что приём помогает. По умолчанию включён: без проверки сети он ничего не меняет.
      */
@@ -1175,19 +1136,27 @@ class Prefs(private val context: Context) {
     fun browserSitesActive(): Boolean = browserSitesWanted() && appNetsReady()
 
     /**
-     * Маршруты — весь трафик выбранных приложений, потому что у кого-то из них выход «Второй выход»
-     * (с 1.10.44-beta1, см. [featSecondWhole]): режим «только выбранные», маршруты неполные (сайты из
-     * списков, мои сайты, «браузер — только к нужным сайтам», с 1.10.44-beta3 — и «всё, кроме российских
-     * сетей») и правило действует. В режимах «все приложения» и «все, кроме» так не делаем: там весь
-     * трафик — это весь телефон.
+     * Полный маршрут в режиме «только выбранные» включаем автоматически, если ручной или аварийный
+     * выбор может отправить приложение во второй выход. Иначе Android пропустил бы к диспетчеру только
+     * адреса из списков, а неизвестные адреса того же приложения утекали бы мимо туннеля.
+     * В режимах «все приложения» и «все, кроме» не расширяем частичные маршруты для всего набора.
      *
      * «Всё, кроме российских сетей» (журнал 24.11, 14:44–15:24): TikTok шёл через второй выход (Румыния),
      * но соединения к серверам в российских сетях — кешам CDN у операторов, которые подсказывает DNS через
      * московскую площадку WARP, — шли мимо туннеля, с российского адреса оператора.
      */
     fun secondWholeActive(): Boolean {
-        if (!featSecondWhole || appsMode != APPS_ONLY) return false
-        if (secondExitApps().isEmpty()) return false
+        if (appsMode != APPS_ONLY || !secondExitOn || android.os.Build.VERSION.SDK_INT < 29) return false
+        val autoCandidate = appsSelected.any { pkg ->
+            val rule = appExits[pkg]
+            if (rule == dev.warpscout.core.tunnel.AppExit.WARP || rule == dev.warpscout.core.tunnel.AppExit.SECOND) {
+                false
+            } else {
+                val service = dev.warpscout.core.lists.AppServices.serviceOf(pkg)?.title
+                service == "Telegram" || (service != null && dev.warpscout.core.tunnel.AppAuto.covers(service))
+            }
+        }
+        if (secondExitApps().isEmpty() && !autoCandidate) return false
         val browser = runCatching { browserSitesWanted() }.getOrDefault(false)
         return routesMode == 1 || routesMode == 2 || routesMode == 3 || browser
     }
@@ -1234,7 +1203,7 @@ class Prefs(private val context: Context) {
         // Основной выход Proton: весь захваченный Android VPN-трафик должен попасть в tun,
         // после чего сервис отправит его напрямую во второй WireGuard data plane.
         if (primaryProton && ProtonFree.isProton(secondProtonConf)) return "0.0.0.0/0, ::/0"
-        // Полный захват выбранных приложений — только по отдельному явному переключателю.
+        // Полный захват выбранных приложений включается автоматически, когда нужен для второго выхода.
         if (runCatching { secondWholeActive() }.getOrDefault(false)) return onlyUsable("0.0.0.0/0, ::/0")
         val parts = routeParts()
         return onlyUsable(parts.all())
@@ -1441,14 +1410,15 @@ class Prefs(private val context: Context) {
             routesConfigured = true,
             routesNote = if (primaryProtonNow) "основной выход Proton VPN — весь трафик напрямую" else runCatching { routesNote() }.getOrDefault(""),
             abroadSearch = featAbroadSearch,
-            tgSecond = featTgSecond && !primaryProtonNow,
+            // «Само» у Telegram автоматически проверяет медиа и использует второй выход при отказе WARP.
+            tgSecond = secondExitOn && !primaryProtonNow,
             // Выход по приложениям (с 1.10.39): сервис читает его при подъёме туннеля. Только
             // действующие правила — при выключенном втором выходе их нет.
             appExits = if (primaryProtonNow) emptyList() else dev.warpscout.core.tunnel.AppExit.encodeAll(appExitsActive()),
             addressScopedApps = if (primaryProtonNow) emptyList() else addressScopedApps().sorted(),
             addressScopedRouting = !primaryProtonNow,
-            // Эксперимент (с 1.10.43): автовыбор выхода для приложений с «Само».
-            appAuto = featAppAuto && !primaryProtonNow,
+            // «Само» автоматически уводит новое соединение на второй выход только при отказе WARP.
+            appAuto = secondExitOn && !primaryProtonNow,
             // Обход DPI в туннеле (с 1.10.49-beta3) рассчитан на WARP; в режиме Proton-direct его отключаем.
             dpiBypass = featDpiBypass && !primaryProtonNow,
             dpiPlans = if (primaryProtonNow) emptyList() else runCatching { DpiCheck.servicePlans(context) }.getOrDefault(emptyList()),

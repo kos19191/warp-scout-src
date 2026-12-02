@@ -50,6 +50,12 @@
 
     <string name="section_network">Сеть и DNS</string>
     <string name="label_dns">DNS в конфиге</string>
+    <string name="dns_custom_choice">Ввести свои DNS-серверы</string>
+    <string name="dns_custom_hint">IP-адреса через запятую или пробел (до 4)</string>
+    <string name="dns_custom_empty">Введите один или несколько IP-адресов</string>
+    <string name="dns_custom_invalid">Нужны корректные IPv4/IPv6 адреса, максимум четыре</string>
+    <string name="dns_custom_empty_note">Пока введённые адреса не распознаны — в конфиг временно идут DNS Cloudflare. Укажите IP-адреса.</string>
+    <string name="dns_custom_note">В конфиг пойдут эти DNS: %1$s. Примените изменения переподключением.</string>
     <string name="label_keepalive">Keepalive, c</string>
     <string name="label_mtu">MTU</string>
     <string name="switch_whitelist">Split-tunnel: whitelist путей обхода</string>
@@ -507,14 +513,17 @@
     <string name="vpn_permission_granted">Разрешение выдано. Нажмите «Подключить» ещё раз, чтобы запустить туннель.</string>
     <string name="vpn_permission_granted_search">Разрешение выдано — начинаю подбор точек.</string>
     <string name="vpn_permission_denied">Разрешение на VPN не выдано. Подключение не запущено.</string>
-    <string name="feat_tg_second">Telegram: предлагать второй выход, если через WARP медиа тормозит (спросит уведомлением)</string>
-    <string name="feat_app_auto">Эксперимент: выход для приложений — сам (сравнивает WARP и второй выход; в отчёте подбора — «Приложения по точкам»)</string>
-    <string name="feat_app_auto_short">выход для приложений — сам (эксперимент)</string>
-    <string name="app_auto_note">Для приложений с выходом «Само» — YouTube, Instagram, Facebook, WhatsApp, X, Discord, ChatGPT, Claude, TikTok: раз в 30 минут при включённом экране туннель открывает их сайт через WARP и через второй выход (по 100 КБ) и ведёт приложение туда, где сервис работает. Переезжают только новые соединения, идущие не рвутся. Telegram — как раньше, своей проверкой медиа. Нужен второй выход.</string>
-    <string name="app_auto_none">Замеров ещё не было: они пойдут после подключения, при включённом экране.</string>
-    <string name="feat_second_whole">«Второй выход» — приложение целиком: весь трафик выбранных приложений в туннель</string>
-    <string name="feat_second_whole_short">«Второй выход» — приложение целиком</string>
-    <string name="feat_second_whole_apply">Маршруты поменяются при следующем подключении — сразу: «Сохранить и применить».</string>
+    <string name="app_auto_note">WARP остаётся основным выходом. Приложение проверяет доступность YouTube, Instagram, Facebook, WhatsApp, X, Discord, ChatGPT, Claude и TikTok через оба выхода примерно раз в 5 минут, пока туннель работает. Если сервис не отвечает через WARP, но отвечает через второй выход, туда направляются новые соединения; при восстановлении WARP они возвращаются. Telegram проверяется отдельно по загрузке медиа. Нужен второй выход и Android 10+.</string>
+    <string name="app_auto_none">Первая проверка начнётся после подключения второго выхода.</string>
+    <string name="app_auto_current">Сейчас: %1$s — %2$s</string>
+    <string name="app_auto_route_warp">WARP</string>
+    <string name="app_auto_route_second">второй выход</string>
+    <string name="app_auto_status_working">отвечает</string>
+    <string name="app_auto_status_slow">медиа тормозит</string>
+    <string name="app_auto_status_failed">медиа не проходит</string>
+    <string name="app_auto_status_both_failed">Оба выхода не отвечают</string>
+    <string name="app_auto_check_pending">проверяю доступность…</string>
+    <string name="app_auto_status_default">Штатный маршрут по адресам</string>
     <!-- DNS: адреса по имени -->
     <string name="dns_by_name_pending">адрес по имени %1$s (ещё не получен)</string>
     <string name="dns_fallback_note">У «%1$s» ещё нет адреса — пока имя не разрешится, в конфиг идёт Cloudflare.</string>
@@ -627,7 +636,7 @@
     <string name="dpi_strategy_test_done">Проверка стратегии готова: %1$s</string>
     <string name="dpi_strategy_applied">Стратегия: %1$s. Работающий туннель применит сразу (если обхода в нём не было — переподключится).</string>
     <string name="section_tg_proxy">Прокси для Telegram (бета)</string>
-    <string name="tg_proxy_hint">Публичные прокси MTProto из обновляемых списков. Каждый проверяется по-настоящему — до ответа сервера Telegram через прокси, напрямую через провайдера, мимо туннеля: так Telegram пойдёт через прокси без VPN. «Добавить» откроет Telegram с предложением подключить прокси; долгое нажатие на строку копирует ссылку. Важно: владелец прокси видит твой IP-адрес (переписку — нет, она шифруется Telegram), а в списке чатов может появиться его спонсорский канал. Публичные прокси живут недолго — перестал работать, нажми «Обновить».</string>
+    <string name="tg_proxy_hint">Публичные прокси MTProto из обновляемых списков — это отдельный запасной способ входа в Telegram. Каждый проверяется до ответа сервера Telegram; «Добавить» откроет Telegram с предложением подключить прокси, долгое нажатие копирует ссылку. Если в «Маршрутах» для Telegram выбрано «Само», приложение проверяет загрузку медиа: при отказе WARP и рабочем втором выходе новые соединения переключаются туда автоматически, а после восстановления WARP возвращаются. При фиксированном «WARP» или «Второй выход» маршрут не меняется. Владелец публичного прокси видит твой IP-адрес (переписку — нет, она шифруется Telegram), а в списке чатов может появиться его спонсорский канал. Публичные прокси живут недолго — перестал работать, нажми «Обновить».</string>
     <string name="tg_proxy_find">Найти прокси</string>
     <string name="tg_proxy_refresh">Обновить</string>
     <string name="tg_proxy_searching">Ищу…</string>
@@ -866,13 +875,13 @@
     <string name="app_exit_auto">Само</string>
     <string name="app_exit_warp">WARP</string>
     <string name="app_exit_second">Второй выход</string>
-    <string name="app_exit_menu_auto">Само — второй выход только для сайтов из его списков</string>
-    <string name="app_exit_menu_auto_tg">Само — через Москву; спросит, если второй выход быстрее</string>
+    <string name="app_exit_menu_auto">Само — штатные маршруты; аварийный переход на второй выход при сбое</string>
+    <string name="app_exit_menu_auto_tg">Само — WARP основной; при отказе медиа автоматически второй выход</string>
     <string name="app_exit_menu_warp">Всегда WARP — второй выход для приложения выключен</string>
     <string name="app_exit_menu_second">Второй выход — приложение целиком</string>
-    <string name="app_exit_hint">Для браузера «По правилам сайтов и списков» — выбранные адреса идут по настроенным выходам. Для приложения можно вручную выбрать WARP или второй сервер; это правило важнее адресных списков. При неполных маршрутах часть приложения может оставаться вне туннеля — приложение предупредит. Второй выход настраивается на вкладке «Обход».</string>
+    <string name="app_exit_hint">«Само» — WARP как основной выход и автоматический переход на второй при подтверждённом сбое поддерживаемого сервиса. «WARP» и «Второй выход» — ручная фиксация. Переезжают только новые соединения. В режиме «Только выбранные» приложение автоматически включает полный маршрут, если второй выход нужен этому приложению. В других режимах частичные маршруты не расширяются. Второй выход настраивается на вкладке «Обход».</string>
     <string name="app_exit_row_partial">%1$s · ⚠ не весь трафик попадёт в туннель</string>
-    <string name="app_exit_partial_toast">Важно: сейчас «%2$s» попадёт во второй выход только к адресам из маршрута «%1$s». Неизвестные адреса могут идти мимо VPN. Полный захват можно включить в режиме «Только выбранные приложения» с опцией «Второй выход — приложение целиком». Полный маршрут затронет остальные выбранные приложения тоже.</string>
+    <string name="app_exit_partial_toast">Важно: в режиме «%1$s» второй выход для «%2$s» может охватить только адреса из маршрута; неизвестные адреса в этом режиме могут идти мимо туннеля. Выберите «Только выбранные приложения» — там приложение автоматически полностью попадёт в туннель.</string>
     <string name="sheet_apps_exits_count">Свой выход у приложений: %1$d</string>
     <string name="apps_exits_state">Выход по выбору: %1$s</string>
     <string name="apps_exits_second">%1$s — второй выход</string>

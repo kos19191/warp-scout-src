@@ -1413,14 +1413,6 @@
                         android:text="@string/tg_proxy_hint"
                         android:textAppearance="?attr/textAppearanceBodySmall" />
 
-                    <!-- С 1.10.49-beta5 здесь, у прокси для Telegram (было в «Настройках» → «Автоматика»):
-                         сам Telegram через второй выход, а прокси ниже — запасной путь вручную. -->
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchFeatTgSecond"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/feat_tg_second" />
-
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnTgProxyFind"
                         style="@style/Widget.Material3.Button.TonalButton"
@@ -1719,20 +1711,7 @@
                         style="@style/SettingsSubHeader"
                         android:text="@string/routes_app_exit_title" />
 
-                    <!-- 1.10.44-beta1: «Второй выход» — приложение целиком (TikTok без утечек мимо туннеля). -->
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchFeatSecondWhole"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/feat_second_whole" />
-
-                    <!-- 1.10.43: эксперимент «выход для приложений — сам» и итог его замеров. -->
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchFeatAppAuto"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/feat_app_auto" />
-
+                    <!-- Автоматическая проверка пути для приложений с выходом «Само». -->
                     <TextView
                         android:id="@+id/textAppAuto"
                         android:layout_width="match_parent"
@@ -1818,6 +1797,24 @@
                         android:id="@+id/dnsSpinner"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:id="@+id/customDnsInput"
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="@string/dns_custom_hint"
+                        android:visibility="gone">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/editCustomDns"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="textMultiLine|textNoSuggestions"
+                            android:minLines="1"
+                            android:maxLines="3"
+                            android:imeOptions="actionDone" />
+                    </com.google.android.material.textfield.TextInputLayout>
 
                     <!-- Что сейчас пойдёт в конфиг: адреса по имени или запасные (см. DnsBook). -->
                     <TextView
