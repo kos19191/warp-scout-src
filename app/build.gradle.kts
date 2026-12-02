@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-14: migrate restored legacy route lists and show Russia All first in the list picker.
-        versionCode = 134
-        versionName = "1.10.51-beta3-14"
+        // Beta3-15: enable user-opted-in Cloudflare MASQUE fallback for a real-device trial.
+        versionCode = 135
+        versionName = "1.10.51-beta3-15"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

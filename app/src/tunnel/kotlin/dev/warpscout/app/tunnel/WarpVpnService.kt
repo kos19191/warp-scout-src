@@ -7034,8 +7034,9 @@ class WarpVpnService : VpnService() {
     }
 
     companion object {
-        // Fail closed until real Cloudflare authentication + CONNECT-IP + bidirectional traffic tests pass.
-        private const val MASQUE_FALLBACK_E2E_VALIDATED = false
+        // User requested a real-device MASQUE fallback trial. This enables attempts but does not itself
+        // imply that CONNECT-IP or bidirectional traffic has already passed end-to-end validation.
+        private const val MASQUE_FALLBACK_E2E_VALIDATED = true
         private const val MASQUE_MARKER = "# WarpScout-Transport: MASQUE-H2"
         private const val MASQUE_FIRST_TRAFFIC_TIMEOUT_MS = 20_000L
         private const val MASQUE_RETRY_COOLDOWN_MS = 5 * 60 * 1000L
