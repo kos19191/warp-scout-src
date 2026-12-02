@@ -57,6 +57,14 @@ class Prefs(private val context: Context) {
                 .putInt("scheduleHours", Schedule.DEFAULT_PERIOD_HOURS)
                 .apply()
         }
+        // The old whitelist toggle did not disclose Cloudflare registration. Reset it once so
+        // installing this version never enrolls a device based on a pre-disclosure preference.
+        if (!sp.getBoolean("masqueWhitelistOptInMigrated", false)) {
+            sp.edit()
+                .putBoolean("masqueWhitelistOptInMigrated", true)
+                .putBoolean("considerWhitelist", false)
+                .apply()
+        }
         // Раньше был один переключатель «split-tunnel: whitelist» (ключ «whitelist», по умолчанию
         // включён). Он стал 4-позиционным режимом + списочным режимом — мигрируем молча, чтобы у
         // обновившихся людей поведение не поменялось: включённый whitelist = пресет маршрутов.

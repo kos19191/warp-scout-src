@@ -759,12 +759,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         fun updateState() {
-            val message = when {
-                hasValidProfile() -> R.string.masque_profile_ready
-                binding.switchConsiderWhitelist.isChecked -> R.string.masque_profile_reenable_hint
-                else -> R.string.masque_profile_missing
-            }
-            status.setText(message)
+            status.setText(if (hasValidProfile()) R.string.masque_profile_ready else R.string.masque_profile_missing)
         }
 
         updateState()

@@ -500,7 +500,6 @@
     <string name="consider_whitelist_title">Учитывать признаки белых списков при подборе</string>
     <string name="consider_whitelist_summary">При включении в фоне создаётся отдельное устройство Cloudflare WARP и регистрируется MASQUE-ключ. Cloudflare получит версию Android, случайный серийный номер, локаль и публичный ключ; приватный ключ остаётся на устройстве в Android Keystore. Включая переключатель, вы соглашаетесь с <a href="https://www.cloudflare.com/application/terms/">Условиями Cloudflare</a>. Регистрация не включает MASQUE-резерв: он останется выключен до проверки соединения.</string>
     <string name="masque_profile_missing">Включите переключатель выше — регистрация Cloudflare MASQUE начнётся автоматически.</string>
-    <string name="masque_profile_reenable_hint">Регистрацию запускает включение переключателя. Выключите и включите его снова.</string>
     <string name="masque_profile_ready">Профиль зарегистрирован; ключ хранится в Android Keystore. Токен регистрации не сохраняется.</string>
     <string name="masque_auto_register_started">Регистрирую устройство Cloudflare в фоне…</string>
     <string name="masque_register_stage_account">Запрашиваю регистрацию устройства Cloudflare (POST /reg)…</string>
