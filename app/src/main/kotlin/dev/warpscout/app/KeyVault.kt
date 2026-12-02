@@ -73,10 +73,24 @@ class KeyVault(context: Context) {
     fun clear() = prefs.edit().clear().apply()
 
     /** [AccountStore] из ядра поверх хранилища: кеш аккаунта генератора лежит в вольте. */
-    fun accountStore(): AccountStore = object : AccountStore {
-        override fun load(): String? = get(ALIAS_ACCOUNT)
+    fun accountStore(): AccountStore = accountStore(ALIAS_ACCOUNT, ALIAS_ACCOUNT_PLAIN)
+
+    /** MASQUE EC credentials are kept separately and fail closed if Android Keystore encryption fails. */
+    fun masqueAccountStore(): AccountStore = object : AccountStore {
+        override fun load(): String? = get(ALIAS_MASQUE_ACCOUNT)
         override fun save(raw: String) {
-            if (!put(ALIAS_ACCOUNT, raw)) prefs.edit().putString(ALIAS_ACCOUNT_PLAIN, raw).apply()
+            if (!put(ALIAS_MASQUE_ACCOUNT, raw)) {
+                throw SecurityException("MASQUE credentials were not cached because Android Keystore encryption failed")
+            }
+            prefs.edit().remove(ALIAS_MASQUE_ACCOUNT_PLAIN).apply()
+        }
+    }
+
+    private fun accountStore(alias: String, plainAlias: String): AccountStore = object : AccountStore {
+        override fun load(): String? = get(alias) ?: prefs.getString(plainAlias, null)
+        override fun save(raw: String) {
+            if (!put(alias, raw)) prefs.edit().putString(plainAlias, raw).apply()
+            else prefs.edit().remove(plainAlias).apply()
         }
     }
 
@@ -86,5 +100,6 @@ class KeyVault(context: Context) {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val ALIAS_ACCOUNT = "account"
         const val ALIAS_ACCOUNT_PLAIN = "account.plain"
+        const val ALIAS_MASQUE_ACCOUNT = "masque.account"
     }
 }

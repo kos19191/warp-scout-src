@@ -11,8 +11,8 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-8: next Android versionCode so it upgrades beta3-7 without creating another app id.
-        versionCode = 124
+        // Beta3-8 rebuild: next Android versionCode so it upgrades the previously uploaded beta3-8 APK.
+        versionCode = 125
         versionName = "1.10.51-beta3-8"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
@@ -138,6 +138,10 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    // HTTP/2 CONNECT streams for the TCP MASQUE reserve path; CoreTLS remains pinned to the
+    // Cloudflare MASQUE peer key and uses client certificate authentication.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

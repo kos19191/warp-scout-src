@@ -518,10 +518,14 @@ jobs:
           if [ "$DRAFT" = "1" ]; then PRE+=(--draft); fi
 
           if gh release view "$TAG" > /dev/null 2>&1; then
-            # Дополнительный суффикс — только добавляет новые assets, не трогая старые.
             gh release edit "$TAG" --title "$TITLE" --notes-file notes.md "${PRE[@]}"
-            # Не используем --clobber: повторная публикация не должна удалять/заменять прежние assets.
-            gh release upload "$TAG" out/*.apk out/*.txt
+            # Только явная пересборка beta3-8 заменяет APK и суммы этого draft. Остальные теги
+            # сохраняют прежнее поведение: повторная загрузка не удаляет/не перезаписывает assets.
+            if [ "$TAG" = "v1.10.51-beta3-8" ]; then
+              gh release upload "$TAG" out/*.apk out/*.txt --clobber
+            else
+              gh release upload "$TAG" out/*.apk out/*.txt
+            fi
             echo "обновил существующий релиз $TAG"
           else
             if [[ "${GITHUB_REF}" == refs/tags/* ]]; then

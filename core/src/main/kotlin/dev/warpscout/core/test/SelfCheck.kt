@@ -247,6 +247,33 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             }
             expect("MASQUE: при отказах перебираются все разрешённые попытки", allFailed, masqueEndpoints)
             expect("MASQUE: при отказе всех endpoint возвращается null", noneOpened, null)
+
+            val packet = ByteArray(20).apply {
+                this[0] = 0x45
+                this[2] = 0
+                this[3] = 20
+                this[8] = 64
+            }
+            val sent = java.util.concurrent.CountDownLatch(1)
+            val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val fake = object : dev.warpscout.core.tunnel.IpPacketChannel {
+                override fun sendPacket(packet: ByteArray) { sent.countDown() }
+                override fun receivePacket(): ByteArray? {
+                    if (!sent.await(2, java.util.concurrent.TimeUnit.SECONDS)) return null
+                    return packet.copyOf()
+                }
+                override fun close() { closed.set(true) }
+            }
+            val out = java.io.ByteArrayOutputStream()
+            var upEvent = false
+            lateinit var dataPlane: dev.warpscout.core.tunnel.MasqueDataPlane
+            dataPlane = dev.warpscout.core.tunnel.MasqueDataPlane(
+                fake, java.io.ByteArrayInputStream(packet), out,
+                onTunnelUp = { upEvent = true; dataPlane.stop() }
+            )
+            val ran = dataPlane.run()
+            check("MASQUE CONNECT-IP считает канал рабочим только после IP в обе стороны",
+                ran && upEvent && dataPlane.bytesUp == 20L && dataPlane.bytesDown == 20L && out.size() == 20 && closed.get())
         }
         section("отмена подбора") {
             scanCancel()
