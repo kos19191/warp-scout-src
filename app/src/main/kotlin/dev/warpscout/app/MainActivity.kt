@@ -8096,7 +8096,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (sitesWereBlank && !blank) sheet.sheetSitesOn.isChecked = true
             sitesWereBlank = blank
         }
-        dev.warpscout.core.lists.AllowLists.bySide(dev.warpscout.core.lists.ListSide.BLOCK).forEach { list ->
+        dev.warpscout.core.lists.AllowLists.bySide(dev.warpscout.core.lists.ListSide.BLOCK)
+            .sortedBy { if (it.id == "all-blocked") 0 else 1 }
+            .forEach { list ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL

@@ -130,6 +130,19 @@ class Prefs(private val context: Context) {
             }
             sp.edit().putBoolean("russiaAllEmptySelectionMigrated", true).apply()
         }
+        // A backup from beta3-6/7 can carry the older seven-list preset and its migration marker.
+        // Convert that exact preset too; later custom selections are left untouched.
+        if (!sp.getBoolean("russiaAllLegacySelectionMigrated", false)) {
+            val selected = sp.getStringSet("allowBlock", null)?.toSet()
+            val legacyDefaults = listOf(
+                dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS.toSet(),
+                (dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS + "ru-ip-blocked").toSet(),
+            )
+            if (sp.getInt("routesMode", 2) == 2 && selected != null && selected in legacyDefaults) {
+                sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
+            }
+            sp.edit().putBoolean("russiaAllLegacySelectionMigrated", true).apply()
+        }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
 
