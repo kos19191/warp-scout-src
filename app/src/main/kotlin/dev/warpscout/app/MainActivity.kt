@@ -789,7 +789,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     Thread({
                         val result = runCatching {
                             vault.ensureEncryptionAvailable()
-                            val profile = MasqueAccountProvisioner(applicationContext).registerAndEnroll()
+                            val profile = MasqueAccountProvisioner(applicationContext).registerAndEnroll { stage ->
+                                TunnelDebug.stage(if (stage == "register") "MASQUE registration: Cloudflare POST /reg" else "MASQUE registration: Cloudflare PATCH /reg (MASQUE enrollment)")
+                                runOnUiThread {
+                                    if (stage == "register") status.setText(R.string.masque_register_stage_account)
+                                    else status.setText(R.string.masque_register_stage_enroll)
+                                }
+                            }
                             val account = KeySource.parseAccount(profile, "Cloudflare official registration")
                                 ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
                             if (!MasqueKeySource.validMasqueKeys(account)) {

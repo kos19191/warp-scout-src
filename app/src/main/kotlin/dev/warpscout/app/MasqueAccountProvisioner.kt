@@ -30,7 +30,7 @@ import java.util.TimeZone
  */
 class MasqueAccountProvisioner(private val context: Context) {
 
-    fun registerAndEnroll(): String {
+    fun registerAndEnroll(progress: (String) -> Unit = {}): String {
         val network = selectNonVpnNetwork()
         val api = "$API_ROOT/$API_VERSION"
         val random = SecureRandom()
@@ -54,7 +54,8 @@ class MasqueAccountProvisioner(private val context: Context) {
             .put("tunnel_type", "wireguard")
             .put("locale", Locale.getDefault().toString())
 
-        val created = request(network, "POST", "$api/reg", registration, null)
+        progress("register")
+        val created = request(network, "POST", "$api/reg", registration, null, "device registration")
         val deviceId = created.optString("id").takeIf(String::isNotBlank)
             ?: throw IllegalStateException("Cloudflare registration response omitted device ID")
         val accessToken = created.optString("token").takeIf(String::isNotBlank)
@@ -67,7 +68,8 @@ class MasqueAccountProvisioner(private val context: Context) {
             .put("key_type", "secp256r1")
             .put("tunnel_type", "masque")
             .put("name", "WilyScout MASQUE")
-        val enrolled = request(network, "PATCH", "$api/reg/$deviceId", enrollment, accessToken)
+        progress("enroll")
+        val enrolled = request(network, "PATCH", "$api/reg/$deviceId", enrollment, accessToken, "MASQUE key enrollment")
 
         val config = enrolled.optJSONObject("config")
             ?: throw IllegalStateException("Cloudflare MASQUE enrollment response omitted config")
@@ -104,28 +106,36 @@ class MasqueAccountProvisioner(private val context: Context) {
         method: String,
         url: String,
         body: JSONObject,
-        bearer: String?
+        bearer: String?,
+        operation: String
     ): JSONObject {
         val client = OkHttpClient.Builder()
             .socketFactory(network.socketFactory)
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> = network.getAllByName(hostname).toList()
             })
-            .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
         val requestBody = body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         val builder = Request.Builder()
             .url(url)
-            .header("User-Agent", "WilyScout/${BuildConfig.VERSION_NAME} (Android)")
+            .header("User-Agent", "WARP for Android")
             .header("CF-Client-Version", "a-6.35-4471")
             .header("Accept", "application/json")
             .method(method, requestBody)
         if (!bearer.isNullOrBlank()) builder.header("Authorization", "Bearer $bearer")
 
-        client.newCall(builder.build()).execute().use { response ->
+        val response = try {
+            client.newCall(builder.build()).execute()
+        } catch (e: java.io.IOException) {
+            throw IllegalStateException("Cloudflare $operation request failed: ${e.message ?: e.javaClass.simpleName}", e)
+        }
+        response.use {
             val responseText = response.body?.byteStream()?.use { input ->
                 val out = java.io.ByteArrayOutputStream()
                 val chunk = ByteArray(4096)

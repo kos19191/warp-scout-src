@@ -506,7 +506,9 @@
     <string name="masque_register_consent">Приложение создаст отдельное устройство Cloudflare WARP (модель PC) и переключит его на MASQUE. Cloudflare получит случайный серийный номер, версию Android и публичный ключ устройства; API-запрос также передаст выбранную локаль и время принятия Условий использования: https://www.cloudflare.com/application/terms/. Приватный ключ будет создан на устройстве и сохранён зашифрованным в Android Keystore; токен регистрации не сохраняется. Нажимая «Принять условия и зарегистрировать», вы подтверждаете согласие на регистрацию и принятие Условий Cloudflare.</string>
     <string name="masque_register_accept">Принять условия и зарегистрировать</string>
     <string name="masque_register_cancel">Отмена</string>
-    <string name="masque_register_progress">Регистрирую устройство в Cloudflare и сохраняю MASQUE-профиль…</string>
+    <string name="masque_register_progress">Подключаюсь к Cloudflare…</string>
+    <string name="masque_register_stage_account">Запрашиваю регистрацию устройства Cloudflare (POST /reg)…</string>
+    <string name="masque_register_stage_enroll">Устройство создано; включаю MASQUE-ключ (PATCH /reg)…</string>
     <string name="masque_register_success">Cloudflare MASQUE-профиль создан и сохранён на этом устройстве.</string>
     <string name="masque_register_failed">Регистрация MASQUE не завершена: %1$s</string>
     <string name="masque_profile_exists">Профиль уже зарегистрирован. Повторная регистрация создаст дополнительное устройство Cloudflare.</string>

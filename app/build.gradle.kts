@@ -11,8 +11,8 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-8 MASQUE registration rebuild: upgrade the prior guarded draft APK.
-        versionCode = 127
+        // Beta3-8 MASQUE registration diagnostics rebuild: upgrade the previous draft APK.
+        versionCode = 128
         versionName = "1.10.51-beta3-8"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
