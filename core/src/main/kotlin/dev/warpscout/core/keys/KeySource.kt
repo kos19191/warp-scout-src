@@ -104,7 +104,7 @@ class KeySource(
     fun cached(): WarpAccount? = store.load()?.let { parseAccount(it, "cache") }
 
     companion object {
-        /** Разбор ответа генератора: {privKey, peer_pub, client_ipv4, client_ipv6}. */
+        /** Разбор профиля: {privKey, peer_pub, client_ipv4, client_ipv6, optional masque_endpoint}. */
         fun parseAccount(json: String, source: String): WarpAccount? {
             val flat = parseFlatObject(json)
             val priv = flat["privKey"] ?: return null
@@ -117,8 +117,16 @@ class KeySource(
                 peerPublicB64 = peer.trim(),
                 ipv4 = flat["client_ipv4"]?.trim() ?: "172.16.0.2",
                 ipv6 = flat["client_ipv6"]?.trim(),
-                source = source
+                source = source,
+                masqueEndpoint = flat["masque_endpoint"]?.trim()?.takeIf(::isCloudflareMasqueEndpoint)
             )
+        }
+
+        private fun isCloudflareMasqueEndpoint(value: String): Boolean {
+            val parts = value.split('.')
+            if (parts.size != 4) return false
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            return octets.all { it in 0..255 } && octets[0] == 162 && octets[1] == 159 && octets[2] in 198..199
         }
 
         fun looksLikeCurve25519(b64: String): Boolean = runCatching { Crypto.unBase64(b64).size == 32 }.getOrDefault(false)

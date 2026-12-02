@@ -90,6 +90,8 @@ class MasqueAccountProvisioner(private val context: Context) {
         require(ipv4.split('.').size == 4 && ipv4.all { it.isDigit() || it == '.' }) {
             "Cloudflare returned an invalid MASQUE IPv4 address"
         }
+        val masqueEndpoint = masqueEndpointIpv4(peer.optJSONObject("endpoint")?.optString("v4").orEmpty())
+        if (masqueEndpoint != null) progress("endpoint:$masqueEndpoint")
 
         // This compact account format is consumed by MasqueKeySource. Private key is PKCS#8
         // generated locally, server pin is DER SPKI, and bearer token/device ID are not retained.
@@ -98,6 +100,7 @@ class MasqueAccountProvisioner(private val context: Context) {
             .put("peer_pub", Base64.encodeToString(serverKeyDer, Base64.NO_WRAP))
             .put("client_ipv4", ipv4)
             .put("client_ipv6", ipv6.ifBlank { JSONObject.NULL })
+            .put("masque_endpoint", masqueEndpoint ?: JSONObject.NULL)
             .put("source", "Cloudflare official registration")
             .toString()
     }
@@ -181,6 +184,24 @@ class MasqueAccountProvisioner(private val context: Context) {
         nonVpn.firstOrNull()?.let { return it.first to "direct network" }
         candidates.firstOrNull()?.let { return it.first to "available network" }
         throw IllegalStateException("No internet network is available for Cloudflare registration")
+    }
+
+    /** The enrollment API returns an IPv4 peer as "162.159.198.2:0"; MASQUE uses UDP/TCP 443. */
+    private fun masqueEndpointIpv4(value: String): String? {
+        val raw = value.trim().substringBefore('/')
+        if (raw.isBlank()) return null
+        val host = if (raw.count { it == ':' } == 1) {
+            val port = raw.substringAfterLast(':').toIntOrNull() ?: return null
+            if (port !in 0..65535) return null
+            raw.substringBeforeLast(':')
+        } else raw
+        val octets = host.split('.')
+        if (octets.size != 4) return null
+        val parts = octets.map { it.toIntOrNull() ?: return null }
+        if (parts.any { it !in 0..255 } || parts[0] != 162 || parts[1] != 159 || parts[2] !in 198..199) {
+            return null
+        }
+        return parts.joinToString(".")
     }
 
     private fun decodePublicKey(value: String): ByteArray {

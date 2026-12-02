@@ -111,6 +111,23 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             confRoundTrip()
             sampleFiles()
         }
+        section("профиль Cloudflare MASQUE") {
+            val profile = KeySource.parseAccount(
+                """{"privKey":"cHJpdi1rZXk=","peer_pub":"cGVlci1rZXk=","client_ipv4":"172.16.0.2","masque_endpoint":"162.159.198.42"}""",
+                "self-check"
+            )
+            expect("MASQUE: адрес peer сохраняется из профиля", profile?.masqueEndpoint, "162.159.198.42")
+            val legacy = KeySource.parseAccount(
+                """{"privKey":"cHJpdi1rZXk=","peer_pub":"cGVlci1rZXk="}""",
+                "legacy"
+            )
+            expect("MASQUE: старый профиль без endpoint остаётся совместим", legacy?.masqueEndpoint, null)
+            val untrustedEndpoint = KeySource.parseAccount(
+                """{"privKey":"cHJpdi1rZXk=","peer_pub":"cGVlci1rZXk=","masque_endpoint":"example.com"}""",
+                "untrusted"
+            )
+            expect("MASQUE: endpoint не из сети Cloudflare игнорируется", untrustedEndpoint?.masqueEndpoint, null)
+        }
         section("живость сессии по трафику") {
             stallDetection()
             deadPortFailsFast()

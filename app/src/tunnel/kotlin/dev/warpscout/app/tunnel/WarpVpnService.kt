@@ -2034,10 +2034,15 @@ class WarpVpnService : VpnService() {
                 ).account { TunnelDebug.stage(it) }
                 if (!MasqueKeySource.validMasqueKeys(account)) throw IllegalStateException("MASQUE account keys are invalid")
                 if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
+                val endpointHost = account.masqueEndpoint ?: "162.159.198.2"
+                TunnelDebug.stage(
+                    if (account.masqueEndpoint != null) "MASQUE: Cloudflare enrollment endpoint $endpointHost:443"
+                    else "MASQUE: enrollment has no IPv4 peer endpoint; using fallback 162.159.198.2:443"
+                )
                 val masqueCfg = cfg.copy(
                     name = "Cloudflare MASQUE",
                     account = account,
-                    endpoint = Endpoint("162.159.198.2", 443),
+                    endpoint = Endpoint(endpointHost, 443),
                     junk = JunkLibrary.none(),
                     mtu = cfg.mtu.coerceIn(576, 1280),
                     comments = cfg.comments + "Cloudflare MASQUE H2/TCP reserve; client EC credentials"

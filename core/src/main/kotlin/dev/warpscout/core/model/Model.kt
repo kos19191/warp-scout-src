@@ -207,7 +207,9 @@ data class WarpAccount(
     val peerPublicB64: String,
     val ipv4: String = "172.16.0.2",
     val ipv6: String? = null,
-    val source: String = "manual"
+    val source: String = "manual",
+    /** Cloudflare MASQUE peer IPv4 from the enrollment response; null for older/manual profiles. */
+    val masqueEndpoint: String? = null
 )
 
 /** Готовая конфигурация, которую можно положить в Amnezia. */
