@@ -983,7 +983,10 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 inTunnel: (String) -> Boolean = { true },
                 resolve: (String) -> List<String> = local,
                 read: Int = 3_000,
-            ) = a.fetch(AppAuto.Probe("Тест", base + path, blocked), resolve = resolve, inTunnel = inTunnel, opener = plain, readTimeoutMs = read)
+            ) = a.fetch(
+                AppAuto.Probe("Тест", base + path, blocked), resolve = resolve, inTunnel = inTunnel,
+                opener = plain, maxBytes = 64 * 1024, readTimeoutMs = read
+            )
             val ok = get("/page")
             check("замер: страница 64 КБ — открылась, скорость посчитана", ok.ok && ok.kbps > 0 && !ok.unknown, ok.toString())
             val moved = get("/go")
