@@ -657,7 +657,11 @@ class DesktopController(
                             return@execute
                         }
                     }
-                    val ok = nativeTunnel.connect(appliedPrimary, fallbacks, secondExit)
+                    // Вариант C (1.10.55): пресет «Обход РФ» на Windows через форвардер внутри приложения
+                    // (2 маршрута в ОС, RU — напрямую через физическую карту). На Linux — маршруты ОС.
+                    val useDirectRu = s.settings.routeMode == dev.warpscout.desktop.storage.RouteMode.PRESET &&
+                        WindowsAutostart.isWindows()
+                    val ok = nativeTunnel.connect(appliedPrimary, fallbacks, secondExit, useDirectRu = useDirectRu)
                     if (ok) {
                         val effectiveCfg = nativeTunnel.activeConfig ?: parsed
                         val compactConf = WgConf.render(
@@ -2033,13 +2037,19 @@ class DesktopController(
         syncHosts = collectSecondExitSyncHosts(s)
     )
 
-    private fun applyCurrentNetworkSettings(cfg: WarpConfig, s: DesktopSettings): WarpConfig = cfg.copy(
-        dns = s.effectiveDns(),
-        mtu = s.mtu,
-        persistentKeepalive = s.keepalive.takeIf { it > 0 },
-        allowedIps = s.effectiveAllowedIps(),
-        enableIpv6Address = s.enableIpv6
-    )
+    private fun applyCurrentNetworkSettings(cfg: WarpConfig, s: DesktopSettings): WarpConfig {
+        // Вариант C: на Windows + встроенный Wintun + пресет «Обход РФ» в ОС нужен полный туннель
+        // (2 маршрута), RU делит форвардер внутри приложения — не считаем 21 000 зарубежных CIDR.
+        val useDirectRu = s.routeMode == dev.warpscout.desktop.storage.RouteMode.PRESET &&
+            s.backendMode == TunnelBackendMode.BUILTIN_WINTUN && WindowsAutostart.isWindows()
+        return cfg.copy(
+            dns = s.effectiveDns(),
+            mtu = s.mtu,
+            persistentKeepalive = s.keepalive.takeIf { it > 0 },
+            allowedIps = if (useDirectRu) "0.0.0.0/0" else s.effectiveAllowedIps(),
+            enableIpv6Address = if (useDirectRu) false else s.enableIpv6
+        )
+    }
 
     private fun buildTuningSpec(s: DesktopSettings, skipCache: Boolean = false): TuningSpec {
         val ports = parsePorts(s.customPortsText)

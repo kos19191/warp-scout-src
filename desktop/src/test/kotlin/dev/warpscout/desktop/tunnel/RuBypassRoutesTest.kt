@@ -19,29 +19,11 @@ class RuBypassRoutesTest {
     }
 
     @Test
-    fun `russian services and LAN bypass tunnel while foreign services go through tunnel`() {
-        assertTrue(RuBypassRoutes.russianIpv4Cidrs.size in 80..250, "Compact RU IPv4 list expected, got ${RuBypassRoutes.russianIpv4Cidrs.size}")
-        assertTrue(
-            RuBypassRoutes.foreignIpv4Cidrs.size in 400..1_500,
-            "Foreign IPv4 route count must stay compact (<1500) to avoid overloading Windows netprofm/BFE, got ${RuBypassRoutes.foreignIpv4Cidrs.size}"
-        )
-
-        val foreignRanges = RuBypassRoutes.foreignIpv4Cidrs.mapNotNull { CidrMath.parseIpv4Cidr(it) }
-        fun inForeign(ip: String): Boolean {
-            val v = CidrMath.parseIpv4(ip) ?: return false
-            var lo = 0
-            var hi = foreignRanges.size - 1
-            while (lo <= hi) {
-                val mid = (lo + hi) ushr 1
-                val r = foreignRanges[mid]
-                when {
-                    v < r.start -> hi = mid - 1
-                    v > r.end -> lo = mid + 1
-                    else -> return true
-                }
-            }
-            return false
-        }
+    fun `full RIPE RU list covers major services regional ISPs and LAN`() {
+        // С 1.10.55 (вариант C): полный RIPE-список 8690 IPv4 + 2164 IPv6 для проверки
+        // ВНУТРИ приложения (форвардер), а не для 21 000 маршрутов в ОС.
+        assertTrue(RuBypassRoutes.russianIpv4Cidrs.size in 8000..9000, "Full RIPE RU IPv4 list expected, got ${RuBypassRoutes.russianIpv4Cidrs.size}")
+        assertTrue(RuBypassRoutes.russianIpv6Cidrs.size in 2000..2300, "Full RIPE RU IPv6 list expected, got ${RuBypassRoutes.russianIpv6Cidrs.size}")
 
         val russianAndLan = listOf(
             "5.255.255.77",   // Yandex
@@ -56,13 +38,23 @@ class RuBypassRoutesTest {
             "185.89.12.132",  // Avito
             "217.12.97.1",    // Alfa-Bank
             "195.208.131.1",  // VTB
+            // Региональные ISP из полного RIPE-списка (раньше с урезанным списком 109 шли через VPN):
+            "46.8.8.8",
+            "80.80.80.80",
+            "83.167.1.1",
+            "91.10.10.10",
+            "95.0.0.1",
+            "178.0.0.1",
+            "188.0.0.1",
+            "213.0.0.1",
+            "217.0.0.1",
+            "2.56.24.1",
             "192.168.1.1",    // LAN router
             "10.0.0.1",       // LAN
             "127.0.0.1"       // Loopback
         )
         for (ip in russianAndLan) {
             assertTrue(RuBypassRoutes.isRussianOrLanIpv4(ip), "$ip should be marked RU/LAN direct")
-            assertFalse(inForeign(ip), "$ip must NOT be in foreign tunnel routes")
         }
 
         val foreign = listOf(
@@ -75,33 +67,32 @@ class RuBypassRoutesTest {
         )
         for (ip in foreign) {
             assertFalse(RuBypassRoutes.isRussianOrLanIpv4(ip), "$ip should NOT be marked RU/LAN")
-            assertTrue(inForeign(ip), "$ip MUST be routed through foreign tunnel")
         }
     }
 
     @Test
-    fun `ipv6 complement excludes russian IPv6 and keeps foreign IPv6`() {
-        assertTrue(RuBypassRoutes.russianIpv6Cidrs.size in 5..50, "Compact RU IPv6 list expected")
-        val foreignV6 = RuBypassRoutes.foreignIpv6Cidrs
-        assertTrue(foreignV6.size in 30..400, "Foreign IPv6 routes must stay compact, got ${foreignV6.size}")
-
-        fun ipv6InList(ipStr: String, cidrs: List<String>): Boolean {
-            val addr = InetAddress.getByName(ipStr) as Inet6Address
-            val v = BigInteger(1, addr.address)
-            return cidrs.any { cidr ->
-                val slash = cidr.indexOf('/')
-                val netAddr = InetAddress.getByName(cidr.substring(0, slash)) as Inet6Address
-                val pfx = cidr.substring(slash + 1).toInt()
-                val shift = 128 - pfx
-                BigInteger(1, netAddr.address).shiftRight(shift) == v.shiftRight(shift)
-            }
-        }
-
+    fun `ipv6 checker marks russian IPv6 direct and foreign via tunnel`() {
+        fun bytes(ip: String): ByteArray = (InetAddress.getByName(ip) as Inet6Address).address
         // Яндекс и VK IPv6 — напрямую
-        assertFalse(ipv6InList("2a02:6b8::1", foreignV6), "Yandex IPv6 must bypass tunnel")
-        assertFalse(ipv6InList("2a00:1148::1", foreignV6), "VK/Mail IPv6 must bypass tunnel")
+        assertTrue(RuBypassRoutes.isRussianIpv6(bytes("2a02:6b8::1")), "Yandex IPv6 must be direct")
+        assertTrue(RuBypassRoutes.isRussianIpv6(bytes("2a00:1148::1")), "VK/Mail IPv6 must be direct")
+        // Локальные IPv6 — напрямую
+        assertTrue(RuBypassRoutes.isRussianIpv6(bytes("::1")), "Loopback must be direct")
+        assertTrue(RuBypassRoutes.isRussianIpv6(bytes("fe80::1")), "Link-local must be direct")
         // Cloudflare DNS и Google IPv6 — в туннель
-        assertTrue(ipv6InList("2606:4700:4700::1111", foreignV6), "Cloudflare IPv6 must go through tunnel")
-        assertTrue(ipv6InList("2001:4860:4860::8888", foreignV6), "Google IPv6 must go through tunnel")
+        assertFalse(RuBypassRoutes.isRussianIpv6(bytes("2606:4700:4700::1111")), "Cloudflare IPv6 must go through tunnel")
+        assertFalse(RuBypassRoutes.isRussianIpv6(bytes("2001:4860:4860::8888")), "Google IPv6 must go through tunnel")
+    }
+
+    @Test
+    fun `isDirectDst dispatches by address family`() {
+        val v4Ru = InetAddress.getByName("77.88.55.242").address
+        val v4Foreign = InetAddress.getByName("1.1.1.1").address
+        val v6Ru = (InetAddress.getByName("2a02:6b8::1") as Inet6Address).address
+        val v6Foreign = (InetAddress.getByName("2606:4700:4700::1111") as Inet6Address).address
+        assertTrue(RuBypassRoutes.isDirectDst(v4Ru))
+        assertFalse(RuBypassRoutes.isDirectDst(v4Foreign))
+        assertTrue(RuBypassRoutes.isDirectDst(v6Ru))
+        assertFalse(RuBypassRoutes.isDirectDst(v6Foreign))
     }
 }

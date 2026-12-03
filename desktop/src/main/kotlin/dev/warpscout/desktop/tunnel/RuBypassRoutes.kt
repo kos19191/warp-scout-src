@@ -12,6 +12,13 @@ import java.net.InetAddress
  *    (RFC1918, loopback, link-local) идут НАПРЯМУЮ мимо туннеля.
  *
  * Ресурсы `/routes/ru-ipv4.txt` и `/routes/ru-ipv6.txt` собраны из официальных распределений RIPE NCC.
+ *
+ * С 1.10.55 (вариант C, только Windows + встроенный Wintun): полный RIPE-список используется
+ * для проверки ВНУТРИ приложения ([DirectRuForwarder]), а в ОС ставятся всего 2 маршрута
+ * (`0.0.0.0/1` + `128.0.0.0/1`). Российские пакеты, пришедшие в Wintun, форвардятся напрямую
+ * через физическую карту TCP/UDP-прокси с per-flow `/32` bypass-маршрутами — без 21 000
+ * маршрутов в Windows и без перегрузки netprofm/BFE. На Linux и в резервном режиме без
+ * форвардера по-прежнему работают маршруты ОС из [foreignIpv4Cidrs]/[foreignIpv6Cidrs].
  */
 object RuBypassRoutes {
 
@@ -63,6 +70,16 @@ object RuBypassRoutes {
     /** Быстрая бинарная проверка: относится ли IPv4-адрес к РФ или локальной сети (идёт напрямую). */
     fun isRussianOrLanIpv4(ip: String): Boolean {
         val v = CidrMath.parseIpv4(ip) ?: return false
+        return isRussianOrLanIpv4(v)
+    }
+
+    /** То же по сырым байтам (4) — для диспетчера пакетов Wintun без строковых преобразований. */
+    fun isRussianOrLanIpv4(ipBytes: ByteArray): Boolean {
+        if (ipBytes.size != 4) return false
+        val v = ((ipBytes[0].toLong() and 0xFF) shl 24) or
+            ((ipBytes[1].toLong() and 0xFF) shl 16) or
+            ((ipBytes[2].toLong() and 0xFF) shl 8) or
+            (ipBytes[3].toLong() and 0xFF)
         var lo = 0
         var hi = excludedV4Merged.size - 1
         while (lo <= hi) {
@@ -75,6 +92,63 @@ object RuBypassRoutes {
             }
         }
         return false
+    }
+
+    private val excludedV6Merged: List<Pair<BigInteger, BigInteger>> by lazy {
+        val parsed = russianIpv6Cidrs.mapNotNull { parseIpv6Range(it) }.sortedBy { it.first }
+        if (parsed.isEmpty()) return@lazy emptyList()
+        val merged = ArrayList<Pair<BigInteger, BigInteger>>(parsed.size)
+        var curS = parsed[0].first
+        var curE = parsed[0].second
+        for (i in 1 until parsed.size) {
+            val (ns, ne) = parsed[i]
+            if (ns <= curE.add(BigInteger.ONE)) {
+                if (ne > curE) curE = ne
+            } else {
+                merged.add(curS to curE)
+                curS = ns
+                curE = ne
+            }
+        }
+        merged.add(curS to curE)
+        merged
+    }
+
+    /** Относится ли IPv6-адрес к РФ (идёт напрямую через форвардер). */
+    fun isRussianIpv6(ipBytes: ByteArray): Boolean {
+        if (ipBytes.size != 16) return false
+        // Локальные IPv6 всегда напрямую: loopback ::1, link-local fe80::/10, ULA fc00::/7.
+        if (ipBytes.all { it == 0.toByte() }) return true
+        if (ipBytes[0] == 0.toByte() && ipBytes[1] == 0.toByte() && ipBytes[2] == 0.toByte() &&
+            ipBytes[3] == 0.toByte() && ipBytes[4] == 0.toByte() && ipBytes[5] == 0.toByte() &&
+            ipBytes[6] == 0.toByte() && ipBytes[7] == 0.toByte() && ipBytes[8] == 0.toByte() &&
+            ipBytes[9] == 0.toByte() && ipBytes[10] == 0.toByte() && ipBytes[11] == 0.toByte() &&
+            ipBytes[12] == 0.toByte() && ipBytes[13] == 0.toByte() && ipBytes[14] == 0.toByte() &&
+            ipBytes[15] == 1.toByte()
+        ) return true
+        val first = ipBytes[0].toInt() and 0xFF
+        if ((first and 0xC0) == 0x80) return true // fe80::/10
+        if ((first and 0xFE) == 0xFC) return true // fc00::/7
+        val v = BigInteger(1, ipBytes)
+        var lo = 0
+        var hi = excludedV6Merged.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val (s, e) = excludedV6Merged[mid]
+            when {
+                v < s -> hi = mid - 1
+                v > e -> lo = mid + 1
+                else -> return true
+            }
+        }
+        return false
+    }
+
+    /** Единая проверка для диспетчера: IPv4 — РФ/LAN, IPv6 — РФ/локальные. */
+    fun isDirectDst(dstBytes: ByteArray): Boolean = when (dstBytes.size) {
+        4 -> isRussianOrLanIpv4(dstBytes)
+        16 -> isRussianIpv6(dstBytes)
+        else -> false
     }
 
     internal fun computeIpv4Complement(excludedCidrs: List<String>): List<String> {

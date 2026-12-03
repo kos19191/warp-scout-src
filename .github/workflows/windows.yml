@@ -273,17 +273,25 @@ jobs:
           if [ -n "${INPUT_TAG:-}" ]; then
             TAG="$INPUT_TAG"
           elif [ "$CHANNEL" = "draft" ]; then
-            TAG="desktop-windows-draft"
+            TAG="desktop-windows-c-draft"
           else
             TAG="desktop-windows-preview"
           fi
           TITLE="WilyScout Desktop $VERSION (Windows)"
-          if [ "$TAG" = "desktop-windows-draft" ]; then
+          IS_PRIVATE_DRAFT="false"
+          if [ "$TAG" = "desktop-windows-c-draft" ]; then
+            TITLE="WilyScout Desktop $VERSION Draft C (Windows, private)"
+            IS_PRIVATE_DRAFT="true"
+          elif [ "$TAG" = "desktop-windows-draft" ]; then
             TITLE="WilyScout Desktop $VERSION Draft (Windows)"
           fi
           {
             echo "WilyScout Desktop $VERSION (ранее WarpScout) для Windows 10/11 (x64)."
-            if [ "$TAG" = "desktop-windows-draft" ]; then
+            if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
+              echo
+              echo "> **Приватный черновик (вариант C)** — GitHub Draft, недоступен другим для скачивания (виден только соавторам репозитория, апдейтер его пропускает). Отдельно от стабильного \`desktop-windows-preview\` и публичного \`desktop-windows-draft\` (1.10.54)."
+              echo "> Пресет «Обход РФ» переписан: в ОС всего 2 маршрута (\`0.0.0.0/1\`), российские адреса (полный RIPE-список 8690 IPv4) форвардятся напрямую через физическую карту TCP/UDP-прокси внутри приложения с per-flow \`/32\` bypass-маршрутами. Зарубежные — через WARP/второй выход. IPv6 в этой версии идёт напрямую через ОС (форвардер v1 — только IPv4)."
+            elif [ "$TAG" = "desktop-windows-draft" ]; then
               echo
               echo "> **Черновая Windows-сборка** (отдельно от стабильного \`desktop-windows-preview\`): все анимации из Android v1.10.51-beta3 (Премиум-микросхема/щит/волна, Нежный-лепестки/орбиты, Стекло-двойные кометы/блик, живая карта маршрута, плавная гармошка настроек) + ручной ввод масштаба шрифта/интерфейса 70–200% в реальном времени."
             fi
@@ -308,4 +316,8 @@ jobs:
             # за пределы первых 10 релизов в GitHub API (и старые версии <= 1.10.34 перестают его видеть).
             gh release delete "$TAG" --cleanup-tag --yes || true
           fi
-          gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --prerelease
+          if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
+            gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --draft
+          else
+            gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --prerelease
+          fi

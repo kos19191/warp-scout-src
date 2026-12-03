@@ -21,6 +21,7 @@ import java.io.File
 import java.io.InputStream
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -56,7 +57,9 @@ class NativeWintunTunnelManager(
     private val handshakeWaitMs: Long = 8000L,
     private val statsPollMs: Long = 1500L,
     private val requireElevationCheck: Boolean = true,
-    private val skipNetConfig: Boolean = false
+    private val skipNetConfig: Boolean = false,
+    private val directTcpSocketFactory: () -> Socket = { Socket() },
+    private val directUdpSocketFactory: () -> DatagramSocket = { DatagramSocket() }
 ) {
     private val netConfig: PlatformNetConfigurator = netConfig ?: if (WindowsAutostart.isLinux()) {
         LinuxNetConfigurator(runner, onLog = onLog)
@@ -94,7 +97,13 @@ class NativeWintunTunnelManager(
     private var activeTun: TunDevice? = null
 
     @Volatile
-    private var activeDispatcher: DynamicTunDispatcher? = null
+    private var activeDispatcher: ActiveTunDispatcher? = null
+
+    @Volatile
+    private var activeForwarder: DirectRuForwarder? = null
+
+    @Volatile
+    private var activeUseDirectRu: Boolean = false
 
     private val activeExitRouterRef = AtomicReference<ExitRouter>(ExitRouter.EMPTY)
 
@@ -151,10 +160,12 @@ class NativeWintunTunnelManager(
     fun connect(
         primary: WarpConfig,
         fallbacks: List<WarpConfig> = emptyList(),
-        secondExit: SecondExitSpec = SecondExitSpec()
+        secondExit: SecondExitSpec = SecondExitSpec(),
+        useDirectRu: Boolean = false
     ): Boolean {
         cancelRequested.set(false)
         activeSecondExit = secondExit
+        activeUseDirectRu = useDirectRu
         consecutiveAutoSwitches = 0
         cooldownUntilMs = 0L
 
@@ -486,12 +497,25 @@ class NativeWintunTunnelManager(
             activeTun = tun
 
             val useSecondExit = !exitRouter.isEmpty && secondParsed != null
+            // Вариант C (1.10.55): пресет «Обход РФ» через форвардер внутри приложения.
+            // В ОС — полный туннель (2 маршрута), RU/LAN форвардятся напрямую через физическую карту.
+            val useDirectRuHere = activeUseDirectRu
+            val effectiveCfg = if (useDirectRuHere) {
+                cfg.copy(allowedIps = "0.0.0.0/0", enableIpv6Address = false)
+            } else {
+                cfg
+            }
             // Если Второй выход работает только по IPv4 (например ProtonVPN 10.2.0.2/32), отключаем IPv6
             // на Wintun-адаптере, чтобы браузер не уходил на ChatGPT/AI по IPv6 через WARP в обход Второго выхода.
+            // При форвардере v1 (только IPv4) IPv6 тоже отключаем: IPv6 идёт напрямую через ОС.
             val disableIpv6ForSecond = useSecondExit && !secondHasIpv6
-            val useIpv6 = !skipNetConfig && !disableIpv6ForSecond && netConfig.shouldEnableIpv6(cfg.allowedIps, cfg.enableIpv6Address)
+            val useIpv6 = !skipNetConfig && !disableIpv6ForSecond && !useDirectRuHere &&
+                netConfig.shouldEnableIpv6(effectiveCfg.allowedIps, effectiveCfg.enableIpv6Address)
             if (disableIpv6ForSecond) {
                 onLog("[Второй выход] Сервер только IPv4 — отключаю IPv6 на адаптере, чтобы исключить утечку в WARP")
+            }
+            if (useDirectRuHere) {
+                onLog("[прямой RU] Пресет «Обход РФ» через форвардер внутри приложения: в ОС 2 маршрута (0.0.0.0/1), российские адреса — напрямую через физическую карту, IPv6 — напрямую через ОС")
             }
             if (!skipNetConfig) {
                 val cfgRes = netConfig.configureAdapter(
@@ -516,16 +540,25 @@ class NativeWintunTunnelManager(
 
             val lane0: PacketQueueIn?
             val lane1: PacketQueueIn?
-            val tunInForPrimary = if (useSecondExit) {
+            val tunInForPrimary: InputStream
+            val tunOutShared: java.io.OutputStream
+            if (useDirectRuHere) {
+                // Форвардер: диспетчер нужен всегда (RU → напрямую, остальное → WARP/второй выход).
+                lane0 = PacketQueueIn("warp")
+                lane1 = if (useSecondExit) PacketQueueIn("second-exit") else null
+                tunInForPrimary = lane0
+                tunOutShared = SharedPacketOut(tun.output)
+            } else if (useSecondExit) {
                 lane0 = PacketQueueIn("warp")
                 lane1 = PacketQueueIn("second-exit")
-                lane0
+                tunInForPrimary = lane0
+                tunOutShared = SharedPacketOut(tun.output)
             } else {
                 lane0 = null
                 lane1 = null
-                tun.input
+                tunInForPrimary = tun.input
+                tunOutShared = tun.output
             }
-            val tunOutShared = if (useSecondExit) SharedPacketOut(tun.output) else tun.output
 
             val udpPrimary = try {
                 udpFactory(cfg.endpoint)
@@ -539,7 +572,7 @@ class NativeWintunTunnelManager(
                 udp = udpPrimary,
                 tunInput = tunInForPrimary,
                 tunOutput = tunOutShared,
-                config = cfg,
+                config = effectiveCfg,
                 settings = NetSettings(attempts = 4, timeoutMs = 1500),
                 onTunnelUp = { upLatch.countDown() },
                 screenOn = { true }, // На ПК экран не усыпляет радиомодем.
@@ -585,7 +618,37 @@ class NativeWintunTunnelManager(
                 continue
             }
 
-            // 4. Если настроен Второй выход — запускаем TunDispatcher и второй DataPlane на том же адаптере!
+            // 4. Форвардер RU (вариант C) — запускаем ДО второго выхода: диспетчер нужен всегда,
+            //    чтобы делить «RU → напрямую» vs «зарубежные → WARP/второй выход».
+            var dispatcherStarted = false
+            if (useDirectRuHere && lane0 != null) {
+                activeExitRouterRef.set(exitRouter)
+                val forwarder = DirectRuForwarder(
+                    tunOutput = tunOutShared,
+                    physicalGateway = physicalGateway,
+                    netConfig = if (skipNetConfig) null else netConfig,
+                    log = { msg -> onLog(msg) },
+                    tcpSocketFactory = directTcpSocketFactory,
+                    udpSocketFactory = directUdpSocketFactory,
+                    skipBypass = skipNetConfig
+                )
+                activeForwarder = forwarder
+                val lanes = if (lane1 != null) listOf(lane0, lane1) else listOf(lane0)
+                val dispatcher = PresetTunDispatcher(
+                    tun = tun.input,
+                    routerRef = activeExitRouterRef,
+                    lanes = lanes,
+                    directHandler = { pkt -> forwarder.handlePacket(pkt) },
+                    isDirectDst = { dst -> dst.size == 4 && RuBypassRoutes.isRussianOrLanIpv4(dst) },
+                    log = { msg -> onLog("[маршрутизатор] $msg") }
+                )
+                activeDispatcher = dispatcher
+                Thread(dispatcher, "ws-desktop-dispatch").apply { isDaemon = true; start() }
+                dispatcherStarted = true
+                onLog("[прямой RU] Форвардер запущен: российские адреса идут напрямую через физическую карту")
+            }
+
+            // 5. Если настроен Второй выход — запускаем второй DataPlane на том же адаптере!
             //    Сначала пробуем прямой WireGuard; если ТСПУ режет UDP 51820 — автоматически переключаемся
             //    на Double-Hop поверх уже работающего WARP (с TCP MSS clamping 1160 и ICMP PMTU 1200).
             var secondUp = false
@@ -599,14 +662,17 @@ class NativeWintunTunnelManager(
                 activeSecondHasIpv6 = secondHasIpv6
                 activeSecondAllForeign = isAllForeignSecond
                 activeSecondSyncHosts = secondExit.syncHosts
-                val dispatcher = DynamicTunDispatcher(
-                    tun = tun.input,
-                    routerRef = activeExitRouterRef,
-                    lanes = listOf(lane0, lane1),
-                    log = { msg -> onLog("[маршрутизатор] $msg") }
-                )
-                activeDispatcher = dispatcher
-                Thread(dispatcher, "ws-desktop-dispatch").apply { isDaemon = true; start() }
+                if (!dispatcherStarted) {
+                    val dispatcher = DynamicTunDispatcher(
+                        tun = tun.input,
+                        routerRef = activeExitRouterRef,
+                        lanes = listOf(lane0, lane1),
+                        log = { msg -> onLog("[маршрутизатор] $msg") }
+                    )
+                    activeDispatcher = dispatcher
+                    Thread(dispatcher, "ws-desktop-dispatch").apply { isDaemon = true; start() }
+                    dispatcherStarted = true
+                }
 
                 val primaryIpBytes = Ipv4Nat.ipv4Bytes(cfg.account.ipv4)
                 val secondaryIpBytes = Ipv4Nat.ipv4Bytes(secondParsed.account.ipv4)
@@ -706,7 +772,7 @@ class NativeWintunTunnelManager(
                         }
                         val routeRes = netConfig.applyRoutes(
                             adapterName = ADAPTER_NAME,
-                            allowedIpsCsv = cfg.allowedIps,
+                            allowedIpsCsv = effectiveCfg.allowedIps,
                             extraCidrs = (secondExtraRouteCidrs + secondBypassIps.map { "$it/32" }).distinct(),
                             enableIpv6 = useIpv6,
                             adapterLuid = tun.adapterLuid,
@@ -745,7 +811,7 @@ class NativeWintunTunnelManager(
             if (!skipNetConfig && !routesApplied) {
                 val routeRes = netConfig.applyRoutes(
                     adapterName = ADAPTER_NAME,
-                    allowedIpsCsv = cfg.allowedIps,
+                    allowedIpsCsv = effectiveCfg.allowedIps,
                     extraCidrs = if (secondUp) secondExtraRouteCidrs else emptyList(),
                     enableIpv6 = useIpv6,
                     adapterLuid = tun.adapterLuid,
@@ -760,7 +826,7 @@ class NativeWintunTunnelManager(
             }
 
             resetCounters()
-            activeConfig = cfg
+            activeConfig = effectiveCfg
             val nowMs = System.currentTimeMillis()
             onLog("Встроенный туннель поднят: ${cfg.endpoint.render()} · шум ${cfg.junk.name}")
 
@@ -849,6 +915,8 @@ class NativeWintunTunnelManager(
         activeConfig = null
         runCatching { activeDispatcher?.stop() }
         activeDispatcher = null
+        runCatching { activeForwarder?.stop() }
+        activeForwarder = null
         runCatching { secondaryPlane?.stop() }
         secondaryPlane = null
         runCatching { primaryPlane?.stop() }
@@ -1135,6 +1203,14 @@ class NativeWintunTunnelManager(
     }
 }
 
+/** Общий интерфейс активных диспетчеров Wintun (обычный и пресетный с форвардером RU). */
+internal interface ActiveTunDispatcher : Runnable {
+    fun stop()
+    val sentPrimary: Long
+    val sentSecondary: Long
+    val sentDirect: Long
+}
+
 /**
  * Диспетчер пакетов Wintun с горячей заменой таблицы [ExitRouter] через [AtomicReference],
  * чтобы новые IP из системного DNS добавлялись во Второй выход на лету без переподключения туннеля.
@@ -1144,24 +1220,26 @@ internal class DynamicTunDispatcher(
     private val routerRef: AtomicReference<ExitRouter>,
     private val lanes: List<PacketQueueIn>,
     private val log: (String) -> Unit = {}
-) : Runnable {
+) : ActiveTunDispatcher {
 
     @Volatile
     private var stopped = false
 
     @Volatile
-    var sentPrimary: Long = 0L
+    override var sentPrimary: Long = 0L
         private set
 
     @Volatile
-    var sentSecondary: Long = 0L
+    override var sentSecondary: Long = 0L
         private set
+
+    override val sentDirect: Long get() = 0L
 
     @Volatile
     var dropped: Long = 0L
         private set
 
-    fun stop() {
+    override fun stop() {
         stopped = true
         lanes.forEach { runCatching { it.close() } }
     }
@@ -1196,5 +1274,82 @@ internal class DynamicTunDispatcher(
         }
         lanes.forEach { runCatching { it.close() } }
         log("диспетчер tun остановлен (WARP: $sentPrimary, 2-й выход: $sentSecondary)")
+    }
+}
+
+/**
+ * Диспетчер пресета «Обход РФ» (вариант C): RU/LAN — в [directHandler] (форвардер напрямую
+ * через физическую карту), остальное — по [routerRef] в WARP (lane 0) или второй выход (lane 1).
+ * Приоритет: прямой RU выигрывает у второго выхода (российский адрес не должен уходить в NL).
+ */
+internal class PresetTunDispatcher(
+    private val tun: InputStream,
+    private val routerRef: AtomicReference<ExitRouter>,
+    private val lanes: List<PacketQueueIn>,
+    private val directHandler: (ByteArray) -> Unit,
+    private val isDirectDst: (ByteArray) -> Boolean,
+    private val log: (String) -> Unit = {}
+) : ActiveTunDispatcher {
+
+    @Volatile
+    private var stopped = false
+
+    @Volatile
+    override var sentPrimary: Long = 0L
+        private set
+
+    @Volatile
+    override var sentSecondary: Long = 0L
+        private set
+
+    @Volatile
+    override var sentDirect: Long = 0L
+        private set
+
+    @Volatile
+    var dropped: Long = 0L
+        private set
+
+    override fun stop() {
+        stopped = true
+        lanes.forEach { runCatching { it.close() } }
+    }
+
+    override fun run() {
+        val buf = ByteArray(65535)
+        while (!stopped) {
+            val n = try {
+                tun.read(buf)
+            } catch (_: Exception) {
+                -1
+            }
+            if (n <= 0) break
+            val packet = buf.copyOf(n)
+            val dst = IpPacket.dst(packet)
+            if (dst == null) {
+                dropped++
+                continue
+            }
+            // IPv6 в v1 не форвардится (адаптер без IPv6) — такие пакеты, если вдруг пришли, в WARP.
+            if (dst.size == 4 && isDirectDst(dst)) {
+                runCatching { directHandler(packet) }
+                sentDirect++
+                continue
+            }
+            val wanted = routerRef.get().route(dst)
+            val lane = when {
+                wanted !in lanes.indices -> 0
+                lanes[wanted].isClosed() -> 0
+                else -> wanted
+            }
+            if (lane in lanes.indices) {
+                lanes[lane].offer(packet)
+                if (lane == 0) sentPrimary++ else sentSecondary++
+            } else {
+                dropped++
+            }
+        }
+        lanes.forEach { runCatching { it.close() } }
+        log("диспетчер tun остановлен (прямо: $sentDirect, WARP: $sentPrimary, 2-й выход: $sentSecondary)")
     }
 }
