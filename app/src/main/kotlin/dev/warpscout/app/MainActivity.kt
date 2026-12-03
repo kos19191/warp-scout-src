@@ -6608,7 +6608,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         runCatching {
             s.simpleOrbView.setProgress(if (engine.running && scanFraction >= 0f) scanFraction else null)
             val activity = when {
-                engine.running -> scanActivityText
+                engine.running -> listOf(scanActivityText, getString(R.string.scan_time_estimate))
+                    .filter { it.isNotBlank() }.joinToString("\n")
                 connecting -> serviceActivity(snap).ifBlank { connectActivityText }
                 state == PowerOrbView.STATE_CONNECTING -> serviceActivity(snap)
                 else -> ""
@@ -7804,9 +7805,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         override fun quickStart() {
-            // Только подбор точек: туннель не поднимаем, диалог разрешения VPN не открываем,
-            // автоматическую настройку второго выхода не запускаем.
-            startScan(autoConnect = false, requestVpnPermission = false)
+            // «Не хочу ничего решать» отключает автонастройку на будущее, но быстрый сценарий
+            // явно просит выполнить её после успешного подбора.
+            prefs.protonAutoSetupDisabled = false
+            // Это полноценный подбор с подключением: VPN-разрешение запрашивается до сетевых проб,
+            // затем при удачном результате автоматически настраивается Proton.
+            startScan(autoConnect = true)
         }
 
         override fun setupSecond() = beginAutomaticProtonSetup()
