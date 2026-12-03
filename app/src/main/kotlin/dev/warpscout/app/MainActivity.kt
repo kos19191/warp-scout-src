@@ -833,17 +833,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Сводка автоматического failover; текущий выход для каждого приложения — под кнопкой «Само». */
     private fun renderAppAuto() {
-        val view = binding.textAppAuto
-        if (!prefs.secondExitOn) {
-            view.visibility = View.GONE
-            appExitStatusViews.values.forEach { it.visibility = View.GONE }
-            return
-        }
-        val status = appAutoStatus()
-        view.text = getString(R.string.app_auto_note) + "\n" +
-            (status?.let { dev.warpscout.core.tunnel.AppAuto.statusLines(it).joinToString("\n") } ?: getString(R.string.app_auto_none))
-        view.visibility = View.VISIBLE
-        refreshAppExitStatusViews(status)
+        // Проверка должна быть привязана к конкретному приложению с «Само», а не отдельным
+        // общим списком, который захламляет раздел второго выхода.
+        binding.textAppAuto.visibility = View.GONE
+        refreshAppExitStatusViews()
     }
 
     private fun appsByPointSection(report: dev.warpscout.core.model.TuningReport): String {
@@ -2223,6 +2216,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             row.appCheck.isClickable = prefs.appsMode != Prefs.APPS_ALL
             row.appCheck.isFocusable = false
             row.appCheck.isChecked = app.pkg in selected
+            appChecks[app.pkg] = row.appCheck
             row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
             val rule = exits[app.pkg] ?: AppExit.AUTO
             row.appExit.text = exitLabelFor(app.pkg, rule)
@@ -2231,8 +2225,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     pickExitAdvanced(app.pkg, picked)
                 }
             }
-            if (exitsOn && rule == AppExit.AUTO) appExitStatusViews[app.pkg] = row.appAutoStatus
-            else row.appAutoStatus.visibility = View.GONE
+            if (exitsOn && row.appCheck.isChecked && prefs.appsMode != Prefs.APPS_ALL) {
+                appExitStatusViews[app.pkg] = row.appAutoStatus
+            } else {
+                appExitStatusViews.remove(app.pkg)
+                row.appAutoStatus.visibility = View.GONE
+            }
             appExitButtons[app.pkg] = row.appExit
             val icon = appListIcons.getOrPut(app.pkg) {
                 runCatching { packageManager.getApplicationIcon(app.pkg) }.getOrNull()
@@ -2248,6 +2246,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     appExitButtons[app.pkg]?.text = exitLabelFor(app.pkg, AppExit.AUTO)
                 }
                 saveAppsSelection()
+                if (exitsOn && checked && prefs.appsMode != Prefs.APPS_ALL) {
+                    appExitStatusViews[app.pkg] = row.appAutoStatus
+                    refreshAppExitStatusViews()
+                } else {
+                    appExitStatusViews.remove(app.pkg)
+                    row.appAutoStatus.visibility = View.GONE
+                }
             }
             row.appCheck.setOnClickListener { saveCheck(row.appCheck.isChecked) }
             row.root.setOnClickListener {
@@ -8066,6 +8071,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * список приложений и маршруты задаются при подъёме туннеля.
      */
     private fun showAppsSheetUnsafe() {
+        appRowExitStatusViews.clear()
         val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
         val sheet = dev.warpscout.app.databinding.SheetAppsBinding.inflate(layoutInflater)
         val start = TunnelChoice(
@@ -8143,11 +8149,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 // В «Все приложения» отмечать нечего — строка только для выхода (с 1.10.39).
                 row.appCheck.visibility = if (mode == Prefs.APPS_ALL) View.GONE else View.VISIBLE
                 val rule = exits[app.pkg] ?: AppExit.AUTO
-                if (exitsOn && rule == AppExit.AUTO) {
+                if (exitsOn && mode != Prefs.APPS_ALL && app.pkg in selected && rule == AppExit.AUTO) {
                     appRowExitStatusViews[app.pkg] = row.appAutoStatus
                     refreshAppExitStatusViews()
                 } else {
                     appRowExitStatusViews.remove(app.pkg)
+                    row.appAutoStatus.visibility = View.GONE
                 }
                 row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
                 if (exitsOn) {
@@ -8182,6 +8189,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.appsListBox.visibility = if (needsList) View.VISIBLE else View.GONE
             sheet.appsExitHint.visibility = if (exitsOn && !keyboardCompact) View.VISIBLE else View.GONE
             visibleApps = if (needsList) visibleList() else emptyList()
+            appRowExitStatusViews.clear()
             adapter.notifyDataSetChanged()
             sheet.appsCount.text = countText()
         }
@@ -8344,6 +8352,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         runCatching { sheet.sheetListsScroll.isNestedScrollingEnabled = true }
 
+        dialog.setOnDismissListener {
+            appRowExitStatusViews.clear()
+            refreshAppExitStatusViews()
+        }
         sheet.appsCancel.setOnClickListener { dialog.dismiss() }
         sheet.appsSave.setOnClickListener {
             val routes = when {

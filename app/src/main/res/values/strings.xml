@@ -83,7 +83,7 @@
 
     <string name="status_idle">Готово. Нажмите «Сканировать и подобрать».</string>
     <string name="status_running">Идёт подбор точек…</string>
-    <string name="scan_time_estimate">Обычно это занимает от 3 до 6 минут.</string>
+    <string name="scan_time_estimate">Это займёт от 3 до 6 минут.</string>
     <string name="status_done">Готово</string>
     <string name="status_cancelled">Остановлено пользователем</string>
 
@@ -276,7 +276,7 @@
     <string name="primary_exit_label">Основной выход всего трафика</string>
     <string name="primary_exit_warp">WARP</string>
     <string name="primary_exit_proton">Proton VPN</string>
-    <string name="primary_exit_proton_note">Весь трафик устройства идёт напрямую через Proton. WARP не используется как выход; если Proton недоступен, трафик не переключается на WARP.</string>
+    <string name="primary_exit_proton_note">Весь трафик идёт через Proton напрямую. При сбое WARP его не подменяет.</string>
     <string name="primary_proton_status">Основной выход — Proton VPN напрямую · %1$s</string>
     <string name="route_primary_proton_direct">весь трафик напрямую через Proton VPN</string>
     <string name="where_primary_proton">выход Proton VPN напрямую · %1$s</string>
@@ -688,7 +688,7 @@
     <string name="tunnel_sum_apps_except">все приложения, кроме %1$d</string>
     <string name="tunnel_sum_routes_all">все сайты</string>
     <string name="tunnel_sum_routes_whole">весь трафик выбранных приложений (из-за «Второй выход»)</string>
-    <string name="tunnel_second_whole">На «Второй выход» стоят: %1$s — они идут через второй выход целиком, поэтому туннель берёт весь трафик выбранных приложений; у остальных выбранных сайты не из списков идут через WARP, а не мимо туннеля. Выключается в «Маршрутах» → «Второй выход» → «Выход для приложений».</string>
+    <string name="tunnel_second_whole">Через второй выход: %1$s.</string>
     <string name="tunnel_sum_routes_lists">сайты из списков (маршрутов: %1$d)</string>
     <string name="tunnel_sum_routes_sites">мои сайты (маршрутов: %1$d)</string>
     <string name="tunnel_warn_apps_empty">⚠ «Только выбранные», но ни одно приложение не отмечено — пока через туннель идут все приложения.</string>
@@ -701,7 +701,7 @@
     <string name="apps_other_profile">⚠ Копия %1$s есть в другом профиле Android (Двойной профиль или рабочий): туннель WilyScout работает в основном профиле, и эта копия, скорее всего, идёт мимо него.</string>
     <!-- 1.10.35: браузер — только к нужным сайтам, сети выбранных приложений -->
     <string name="browser_sites_switch">Браузеры: применять правила сайтов и списков</string>
-    <string name="browser_sites_note">Браузер помечается «По правилам адресов». Выбранные списки и свои сайты можно сочетать; адреса из списков второго выхода направляются туда, остальные — по выбранным правилам. Для приложений действует их собственная настройка.</string>
+    <string name="browser_sites_note">Браузер идёт через туннель только к выбранным сайтам.</string>
     <string name="browser_rules_lists">По спискам</string>
     <string name="browser_rules_sites">По моим сайтам</string>
     <string name="browser_rules_both">По спискам и сайтам</string>
@@ -881,7 +881,7 @@
     <string name="app_exit_menu_auto_tg">Само — WARP основной; при отказе медиа автоматически второй выход</string>
     <string name="app_exit_menu_warp">Всегда WARP — второй выход для приложения выключен</string>
     <string name="app_exit_menu_second">Второй выход — приложение целиком</string>
-    <string name="app_exit_hint">«Само» использует WARP и при подтверждённом сбое сервиса переключает новые соединения на второй выход. Можно закрепить маршрут кнопкой справа.</string>
+    <string name="app_exit_hint">«Само»: WARP с автопереходом на второй выход при сбое.</string>
     <string name="app_exit_row_partial">%1$s · ⚠ не весь трафик попадёт в туннель</string>
     <string name="app_exit_partial_toast">Важно: в режиме «%1$s» второй выход для «%2$s» может охватить только адреса из маршрута; неизвестные адреса в этом режиме могут идти мимо туннеля. Выберите «Только выбранные приложения» — там приложение автоматически полностью попадёт в туннель.</string>
     <string name="sheet_apps_exits_count">Свой выход у приложений: %1$d</string>
