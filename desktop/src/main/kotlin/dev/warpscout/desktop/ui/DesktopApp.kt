@@ -76,6 +76,10 @@ fun DesktopApp(
             TunnelPhase.OFF -> "${if (WindowsAutostart.isLinux()) "Linux" else "Windows"} · v${state.update.currentVersion}"
         }
 
+        if (!state.settings.welcomeShown) {
+            WelcomeDialog(controller = controller, onDismiss = { controller.updateSettings { it.copy(welcomeShown = true) } })
+        }
+
         DesignBackdrop(phase = phase) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isWide = maxWidth >= 820.dp

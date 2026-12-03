@@ -143,6 +143,16 @@ data class DesktopUiState(
     val protonNeedsTwoFactor: Boolean = false,
     val protonStatus: String = "",
 
+    // MASQUE (1.10.56): регистрация устройства и профиль для CONNECT-IP.
+    val masqueBusy: Boolean = false,
+    val masqueStatus: String = "",
+    val masqueProfileText: String = "",
+
+    // Диагностика сети (1.10.56): обычный интернет отдельно от признаков белого списка.
+    val diagBusy: Boolean = false,
+    val diagStatus: String = "",
+    val diagLines: List<String> = emptyList(),
+
     // Уведомление-баннер на текущем экране
     val banner: String? = null,
     val bannerIsError: Boolean = false,
@@ -588,6 +598,117 @@ class DesktopController(
         }
     }
 
+    /**
+     * Регистрирует устройство MASQUE в Cloudflare и сохраняет профиль локально.
+     *
+     * Зачем по кнопке, а не автоматически: регистрация создаёт новое устройство на стороне
+     * Cloudflare и невозможна без исходящего запроса. Пользователь должен видеть, что именно
+     * происходит, — иначе «подключение» молча зависнет на сети без доступа.
+     */
+    fun enrollMasque() {
+        if (_state.value.masqueBusy) return
+        _state.update { it.copy(masqueBusy = true, masqueStatus = "Регистрирую устройство…") }
+        worker.execute {
+            try {
+                val enrollment = dev.warpscout.core.masque.MasqueEnrollment()
+                val profile = enrollment.enroll { line ->
+                    appendLog("[MASQUE] $line")
+                    _state.update { it.copy(masqueStatus = line) }
+                }
+                val json = profile.toJson()
+                updateSettings { it.copy(masqueProfileJson = json, masqueEnabled = true) }
+                _state.update {
+                    it.copy(
+                        masqueBusy = false,
+                        masqueStatus = "Готово: ${profile.clientIpv4} · ${profile.endpointHost}",
+                        masqueProfileText = json
+                    )
+                }
+                appendLog("MASQUE: устройство зарегистрировано, адрес ${profile.clientIpv4}", LogLevel.OK)
+                showBanner("MASQUE готов: профиль сохранён, режим включён")
+            } catch (e: Exception) {
+                val msg = e.message ?: e.javaClass.simpleName
+                _state.update { it.copy(masqueBusy = false, masqueStatus = "Ошибка: $msg") }
+                appendLog("MASQUE: регистрация не удалась: $msg", LogLevel.WARN)
+                showBanner("MASQUE: регистрация не удалась — $msg", isError = true)
+            }
+        }
+    }
+
+    /** Сбрасывает профиль MASQUE (например, если Cloudflare отозвал устройство). */
+    fun resetMasqueProfile() {
+        updateSettings { it.copy(masqueEnabled = false, masqueProfileJson = "") }
+        _state.update { it.copy(masqueStatus = "Профиль удалён", masqueProfileText = "") }
+        appendLog("MASQUE: профиль удалён, режим выключен", LogLevel.WARN)
+    }
+
+    /**
+     * Диагностика сети: обычный интернет (baseline) отдельно от признаков белого списка.
+     * Результат кладём в состояние, чтобы панель показала стадии, а не только «ок/не ок».
+     */
+    fun runNetworkDiagnostics() {
+        if (_state.value.diagBusy) return
+        _state.update { it.copy(diagBusy = true, diagLines = emptyList(), diagStatus = "Проверяю сеть…") }
+        worker.execute {
+            val lines = mutableListOf<String>()
+            try {
+                val net = NetSettings(attempts = 2, timeoutMs = 2500)
+                val baseline = dev.warpscout.core.tune.InternetBaseline.run(net) { false }
+                baseline.forEach { lines += "· ${it.line()}" }
+                val okCount = baseline.count { it.httpStatus in 200..399 }
+                _state.update {
+                    it.copy(
+                        diagBusy = false,
+                        diagLines = lines.toList(),
+                        diagStatus = "Обычный интернет: $okCount из ${baseline.size} контрольных узлов ответили"
+                    )
+                }
+                lines.forEach { appendLog("диагностика: $it") }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(diagBusy = false, diagLines = lines.toList(), diagStatus = "Ошибка диагностики: ${e.message}")
+                }
+            }
+        }
+    }
+
+    /** Полная проверка «белых списков» с WARP-эндпоинтами (занимает до минуты). */
+    fun runWhitelistDiagnostics() {
+        if (_state.value.diagBusy) return
+        _state.update { it.copy(diagBusy = true, diagLines = emptyList(), diagStatus = "Проверяю признаки белых списков…") }
+        worker.execute {
+            val collected = mutableListOf<String>()
+            try {
+                val sink = object : ProgressSink {
+                    override fun log(message: String) {
+                        collected += message
+                        appendLog("диагностика: $message")
+                        _state.update { it.copy(diagLines = collected.toList()) }
+                    }
+                    override fun isCancelled(): Boolean = false
+                }
+                val res = dev.warpscout.core.tune.WhitelistDetector.detect(NetSettings(attempts = 3, timeoutMs = 2500), sink)
+                val verdict = when (res.status.name) {
+                    "WHITELIST" -> "Похоже на белый список: обычный интернет есть, WARP-эндпоинты закрыты"
+                    "OPEN" -> "Фильтрации не видно: WARP-эндпоинты доступны"
+                    else -> "Неоднозначно: часть проб не прошла"
+                }
+                _state.update {
+                    it.copy(diagBusy = false, diagLines = collected.toList(), diagStatus = verdict)
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(diagBusy = false, diagLines = collected.toList(), diagStatus = "Ошибка: ${e.message}")
+                }
+            }
+        }
+    }
+
+    /** Сбрасывает флаг приветствия, чтобы показать окно быстрого старта снова. */
+    fun reopenWelcome() {
+        updateSettings { it.copy(welcomeShown = false) }
+    }
+
     /** Главная одна кнопка на экране «Главная» и в трее. */
     fun onPrimaryButtonClick() {
         clearBanner()
@@ -661,8 +782,23 @@ class DesktopController(
                     // (2 маршрута в ОС, RU — напрямую через физическую карту). На Linux — маршруты ОС.
                     val useDirectRu = s.settings.routeMode == dev.warpscout.desktop.storage.RouteMode.PRESET &&
                         WindowsAutostart.isWindows()
-                    val ok = nativeTunnel.connect(appliedPrimary, fallbacks, secondExit, useDirectRu = useDirectRu)
-                    if (ok) {
+                    // MASQUE (1.10.56): если профиль зарегистрирован и включён, первичный выход идёт
+                    // через CONNECT-IP поверх 443. WireGuard-конфиг остаётся на случай отключения.
+                    val masqueProfile = if (s.settings.masqueEnabled) s.settings.masqueProfileJson else ""
+                    if (masqueProfile.isNotBlank()) {
+                        appendLog("Режим MASQUE: подключаюсь через Cloudflare CONNECT-IP (HTTPS/443)")
+                    }
+                    val ok = nativeTunnel.connect(
+                        appliedPrimary, fallbacks, secondExit,
+                        useDirectRu = useDirectRu,
+                        masqueProfileJson = masqueProfile
+                    )
+                    if (ok && masqueProfile.isNotBlank()) {
+                        // В MASQUE нет WireGuard-конфига: оставляем прежний activeConfText, чтобы
+                        // после выключения режима можно было сразу вернуться на прежнюю точку.
+                        _state.update { it.copy(activeConfText = it.activeConfText ?: confText) }
+                        onTrayNotify("WilyScout подключён", "Точка: ${nativeTunnel.snapshot.activeEndpoint}")
+                    } else if (ok) {
                         val effectiveCfg = nativeTunnel.activeConfig ?: parsed
                         val compactConf = WgConf.render(
                             effectiveCfg.copy(
@@ -1142,7 +1278,13 @@ class DesktopController(
         auxWorker.execute {
             try {
                 val s = _state.value.settings
-                val block = s.selectedBlockListIds.mapNotNull { AllowLists.byId[it] }
+                // Пустой выбор = «Россия · всё» (как в бете 3-20): иначе собранные маршруты
+                // оказывались пустыми и в туннель не уходило ничего.
+                val effectiveBlockIds = s.effectiveBlockListIds()
+                if (s.selectedBlockListIds.isEmpty()) {
+                    appendLog("Списки не выбраны — использую набор по умолчанию («Россия · всё»)", LogLevel.WARN)
+                }
+                val block = effectiveBlockIds.mapNotNull { AllowLists.byId[it] }
                 val direct = s.selectedDirectListIds.mapNotNull { AllowLists.byId[it] }
                 val allTargets = (block + direct).distinctBy { it.id }
                 if (allTargets.isEmpty()) {
@@ -1163,10 +1305,10 @@ class DesktopController(
                 val plan = AllowListPlanner.plan(block = block, direct = direct, parsed = parsed, fullTunnel = false)
                 val extras = LinkedHashSet<String>()
                 extras.addAll(SplitRoutes.prefixesOf(plan.allowedIps))
-                if ("youtube" in s.selectedBlockListIds) {
+                if ("youtube" in effectiveBlockIds) {
                     extras.addAll(SecondExitCatalog.YOUTUBE_VIDEO_NETS_V4)
                 }
-                if ("telegram" in s.selectedBlockListIds) {
+                if ("telegram" in effectiveBlockIds) {
                     extras.addAll(SecondExitCatalog.TELEGRAM_NETS_V4)
                 }
                 // Сети GitHub всегда в маршрутах WARP, чтобы обновления и списки не зависали.
@@ -1598,6 +1740,14 @@ class DesktopController(
                     )
                 }
                 importSecondExitConf(res.confText, preset = null, applyNow = currentTunnelUp)
+                // Истёкший бесплатный период — самая частая причина «второй выход не поднимается»
+                // (в бете 3-19 для этого добавили напоминание). Пишем в журнал и баннер сразу,
+                // а не ждём, пока пользователь сам заметит тишину.
+                val expiryNote = res.expiryHint()
+                if (expiryNote != null) {
+                    appendLog("ProtonVPN: $expiryNote", LogLevel.WARN)
+                    showBanner("ProtonVPN: $expiryNote", isError = false)
+                }
             }
             is ProtonKeyFetchResult.NeedsTwoFactor -> {
                 pendingProton2faSession = res.pendingSession
@@ -2176,5 +2326,20 @@ class DesktopController(
             store.paths.logsDir.mkdirs()
             store.paths.logFile.appendText("[${Formatters.timeOf(entry.timestampMs)}] [${level.name}] $message\n", Charsets.UTF_8)
         }
+    }
+}
+
+/**
+ * Напоминание об окончании бесплатного периода ProtonVPN (как в бете 3-19).
+ * Возвращает текст только когда срок уже истёк или истекает в ближайшие 3 дня, иначе null.
+ */
+private fun ProtonKeyFetchResult.Success.expiryHint(nowSec: Long = System.currentTimeMillis() / 1000L): String? {
+    val until = expiresAtEpochSec ?: return null
+    if (until <= 0L) return null
+    val days = ((until - nowSec) / 86_400L).toInt()
+    return when {
+        until <= nowSec -> "бесплатный период закончился — серверы Proton могут не отвечать, выпустите новый ключ или смените страну"
+        days <= 3 -> "бесплатный период заканчивается через $days дн. — после этого серверы Proton перестанут отвечать"
+        else -> null
     }
 }

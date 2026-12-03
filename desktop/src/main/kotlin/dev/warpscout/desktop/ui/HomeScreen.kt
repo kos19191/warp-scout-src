@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import dev.warpscout.desktop.engine.DesktopController
 import dev.warpscout.desktop.engine.DesktopUiState
 import dev.warpscout.desktop.engine.Formatters
+import dev.warpscout.desktop.storage.RouteMode
 import dev.warpscout.desktop.storage.TunnelBackendMode
 import dev.warpscout.desktop.storage.title
 import dev.warpscout.desktop.tunnel.EngineLocator
@@ -502,6 +503,42 @@ private fun DesktopQuickStatusCard(
     onNavigateToSettings: () -> Unit
 ) {
     val warp = LocalWarpColors.current
+    // Статус маршрутов (1.10.56): одна строка, объясняющая, что именно сейчас уходит в туннель.
+    // Раньше это можно было увидеть только на экране «Маршруты», а на главной было непонятно,
+    // действует выбранный пресет или нет.
+    WarpCard {
+        val routeLine = when {
+            state.settings.masqueEnabled && state.settings.masqueProfileJson.isNotBlank() &&
+                state.tunnel.isUp -> "MASQUE · весь трафик через HTTPS/443"
+            state.tunnel.isUp && state.settings.routeMode == RouteMode.PRESET ->
+                "Обход РФ · российские адреса напрямую, остальное — в туннель"
+            state.tunnel.isUp && state.settings.routeMode == RouteMode.ALL -> "Весь трафик в туннеле"
+            state.tunnel.isUp && state.settings.routeMode == RouteMode.LISTS -> "По спискам · выбранные категории в туннеле"
+            state.tunnel.isUp && state.settings.routeMode == RouteMode.MANUAL -> "Вручную · свой список адресов"
+            state.tunnel.isUp -> "Туннель поднят, маршруты применяются"
+            else -> "Маршруты не применяются: туннель выключен"
+        }
+        val routeModeTitle = when (state.settings.routeMode) {
+            RouteMode.PRESET -> "Россия · всё остальное через туннель"
+            RouteMode.ALL -> "Весь трафик"
+            RouteMode.LISTS -> "По спискам"
+            RouteMode.MANUAL -> "Вручную"
+        }
+        SectionHeader(title = "Маршруты", subtitle = routeModeTitle)
+        Text(
+            routeLine,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (state.tunnel.isUp) warp.neonA else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (state.settings.routeMode == RouteMode.PRESET && state.tunnel.isUp) {
+            Text(
+                "Проверьте: российские сайты должны открываться без туннеля, зарубежные — через него.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
     WarpCard {
         SectionHeader(
             title = "Готовность туннеля",

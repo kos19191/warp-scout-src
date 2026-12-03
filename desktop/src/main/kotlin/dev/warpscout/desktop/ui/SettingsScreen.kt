@@ -355,6 +355,167 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
             }
         }
 
+        // --- 2a. Быстрый старт (1.10.56) ---
+        AccordionWarpCard(
+            title = "Быстрый старт",
+            subtitle = "Короткое окно при первом запуске: что делает программа и какой пресет выбран.",
+            initiallyExpanded = false
+        ) {
+            Text(
+                "Окно показывается один раз после установки. Если вы закрыли его, не читая, " +
+                    "его можно открыть снова — оно не меняет настройки без вашего выбора.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(onClick = { controller.reopenWelcome() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Показать окно быстрого старта снова")
+            }
+        }
+
+        // --- 2b. MASQUE: обход сетей, где UDP закрыт (1.10.56) ---
+        AccordionWarpCard(
+            title = "MASQUE (обход сетей без UDP)",
+            subtitle = "Туннель Cloudflare CONNECT-IP поверх обычного HTTPS/443 — там, где провайдер режет WireGuard.",
+            initiallyExpanded = state.settings.masqueEnabled || state.masqueProfileText.isNotBlank()
+        ) {
+            Text(
+                "Провайдеры с «белым списком» пропускают только привычные сайты по TCP/443, а UDP " +
+                    "до серверов WARP закрывают. MASQUE упаковывает IP-пакеты в обычный HTTPS-поток: " +
+                    "снаружи это выглядит как визит на сайт.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            SettingSwitchRow(
+                title = "Включить режим MASQUE",
+                subtitle = if (state.settings.masqueProfileJson.isBlank()) {
+                    "Сначала зарегистрируйте устройство — профиль нужен для подключения"
+                } else {
+                    "Подключаться через Cloudflare CONNECT-IP вместо WireGuard"
+                },
+                checked = state.settings.masqueEnabled,
+                onCheckedChange = { v -> controller.updateSettings { it.copy(masqueEnabled = v) } }
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { controller.enrollMasque() },
+                    enabled = !state.masqueBusy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (state.masqueBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(if (state.settings.masqueProfileJson.isBlank()) "Зарегистрировать" else "Пересоздать профиль")
+                }
+                OutlinedButton(
+                    onClick = { controller.resetMasqueProfile() },
+                    enabled = state.settings.masqueProfileJson.isNotBlank() && !state.masqueBusy
+                ) {
+                    Text("Сбросить")
+                }
+            }
+
+            if (state.masqueStatus.isNotBlank()) {
+                Text(
+                    state.masqueStatus,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            val profileJson = state.settings.masqueProfileJson.ifBlank { state.masqueProfileText }
+            if (profileJson.isNotBlank()) {
+                val parsed = remember(profileJson) {
+                    runCatching { dev.warpscout.core.masque.MasqueEnrollment.Profile.parse(profileJson) }.getOrNull()
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Профиль устройства", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                        if (parsed != null) {
+                            Text("Адрес в туннеле: ${parsed.clientIpv4}", style = MaterialTheme.typography.labelSmall)
+                            Text("Сервер: ${parsed.endpointHost}", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                "Ключи на месте: приватный и публичный",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                "Профиль повреждён — зарегистрируйте устройство заново",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                "Если MASQUE не поднимается — провайдер блокирует и 443 до Cloudflare, либо профиль " +
+                    "отозван. Выключите режим, чтобы вернуться к WireGuard.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // --- 2c. Диагностика сети (1.10.56) ---
+        AccordionWarpCard(
+            title = "Диагностика сети",
+            subtitle = "Отличает «нет интернета вообще» от «провайдер режет WARP» — с понятными стадиями проверки.",
+            initiallyExpanded = false
+        ) {
+            Text(
+                "Сначала проверяется обычный интернет (DNS, TCP, TLS, HTTPS до крупных сайтов), затем — " +
+                    "доступность самих серверов WARP. Так видно, виноват провайдер или настройки.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { controller.runNetworkDiagnostics() },
+                    enabled = !state.diagBusy,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Проверить интернет") }
+                OutlinedButton(
+                    onClick = { controller.runWhitelistDiagnostics() },
+                    enabled = !state.diagBusy,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Проверить фильтрацию") }
+            }
+            if (state.diagBusy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            if (state.diagStatus.isNotBlank()) {
+                Text(
+                    state.diagStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            if (state.diagLines.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        Modifier.padding(10.dp).heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        state.diagLines.forEach { line ->
+                            Text(line, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+            }
+        }
+
         // --- 3. Оформление, дизайн и шрифты для ПК ---
         AccordionWarpCard(
             title = "Оформление и шрифты для ПК",

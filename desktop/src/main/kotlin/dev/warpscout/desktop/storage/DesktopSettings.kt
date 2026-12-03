@@ -181,6 +181,14 @@ data class DesktopSettings(
     val byeDpiPacDomains: String = ByeDpiPac.DEFAULT_DOMAINS_TEXT,
     val byeDpiNetworkProfiles: Map<String, NetworkDpiProfile> = emptyMap(),
 
+    // MASQUE (Cloudflare CONNECT-IP поверх HTTP/2): обход провайдеров, где UDP закрыт
+    // «белым списком». Регистрация устройства — только по кнопке, профиль хранится локально.
+    val masqueEnabled: Boolean = false,
+    val masqueProfileJson: String = "",
+
+    // Первый запуск: окно быстрого старта (1.10.56)
+    val welcomeShown: Boolean = false,
+
     // Пользовательский путь к Telegram.exe (пусто — автопоиск)
     val telegramExePath: String = "",
 
@@ -201,6 +209,16 @@ data class DesktopSettings(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .ifEmpty { listOf("1.1.1.1", "1.0.0.1") }
+
+    /**
+     * Списки, которые реально пойдут в маршруты. Пустой выбор исторически означал
+     * «пользователь ничего не выбрал», но на практике это чаще всего снятые галочки или
+     * восстановленная копия настроек — и тогда в туннель не уходило вообще ничего (включая
+     * сайты из пресета «Россия · всё»). Как в бете 3-20, пустой выбор трактуем как
+     * «все заблокированные сервисы», чтобы маршруты оставались рабочими.
+     */
+    fun effectiveBlockListIds(): List<String> =
+        selectedBlockListIds.ifEmpty { AllowLists.DEFAULT_BLOCK_IDS }
 
     fun effectiveAllowedIps(): String = when (routeMode) {
         RouteMode.ALL -> if (enableIpv6) "0.0.0.0/0, ::/0" else "0.0.0.0/0"

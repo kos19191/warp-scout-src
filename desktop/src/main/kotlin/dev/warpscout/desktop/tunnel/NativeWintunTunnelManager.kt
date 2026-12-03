@@ -10,6 +10,8 @@ import dev.warpscout.core.net.HttpClient
 import dev.warpscout.core.net.NetSettings
 import dev.warpscout.core.net.ResourceProber
 import dev.warpscout.core.tune.TunnelVerifier
+import dev.warpscout.core.masque.MasqueDataPlane
+import dev.warpscout.core.masque.MasqueEnrollment
 import dev.warpscout.core.tunnel.DataPlane
 import dev.warpscout.core.tunnel.ExitRouter
 import dev.warpscout.core.tunnel.IpPacket
@@ -70,6 +72,7 @@ class NativeWintunTunnelManager(
     companion object {
         const val ADAPTER_NAME = "WilyScout"
         const val PROBE_ADAPTER_NAME = "WilyScoutProbe"
+        const val MASQUE_MTU = 1380
         const val MAX_FAILOVER_QUEUE = WindowsTunnelManager.MAX_FAILOVER_QUEUE
         const val COOLDOWN_MS = WindowsTunnelManager.COOLDOWN_MS
     }
@@ -125,6 +128,10 @@ class NativeWintunTunnelManager(
     @Volatile
     private var secondaryPlane: DataPlane? = null
 
+    /** Активная MASQUE-плоскость (Cloudflare CONNECT-IP поверх TLS/443), если выбран этот режим. */
+    @Volatile
+    private var masquePlane: MasqueDataPlane? = null
+
     @Volatile
     private var physicalGateway: PhysicalGateway? = null
 
@@ -161,9 +168,15 @@ class NativeWintunTunnelManager(
         primary: WarpConfig,
         fallbacks: List<WarpConfig> = emptyList(),
         secondExit: SecondExitSpec = SecondExitSpec(),
-        useDirectRu: Boolean = false
+        useDirectRu: Boolean = false,
+        masqueProfileJson: String = ""
     ): Boolean {
         cancelRequested.set(false)
+        // Режим MASQUE идёт отдельной веткой: там нет WireGuard-handshake, нет очереди точек
+        // и второго выхода, зато есть TLS/443 — единственный путь там, где UDP вырезан.
+        if (masqueProfileJson.isNotBlank()) {
+            return connectMasque(masqueProfileJson, useDirectRu)
+        }
         activeSecondExit = secondExit
         activeUseDirectRu = useDirectRu
         consecutiveAutoSwitches = 0
@@ -921,6 +934,178 @@ class NativeWintunTunnelManager(
         return false
     }
 
+    /**
+     * Поднимает туннель через MASQUE (Cloudflare CONNECT-IP поверх HTTP/2 на 443).
+     *
+     * Зачем: там, где провайдер оставляет только «белый список», любой UDP до 2408 умирает
+     * вместе с WireGuard. Здесь снаружи обычный HTTPS, а внутри — те же IP-пакеты, что и в
+     * WireGuard-плоскости, поэтому остальная логика (маршруты, RU-форвардер) не меняется.
+     */
+    @Synchronized
+    private fun connectMasque(profileJson: String, useDirectRu: Boolean): Boolean {
+        val profileError = MasqueDataPlane.validate(profileJson)
+        if (profileError != null) {
+            onLog("MASQUE: $profileError")
+            update {
+                it.copy(
+                    phase = TunnelPhase.ERROR,
+                    statusMessage = "MASQUE не настроен",
+                    lastError = profileError,
+                    advice = "Откройте «Настройки → MASQUE» и нажмите «Зарегистрировать устройство»."
+                )
+            }
+            return false
+        }
+        val profile = MasqueEnrollment.Profile.parse(profileJson)
+        val endpointIp = runCatching { resolveIpv4s(profile.endpointHost).firstOrNull() }.getOrNull()
+            ?: runCatching { java.net.InetAddress.getByName(profile.endpointHost).hostAddress }.getOrNull()
+        if (endpointIp.isNullOrBlank()) {
+            val msg = "не удалось определить IPv4 для ${profile.endpointHost}"
+            onLog("MASQUE: $msg")
+            update {
+                it.copy(
+                    phase = TunnelPhase.ERROR,
+                    statusMessage = "MASQUE недоступен",
+                    lastError = msg,
+                    advice = "Проверьте DNS и обычный доступ в интернет, затем повторите."
+                )
+            }
+            return false
+        }
+        if (requireElevationCheck && !runner.isElevated()) {
+            val isLinux = WindowsAutostart.isLinux()
+            val msg = if (isLinux) {
+                "Для создания TUN-интерфейса нужны права root или CAP_NET_ADMIN"
+            } else {
+                "Для создания виртуального адаптера требуется вход от администратора"
+            }
+            onLog(msg)
+            update { it.copy(phase = TunnelPhase.ERROR, statusMessage = "Нужны права администратора", lastError = msg, needsElevation = true) }
+            return false
+        }
+
+        teardownActiveSession()
+        stopStatsPoller()
+        if (!skipNetConfig) {
+            physicalGateway = netConfig.detectPhysicalGateway()
+        }
+
+        val tun = try {
+            tunFactory(ADAPTER_NAME)
+        } catch (e: Exception) {
+            val msg = "Не удалось создать адаптер: ${e.message}"
+            onLog(msg)
+            update { it.copy(phase = TunnelPhase.ERROR, statusMessage = "Адаптер не создан", lastError = msg) }
+            return false
+        }
+        activeTun = tun
+
+        val routeRes = try {
+            netConfig.configureAdapter(
+                adapterName = ADAPTER_NAME,
+                ipv4 = profile.clientIpv4,
+                ipv6 = profile.clientIpv6?.takeIf { it.isNotBlank() },
+                mtu = MASQUE_MTU,
+                dnsServers = listOf("1.1.1.1", "1.0.0.1"),
+                adapterLuid = tun.adapterLuid
+            )
+        } catch (e: Exception) {
+            onLog("MASQUE: ошибка настройки адаптера: ${e.message}")
+            teardownActiveSession()
+            update { it.copy(phase = TunnelPhase.ERROR, statusMessage = "Маршруты не установлены", lastError = e.message) }
+            return false
+        }
+        if (!routeRes.ok) {
+            val err = routeRes.combined.ifBlank { "код ${routeRes.exitCode}" }
+            onLog("MASQUE: ошибка настройки интерфейса: $err")
+            teardownActiveSession()
+            update { it.copy(phase = TunnelPhase.ERROR, statusMessage = "Интерфейс не настроен", lastError = err) }
+            return false
+        }
+
+        update {
+            it.copy(
+                phase = TunnelPhase.CONNECTING,
+                statusMessage = "MASQUE: подключаюсь к Cloudflare через 443…",
+                activeEndpoint = "${profile.endpointHost} (MASQUE)",
+                activeJunk = "TLS/HTTP2",
+                lastError = null,
+                advice = null
+            )
+        }
+
+        val plane = MasqueDataPlane(
+            profile = profile,
+            endpointIp = endpointIp,
+            tunInput = tun.input,
+            tunOutput = tun.output,
+            log = { msg -> onLog("[MASQUE] $msg") },
+            onFatal = { reason ->
+                if (!cancelRequested.get()) {
+                    onLog("[MASQUE] канал закрыт: $reason")
+                    update {
+                        it.copy(
+                            phase = TunnelPhase.ERROR,
+                            statusMessage = "MASQUE отключился",
+                            lastError = reason,
+                            advice = "Нажмите «Подключиться», чтобы поднять канал заново."
+                        )
+                    }
+                }
+            }
+        )
+        masquePlane = plane
+        val thread = Thread({ plane.run() }, "ws-masque-plane").apply { isDaemon = true; start() }
+        val up = plane.awaitTunnelUp(handshakeWaitMs)
+        if (!up || !plane.handshakeOk || cancelRequested.get()) {
+            val why = plane.failureReason ?: "нет ответа за ${handshakeWaitMs / 1000} с"
+            onLog("MASQUE: канал не поднялся ($why)")
+            teardownActiveSession()
+            runCatching { thread.join(600) }
+            update {
+                it.copy(
+                    phase = TunnelPhase.ERROR,
+                    statusMessage = "MASQUE не подключился",
+                    lastError = why,
+                    advice = "Провайдер мог блокировать и 443 до Cloudflare, либо профиль устарел. " +
+                        "Попробуйте пересоздать профиль в настройках MASQUE."
+                )
+            }
+            return false
+        }
+
+        activeConfig = null
+        activeExitRouterRef.set(ExitRouter.EMPTY)
+        lastDnsSyncText = ""
+        resetCounters()
+        runCatching { netConfig.flushDns() }
+        val nowMs = System.currentTimeMillis()
+        onLog("MASQUE подключён: ${profile.endpointHost} · ${profile.clientIpv4}")
+        update {
+            it.copy(
+                phase = TunnelPhase.CONNECTED,
+                statusMessage = "Подключён через MASQUE (HTTPS/443)",
+                rxBytes = plane.bytesDown,
+                txBytes = plane.bytesUp,
+                rxSpeedBps = 0L,
+                txSpeedBps = 0L,
+                connectedSinceMs = nowMs,
+                handshakeAgeSec = 0L,
+                secondExitActive = false,
+                secondExitServer = "",
+                secondExitError = ""
+            )
+        }
+        scheduler.execute {
+            val info = runCatching { exitProber() }.getOrDefault(ExitInfo())
+            if (snapshot.isUp) {
+                update { it.copy(activeEndpoint = "${info.regionLabel()} · MASQUE") }
+            }
+        }
+        startStatsPoller()
+        return true
+    }
+
     private fun teardownActiveSession() {
         activeConfig = null
         runCatching { activeDispatcher?.stop() }
@@ -929,6 +1114,8 @@ class NativeWintunTunnelManager(
         activeForwarder = null
         runCatching { secondaryPlane?.stop() }
         secondaryPlane = null
+        runCatching { masquePlane?.stop() }
+        masquePlane = null
         runCatching { primaryPlane?.stop() }
         primaryPlane = null
         val tun = activeTun
@@ -971,6 +1158,21 @@ class NativeWintunTunnelManager(
 
     internal fun pollStats() {
         if (!snapshot.isUp) return
+        // В MASQUE-режиме WireGuard-плоскости нет: счётчики берём из канала CONNECT-IP.
+        val mq = masquePlane
+        if (mq != null) {
+            val rxM = mq.bytesDown
+            val txM = mq.bytesUp
+            val nowMs = System.currentTimeMillis()
+            val dtMs = if (prevSampleMs > 0L) (nowMs - prevSampleMs).coerceAtLeast(1L) else statsPollMs
+            val rxSpeed = if (prevSampleMs > 0L) (rxM - prevRxBytes).coerceAtLeast(0L) * 1000L / dtMs else 0L
+            val txSpeed = if (prevSampleMs > 0L) (txM - prevTxBytes).coerceAtLeast(0L) * 1000L / dtMs else 0L
+            prevRxBytes = rxM
+            prevTxBytes = txM
+            prevSampleMs = nowMs
+            update { it.copy(rxBytes = rxM, txBytes = txM, rxSpeedBps = rxSpeed, txSpeedBps = txSpeed) }
+            return
+        }
         val p1 = primaryPlane ?: return
         val p2 = secondaryPlane
         val rx = p1.bytesDown + (p2?.bytesDown ?: 0L)
