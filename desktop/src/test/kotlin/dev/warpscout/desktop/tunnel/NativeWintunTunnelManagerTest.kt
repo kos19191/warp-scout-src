@@ -429,4 +429,117 @@ class NativeWintunTunnelManagerTest {
             manager.shutdown()
         }
     }
+
+    @Test
+    fun `variant C forwards direct packets to local server and foreign packets through WARP`() {
+        val serverPriv = ByteArray(32) { (it * 3 + 7).toByte() }
+        val serverPub = Crypto.publicOf(serverPriv)
+        val ep = Endpoint("162.159.192.1", 2408)
+        val createdTuns = java.util.concurrent.CopyOnWriteArrayList<InMemoryTunDevice>()
+        val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        // «Прямой» сервер: адрес 127.0.0.1 входит в LAN-список RuBypassRoutes, поэтому диспетчер
+        // отправит такой пакет в форвардер, а тот честно подключится к этому loopback-серверу.
+        val directServer = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val directPort = directServer.localPort
+        val directReceived = LinkedBlockingQueue<ByteArray>()
+        val acceptor = Thread({
+            try {
+                while (true) {
+                    val c = directServer.accept()
+                    Thread({
+                        try {
+                            c.tcpNoDelay = true
+                            val buf = ByteArray(4096)
+                            val n = c.getInputStream().read(buf)
+                            if (n > 0) directReceived.offer(buf.copyOf(n))
+                            c.getOutputStream().write("direct-ok".toByteArray())
+                            c.getOutputStream().flush()
+                            // Держим соединение, пока тест не закроет сервер.
+                            while (c.getInputStream().read(buf) >= 0) { /* drain */ }
+                        } catch (_: Exception) {
+                        } finally {
+                            runCatching { c.close() }
+                        }
+                    }, "variant-c-direct-srv").apply { isDaemon = true; start() }
+                }
+            } catch (_: Exception) {
+            }
+        }, "variant-c-acceptor").apply { isDaemon = true; start() }
+
+        val manager = NativeWintunTunnelManager(
+            nativeDir = File(System.getProperty("java.io.tmpdir")),
+            runner = FakeCommandRunner(elevated = true),
+            tunFactory = { name -> InMemoryTunDevice(name).also { createdTuns += it } },
+            udpFactory = { e -> ResponderUdpChannel(e, ep, serverPriv) },
+            onLog = { logs += it },
+            exitProber = { ExitInfo(ip = "1.2.3.4", colo = "FRA", country = "DE", warpOn = true) },
+            handshakeWaitMs = 1_500L,
+            statsPollMs = 500L,
+            requireElevationCheck = false,
+            skipNetConfig = true
+        )
+
+        try {
+            val ok = manager.connect(
+                primary = testConfig(ep, serverPub).copy(allowedIps = "0.0.0.0/0"),
+                useDirectRu = true
+            )
+            assertTrue(ok, "tunnel must connect; logs=$logs")
+            val tun = createdTuns.last()
+            val tunIp = byteArrayOf(172.toByte(), 16, 0, 2)
+
+            // 1) «Прямой» адрес (127.0.0.1 = LAN): форвардер сам отвечает SYN-ACK в Wintun.
+            val directSyn = buildTcpPacket(
+                srcIp = tunIp,
+                dstIp = byteArrayOf(127, 0, 0, 1),
+                srcPort = 40000, dstPort = directPort, seq = 1000, flags = 0x02
+            )
+            tun.inboundToPlane.offer(directSyn)
+            var synAck: ByteArray? = null
+            repeat(20) {
+                val p = tun.outboundFromPlane.poll(300, TimeUnit.MILLISECONDS) ?: return@repeat
+                if (isTcpSynAck(p)) synAck = p
+            }
+            assertTrue(synAck != null, "forwarder must answer SYN directly (no WARP); logs=$logs")
+
+            // 2) Зарубежный адрес (1.1.1.1): уходит в WARP и возвращается эхом от WG-сервера.
+            val foreignSyn = buildTcpPacket(
+                srcIp = tunIp,
+                dstIp = byteArrayOf(1, 1, 1, 1),
+                srcPort = 40001, dstPort = 80, seq = 2000, flags = 0x02
+            )
+            tun.inboundToPlane.offer(foreignSyn)
+            var echoed = false
+            repeat(30) {
+                val p = tun.outboundFromPlane.poll(300, TimeUnit.MILLISECONDS) ?: return@repeat
+                if (p.contentEquals(foreignSyn)) echoed = true
+            }
+            assertTrue(echoed, "foreign packet must go through WARP and be echoed; logs=$logs")
+        } finally {
+            manager.disconnect()
+            manager.shutdown()
+            runCatching { directServer.close() }
+            runCatching { acceptor.join(500) }
+        }
+    }
+
+    private fun buildTcpPacket(
+        srcIp: ByteArray,
+        dstIp: ByteArray,
+        srcPort: Int,
+        dstPort: Int,
+        seq: Long,
+        flags: Int
+    ): ByteArray = DirectRuForwarder.buildIpv4TcpPacket(
+        srcIp = srcIp, dstIp = dstIp, srcPort = srcPort, dstPort = dstPort,
+        seq = seq, ack = 0, flags = flags, window = 65535,
+        payload = ByteArray(0), identification = 1
+    )
+
+    private fun isTcpSynAck(pkt: ByteArray): Boolean {
+        if (pkt.size < 40) return false
+        val ihl = (pkt[0].toInt() and 0x0F) * 4
+        return pkt[9].toInt() == 6 && (pkt[ihl + 13].toInt() and 0xFF) == 0x12
+    }
 }

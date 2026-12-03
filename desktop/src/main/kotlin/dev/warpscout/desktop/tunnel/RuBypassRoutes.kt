@@ -70,7 +70,7 @@ object RuBypassRoutes {
     /** Быстрая бинарная проверка: относится ли IPv4-адрес к РФ или локальной сети (идёт напрямую). */
     fun isRussianOrLanIpv4(ip: String): Boolean {
         val v = CidrMath.parseIpv4(ip) ?: return false
-        return isRussianOrLanIpv4(v)
+        return isExcludedV4(v)
     }
 
     /** То же по сырым байтам (4) — для диспетчера пакетов Wintun без строковых преобразований. */
@@ -80,6 +80,11 @@ object RuBypassRoutes {
             ((ipBytes[1].toLong() and 0xFF) shl 16) or
             ((ipBytes[2].toLong() and 0xFF) shl 8) or
             (ipBytes[3].toLong() and 0xFF)
+        return isExcludedV4(v)
+    }
+
+    /** Двоичный поиск IPv4 (как Long) по объединённым диапазонам LAN ∪ RU. */
+    private fun isExcludedV4(v: Long): Boolean {
         var lo = 0
         var hi = excludedV4Merged.size - 1
         while (lo <= hi) {
@@ -127,8 +132,13 @@ object RuBypassRoutes {
             ipBytes[15] == 1.toByte()
         ) return true
         val first = ipBytes[0].toInt() and 0xFF
-        if ((first and 0xC0) == 0x80) return true // fe80::/10
-        if ((first and 0xFE) == 0xFC) return true // fc00::/7
+        val second = ipBytes[1].toInt() and 0xFF
+        // fe80::/10 — первые 10 бит: 1111 1110 10xx xxxx
+        if (first == 0xFE && (second and 0xC0) == 0x80) return true
+        // fc00::/7 — уникальные локальные адреса (ULA)
+        if ((first and 0xFE) == 0xFC) return true
+        // ff00::/8 — multicast IPv6 (всегда локальная доставка)
+        if (first == 0xFF) return true
         val v = BigInteger(1, ipBytes)
         var lo = 0
         var hi = excludedV6Merged.size - 1

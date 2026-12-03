@@ -8,9 +8,12 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.min
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Вариант C (1.10.55, только Windows + встроенный Wintun, пресет «Обход РФ»):
@@ -27,16 +30,18 @@ import kotlin.math.min
  *    обратно в Wintun по `0.0.0.0/1` и зациклился бы;
  *  • TCP: на Wintun-стороне мы сами говорим TCP/IP-пакетами (SYN-ACK, ACK, PSH, FIN/RST с
  *    корректными seq/ack и контрольными суммами), на физической стороне TCP терминирует
- *    стек Windows — байтовый поток просто ретранслируется с дедупликацией ретрансмитов
- *    по seq. Потеря пакета на Wintun-стороне пренебрежимо мала (локальный драйвер);
- *  • UDP: датаграммы ретранслируются 1-в-1 с заменой портов;
+ *    стек Windows. Байтовый поток ретранслируется с дедупликацией ретрансмитов по seq;
+ *  • запись в сокет идёт в отдельном writer-потоке: медленный российский сервер НЕ может
+ *    застопорить диспетчер и тем самым весь WARP-трафик. Когда очередь переполняется,
+ *    данные не подтверждаются (ACK), и клиент повторяет их по RTO — это штатный TCP-backpressure;
+ *  • UDP: датаграммы ретранслируются 1-в-1 с заменой портов и idle-таймаутом;
  *  • ICMP отбрасывается (для веба не нужен; ping российских адресов через форвардер не работает);
  *  • IPv6 в этой версии не форвардится: адаптер настраивается без IPv6 (как при IPv4-only
  *    втором выходе), IPv6 идёт напрямую через ОС.
  *
- * Потокобезопасность: [handlePacket] вызывается из потока диспетчера, reader-потоки потоков
- * пишут в [tunOutput] (ожидается [dev.warpscout.core.tunnel.SharedPacketOut] или потокобезопасный
- * аналог). Состояние потока защищено `synchronized(flow)`.
+ * Потокобезопасность: [handlePacket] вызывается из потока диспетчера, reader/writer-потоки
+ * потоков пишут в [tunOutput] (ожидается [dev.warpscout.core.tunnel.SharedPacketOut] или
+ * потокобезопасный аналог). Состояние потока защищено `synchronized(flow)`.
  */
 class DirectRuForwarder(
     private val tunOutput: OutputStream,
@@ -56,39 +61,60 @@ class DirectRuForwarder(
     private val icmpDropLogged = AtomicBoolean(false)
     private val idSeq = AtomicInteger(0)
 
+    /** Счётчики для диагностики в логе. */
+    val bytesToClient = AtomicLong(0)
+    val bytesToServer = AtomicLong(0)
+    val backpressureDrops = AtomicLong(0)
+
     val activeTcpFlows: Int get() = tcpFlows.size
     val activeUdpFlows: Int get() = udpFlows.size
+    val activeBypassRoutes: Int get() = bypassRefs.size
 
-    /** Точка входа из диспетчера: сырой IP-пакет (IPv4). Не-IPv4 отбрасывается. */
-    fun handlePacket(packet: ByteArray) {
-        if (stopped.get() || packet.size < 20) return
+    /**
+     * Точка входа из диспетчера: сырой IP-пакет (IPv4).
+     * @return true — пакет забран форвардером; false — диспетчер может отправить его в туннель
+     *         (ICMP и не-IPv4 в v1 не форвардятся).
+     */
+    fun handlePacket(packet: ByteArray): Boolean {
+        if (stopped.get() || packet.size < 20) return false
         val version = (packet[0].toInt() ushr 4) and 0x0F
-        if (version != 4) return
+        if (version != 4) return false
         val proto = packet[9].toInt() and 0xFF
-        when (proto) {
-            6 -> handleTcp(packet)
-            17 -> handleUdp(packet)
+        return when (proto) {
+            6 -> {
+                handleTcp(packet)
+                true
+            }
+            17 -> {
+                handleUdp(packet)
+                true
+            }
             1 -> {
                 if (icmpDropLogged.compareAndSet(false, true)) {
                     log("[прямой RU] ICMP через форвардер отбрасывается (для веба не нужен)")
                 }
+                true
             }
-            else -> { /* прочие протоколы — дроп */ }
+            else -> false
         }
     }
 
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
-        tcpFlows.values.toList().forEach { runCatching { it.close() } }
-        udpFlows.values.toList().forEach { runCatching { it.close() } }
+        val tcp = tcpFlows.values.toList()
+        val udp = udpFlows.values.toList()
         tcpFlows.clear()
         udpFlows.clear()
+        tcp.forEach { runCatching { it.close() } }
+        udp.forEach { runCatching { it.close() } }
         // Снимаем все per-flow bypass-маршруты.
         val ips = bypassRefs.keys.toList()
-        if (ips.isNotEmpty() && !skipBypass && netConfig != null) {
-            runCatching { netConfig.removeBypassHostRoutes(ips, physicalGateway) }
-        }
         bypassRefs.clear()
+        val nc = netConfig
+        if (ips.isNotEmpty() && !skipBypass && nc != null) {
+            runCatching { nc.removeBypassHostRoutes(ips, physicalGateway) }
+        }
+        log("[прямой RU] Форвардер остановлен (в клиент ${bytesToClient.get()} Б, от клиента ${bytesToServer.get()} Б)")
     }
 
     // ------------------------------------------------------------------ TCP
@@ -101,7 +127,7 @@ class DirectRuForwarder(
         val srcPort = u16(packet, ihl)
         val dstPort = u16(packet, ihl + 2)
         val seq = u32(packet, ihl + 4)
-        val ack = u32(packet, ihl + 8)
+        val ackNo = u32(packet, ihl + 8)
         val dataOffset = ((packet[ihl + 12].toInt() ushr 4) and 0x0F) * 4
         if (dataOffset < 20 || packet.size < ihl + dataOffset) return
         val flags = packet[ihl + 13].toInt() and 0xFF
@@ -113,7 +139,6 @@ class DirectRuForwarder(
         val key = "$srcPort|$dstIpStr|$dstPort"
         val isSyn = (flags and 0x02) != 0
         val isAck = (flags and 0x10) != 0
-        val isFin = (flags and 0x01) != 0
         val isRst = (flags and 0x04) != 0
 
         if (isRst) {
@@ -122,7 +147,6 @@ class DirectRuForwarder(
         }
 
         if (isSyn && !isAck) {
-            // Новый поток: SYN-ACK сразу, коннект сокета — в фоне (диспетчер не блокируем).
             val existing = tcpFlows[key]
             if (existing != null && !existing.closed.get()) {
                 // Ретрансмит SYN: отвечаем тем же SYN-ACK.
@@ -140,12 +164,13 @@ class DirectRuForwarder(
                 forwarder = this
             )
             tcpFlows[key] = flow
-            flow.startConnect()
+            flow.start()
             return
         }
 
         val flow = tcpFlows[key] ?: return // пакеты без SYN — дроп
-        flow.onClientPacket(seq, ack, flags, payload)
+        val window = u16(packet, ihl + 14)
+        flow.onClientPacket(seq, ackNo, flags, payload, window)
     }
 
     private inner class TcpFlow(
@@ -159,21 +184,34 @@ class DirectRuForwarder(
         val forwarder: DirectRuForwarder
     ) {
         val closed = AtomicBoolean(false)
-        val serverIsn: Long = (Math.random() * 0xFFFFFFFFL).toLong() and 0xFFFFFFFFL
+        val serverIsn: Long = ThreadLocalRandom.current().nextLong() and 0xFFFFFFFFL
+
+        // Всё ниже — под synchronized(this).
         var clientNextSeq: Long = (clientIsn + 1) and 0xFFFFFFFFL
         var serverNextSeq: Long = (serverIsn + 1) and 0xFFFFFFFFL
         var clientFin = false
         var serverFin = false
-        var socket: Socket? = null
-        var socketOut: OutputStream? = null
-        var socketConnected = false
-        val pending = ArrayDeque<ByteArray>()
-        var readerThread: Thread? = null
-        var connectThread: Thread? = null
 
-        fun startConnect() {
+        /** Последнее объявленное клиентом окно (для SYN-ACK оно больше реального буфера Windows). */
+        var clientWindow: Int = 65535
+
+        /** Последнее окно, которое мы объявили клиенту — чтобы вовремя слать window update. */
+        var lastOfferedWindow: Int = 65535
+
+        private val outQueue = LinkedBlockingQueue<ByteArray>(256)
+
+        @Volatile
+        private var connected = false
+
+        @Volatile
+        private var socketOut: OutputStream? = null
+
+        @Volatile
+        private var socket: Socket? = null
+
+        fun start() {
             sendSynAck()
-            connectThread = Thread({
+            Thread({
                 try {
                     addBypass(dstIpStr)
                     val s = tcpSocketFactory()
@@ -184,20 +222,13 @@ class DirectRuForwarder(
                     }
                     s.connect(InetSocketAddress(InetAddress.getByName(dstIpStr), dstPort), connectTimeoutMs)
                     s.tcpNoDelay = true
-                    synchronized(this) {
-                        if (closed.get()) {
-                            runCatching { s.close() }
-                            return@Thread
-                        }
-                        socketConnected = true
-                        socketOut = s.getOutputStream()
-                        // Сбрасываем буфер, накопившийся до коннекта.
-                        while (pending.isNotEmpty()) {
-                            val chunk = pending.removeFirst()
-                            socketOut?.write(chunk)
-                            socketOut?.flush()
-                        }
+                    if (closed.get()) {
+                        runCatching { s.close() }
+                        return@Thread
                     }
+                    socketOut = s.getOutputStream()
+                    connected = true
+                    startWriter()
                     startReader(s)
                 } catch (e: Exception) {
                     if (!closed.get()) {
@@ -209,64 +240,80 @@ class DirectRuForwarder(
             }, "ws-direct-tcp-connect").apply { isDaemon = true; start() }
         }
 
-        fun onClientPacket(seq: Long, ack: Long, flags: Int, payload: ByteArray) {
+        /** Отдельный поток записи в физический сокет — диспетчер не блокируется медленным сервером. */
+        private fun startWriter() {
+            Thread({
+                try {
+                    while (!closed.get()) {
+                        if (!connected) {
+                            Thread.sleep(10L)
+                            continue
+                        }
+                        val chunk = outQueue.poll(250L, TimeUnit.MILLISECONDS) ?: continue
+                        val out = socketOut ?: continue
+                        out.write(chunk)
+                        out.flush()
+                        bytesToServer.addAndGet(chunk.size.toLong())
+                        // Очередь освободилась — обновляем окно, чтобы клиент продолжил отправку.
+                        synchronized(this@TcpFlow) {
+                            if (!closed.get() && lastOfferedWindow < clientWindow) sendPureAck()
+                        }
+                    }
+                } catch (_: Exception) {
+                    if (!closed.get()) {
+                        sendRst()
+                        close()
+                    }
+                }
+            }, "ws-direct-tcp-writer").apply { isDaemon = true; start() }
+        }
+
+        fun onClientPacket(seq: Long, ackNo: Long, flags: Int, payload: ByteArray, window: Int) {
             if (closed.get()) return
             val isFin = (flags and 0x01) != 0
             val isAck = (flags and 0x10) != 0
             synchronized(this) {
-                // Дедупликация ретрансмитов по seq.
-                var data = payload
-                if (data.isNotEmpty()) {
+                if (closed.get()) return
+                clientWindow = window and 0xFFFF
+                if (payload.isNotEmpty()) {
+                    var data = payload
                     val diff = (seq - clientNextSeq) and 0xFFFFFFFFL
                     when {
-                        diff == 0L -> {
-                            clientNextSeq = (clientNextSeq + data.size) and 0xFFFFFFFFL
-                        }
+                        diff == 0L -> { /* ожидаемые данные */ }
                         diff > 0x80000000L -> {
                             // Старый пакет (ретрансмит): обрезаем уже принятые байты.
                             val already = ((clientNextSeq - seq) and 0xFFFFFFFFL).toInt()
-                            if (already >= data.size) {
-                                data = ByteArray(0)
-                            } else {
-                                data = data.copyOfRange(already, data.size)
-                                clientNextSeq = (clientNextSeq + data.size) and 0xFFFFFFFFL
-                            }
+                            data = if (already >= data.size) ByteArray(0) else data.copyOfRange(already, data.size)
                         }
                         else -> {
-                            // Будущий пакет (дырка) — дропаем, клиент повторит.
+                            // Будущий пакет (дырка) — данных нет, клиент повторит.
                             data = ByteArray(0)
                         }
                     }
-                    if (data.isNotEmpty()) {
-                        if (socketConnected && socketOut != null) {
-                            try {
-                                socketOut!!.write(data)
-                                socketOut!!.flush()
-                            } catch (_: Exception) {
-                                close()
-                                return
-                            }
-                        } else if (!closed.get()) {
-                            pending.addLast(data)
-                        }
+                    if (data.isEmpty()) {
+                        // Дубль/дырка: подтверждаем текущее состояние, чтобы клиент не ждал RTO.
+                        sendPureAck()
+                    } else if (outQueue.offer(data)) {
+                        clientNextSeq = (clientNextSeq + data.size) and 0xFFFFFFFFL
+                        sendPureAck()
+                    } else {
+                        // Очередь переполнена: НЕ подтверждаем — клиент повторит позже (backpressure).
+                        backpressureDrops.incrementAndGet()
                     }
-                    // Чистый ACK на принятые данные.
-                    sendPureAck()
                 }
                 if (isFin) {
                     if (!clientFin) {
                         clientFin = true
                         clientNextSeq = (clientNextSeq + 1) and 0xFFFFFFFFL
                         sendPureAck()
-                        runCatching { socketOut?.let { /* FIN на сокете — shutdown output */ } }
                         runCatching { socket?.shutdownOutput() }
                         if (serverFin) close()
                     }
                 }
                 if (isAck && serverFin) {
-                    // Клиент подтвердил наш FIN.
+                    // Клиент подтвердил наш FIN — можно закрывать.
                     val finSeq = (serverNextSeq - 1) and 0xFFFFFFFFL
-                    if (ack == ((finSeq + 1) and 0xFFFFFFFFL)) {
+                    if (ackNo == ((finSeq + 1) and 0xFFFFFFFFL)) {
                         close()
                     }
                 }
@@ -274,7 +321,7 @@ class DirectRuForwarder(
         }
 
         private fun startReader(s: Socket) {
-            readerThread = Thread({
+            Thread({
                 try {
                     val input: InputStream = s.getInputStream()
                     val buf = ByteArray(1240)
@@ -283,8 +330,8 @@ class DirectRuForwarder(
                         if (n < 0) break
                         if (n == 0) continue
                         val chunk = buf.copyOf(n)
-                        synchronized(this) {
-                            if (closed.get()) break
+                        val stillOpen = synchronized(this) {
+                            if (closed.get()) return@synchronized false
                             val pkt = buildIpv4TcpPacket(
                                 srcIp = dstIp, dstIp = srcIp,
                                 srcPort = dstPort, dstPort = srcPort,
@@ -295,10 +342,13 @@ class DirectRuForwarder(
                             )
                             serverNextSeq = (serverNextSeq + chunk.size) and 0xFFFFFFFFL
                             writeToTun(pkt)
+                            bytesToClient.addAndGet(chunk.size.toLong())
+                            true
                         }
+                        if (!stillOpen) break
                     }
                 } catch (_: Exception) {
-                    // обрыв — ниже шлём FIN/RST
+                    // обрыв — ниже шлём FIN
                 } finally {
                     synchronized(this) {
                         if (!closed.get() && !serverFin) {
@@ -335,14 +385,22 @@ class DirectRuForwarder(
             }
         }
 
+        /**
+         * Вызывать только под synchronized(this).
+         *
+         * Объявляемое окно ограничено свободным местом в очереди на запись — так физический сокет
+         * и клиент работают в едином темпе, и данные не теряются при переполнении очереди.
+         */
         fun sendPureAck() {
-            // Вызывать только под synchronized(this).
             if (closed.get()) return
+            val free = (outQueue.remainingCapacity() * 1240).coerceIn(0, 65535)
+            val window = clientWindow.coerceAtMost(free)
+            lastOfferedWindow = window
             val pkt = buildIpv4TcpPacket(
                 srcIp = dstIp, dstIp = srcIp,
                 srcPort = dstPort, dstPort = srcPort,
                 seq = serverNextSeq, ack = clientNextSeq,
-                flags = 0x10, window = 65535,
+                flags = 0x10, window = window,
                 payload = ByteArray(0),
                 identification = nextId()
             )
@@ -367,6 +425,7 @@ class DirectRuForwarder(
         fun close() {
             if (!closed.compareAndSet(false, true)) return
             tcpFlows.remove(key, this)
+            outQueue.clear()
             runCatching { socket?.close() }
             removeBypass(dstIpStr)
         }
@@ -388,7 +447,7 @@ class DirectRuForwarder(
         val key = "$srcPort|$dstIpStr|$dstPort"
         var flow = udpFlows[key]
         if (flow == null || flow.closed.get()) {
-            flow = UdpFlow(key, srcIp, dstIp, dstIpStr, srcPort, dstPort, this)
+            flow = UdpFlow(key, srcIp, dstIp, dstIpStr, srcPort, dstPort)
             udpFlows[key] = flow
             flow.start()
         }
@@ -401,13 +460,13 @@ class DirectRuForwarder(
         val dstIp: ByteArray,
         val dstIpStr: String,
         val srcPort: Int,
-        val dstPort: Int,
-        val forwarder: DirectRuForwarder
+        val dstPort: Int
     ) {
         val closed = AtomicBoolean(false)
         var socket: DatagramSocket? = null
+
+        @Volatile
         var lastActivityMs = System.currentTimeMillis()
-        var readerThread: Thread? = null
 
         fun start() {
             try {
@@ -419,7 +478,7 @@ class DirectRuForwarder(
                     runCatching { s.bind(InetSocketAddress(InetAddress.getByName(physIp), 0)) }
                 }
                 s.soTimeout = 1000
-                readerThread = Thread({
+                Thread({
                     val buf = ByteArray(2048)
                     while (!closed.get()) {
                         try {
@@ -434,7 +493,8 @@ class DirectRuForwarder(
                                 identification = nextId()
                             )
                             writeToTun(pkt)
-                        } catch (e: java.net.SocketTimeoutException) {
+                            bytesToClient.addAndGet(data.size.toLong())
+                        } catch (_: java.net.SocketTimeoutException) {
                             if (System.currentTimeMillis() - lastActivityMs > udpIdleTimeoutMs) {
                                 close()
                                 break
@@ -451,11 +511,12 @@ class DirectRuForwarder(
         }
 
         fun forward(payload: ByteArray) {
-            if (closed.get()) return
+            if (closed.get() || payload.isEmpty()) return
             lastActivityMs = System.currentTimeMillis()
             try {
                 val s = socket ?: return
                 s.send(DatagramPacket(payload, payload.size, InetAddress.getByName(dstIpStr), dstPort))
+                bytesToServer.addAndGet(payload.size.toLong())
             } catch (_: Exception) {
                 close()
             }
@@ -472,19 +533,23 @@ class DirectRuForwarder(
     // ------------------------------------------------------------------ bypass
 
     private fun addBypass(ip: String) {
-        if (skipBypass || netConfig == null || physicalGateway == null) return
+        val nc = netConfig ?: return
+        val gw = physicalGateway ?: return
+        if (skipBypass) return
         val ref = bypassRefs.computeIfAbsent(ip) { AtomicInteger(0) }
         if (ref.incrementAndGet() == 1) {
-            runCatching { netConfig.addBypassHostRoutes(listOf(ip), physicalGateway) }
+            runCatching { nc.addBypassHostRoutes(listOf(ip), gw) }
         }
     }
 
     private fun removeBypass(ip: String) {
-        if (skipBypass || netConfig == null || physicalGateway == null) return
+        val nc = netConfig ?: return
+        val gw = physicalGateway ?: return
+        if (skipBypass) return
         val ref = bypassRefs[ip] ?: return
         if (ref.decrementAndGet() <= 0) {
             bypassRefs.remove(ip, ref)
-            runCatching { netConfig.removeBypassHostRoutes(listOf(ip), physicalGateway) }
+            runCatching { nc.removeBypassHostRoutes(listOf(ip), gw) }
         }
     }
 
@@ -625,6 +690,7 @@ class DirectRuForwarder(
         fun verifyTcpChecksum(pkt: ByteArray): Boolean {
             if (pkt.size < 40) return false
             val ihl = (pkt[0].toInt() and 0x0F) * 4
+            if (ihl < 20 || pkt.size < ihl + 20) return false
             val srcIp = pkt.copyOfRange(12, 16)
             val dstIp = pkt.copyOfRange(16, 20)
             val tcpLen = pkt.size - ihl
@@ -635,6 +701,25 @@ class DirectRuForwarder(
             pseudo[9] = 6
             put16(pseudo, 10, tcpLen)
             val sumBuf = pseudo + pkt.copyOfRange(ihl, pkt.size)
+            return Ipv4Nat.checksum16(sumBuf, 0, sumBuf.size) == 0
+        }
+
+        /** Проверка UDP checksum (для тестов). */
+        fun verifyUdpChecksum(pkt: ByteArray): Boolean {
+            if (pkt.size < 28) return false
+            val ihl = (pkt[0].toInt() and 0x0F) * 4
+            if (ihl < 20 || pkt.size < ihl + 8) return false
+            val srcIp = pkt.copyOfRange(12, 16)
+            val dstIp = pkt.copyOfRange(16, 20)
+            val udpLen = u16(pkt, ihl + 4)
+            if (udpLen < 8 || pkt.size < ihl + udpLen) return false
+            val pseudo = ByteArray(12)
+            System.arraycopy(srcIp, 0, pseudo, 0, 4)
+            System.arraycopy(dstIp, 0, pseudo, 4, 4)
+            pseudo[8] = 0
+            pseudo[9] = 17
+            put16(pseudo, 10, udpLen)
+            val sumBuf = pseudo + pkt.copyOfRange(ihl, ihl + udpLen)
             return Ipv4Nat.checksum16(sumBuf, 0, sumBuf.size) == 0
         }
     }

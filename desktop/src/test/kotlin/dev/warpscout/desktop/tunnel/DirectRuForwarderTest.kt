@@ -3,6 +3,7 @@ package dev.warpscout.desktop.tunnel
 import dev.warpscout.core.tunnel.ExitRouter
 import dev.warpscout.core.tunnel.PacketQueueIn
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
@@ -71,12 +72,13 @@ class DirectRuForwarderTest {
                 client.tcpNoDelay = true
                 val input = client.getInputStream()
                 val output = client.getOutputStream()
-                // Читаем «world» от клиента и отвечаем «hello».
+                // Сразу отвечаем «hello» — форвардер должен завернуть это в PSH клиенту.
+                output.write("hello".toByteArray())
+                output.flush()
+                // Затем читаем «world» от клиента.
                 val buf = ByteArray(1024)
                 val n = input.read(buf)
                 if (n > 0) serverReceived.offer(buf.copyOf(n))
-                output.write("hello".toByteArray())
-                output.flush()
                 // Ждём FIN от клиента (EOF), затем закрываемся.
                 while (input.read(buf) >= 0) { /* drain */ }
                 client.close()
@@ -218,7 +220,7 @@ class DirectRuForwarderTest {
             tun = tunInput,
             routerRef = routerRef,
             lanes = listOf(lane0, lane1),
-            directHandler = { pkt -> directPackets.offer(pkt) },
+            directHandler = { pkt -> directPackets.offer(pkt); true },
             isDirectDst = { dst -> dst.size == 4 && RuBypassRoutes.isRussianOrLanIpv4(dst) },
             log = {}
         )
@@ -252,11 +254,26 @@ class DirectRuForwarderTest {
         val out = ByteArrayOutputStream()
         val f = DirectRuForwarder(tunOutput = out, physicalGateway = null, netConfig = null, skipBypass = true)
         try {
-            f.handlePacket(ByteArray(0))
-            f.handlePacket(byteArrayOf(0x60, 0x00)) // IPv6 version nibble
-            f.handlePacket(ByteArray(10) { 0x45 }) // слишком короткий для TCP
+            assertFalse(f.handlePacket(ByteArray(0)))
+            assertFalse(f.handlePacket(byteArrayOf(0x60, 0x00))) // IPv6 version nibble
+            assertFalse(f.handlePacket(ByteArray(10) { 0x45 })) // слишком короткий для TCP
             assertEquals(0, f.activeTcpFlows)
             assertEquals(0, f.activeUdpFlows)
+        } finally {
+            f.stop()
+        }
+    }
+
+    @Test
+    fun `ICMP is taken and dropped without touching tunnel`() {
+        val out = ByteArrayOutputStream()
+        val f = DirectRuForwarder(tunOutput = out, physicalGateway = null, netConfig = null, skipBypass = true)
+        try {
+            val icmp = ByteArray(28)
+            icmp[0] = 0x45
+            icmp[9] = 1 // ICMP
+            assertTrue(f.handlePacket(icmp), "ICMP должен считаться обработанным форвардером (дроп)")
+            assertEquals(0, out.size())
         } finally {
             f.stop()
         }

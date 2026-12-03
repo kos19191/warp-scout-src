@@ -499,9 +499,19 @@ class NativeWintunTunnelManager(
             val useSecondExit = !exitRouter.isEmpty && secondParsed != null
             // Вариант C (1.10.55): пресет «Обход РФ» через форвардер внутри приложения.
             // В ОС — полный туннель (2 маршрута), RU/LAN форвардятся напрямую через физическую карту.
-            val useDirectRuHere = activeUseDirectRu
+            //
+            // Без физического шлюза per-flow `/32` bypass-маршруты поставить НЕЛЬЗЯ: сокет
+            // форвардера ушёл бы обратно в Wintun по `0.0.0.0/1` — получилась бы бесконечная петля.
+            // В этом случае откатываемся на обычные маршруты ОС (пресет как раньше, без форвардера).
+            val gatewayUsable = skipNetConfig || physicalGateway != null
+            val useDirectRuHere = activeUseDirectRu && gatewayUsable
             val effectiveCfg = if (useDirectRuHere) {
                 cfg.copy(allowedIps = "0.0.0.0/0", enableIpv6Address = false)
+            } else if (activeUseDirectRu) {
+                // Шлюза нет — пресет по-прежнему должен работать: зарубежные адреса через туннель,
+                // российские — напрямую по маршрутам ОС (как до варианта C).
+                onLog("[прямой RU] Физический шлюз не определён — форвардер отключён, работаю по маршрутам ОС")
+                cfg.copy(allowedIps = RuBypassRoutes.allowedIpsCsv(includeIpv6 = cfg.enableIpv6Address))
             } else {
                 cfg
             }
@@ -1200,156 +1210,5 @@ class NativeWintunTunnelManager(
             return false
         }
         return false
-    }
-}
-
-/** Общий интерфейс активных диспетчеров Wintun (обычный и пресетный с форвардером RU). */
-internal interface ActiveTunDispatcher : Runnable {
-    fun stop()
-    val sentPrimary: Long
-    val sentSecondary: Long
-    val sentDirect: Long
-}
-
-/**
- * Диспетчер пакетов Wintun с горячей заменой таблицы [ExitRouter] через [AtomicReference],
- * чтобы новые IP из системного DNS добавлялись во Второй выход на лету без переподключения туннеля.
- */
-internal class DynamicTunDispatcher(
-    private val tun: InputStream,
-    private val routerRef: AtomicReference<ExitRouter>,
-    private val lanes: List<PacketQueueIn>,
-    private val log: (String) -> Unit = {}
-) : ActiveTunDispatcher {
-
-    @Volatile
-    private var stopped = false
-
-    @Volatile
-    override var sentPrimary: Long = 0L
-        private set
-
-    @Volatile
-    override var sentSecondary: Long = 0L
-        private set
-
-    override val sentDirect: Long get() = 0L
-
-    @Volatile
-    var dropped: Long = 0L
-        private set
-
-    override fun stop() {
-        stopped = true
-        lanes.forEach { runCatching { it.close() } }
-    }
-
-    override fun run() {
-        val buf = ByteArray(65535)
-        while (!stopped) {
-            val n = try {
-                tun.read(buf)
-            } catch (_: Exception) {
-                -1
-            }
-            if (n <= 0) break
-            val packet = buf.copyOf(n)
-            val dst = IpPacket.dst(packet)
-            if (dst == null) {
-                dropped++
-                continue
-            }
-            val wanted = routerRef.get().route(dst)
-            val lane = when {
-                wanted !in lanes.indices -> 0
-                lanes[wanted].isClosed() -> 0
-                else -> wanted
-            }
-            if (lane in lanes.indices) {
-                lanes[lane].offer(packet)
-                if (lane == 0) sentPrimary++ else sentSecondary++
-            } else {
-                dropped++
-            }
-        }
-        lanes.forEach { runCatching { it.close() } }
-        log("диспетчер tun остановлен (WARP: $sentPrimary, 2-й выход: $sentSecondary)")
-    }
-}
-
-/**
- * Диспетчер пресета «Обход РФ» (вариант C): RU/LAN — в [directHandler] (форвардер напрямую
- * через физическую карту), остальное — по [routerRef] в WARP (lane 0) или второй выход (lane 1).
- * Приоритет: прямой RU выигрывает у второго выхода (российский адрес не должен уходить в NL).
- */
-internal class PresetTunDispatcher(
-    private val tun: InputStream,
-    private val routerRef: AtomicReference<ExitRouter>,
-    private val lanes: List<PacketQueueIn>,
-    private val directHandler: (ByteArray) -> Unit,
-    private val isDirectDst: (ByteArray) -> Boolean,
-    private val log: (String) -> Unit = {}
-) : ActiveTunDispatcher {
-
-    @Volatile
-    private var stopped = false
-
-    @Volatile
-    override var sentPrimary: Long = 0L
-        private set
-
-    @Volatile
-    override var sentSecondary: Long = 0L
-        private set
-
-    @Volatile
-    override var sentDirect: Long = 0L
-        private set
-
-    @Volatile
-    var dropped: Long = 0L
-        private set
-
-    override fun stop() {
-        stopped = true
-        lanes.forEach { runCatching { it.close() } }
-    }
-
-    override fun run() {
-        val buf = ByteArray(65535)
-        while (!stopped) {
-            val n = try {
-                tun.read(buf)
-            } catch (_: Exception) {
-                -1
-            }
-            if (n <= 0) break
-            val packet = buf.copyOf(n)
-            val dst = IpPacket.dst(packet)
-            if (dst == null) {
-                dropped++
-                continue
-            }
-            // IPv6 в v1 не форвардится (адаптер без IPv6) — такие пакеты, если вдруг пришли, в WARP.
-            if (dst.size == 4 && isDirectDst(dst)) {
-                runCatching { directHandler(packet) }
-                sentDirect++
-                continue
-            }
-            val wanted = routerRef.get().route(dst)
-            val lane = when {
-                wanted !in lanes.indices -> 0
-                lanes[wanted].isClosed() -> 0
-                else -> wanted
-            }
-            if (lane in lanes.indices) {
-                lanes[lane].offer(packet)
-                if (lane == 0) sentPrimary++ else sentSecondary++
-            } else {
-                dropped++
-            }
-        }
-        lanes.forEach { runCatching { it.close() } }
-        log("диспетчер tun остановлен (прямо: $sentDirect, WARP: $sentPrimary, 2-й выход: $sentSecondary)")
     }
 }
