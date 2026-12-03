@@ -957,6 +957,21 @@ class NativeWintunTunnelManager(
             return false
         }
         val profile = MasqueEnrollment.Profile.parse(profileJson)
+        if (profile == null) {
+            // validate() выше проверил только форму; здесь ловим редкий случай, когда профиль
+            // разобрался в JSON, но ключи не принял криптопровайдер.
+            val msg = "профиль MASQUE не разобрался — зарегистрируйте устройство заново"
+            onLog("MASQUE: $msg")
+            update {
+                it.copy(
+                    phase = TunnelPhase.ERROR,
+                    statusMessage = "MASQUE не настроен",
+                    lastError = msg,
+                    advice = "Откройте «Настройки → MASQUE» и нажмите «Пересоздать профиль»."
+                )
+            }
+            return false
+        }
         val endpointIp = runCatching { resolveIpv4s(profile.endpointHost).firstOrNull() }.getOrNull()
             ?: runCatching { java.net.InetAddress.getByName(profile.endpointHost).hostAddress }.getOrNull()
         if (endpointIp.isNullOrBlank()) {
@@ -1076,7 +1091,6 @@ class NativeWintunTunnelManager(
 
         activeConfig = null
         activeExitRouterRef.set(ExitRouter.EMPTY)
-        lastDnsSyncText = ""
         resetCounters()
         runCatching { netConfig.flushDns() }
         val nowMs = System.currentTimeMillis()
