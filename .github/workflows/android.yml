@@ -519,9 +519,9 @@ jobs:
 
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release edit "$TAG" --title "$TITLE" --notes-file notes.md "${PRE[@]}"
-            # Только явная пересборка beta3-8 заменяет APK и суммы этого draft. Остальные теги
-            # сохраняют прежнее поведение: повторная загрузка не удаляет/не перезаписывает assets.
-            if [ "$TAG" = "v1.10.51-beta3-8" ]; then
+            # Явно разрешённые пересборки beta3-8 и beta3-20 заменяют APK и суммы draft;
+            # для остальных тегов повторная загрузка не перезаписывает существующие assets.
+            if [[ "$TAG" == "v1.10.51-beta3-8" || "$TAG" == "v1.10.51-beta3-20" ]]; then
               gh release upload "$TAG" out/*.apk out/*.txt --clobber
             else
               gh release upload "$TAG" out/*.apk out/*.txt

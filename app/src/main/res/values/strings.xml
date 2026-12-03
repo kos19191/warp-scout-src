@@ -669,7 +669,7 @@
     <string name="hint_tunnel_sites">Сайты, адреса, подсети</string>
     <string name="sites_first_exit_label">Первый выход (WARP)</string>
     <string name="sites_second_exit_label">Второй выход</string>
-    <string name="sites_second_exit_note">Сайты из этого поля и списки, назначенные второму выходу, идут через второй канал. Для подключения и обновления адресов настройте второй выход на вкладке «Обход».</string>
+    <string name="sites_second_exit_note">Сайты из этого поля и списки, назначенные второму выходу, идут через второй канал. Для подключения и обновления адресов настройте второй выход в «Маршрутах» → «Второй выход».</string>
     <string name="list_exit_first">Первый выход (WARP)</string>
     <string name="list_exit_second">Второй выход</string>
     <string name="list_exit_first_short">WARP</string>
@@ -688,7 +688,7 @@
     <string name="tunnel_sum_apps_except">все приложения, кроме %1$d</string>
     <string name="tunnel_sum_routes_all">все сайты</string>
     <string name="tunnel_sum_routes_whole">весь трафик выбранных приложений (из-за «Второй выход»)</string>
-    <string name="tunnel_second_whole">На «Второй выход» стоят: %1$s — они идут через второй выход целиком, поэтому туннель берёт весь трафик выбранных приложений; у остальных выбранных сайты не из списков идут через WARP, а не мимо туннеля. Выключается на вкладке «Обход»: «Второй выход» → «Выход для приложений».</string>
+    <string name="tunnel_second_whole">На «Второй выход» стоят: %1$s — они идут через второй выход целиком, поэтому туннель берёт весь трафик выбранных приложений; у остальных выбранных сайты не из списков идут через WARP, а не мимо туннеля. Выключается в «Маршрутах» → «Второй выход» → «Выход для приложений».</string>
     <string name="tunnel_sum_routes_lists">сайты из списков (маршрутов: %1$d)</string>
     <string name="tunnel_sum_routes_sites">мои сайты (маршрутов: %1$d)</string>
     <string name="tunnel_warn_apps_empty">⚠ «Только выбранные», но ни одно приложение не отмечено — пока через туннель идут все приложения.</string>
@@ -987,7 +987,7 @@
     <string name="welcome_second_title">Второй выход</string>
     <string name="welcome_second_text">Выход WARP часто российский, и часть сервисов с ним не работает или показывает Россию: TikTok, ChatGPT, Claude, Gemini, Grok. Второй выход пускает их через другой VPN-сервер поверх туннеля — бесплатный Proton VPN или ваш сервер WireGuard/AmneziaWG. Остальное идёт через WARP, как шло.</string>
     <string name="welcome_second_how">После первого успешного поиска и подключения к WARP приложение автоматически запросит у Proton бесплатный ключ без аккаунта, выберет любую страну (сначала ближние) и включит второй выход для приложений, отмеченных по умолчанию. Если Proton потребует проверку, приложение покажет её.</string>
-    <string name="welcome_second_later">Настроить можно и потом: «Расширенный режим» → «Обход» → «Второй выход».</string>
+    <string name="welcome_second_later">Настроить можно и потом: «Расширенный режим» → «Маршруты» → «Второй выход».</string>
     <string name="welcome_second_file">Свой сервер — файл .conf</string>
     <string name="welcome_second_go">Настроить после поиска</string>
     <string name="welcome_second_wait">Включаю туннель. Когда он заработает, откроется подключение второго выхода (Proton).</string>
@@ -1079,7 +1079,7 @@
     <string name="group_expanded">развёрнуто</string>
     <string name="group_collapsed">свёрнуто</string>
 
-    <!-- 1.10.49-beta6: список приложений в «Маршрутах» сворачивается, второй выход — на вкладке «Обход». -->
+    <!-- 1.10.49-beta6: список приложений и второй выход в «Маршрутах». -->
     <string name="apps_list_title">Список приложений</string>
     <string name="apps_list_only">Отмечено: %1$d</string>
     <string name="apps_list_only_none">Ничего не отмечено — раскройте список и отметьте</string>

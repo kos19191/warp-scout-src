@@ -79,30 +79,17 @@
         android:layout_weight="1"
         android:orientation="vertical">
 
-        <RadioGroup
-            android:id="@+id/appsModeGroup"
+        <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:text="@string/apps_mode_label"
+            android:textAppearance="?attr/textAppearanceLabelLarge" />
 
-            <com.google.android.material.radiobutton.MaterialRadioButton
-                android:id="@+id/appsModeAll"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/apps_all" />
-
-            <com.google.android.material.radiobutton.MaterialRadioButton
-                android:id="@+id/appsModeOnly"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/apps_only" />
-
-            <com.google.android.material.radiobutton.MaterialRadioButton
-                android:id="@+id/appsModeExcept"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/apps_except" />
-        </RadioGroup>
+        <Spinner
+            android:id="@+id/appsModeSpinner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp" />
 
         <LinearLayout
             android:id="@+id/appsListBox"

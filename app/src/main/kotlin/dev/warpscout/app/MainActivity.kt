@@ -3219,8 +3219,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.btnSaveAndSend.setOnClickListener { saveAndSend() }
         binding.btnSaveScan.setOnClickListener { saveAndApply(getString(R.string.dirty_scan)) }
         binding.btnSaveApps.setOnClickListener { applyWithRoutes(getString(R.string.dirty_apps)) }
-        // С 1.10.49-beta6 второй выход — на вкладке «Обход», и у него своя кнопка: то же, что делала кнопка
-        // внизу «Маршрутов» беты 5, — собрать адреса, сохранить и переподключить.
+        // Кнопка второго выхода собирает адреса, сохраняет изменения и переподключает туннель.
         binding.btnSaveSecond.setOnClickListener { applyWithRoutes(getString(R.string.dirty_second_exit)) }
         binding.btnSaveDpi.setOnClickListener { saveAndApply(getString(R.string.dirty_junk)) }
         binding.cardBanner.setOnClickListener { hideBanner() }
@@ -7873,7 +7872,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         queueAutomaticProtonSetup(requested = true)
         if (!tunnel.isUp && !connecting && !engine.running && !tunnel.active) {
             val cfg = currentConfig()
-            if (cfg == null) toggleTunnel() else connectWithFallback(cfg)
+            if (cfg == null) {
+                // startScan запрашивает системное VPN-разрешение до любых сетевых проб.
+                toggleTunnel()
+            } else if (!tunnel.ensurePermission(this)) {
+                // При сохранённой точке можно сразу подключиться; не теряем действие onboarding,
+                // если Android ещё не выдал VPN-разрешение.
+                pendingVpnPermissionAction = { beginAutomaticProtonSetup() }
+                banner(getString(R.string.vpn_permission_requesting))
+            } else {
+                connectWithFallback(cfg)
+            }
         }
     }
 
@@ -8086,7 +8095,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.sheetTitle.visibility = visibility
             sheet.sheetHint.visibility = visibility
             sheet.sheetKindGroup.visibility = visibility
-            sheet.appsModeGroup.visibility = visibility
+            sheet.appsModeSpinner.visibility = visibility
             sheet.appsExitHint.visibility = if (exitsOn && !compact) View.VISIBLE else View.GONE
         }
         // Выбор выхода в строке; задаётся ниже, когда готов список (строки ссылаются на него раньше).
@@ -8228,26 +8237,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.appsCount.text = countText()
             adapter.notifyDataSetChanged()
         }
-        sheet.appsModeGroup.check(
-            when (mode) {
-                Prefs.APPS_ONLY -> R.id.appsModeOnly
-                Prefs.APPS_EXCEPT -> R.id.appsModeExcept
-                else -> R.id.appsModeAll
-            }
+        sheet.appsModeSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            listOf(R.string.apps_all, R.string.apps_only, R.string.apps_except).map { getString(it) }
         )
-        sheet.appsModeGroup.setOnCheckedChangeListener { _, checkedId ->
-            mode = when (checkedId) {
-                R.id.appsModeOnly -> Prefs.APPS_ONLY
-                R.id.appsModeExcept -> Prefs.APPS_EXCEPT
-                else -> Prefs.APPS_ALL
+        sheet.appsModeSpinner.setSelection(appsModePosition(mode), false)
+        sheet.appsModeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                mode = appsModeForPosition(position)
+                // Со своим выходом — через туннель в любом режиме (с 1.10.39); сохранится по «Сохранить».
+                if (exitsOn && exits.isNotEmpty() && mode != Prefs.APPS_ALL) {
+                    val aligned = alignWithExits(mode, selected, exits.keys)
+                    selected.clear()
+                    selected.addAll(aligned)
+                }
+                refresh()
             }
-            // Со своим выходом — через туннель в любом режиме (с 1.10.39); сохранится по «Сохранить».
-            if (exitsOn && exits.isNotEmpty() && mode != Prefs.APPS_ALL) {
-                val aligned = alignWithExits(mode, selected, exits.keys)
-                selected.clear()
-                selected.addAll(aligned)
-            }
-            refresh()
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
         sheet.appsSearch.doAfterTextChanged { refresh() }
         sheet.appsSearch.setOnFocusChangeListener { _, hasFocus ->
