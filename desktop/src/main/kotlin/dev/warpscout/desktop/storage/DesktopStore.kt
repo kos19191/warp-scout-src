@@ -206,7 +206,12 @@ class DesktopStore(val paths: DesktopPaths) {
             "lastTuneEndpoint" to JsonVal.str(s.lastTuneEndpoint),
             "lastTuneJunk" to JsonVal.str(s.lastTuneJunk),
             "lastTuneSummary" to JsonVal.str(s.lastTuneSummary),
-            "lastAccountSource" to JsonVal.str(s.lastAccountSource)
+            "lastAccountSource" to JsonVal.str(s.lastAccountSource),
+            // 1.10.56: без этих трёх полей окно приветствия и профиль MASQUE не сохранялись,
+            // поэтому приветствие всплывало при каждом запуске, а регистрация терялась.
+            "welcomeShown" to JsonVal.bool(s.welcomeShown),
+            "masqueEnabled" to JsonVal.bool(s.masqueEnabled),
+            "masqueProfileJson" to JsonVal.str(s.masqueProfileJson)
         )
 
         fun settingsFromJson(o: JsonVal.Obj): DesktopSettings {
@@ -290,7 +295,10 @@ class DesktopStore(val paths: DesktopPaths) {
                 lastTuneEndpoint = o.str("lastTuneEndpoint") ?: d.lastTuneEndpoint,
                 lastTuneJunk = o.str("lastTuneJunk") ?: d.lastTuneJunk,
                 lastTuneSummary = o.str("lastTuneSummary") ?: d.lastTuneSummary,
-                lastAccountSource = o.str("lastAccountSource") ?: d.lastAccountSource
+                lastAccountSource = o.str("lastAccountSource") ?: d.lastAccountSource,
+                welcomeShown = o.bool("welcomeShown") ?: d.welcomeShown,
+                masqueEnabled = o.bool("masqueEnabled") ?: d.masqueEnabled,
+                masqueProfileJson = o.str("masqueProfileJson") ?: d.masqueProfileJson
             )
         }
 

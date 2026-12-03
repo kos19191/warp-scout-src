@@ -7,6 +7,8 @@
 - `stubs/` — минимальные заглушки BouncyCastle и сетевых интерфейсов ядра. Нужны только для
   `kotlinc` вне сборки; в исходники не входят (не лежат в `src/main`).
 - `MasqueBehaviorCheck.kt` — автономная проверка профиля MASQUE и валидации (без JUnit).
+- `settings_roundtrip_check.py` — проверяет, что каждое поле `DesktopSettings` пишется и
+  читается в JSON настроек. Ловит забытые поля (в 1.10.56 так «потерялся» флаг приветствия).
 
 ## Как повторить
 
@@ -25,6 +27,11 @@ export JAVA_HOME=/tmp/jdk17x/jdk4py/java-runtime
 /tmp/package/bin/kotlinc -jvm-target 17 -cp /tmp/out-core \
   tools/localcheck/MasqueBehaviorCheck.kt -d /tmp/out-check
 $JAVA_HOME/bin/java -cp /tmp/out-check:/tmp/out-core:/tmp/package/lib/kotlin-stdlib.jar MasqueBehaviorCheckKt
+```
+
+```bash
+# 3. Настройки: каждое поле сохраняется и читается
+python3 tools/localcheck/settings_roundtrip_check.py
 ```
 
 Compose- и JNA-зависимые части десктопа локально не собираются — их проверяет CI.
