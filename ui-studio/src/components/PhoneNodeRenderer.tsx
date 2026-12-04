@@ -229,6 +229,8 @@ export function PhoneNodeRenderer({
           <div style={{ textAlign: 'center' }}>
             <PowerOrb
               compact={node.androidId === 'advOrb'}
+              design={ctx.design}
+              themeMode={ctx.themeMode}
               theme={theme}
               simState={ctx.simState}
               labelOff={node.title}

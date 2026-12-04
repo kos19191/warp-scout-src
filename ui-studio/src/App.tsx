@@ -9,7 +9,6 @@ import {
   Save,
   RotateCcw,
   Download,
-  Power,
 } from 'lucide-react';
 import { INITIAL_LAYOUT } from './model/initialLayout';
 import { resolvePhoneTheme } from './model/themes';
@@ -175,7 +174,7 @@ export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
   const [softTone, setSoftTone] = useState<number>(0);
   const [glassTone, setGlassTone] = useState<number>(0);
-  const [simState, setSimState] = useState<TunnelSimState>('off');
+  const [simState, setSimState] = useState<TunnelSimState>('connecting');
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; pos: DropPosition } | null>(null);
@@ -516,21 +515,25 @@ export default function App() {
             {themeMode === 'dark' ? <Moon size={14} /> : <Sun size={14} />}
           </button>
 
-          <button
-            type="button"
-            className={`tb-btn ${simState === 'on' ? 'is-ok' : ''}`}
-            title="Переключить состояние туннеля для проверки внешнего вида"
-            onClick={cycleSimState}
-          >
-            <Power size={14} />
-            {simState === 'off'
-              ? 'Выкл'
-              : simState === 'connecting'
-              ? 'Подкл…'
-              : simState === 'on'
-              ? 'Вкл'
-              : 'Подбор'}
-          </button>
+          <div className="segmented-pill" title="Анимация состояния туннеля">
+            {(
+              [
+                ['off', 'Выкл'],
+                ['connecting', 'Подкл…'],
+                ['on', 'Вкл ✨'],
+                ['scanning', 'Подбор'],
+              ] as [TunnelSimState, string][]
+            ).map(([st, lbl]) => (
+              <button
+                key={st}
+                type="button"
+                className={simState === st ? 'is-active' : ''}
+                onClick={() => setSimState(st)}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="topbar-right">
