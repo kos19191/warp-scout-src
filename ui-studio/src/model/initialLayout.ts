@@ -1,4 +1,20 @@
-import type { AppLayout } from './types';
+import type { AnimationConfig, AppLayout, MediaConfig } from './types';
+
+export const DEFAULT_ANIMATIONS: AnimationConfig = {
+  connecting: 'auto',
+  scanning: 'auto',
+  flash: 'auto',
+  connectedIdle: 'static',
+  routeMap: 'pulses',
+  speed: 1.0,
+  glowIntensity: 1.0,
+};
+
+export const DEFAULT_MEDIA: MediaConfig = {
+  orbCenterMode: 'power',
+  backgroundOpacity: 0.25,
+  backgroundBlur: 0,
+};
 
 export const INITIAL_LAYOUT: AppLayout = {
   version: '1.10.51-beta3-27',
@@ -6,6 +22,8 @@ export const INITIAL_LAYOUT: AppLayout = {
   brandTitle: 'WilyScout',
   statusBarTitle: '● Туннель выключен',
   statusBarOnTitle: '● Подключено · 162.159.192.1:2408 (DE)',
+  animations: { ...DEFAULT_ANIMATIONS },
+  media: { ...DEFAULT_MEDIA },
   screens: [
     // =========================================================================
     // 1. УПРОЩЁННЫЙ ЭКРАН (layout_simple.xml)

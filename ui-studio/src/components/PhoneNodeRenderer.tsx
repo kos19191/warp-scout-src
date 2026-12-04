@@ -14,7 +14,15 @@ import {
 import type { PhoneThemeVars } from '../model/themes';
 import { GLASS_TONES, SOFT_TONES } from '../model/themes';
 import { isContainerNode } from '../model/treeOps';
-import type { DesignKind, DropPosition, ThemeMode, TunnelSimState, UIElement } from '../model/types';
+import type {
+  AnimationConfig,
+  DesignKind,
+  DropPosition,
+  MediaConfig,
+  ThemeMode,
+  TunnelSimState,
+  UIElement,
+} from '../model/types';
 import { AppIcon } from './Icons';
 import { PowerOrb } from './PowerOrb';
 import { RouteMap } from './RouteMap';
@@ -25,6 +33,9 @@ export interface NodeInteractionCtx {
   themeMode: ThemeMode;
   softTone: number;
   glassTone: number;
+  animations: AnimationConfig;
+  media: MediaConfig;
+  flashNonce: number;
   simState: TunnelSimState;
   editMode: boolean;
   selectedId: string | null;
@@ -232,6 +243,9 @@ export function PhoneNodeRenderer({
               design={ctx.design}
               themeMode={ctx.themeMode}
               theme={theme}
+              animations={ctx.animations}
+              media={ctx.media}
+              flashNonce={ctx.flashNonce}
               simState={ctx.simState}
               labelOff={node.title}
               onToggleSim={ctx.onToggleSim}
@@ -250,7 +264,7 @@ export function PhoneNodeRenderer({
         );
 
       case 'routeMap':
-        return <RouteMap theme={theme} simState={ctx.simState} />;
+        return <RouteMap theme={theme} animations={ctx.animations} simState={ctx.simState} />;
 
       case 'row':
         return (
@@ -284,9 +298,9 @@ export function PhoneNodeRenderer({
             }}
           >
             <div className="ws-card-head">
-              {node.icon && (
+              {(node.icon || node.customIcon) && (
                 <span className="ws-icon-badge" style={{ color: theme.accent }}>
-                  <AppIcon name={node.icon} size={17} color={theme.accent} />
+                  <AppIcon name={node.icon} customIcon={node.customIcon} size={17} color={theme.accent} />
                 </span>
               )}
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -336,7 +350,9 @@ export function PhoneNodeRenderer({
             }}
           >
             <div className="ws-metric-head">
-              {node.icon && <AppIcon name={node.icon} size={14} color={theme.accent} />}
+              {(node.icon || node.customIcon) && (
+                <AppIcon name={node.icon} customIcon={node.customIcon} size={14} color={theme.accent} />
+              )}
               <span className="ws-metric-label" style={{ color: theme.onSurfaceVariant }}>
                 <InlineEditableText
                   value={node.title}
@@ -387,9 +403,9 @@ export function PhoneNodeRenderer({
                 if (editMode) ctx.onSelect(node.id);
               }}
             >
-              {node.icon && (
+              {(node.icon || node.customIcon) && (
                 <span className="ws-icon-badge" style={{ background: theme.accentSoft }}>
-                  <AppIcon name={node.icon} size={16} color={theme.accent} />
+                  <AppIcon name={node.icon} customIcon={node.customIcon} size={16} color={theme.accent} />
                 </span>
               )}
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -490,7 +506,9 @@ export function PhoneNodeRenderer({
               }
             }}
           >
-            {node.icon && <AppIcon name={node.icon} size={15} color={color} />}
+            {(node.icon || node.customIcon) && (
+              <AppIcon name={node.icon} customIcon={node.customIcon} size={15} color={color} />
+            )}
             <InlineEditableText
               value={node.title}
               editMode={editMode}

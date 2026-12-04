@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 import sys
@@ -364,6 +365,109 @@ def apply_other_layouts(layout: dict, dry_run: bool) -> tuple[int, list[str]]:
     return total, notes
 
 
+def decode_data_url(data_url: str) -> tuple[str, bytes] | None:
+    if not isinstance(data_url, str) or not data_url.startswith("data:"):
+        return None
+    m = re.match(r"^data:([^;]+);base64,(.+)$", data_url, re.DOTALL)
+    if not m:
+        return None
+    try:
+        return m.group(1), base64.b64decode(m.group(2))
+    except Exception:
+        return None
+
+
+def apply_visuals(layout: dict, dry_run: bool) -> tuple[int, list[str]]:
+    """Применяет загруженные картинки (логотип, щит), цвета акцента и сохраняет конфиг анимаций."""
+    changes = 0
+    notes: list[str] = []
+
+    media = layout.get("media") or {}
+    anims = layout.get("animations") or {}
+
+    # 1. Заменяем растровые PNG-ресурсы, если пользователь загрузил свой логотип или щит
+    image_targets = [
+        ("logoImage", "ic_fox_logo.png"),
+        ("shieldImage", "ic_fox_shield.png"),
+    ]
+    drawable_dirs = [
+        RES / d
+        for d in ("drawable-mdpi", "drawable-hdpi", "drawable-xhdpi", "drawable-xxhdpi", "drawable-xxxhdpi")
+        if (RES / d).is_dir()
+    ]
+    for field, filename in image_targets:
+        decoded = decode_data_url(media.get(field) or "")
+        if not decoded:
+            continue
+        mime, raw_bytes = decoded
+        if "png" not in mime and "jpeg" not in mime and "webp" not in mime:
+            notes.append(f"Пропущен {filename}: формат {mime} требует конвертации в PNG")
+            continue
+        written = 0
+        for ddir in drawable_dirs:
+            target = ddir / filename
+            if target.exists():
+                if not dry_run:
+                    target.write_bytes(raw_bytes)
+                written += 1
+        if written > 0:
+            changes += 1
+            notes.append(f"Заменена картинка {filename} в {written} папках drawable-*")
+
+    # 2. Обновляем акцентные цвета в colors.xml, если заданы свои цвета анимации
+    accent = anims.get("accentOverride")
+    partner = anims.get("partnerOverride")
+    hex_re = re.compile(r"^#[0-9a-fA-F]{6}$")
+    if (accent and hex_re.match(accent)) or (partner and hex_re.match(partner)):
+        for cpath in (RES / "values/colors.xml", RES / "values-night/colors.xml"):
+            if not cpath.exists():
+                continue
+            txt = cpath.read_text(encoding="utf-8")
+            updated_txt = txt
+            if accent and hex_re.match(accent):
+                for cname in ("orb_accent", "prem_accent", "colorPrimary"):
+                    updated_txt = re.sub(
+                        rf'(<color\s+name="{cname}">)#[0-9a-fA-F]{{6,8}}(</color>)',
+                        rf"\g<1>{accent.upper()}\g<2>",
+                        updated_txt,
+                    )
+            if partner and hex_re.match(partner):
+                for cname in ("prem_accent_light",):
+                    updated_txt = re.sub(
+                        rf'(<color\s+name="{cname}">)#[0-9a-fA-F]{{6,8}}(</color>)',
+                        rf"\g<1>{partner.upper()}\g<2>",
+                        updated_txt,
+                    )
+            if updated_txt != txt:
+                ET.fromstring(updated_txt)
+                if not dry_run:
+                    cpath.write_text(updated_txt, encoding="utf-8")
+                changes += 1
+                notes.append(f"Обновлены цвета акцента в {cpath.relative_to(ROOT)}")
+
+    # 3. Сохраняем конфиг анимаций и медиа-параметров в assets/ui_studio_visuals.json
+    if anims or media:
+        assets_dir = ROOT / "app/src/main/assets"
+        payload = {
+            "animations": anims,
+            "media": {k: v for k, v in media.items() if not (isinstance(v, str) and v.startswith("data:"))},
+            "hasCustomLogo": bool(media.get("logoImage")),
+            "hasCustomShield": bool(media.get("shieldImage")),
+            "hasCustomOrbCenter": bool(media.get("orbCenterImage")),
+            "hasCustomBackground": bool(media.get("backgroundImage")),
+        }
+        if not dry_run:
+            assets_dir.mkdir(parents=True, exist_ok=True)
+            (assets_dir / "ui_studio_visuals.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        changes += 1
+        notes.append("Сохранена конфигурация анимаций → app/src/main/assets/ui_studio_visuals.json")
+
+    return changes, notes
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Применить макет WilyScout UI Studio к Android-ресурсам.")
     parser.add_argument(
@@ -394,10 +498,11 @@ def main() -> int:
     s_cnt, s_notes = apply_strings(layout, args.dry_run)
     m_cnt, m_notes = apply_activity_main(layout, args.dry_run)
     o_cnt, o_notes = apply_other_layouts(layout, args.dry_run)
+    v_cnt, v_notes = apply_visuals(layout, args.dry_run)
 
     mode = "DRY-RUN" if args.dry_run else "APPLIED"
-    print(f"[apply_ui_layout] {mode}: strings={s_cnt}, activity_main={m_cnt}, other_layouts={o_cnt}")
-    for line in s_notes + m_notes + o_notes:
+    print(f"[apply_ui_layout] {mode}: strings={s_cnt}, activity_main={m_cnt}, other_layouts={o_cnt}, visuals={v_cnt}")
+    for line in s_notes + m_notes + o_notes + v_notes:
         print(f"  - {line}")
     return 0
 

@@ -46,6 +46,7 @@ export interface UIElement {
   options?: string[];
   selectedOption?: number;
   icon?: string;
+  customIcon?: string;        // Uploaded data URL (PNG/SVG/JPG) overriding built-in icon
   expanded?: boolean;
   hidden?: boolean;
   androidId?: string;
@@ -62,17 +63,70 @@ export type ThemeMode = 'dark' | 'light';
 export type TunnelSimState = 'off' | 'connecting' | 'on' | 'scanning';
 export type DropPosition = 'before' | 'after' | 'inside';
 
+export type ConnectingAnimKind =
+  | 'auto'
+  | 'comet'
+  | 'dual_comets'
+  | 'soft_ripples'
+  | 'pulse_rings'
+  | 'classic_arc'
+  | 'none';
+
+export type ScanningAnimKind =
+  | 'auto'
+  | 'circuit_radar'
+  | 'orbit_dots'
+  | 'tech_rings'
+  | 'classic_progress'
+  | 'none';
+
+export type FlashAnimKind =
+  | 'auto'
+  | 'shield_wave'
+  | 'petals'
+  | 'glint_wave'
+  | 'pulse_burst'
+  | 'none';
+
+export type ConnectedIdleAnimKind = 'static' | 'breathe' | 'slow_orbit';
+export type RouteMapAnimKind = 'pulses' | 'dashed' | 'static';
+export type OrbCenterMode = 'power' | 'fox_logo' | 'fox_shield' | 'custom';
+
+export interface AnimationConfig {
+  connecting: ConnectingAnimKind;
+  scanning: ScanningAnimKind;
+  flash: FlashAnimKind;
+  connectedIdle: ConnectedIdleAnimKind;
+  routeMap: RouteMapAnimKind;
+  speed: number;           // 0.4 .. 2.5 (1.0 default)
+  glowIntensity: number;   // 0 .. 1.8 (1.0 default)
+  accentOverride?: string;
+  partnerOverride?: string;
+}
+
+export interface MediaConfig {
+  logoImage?: string;        // Overrides ic_fox_logo.png
+  shieldImage?: string;      // Overrides ic_fox_shield.png
+  orbCenterMode: OrbCenterMode;
+  orbCenterImage?: string;   // Custom image inside PowerOrb
+  backgroundImage?: string;  // Custom phone backdrop image
+  backgroundOpacity: number; // 0.05 .. 0.9
+  backgroundBlur: number;    // 0 .. 20 px
+}
+
 export interface AppLayout {
   version: string;
   sourceCommit: string;
   statusBarTitle: string;
   statusBarOnTitle: string;
   brandTitle: string;
+  animations?: AnimationConfig;
+  media?: MediaConfig;
   screens: UIElement[];
 }
 
 export interface DiffChange {
-  type: 'moved' | 'renamed' | 'edited' | 'added' | 'removed' | 'hidden' | 'reordered_tabs';
+  type: 'moved' | 'renamed' | 'edited' | 'added' | 'removed' | 'hidden' | 'reordered_tabs' | 'visual';
   nodeId: string;
   title: string;
   androidId?: string;

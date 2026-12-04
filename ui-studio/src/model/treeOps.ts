@@ -357,6 +357,62 @@ export function computeDiff(original: AppLayout, current: AppLayout): DiffChange
     });
   }
 
+  // Animations & Media visual changes
+  const oa = original.animations;
+  const ca = current.animations;
+  if (oa && ca) {
+    if (oa.connecting !== ca.connecting) {
+      changes.push({ type: 'visual', nodeId: 'anim_connecting', title: 'Анимация подключения', detail: `${oa.connecting} → ${ca.connecting}` });
+    }
+    if (oa.scanning !== ca.scanning) {
+      changes.push({ type: 'visual', nodeId: 'anim_scanning', title: 'Анимация подбора', detail: `${oa.scanning} → ${ca.scanning}` });
+    }
+    if (oa.flash !== ca.flash) {
+      changes.push({ type: 'visual', nodeId: 'anim_flash', title: 'Вспышка подключения', detail: `${oa.flash} → ${ca.flash}` });
+    }
+    if (oa.connectedIdle !== ca.connectedIdle) {
+      changes.push({ type: 'visual', nodeId: 'anim_idle', title: 'Фон «Подключено»', detail: `${oa.connectedIdle} → ${ca.connectedIdle}` });
+    }
+    if (oa.routeMap !== ca.routeMap) {
+      changes.push({ type: 'visual', nodeId: 'anim_route', title: 'Анимация карты маршрута', detail: `${oa.routeMap} → ${ca.routeMap}` });
+    }
+    if (oa.speed !== ca.speed) {
+      changes.push({ type: 'visual', nodeId: 'anim_speed', title: 'Скорость анимаций', detail: `${oa.speed}× → ${ca.speed}×` });
+    }
+    if (oa.glowIntensity !== ca.glowIntensity) {
+      changes.push({ type: 'visual', nodeId: 'anim_glow', title: 'Яркость свечения', detail: `${Math.round(oa.glowIntensity * 100)}% → ${Math.round(ca.glowIntensity * 100)}%` });
+    }
+    if ((oa.accentOverride || '') !== (ca.accentOverride || '') || (oa.partnerOverride || '') !== (ca.partnerOverride || '')) {
+      changes.push({
+        type: 'visual',
+        nodeId: 'anim_colors',
+        title: 'Свои цвета анимации',
+        detail: `Основной: ${ca.accentOverride || 'по теме'}, второй: ${ca.partnerOverride || 'по теме'}`,
+      });
+    }
+  }
+  const om = original.media;
+  const cm = current.media;
+  if (om && cm) {
+    if (Boolean(cm.logoImage) && cm.logoImage !== om.logoImage) {
+      changes.push({ type: 'visual', nodeId: 'media_logo', title: 'Логотип приложения (ic_fox_logo.png)', detail: 'Загружена своя картинка' });
+    }
+    if (Boolean(cm.shieldImage) && cm.shieldImage !== om.shieldImage) {
+      changes.push({ type: 'visual', nodeId: 'media_shield', title: 'Щит / эмблема (ic_fox_shield.png)', detail: 'Загружена своя картинка' });
+    }
+    if (cm.orbCenterMode !== om.orbCenterMode || Boolean(cm.orbCenterImage)) {
+      changes.push({ type: 'visual', nodeId: 'media_orb_center', title: 'Картинка в центре кнопки', detail: `Режим: ${cm.orbCenterMode}` });
+    }
+    if (Boolean(cm.backgroundImage)) {
+      changes.push({
+        type: 'visual',
+        nodeId: 'media_bg',
+        title: 'Фоновое изображение экрана',
+        detail: `Загружено (прозрачность ${Math.round(cm.backgroundOpacity * 100)}%, размытие ${cm.backgroundBlur}px)`,
+      });
+    }
+  }
+
   // Check tab order
   const origTabs = original.screens.filter((s) => s.screenRole === 'tab').map((s) => s.id);
   const currTabs = current.screens.filter((s) => s.screenRole === 'tab').map((s) => s.id);
@@ -433,6 +489,18 @@ export function computeDiff(original: AppLayout, current: AppLayout): DiffChange
       });
     }
 
+    if (orig.node.icon !== curr.node.icon || Boolean(curr.node.customIcon) !== Boolean(orig.node.customIcon)) {
+      changes.push({
+        type: 'visual',
+        nodeId: id,
+        title: curr.node.title,
+        androidId: curr.node.androidId,
+        detail: curr.node.customIcon
+          ? 'Загружена своя иконка-картинка'
+          : `Иконка изменена: ${orig.node.icon || 'нет'} → ${curr.node.icon || 'нет'}`,
+      });
+    }
+
     if (Boolean(orig.node.hidden) !== Boolean(curr.node.hidden)) {
       changes.push({
         type: 'hidden',
@@ -473,11 +541,12 @@ export function generateMigrationMarkdown(original: AppLayout, current: AppLayou
     lines.push('Изменений пока нет — структура совпадает с оригиналом `1.10.51-beta3-27`.');
   } else {
     const groups: { key: DiffChange['type'][]; heading: string }[] = [
-      { key: ['reordered_tabs'], heading: '## 1. Порядок вкладок (`navBar`)' },
-      { key: ['moved'], heading: '## 2. Перемещения и вложенность меню' },
-      { key: ['renamed', 'edited'], heading: '## 3. Изменения текстов и подписей (`strings.xml`)' },
-      { key: ['added'], heading: '## 4. Новые элементы и разделы' },
-      { key: ['hidden', 'removed'], heading: '## 5. Скрытые / удалённые элементы' },
+      { key: ['visual'], heading: '## 1. Анимации, цвета и картинки' },
+      { key: ['reordered_tabs'], heading: '## 2. Порядок вкладок (`navBar`)' },
+      { key: ['moved'], heading: '## 3. Перемещения и вложенность меню' },
+      { key: ['renamed', 'edited'], heading: '## 4. Изменения текстов и подписей (`strings.xml`)' },
+      { key: ['added'], heading: '## 5. Новые элементы и разделы' },
+      { key: ['hidden', 'removed'], heading: '## 6. Скрытые / удалённые элементы' },
     ];
 
     for (const g of groups) {

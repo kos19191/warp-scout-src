@@ -10,7 +10,7 @@ import {
   RotateCcw,
   Download,
 } from 'lucide-react';
-import { INITIAL_LAYOUT } from './model/initialLayout';
+import { DEFAULT_ANIMATIONS, DEFAULT_MEDIA, INITIAL_LAYOUT } from './model/initialLayout';
 import { resolvePhoneTheme } from './model/themes';
 import {
   cloneLayout,
@@ -27,9 +27,11 @@ import {
   updateNodeInLayout,
 } from './model/treeOps';
 import type {
+  AnimationConfig,
   AppLayout,
   DesignKind,
   DropPosition,
+  MediaConfig,
   NodeKind,
   ThemeMode,
   TunnelSimState,
@@ -175,6 +177,8 @@ export default function App() {
   const [softTone, setSoftTone] = useState<number>(0);
   const [glassTone, setGlassTone] = useState<number>(0);
   const [simState, setSimState] = useState<TunnelSimState>('connecting');
+  const [rightTab, setRightTab] = useState<'element' | 'visuals'>('visuals');
+  const [flashNonce, setFlashNonce] = useState<number>(0);
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; pos: DropPosition } | null>(null);
@@ -424,18 +428,48 @@ export default function App() {
     setSimState((s) => (s === 'off' ? 'connecting' : s === 'connecting' ? 'on' : s === 'on' ? 'scanning' : 'off'));
   }, []);
 
+  const animations: AnimationConfig = useMemo(
+    () => ({ ...DEFAULT_ANIMATIONS, ...(layout.animations || {}) }),
+    [layout.animations]
+  );
+
+  const media: MediaConfig = useMemo(
+    () => ({ ...DEFAULT_MEDIA, ...(layout.media || {}) }),
+    [layout.media]
+  );
+
+  const handleChangeAnimations = useCallback(
+    (patch: Partial<AnimationConfig>) => {
+      commit({ ...layout, animations: { ...animations, ...patch } });
+    },
+    [layout, animations, commit]
+  );
+
+  const handleChangeMedia = useCallback(
+    (patch: Partial<MediaConfig>) => {
+      commit({ ...layout, media: { ...media, ...patch } });
+    },
+    [layout, media, commit]
+  );
+
   const nodeCtx: NodeInteractionCtx = {
     theme: phoneTheme,
     design,
     themeMode,
     softTone,
     glassTone,
+    animations,
+    media,
+    flashNonce,
     simState,
     editMode,
     selectedId,
     draggingId,
     dropTarget,
-    onSelect: (id) => setSelectedId(id),
+    onSelect: (id) => {
+      setSelectedId(id);
+      setRightTab('element');
+    },
     onUpdateNode: handleUpdateNode,
     onDeleteNode: handleDeleteNode,
     onNudgeNode: handleNudgeNode,
@@ -465,7 +499,11 @@ export default function App() {
       {/* Top Studio Toolbar */}
       <header className="studio-topbar">
         <div className="topbar-left">
-          <img src={`${import.meta.env.BASE_URL}assets/ic_fox_logo.png`} alt="WilyScout" className="topbar-logo" />
+          <img
+            src={media.logoImage || `${import.meta.env.BASE_URL}assets/ic_fox_logo.png`}
+            alt="WilyScout"
+            className="topbar-logo"
+          />
           <div>
             <div className="topbar-title">
               WilyScout UI Studio <span className="version-badge">1.10.51-beta3-27</span>
@@ -591,6 +629,7 @@ export default function App() {
           onSelect={(id, screenId) => {
             setActiveScreenId(screenId);
             setSelectedId(id);
+            setRightTab('element');
           }}
           onDragStart={(id) => setDraggingId(id)}
           onDragEnd={() => {
@@ -621,6 +660,22 @@ export default function App() {
         <InspectorPanel
           screens={layout.screens}
           selected={selectedNode}
+          rightTab={rightTab}
+          onChangeRightTab={setRightTab}
+          animations={animations}
+          media={media}
+          onChangeAnimations={handleChangeAnimations}
+          onChangeMedia={handleChangeMedia}
+          onResetAnimations={() => {
+            commit({ ...layout, animations: { ...DEFAULT_ANIMATIONS } });
+            showToast('Анимации сброшены к стандартным');
+          }}
+          onResetMedia={() => {
+            commit({ ...layout, media: { ...DEFAULT_MEDIA } });
+            showToast('Картинки сброшены к стандартным');
+          }}
+          onPreviewState={setSimState}
+          onReplayFlash={() => setFlashNonce((n) => n + 1)}
           onUpdate={handleUpdateNode}
           onDelete={handleDeleteNode}
           onDuplicate={handleDuplicateNode}

@@ -35,10 +35,11 @@ export function PhoneFrame({
   const routeScreen = layout.screens.find((s) => s.screenRole === 'route');
 
   const isAdvanced = activeScreen.screenRole === 'tab';
+  const logoSrc = ctx.media.logoImage || `${import.meta.env.BASE_URL}assets/ic_fox_logo.png`;
 
   const bgGradient = theme.isClassic
     ? theme.bg0
-    : `radial-gradient(ellipse 90% 45% at 50% 24%, ${theme.accent}24, transparent 70%), linear-gradient(180deg, ${theme.bg0} 0%, ${theme.bg1} 100%)`;
+    : `radial-gradient(ellipse 90% 45% at 50% 24%, ${ctx.animations.accentOverride || theme.accent}24, transparent 70%), linear-gradient(180deg, ${theme.bg0} 0%, ${theme.bg1} 100%)`;
 
   return (
     <div className="phone-stage">
@@ -106,6 +107,18 @@ export function PhoneFrame({
           style={{ background: bgGradient, color: theme.onSurface }}
           onClick={() => editMode && ctx.onSelect(activeScreen.id)}
         >
+          {/* Optional Custom Background Image */}
+          {ctx.media.backgroundImage && (
+            <div
+              className="phone-bg-image-layer"
+              style={{
+                backgroundImage: `url(${ctx.media.backgroundImage})`,
+                opacity: ctx.media.backgroundOpacity,
+                filter: ctx.media.backgroundBlur > 0 ? `blur(${ctx.media.backgroundBlur}px)` : undefined,
+              }}
+            />
+          )}
+
           {/* Android Status Bar */}
           <div className="android-status-bar" style={{ color: theme.onSurfaceVariant }}>
             <span className="android-time">14:25</span>
@@ -120,7 +133,7 @@ export function PhoneFrame({
           {/* Screen-specific Top Chrome */}
           {activeScreen.screenRole === 'simple' && (
             <div className="ws-simple-header">
-              <img src={`${import.meta.env.BASE_URL}assets/ic_fox_logo.png`} alt="WilyScout" className="ws-logo-img" />
+              <img src={logoSrc} alt="WilyScout" className="ws-logo-img" />
               <div style={{ flex: 1, minWidth: 0 }}>
                 {editMode && editingBrand ? (
                   <input
@@ -190,7 +203,7 @@ export function PhoneFrame({
               onClick={(e) => e.stopPropagation()}
             >
               {!theme.isClassic && (
-                <img src={`${import.meta.env.BASE_URL}assets/ic_fox_logo.png`} alt="" className="ws-conn-logo" />
+                <img src={logoSrc} alt="" className="ws-conn-logo" />
               )}
               {editMode && editingStatus ? (
                 <input
@@ -319,7 +332,12 @@ export function PhoneFrame({
                         : tab.title
                     }
                   >
-                    <AppIcon name={tab.icon} size={16} color={active ? theme.accent : theme.onSurfaceVariant} />
+                    <AppIcon
+                      name={tab.icon}
+                      customIcon={tab.customIcon}
+                      size={16}
+                      color={active ? theme.accent : theme.onSurfaceVariant}
+                    />
                     <span className="ws-nav-label">{tab.title}</span>
                   </button>
                 );
