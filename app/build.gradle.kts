@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-29: restore the previous monochrome notification fox and fold the remaining route menus.
-        versionCode = 149
-        versionName = "1.10.51-beta3-29"
+        // Beta3-30: publish the next beta build on GitHub.
+        versionCode = 150
+        versionName = "1.10.51-beta3-30"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
