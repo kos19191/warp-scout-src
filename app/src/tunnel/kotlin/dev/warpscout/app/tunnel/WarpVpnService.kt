@@ -18,6 +18,7 @@ import dev.warpscout.app.NetworkDiagnostics
 import dev.warpscout.app.R
 import dev.warpscout.app.SiteMemory
 import dev.warpscout.app.TelegramChoiceMemory
+import dev.warpscout.app.TunnelLaneComparisonBridge
 import dev.warpscout.app.TunnelDebug
 import dev.warpscout.app.Prefs
 import dev.warpscout.app.KeyVault
@@ -4514,6 +4515,8 @@ class WarpVpnService : VpnService() {
 
     private fun publishTunnelLaneComparison(requestId: String, lane: Int, result: NetworkDiagnostics.SpeedComparisonResult) {
         val data = org.json.JSONObject()
+            .put("requestId", requestId)
+            .put("lane", lane)
             .put("lines", org.json.JSONArray(result.lines))
             .put("downloadKbps", result.downloadKbps ?: -1)
             .put("downloadBytes", result.downloadBytes)
@@ -4523,10 +4526,8 @@ class WarpVpnService : VpnService() {
             .put("uploadBytes", result.uploadBytes)
             .put("uploadMs", result.uploadMs)
             .put("uploadHttpStatus", result.uploadHttpStatus ?: -1)
-        getSharedPreferences("guided_speed_comparison", Context.MODE_PRIVATE).edit()
-            .putString("secondExitResultJson", data.toString())
-            .putString("secondExitResultId", requestId)
-            .apply()
+        runCatching { TunnelLaneComparisonBridge.write(this, requestId, data) }
+            .onFailure { t -> TunnelDebug.problem("Сравнение: не удалось передать итог из процесса VPN: ${t.javaClass.simpleName} ${t.message.orEmpty().take(100)}") }
         val routeName = if (lane == 1) "второй выход" else "WilyScout / WARP"
         result.lines.forEach { TunnelDebug.note("Сравнение маршрутов — $routeName: $it") }
     }
@@ -7213,12 +7214,22 @@ class WarpVpnService : VpnService() {
                     putExtra(EXTRA_SPEED_COMPARISON_LANE, lane)
                 })
             }.onFailure { t ->
-                context.getSharedPreferences("guided_speed_comparison", Context.MODE_PRIVATE).edit()
-                    .putString("secondExitResultJson", org.json.JSONObject().put("lines", org.json.JSONArray()
-                        .put("Сервис сравнения второго выхода не запустился: ${t.javaClass.simpleName} ${t.message.orEmpty().take(100)}"))
-                        .put("downloadKbps", -1).put("uploadKbps", -1).toString())
-                    .putString("secondExitResultId", requestId)
-                    .apply()
+                runCatching {
+                    TunnelLaneComparisonBridge.write(
+                        context,
+                        requestId,
+                        org.json.JSONObject()
+                            .put("requestId", requestId)
+                            .put("lane", lane)
+                            .put("lines", org.json.JSONArray().put(
+                                "Сервис сравнения маршрута не запустился: ${t.javaClass.simpleName} ${t.message.orEmpty().take(100)}"
+                            ))
+                            .put("downloadKbps", -1)
+                            .put("uploadKbps", -1),
+                    )
+                }.onFailure { writeError ->
+                    TunnelDebug.problem("Сравнение: не удалось сохранить ошибку запуска сервиса: ${writeError.javaClass.simpleName}")
+                }
             }
         }
 

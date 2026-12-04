@@ -2658,32 +2658,36 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Ask the tunnel service to pin the identical Cloudflare probe to lane 0 (WARP) or lane 1 (second). */
     private fun runTunnelLaneComparison(lane: Int): NetworkDiagnostics.SpeedComparisonResult {
         val id = java.util.UUID.randomUUID().toString()
-        speedCompareStore.edit().remove("secondExitResultId").remove("secondExitResultJson").apply()
+        TunnelLaneComparisonBridge.clear(this, id)
         dev.warpscout.app.tunnel.WarpVpnService.requestTunnelLaneSpeedComparison(this, id, lane)
         val until = System.currentTimeMillis() + 90_000L
-        while (System.currentTimeMillis() < until) {
-            if (Thread.currentThread().isInterrupted) throw InterruptedException("замер отменён")
-            if (speedCompareStore.getString("secondExitResultId", "") == id) {
-                val data = org.json.JSONObject(speedCompareStore.getString("secondExitResultJson", "{}"))
-                val linesJson = data.optJSONArray("lines") ?: org.json.JSONArray()
-                val lines = (0 until linesJson.length()).map { linesJson.optString(it) }
-                val down = data.optInt("downloadKbps", -1).takeIf { it > 0 }
-                val up = data.optInt("uploadKbps", -1).takeIf { it > 0 }
-                return NetworkDiagnostics.SpeedComparisonResult(
-                    lines = lines,
-                    downloadKbps = down,
-                    downloadBytes = data.optLong("downloadBytes", 0L),
-                    downloadMs = data.optLong("downloadMs", 0L),
-                    downloadTtfbMs = data.optInt("downloadTtfbMs", -1),
-                    uploadKbps = up,
-                    uploadBytes = data.optInt("uploadBytes", 0),
-                    uploadMs = data.optLong("uploadMs", 0L),
-                    uploadHttpStatus = data.optInt("uploadHttpStatus", -1).takeIf { it >= 0 },
-                )
+        try {
+            while (System.currentTimeMillis() < until) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException("замер отменён")
+                val data = TunnelLaneComparisonBridge.read(this, id)
+                if (data != null && data.optString("requestId") == id) {
+                    val linesJson = data.optJSONArray("lines") ?: org.json.JSONArray()
+                    val lines = (0 until linesJson.length()).map { linesJson.optString(it) }
+                    val down = data.optInt("downloadKbps", -1).takeIf { it > 0 }
+                    val up = data.optInt("uploadKbps", -1).takeIf { it > 0 }
+                    return NetworkDiagnostics.SpeedComparisonResult(
+                        lines = lines,
+                        downloadKbps = down,
+                        downloadBytes = data.optLong("downloadBytes", 0L),
+                        downloadMs = data.optLong("downloadMs", 0L),
+                        downloadTtfbMs = data.optInt("downloadTtfbMs", -1),
+                        uploadKbps = up,
+                        uploadBytes = data.optInt("uploadBytes", 0),
+                        uploadMs = data.optLong("uploadMs", 0L),
+                        uploadHttpStatus = data.optInt("uploadHttpStatus", -1).takeIf { it >= 0 },
+                    )
+                }
+                Thread.sleep(250L)
             }
-            Thread.sleep(250L)
+            throw java.util.concurrent.TimeoutException("сервис WilyScout не вернул результат lane $lane за 90 секунд")
+        } finally {
+            TunnelLaneComparisonBridge.clear(this, id)
         }
-        throw java.util.concurrent.TimeoutException("сервис второго выхода не вернул результат за 90 секунд")
     }
 
     private fun formatSpeedComparisonSummary(stages: org.json.JSONArray): String {
