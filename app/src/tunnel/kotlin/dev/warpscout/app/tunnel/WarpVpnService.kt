@@ -3269,7 +3269,7 @@ class WarpVpnService : VpnService() {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setSmallIcon(R.drawable.ic_tile_tunnel)
+            .setSmallIcon(R.drawable.ic_stat_wilyscout)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
@@ -3303,7 +3303,7 @@ class WarpVpnService : VpnService() {
             .setContentTitle(getString(R.string.proton_down_title))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setSmallIcon(R.drawable.ic_tile_tunnel)
+            .setSmallIcon(R.drawable.ic_stat_wilyscout)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
@@ -3543,7 +3543,7 @@ class WarpVpnService : VpnService() {
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             // Лиса в щите, как у уведомлений подбора: пустой значок туннеля здесь не годится.
-            .setSmallIcon(R.drawable.ic_tile_tunnel)
+            .setSmallIcon(R.drawable.ic_stat_wilyscout)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
@@ -5035,7 +5035,7 @@ class WarpVpnService : VpnService() {
             .setContentText(text)
             // По выбору пользователя: пустая иконка сохраняет прежнее поведение, иначе показываем
             // монохромный значок WilyScout рядом с часами (системный VPN-маркер Android остаётся).
-            .setSmallIcon(if (showStatusIcon) R.drawable.ic_tile_tunnel else R.drawable.ic_stat_blank)
+            .setSmallIcon(if (showStatusIcon) R.drawable.ic_stat_wilyscout else R.drawable.ic_stat_blank)
             .setOngoing(true)
             .setSilent(true)
             .setShowWhen(false)

@@ -46,6 +46,15 @@ class Prefs(private val context: Context) {
         if (!welcome.contains(WELCOME_PENDING)) {
             welcome.edit().putBoolean(WELCOME_PENDING, sp.all.isEmpty()).apply()
         }
+        // Ранее резервная точка была только ручной. Сохраняем имеющиеся значения как ручной выбор,
+        // чтобы автоматический резерв из нового подбора не перезаписал настройки человека.
+        if (!sp.getBoolean("backupManualMigrated", false)) {
+            sp.edit()
+                .putBoolean("backupManualMigrated", true)
+                .putBoolean("backupManualWifi", sp.getString("backupEndpoint", "").orEmpty().isNotBlank())
+                .putBoolean("backupManualMobile", sp.getString("backupMobile", "").orEmpty().isNotBlank())
+                .apply()
+        }
         // 1.10.51-beta3: ежедневный подбор и авто-применение — поведение по умолчанию для туннельной
         // сборки. Однократно обновляем старые значения, которые прежние версии записывали как false/6ч;
         // после миграции пользовательские переключатели и период сохраняются как выбраны.
@@ -196,7 +205,7 @@ class Prefs(private val context: Context) {
 
     /** Показывать ли значок WilyScout в строке состояния, пока туннель активен (по умолчанию скрыт). */
     var showStatusIcon: Boolean
-        get() = sp.getBoolean("showStatusIcon", false)
+        get() = sp.getBoolean("showStatusIcon", true)
         set(v) {
             sp.edit().putBoolean("showStatusIcon", v).apply()
             pushToService()
@@ -225,10 +234,83 @@ class Prefs(private val context: Context) {
         get() = sp.getString("availCustom", "").orEmpty()
         set(v) = sp.edit().putString("availCustom", v).apply()
 
+    /** Профили шума: встроенные плюс добавленные пользователем SNI-профили. */
+    val availableJunkProfiles: List<JunkProfile>
+        get() {
+            val settings = SniSettings(remoteUrl = sniUrl.takeIf { it.isNotEmpty() })
+            val custom = customNoiseSnis.mapNotNull { sni ->
+                runCatching { JunkLibrary.quic(sni, seed = sni.hashCode().toLong()) }.getOrNull()
+            }
+            return (JunkLibrary.defaultPoolRemote(settings) + custom)
+                .distinctBy { it.name }
+                .filterNot { it.name in hiddenJunk }
+        }
+
     /** Включённые профили шума (по именам из [JunkLibrary]). */
     var enabledJunk: Set<String>
-        get() = sp.getStringSet("junk", junkNames.toSet()) ?: junkNames.toSet()
-        set(v) = sp.edit().putStringSet("junk", v).apply()
+        get() = sp.getStringSet("junk", junkNames.toSet())?.toSet().orEmpty() - hiddenJunk
+        set(v) = sp.edit().putStringSet("junk", v - hiddenJunk).apply()
+
+    /** SNI пользовательских шумов; при переносе в другой список приложению достаточно домена. */
+    var customNoiseSnis: Set<String>
+        get() = sp.getStringSet("customNoiseSnis", emptySet())?.toSet().orEmpty()
+        set(v) = sp.edit().putStringSet("customNoiseSnis", v).apply()
+
+    /** Имена скрытых из пользовательского списка шумов (встроенные всегда можно восстановить). */
+    var hiddenJunk: Set<String>
+        get() = sp.getStringSet("hiddenJunk", emptySet())?.toSet().orEmpty()
+        set(v) = sp.edit().putStringSet("hiddenJunk", v).apply()
+
+    /** Добавить QUIC-шум под заданный SNI; false — некорректный или уже существующий домен. */
+    fun addCustomNoise(sni: String): Boolean {
+        val host = sni.trim().lowercase()
+        val valid = host.length in 3..253 && host.contains('.') &&
+            host.split('.').all { label -> label.length in 1..63 && label.firstOrNull()?.isLetterOrDigit() == true &&
+                label.lastOrNull()?.isLetterOrDigit() == true && label.all { it.isLetterOrDigit() || it == '-' } }
+        if (!valid) return false
+        val name = "quic:$host"
+        if (availableJunkProfiles.any { it.name == name }) return false
+        customNoiseSnis = customNoiseSnis + host
+        enabledJunk = enabledJunk + name
+        return true
+    }
+
+    /** Удалить профиль из пользовательского списка и пула текущего подбора. */
+    fun deleteNoise(name: String) {
+        hiddenJunk = hiddenJunk + name
+        enabledJunk = enabledJunk - name
+        if (name.startsWith("quic:")) customNoiseSnis = customNoiseSnis - name.removePrefix("quic:")
+    }
+
+    /** Восстановить все встроенные шумы, не удаляя пользовательские добавления. */
+    fun restoreDefaultNoises() {
+        hiddenJunk = emptySet()
+        enabledJunk = availableJunkProfiles.map { it.name }.toSet()
+    }
+
+    /** Базовый HTTPS-каталог репозитория списков (пусто — встроенный источник allow-domains). */
+    var allowListsBaseUrl: String
+        get() = sp.getString("allowListsBaseUrl", dev.warpscout.core.lists.AllowLists.RAW).orEmpty()
+        set(v) = sp.edit().putString("allowListsBaseUrl", v.trim()).apply()
+
+    /** Точечные URL, по одному на строку: id=url или id:v4/id:v6=url. */
+    var allowListsOverrides: String
+        get() = sp.getString("allowListsOverrides", "").orEmpty()
+        set(v) = sp.edit().putString("allowListsOverrides", v.trim()).apply()
+
+    fun allowListUrl(id: String, part: String, path: String): String {
+        val overrides = allowListsOverrides.lineSequence().mapNotNull { line ->
+            val clean = line.substringBefore('#').trim()
+            val key = clean.substringBefore('=', "").trim()
+            val value = clean.substringAfter('=', "").trim()
+            if (key.isBlank() || value.isBlank()) null else key to value
+        }.toMap()
+        val override = overrides["$id:$part"] ?: if (part == "domains") overrides[id] else null
+        val base = allowListsBaseUrl.trim().ifBlank { dev.warpscout.core.lists.AllowLists.RAW }
+        val candidate = override ?: base.trimEnd('/') + "/" + path.trimStart('/')
+        return candidate.takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+            ?: dev.warpscout.core.lists.AllowLists.RAW + path
+    }
 
     /** URL удалённого источника SNI-доменов (plain-text, один домен в строке, # — комментарии). Пусто = локальный список. */
     var sniUrl: String
@@ -582,7 +664,8 @@ class Prefs(private val context: Context) {
      */
     fun listsSignature(): String =
         "v${dev.warpscout.core.lists.AllowListPlanner.VERSION};" +
-            (allowBlockIds.sorted() + listOf("|") + allowDirectIds.sorted()).joinToString(",")
+            (allowBlockIds.sorted() + listOf("|") + allowDirectIds.sorted()).joinToString(",") +
+            ";src=${allowListsBaseUrl.trimEnd('/')};${allowListsOverrides.trim()}"
 
     /** Категории allow-domains: что туннелируем и что сознательно оставляем снаружи. */
     /**
@@ -756,7 +839,23 @@ class Prefs(private val context: Context) {
      * сейчас делает отдельная кнопка «Перейти сейчас».
      */
     fun setBackupFor(group: String, endpoint: String) {
-        if (group == ConfigShortlist.GROUP_MOBILE) backupMobile = endpoint else backupEndpoint = endpoint
+        val mobile = group == ConfigShortlist.GROUP_MOBILE
+        if (mobile) {
+            backupMobile = endpoint
+            sp.edit().putBoolean("backupManualMobile", endpoint.isNotBlank()).apply()
+        } else {
+            backupEndpoint = endpoint
+            sp.edit().putBoolean("backupManualWifi", endpoint.isNotBlank()).apply()
+        }
+    }
+
+    /** Автоматически поставить вторую лучшую проверенную точку, но не трогать ручной выбор. */
+    fun updateAutomaticBackup(group: String, endpoint: String): Boolean {
+        if (endpoint.isBlank()) return false
+        val mobile = group == ConfigShortlist.GROUP_MOBILE
+        if (sp.getBoolean(if (mobile) "backupManualMobile" else "backupManualWifi", false)) return false
+        if (mobile) backupMobile = endpoint else backupEndpoint = endpoint
+        return true
     }
 
     // ---------------------------------------------- переключатели новых функций
@@ -1009,11 +1108,8 @@ class Prefs(private val context: Context) {
         set(v) = sp.edit().putLong("lastChangedAt", v).apply()
 
     val junkPool: List<JunkProfile>
-        get() {
-            val settings = SniSettings(remoteUrl = sniUrl.takeIf { it.isNotEmpty() })
-            return JunkLibrary.defaultPoolRemote(settings).filter { it.name in enabledJunk }
-                .ifEmpty { listOf(JunkLibrary.none()) }
-        }
+        get() = availableJunkProfiles.filter { it.name in enabledJunk }
+            .ifEmpty { listOf(JunkLibrary.none()) }
 
     /**
      * Что именно сканить.

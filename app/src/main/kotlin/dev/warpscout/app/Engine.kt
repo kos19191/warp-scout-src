@@ -414,7 +414,12 @@ class Engine(private val context: Context) {
             }
             if (entries.isNotEmpty()) {
                 ConfigShortlist.save(context, entries)
-                val where = if (ConfigShortlist.group(network) == ConfigShortlist.GROUP_MOBILE) "мобильной сети" else "Wi-Fi"
+                val group = ConfigShortlist.group(network)
+                val where = if (group == ConfigShortlist.GROUP_MOBILE) "мобильной сети" else "Wi-Fi"
+                val automaticBackup = entries.getOrNull(1)?.endpoint
+                if (automaticBackup != null && prefs.updateAutomaticBackup(group, automaticBackup)) {
+                    sink.log("резервная точка по умолчанию для $where: $automaticBackup (вторая лучшая проверенная)")
+                }
                 sink.log(
                     "топ-${entries.size} для $where: " + entries.joinToString { e ->
                         e.endpoint + (if (e.site.isNotBlank()) " (выход ${e.site})" else "")

@@ -309,11 +309,11 @@ object AllowLists {
     }
 
     /** Скачивание: один список → текст. Возвращает null, если сеть молчит (тогда остаёмся на кеше). */
-    fun fetch(http: (String) -> String?, list: AllowList): Map<String, String> {
+    fun fetch(http: (String) -> String?, list: AllowList, sourceUrl: (path: String) -> String = ::url): Map<String, String> {
         val out = LinkedHashMap<String, String>()
-        out["domains"] = http(url(list.domains)) ?: return emptyMap()
-        list.subnetsV4?.let { out["v4"] = http(url(it)) ?: "" }
-        list.subnetsV6?.let { out["v6"] = http(url(it)) ?: "" }
+        out["domains"] = http(sourceUrl(list.domains)) ?: return emptyMap()
+        list.subnetsV4?.let { out["v4"] = http(sourceUrl(it)) ?: "" }
+        list.subnetsV6?.let { out["v6"] = http(sourceUrl(it)) ?: "" }
         return out
     }
 

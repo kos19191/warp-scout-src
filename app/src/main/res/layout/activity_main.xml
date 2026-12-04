@@ -480,15 +480,29 @@
                   Presets.SERVICE_CHECKS, ниже — свои сайты. Те же проверки идут при подборе (через
                   туннель трёх лучших точек) и по кнопке «Проверить доступность».
                 -->
-                <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_checks" />
-
-                <TextView
+                <LinearLayout
+                    android:id="@+id/checksAccordionHead"
+                    style="@style/SettingsGroupHead">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/section_checks"
+                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+                    <ImageView
+                        android:id="@+id/checksAccordionArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/checksAccordionBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/resources_hint"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
+                    android:orientation="vertical">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/resources_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
 
                 <LinearLayout
                     android:id="@+id/resourceBox"
@@ -519,6 +533,7 @@
                     android:layout_marginTop="4dp"
                     android:text="@string/avail_custom_note"
                     android:textAppearance="?attr/textAppearanceBodySmall" />
+                </LinearLayout>
 
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchTunnelVerify"
@@ -896,7 +911,7 @@
 
                     </LinearLayout>
 
-                    <!-- «Списки»: категории allow-domains галочками. -->
+                    <!-- «Списки» — раскрывающийся раздел категорий и источников. -->
                     <LinearLayout
                         android:id="@+id/panelLists"
                         android:layout_width="match_parent"
@@ -904,6 +919,57 @@
                         android:orientation="vertical"
                         android:visibility="gone">
 
+                        <LinearLayout
+                            android:id="@+id/listsAccordionHead"
+                            style="@style/SettingsGroupHead">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Списки"
+                                android:textAppearance="?attr/textAppearanceTitleMedium" />
+                            <ImageView
+                                android:id="@+id/listsAccordionArrow"
+                                style="@style/SettingsGroupArrow" />
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/listsAccordionBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical">
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:hint="Базовый адрес списков (HTTPS)">
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/editListBaseUrl"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="textUri"
+                                    android:maxLines="2" />
+                            </com.google.android.material.textfield.TextInputLayout>
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="Свои URL: id=URL, id:v4=URL, id:v6=URL">
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/editListOverrides"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="top"
+                                    android:inputType="textMultiLine|textUri|textNoSuggestions"
+                                    android:minLines="2"
+                                    android:maxLines="5" />
+                            </com.google.android.material.textfield.TextInputLayout>
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="Пустой базовый адрес использует стандартный источник. Индивидуальный URL заменяет файл доменов; для подсетей можно задать id:v4 и id:v6."
+                                android:textAppearance="?attr/textAppearanceBodySmall" />
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -950,6 +1016,8 @@
                             android:layout_weight="1"
                             android:text="@string/btn_refresh_lists" />
                     </LinearLayout>
+
+                        </LinearLayout>
                     </LinearLayout>
 
                     <TextView
@@ -1457,13 +1525,25 @@
                       или своя), выбор по сервисам (YouTube, X, Discord), своя строка ByeDPI с разбором на лету
                       и «Проверить стратегию» (одна стратегия на YouTube, его видео, X и Discord).
                     -->
-                    <TextView
-                        android:id="@+id/textDpiStrategyHead"
+                    <LinearLayout
+                        android:id="@+id/dpiStrategyAccordionHead"
+                        style="@style/SettingsGroupHead">
+                        <TextView
+                            android:id="@+id/textDpiStrategyHead"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/dpi_strategy_head"
+                            android:textAppearance="?attr/textAppearanceTitleMedium" />
+                        <ImageView
+                            android:id="@+id/dpiStrategyAccordionArrow"
+                            style="@style/SettingsGroupArrow" />
+                    </LinearLayout>
+                    <LinearLayout
+                        android:id="@+id/dpiStrategyAccordionBody"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:text="@string/dpi_strategy_head"
-                        android:textAppearance="?attr/textAppearanceLabelLarge" />
+                        android:orientation="vertical">
 
                     <TextView
                         android:id="@+id/textDpiStrategyHint"
@@ -1564,6 +1644,8 @@
                         android:textAppearance="?attr/textAppearanceBodySmall"
                         android:textIsSelectable="true"
                         android:visibility="gone" />
+
+                    </LinearLayout>
 
                     <TextView
                         android:id="@+id/textDpiHead"

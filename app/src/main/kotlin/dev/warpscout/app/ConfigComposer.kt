@@ -90,6 +90,7 @@ class AllowListsRepo(context: Context) {
 
     private val store = FileListStore(File(context.filesDir, "allowlists"))
     private val http = HttpClient(8000)
+    private val prefs = Prefs(context)
 
     fun store(): FileListStore = store
 
@@ -101,7 +102,17 @@ class AllowListsRepo(context: Context) {
         for (id in ids) {
             val list = AllowLists.byId[id] ?: continue
             log("списки: тяну ${list.id} …")
-            val parts = AllowLists.fetch({ url -> runCatching { http.get(url, maxBytes = 4 * 1024 * 1024).body }.getOrNull() }, list)
+            val parts = AllowLists.fetch(
+                { url -> runCatching { http.get(url, maxBytes = 4 * 1024 * 1024).body }.getOrNull() },
+                list
+            ) { path ->
+                val part = when (path) {
+                    list.subnetsV4 -> "v4"
+                    list.subnetsV6 -> "v6"
+                    else -> "domains"
+                }
+                prefs.allowListUrl(list.id, part, path)
+            }
             if (parts.isEmpty()) {
                 log("списки: ${list.id} не скачался — остаётся старый кеш")
                 continue

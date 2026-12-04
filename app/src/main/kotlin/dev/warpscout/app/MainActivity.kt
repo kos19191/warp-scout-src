@@ -327,6 +327,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             setupSettingsGroups()
             setupBypassGroups()
             setupAppsListFold()
+            setupRouteSections()
             fillFromPrefs()
             if ((prefs.secondExitOn || prefs.primaryProton) && protonKeyLine() != null) {
                 runCatching { ProtonExpiryNotice.ensureScheduled(this, prefs.protonKeyExpires, prefs.protonKeyPublic) }
@@ -549,6 +550,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
         binding.switchTunnelVerify.isEnabled = tunnel.supported
         binding.editAvailCustom.setText(prefs.availCustom)
+        binding.editListBaseUrl.setText(prefs.allowListsBaseUrl)
+        binding.editListOverrides.setText(prefs.allowListsOverrides)
         fillDnsSpinner()
         fillFeatureSwitches()
         binding.btnSchedule.setText(if (prefs.scheduleOn) R.string.btn_schedule_off else R.string.btn_schedule)
@@ -636,6 +639,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.checkResources = binding.switchResources.isChecked
         prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
         prefs.availCustom = binding.editAvailCustom.text?.toString()?.trim().orEmpty()
+        prefs.allowListsBaseUrl = binding.editListBaseUrl.text?.toString()?.trim().orEmpty()
+        prefs.allowListsOverrides = binding.editListOverrides.text?.toString()?.trim().orEmpty()
         saveAvailServices()
         if (binding.dnsSpinner.selectedItemPosition >= 0) prefs.dnsIndex = binding.dnsSpinner.selectedItemPosition
         prefs.customDnsText = binding.editCustomDns.text?.toString()?.trim().orEmpty()
@@ -1002,19 +1007,87 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.junkBox.removeAllViews()
         junkChecks.clear()
         val enabled = prefs.enabledJunk
-        JunkLibrary.defaultPool().forEach { profile ->
+        prefs.availableJunkProfiles.forEach { profile ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
             val box = MaterialCheckBox(this).apply {
                 text = "${profile.name}   ·   ${profile.note}"
                 tag = profile.name
-                isChecked = enabled.isEmpty() || profile.name in enabled
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
+                isChecked = profile.name in enabled
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val remove = com.google.android.material.button.MaterialButton(
+                this, null, com.google.android.material.R.attr.materialButtonTextButtonStyle
+            ).apply {
+                text = "×"
+                contentDescription = "Удалить шум ${profile.name} из списка"
+                minWidth = dp(40f)
+                setOnClickListener {
+                    android.app.AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Удалить профиль шума?")
+                        .setMessage("${profile.name} будет убран из списка и из следующих подборов. Его можно вернуть кнопкой «Вернуть стандартные».")
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton("Удалить") { _, _ ->
+                            prefs.deleteNoise(profile.name)
+                            buildJunkChecks()
+                            markSettingsDirty("список шумов изменён")
+                        }
+                        .show()
+                }
             }
             junkChecks += box
-            binding.junkBox.addView(box)
+            row.addView(box)
+            row.addView(remove)
+            binding.junkBox.addView(row)
         }
+        binding.junkBox.addView(com.google.android.material.button.MaterialButton(
+            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+        ).apply {
+            text = "＋ Добавить свой шум (SNI)"
+            setOnClickListener { addCustomNoiseDialog() }
+        })
+        binding.junkBox.addView(com.google.android.material.button.MaterialButton(
+            this, null, com.google.android.material.R.attr.materialButtonTextButtonStyle
+        ).apply {
+            text = "Вернуть стандартные"
+            setOnClickListener {
+                prefs.restoreDefaultNoises()
+                buildJunkChecks()
+                markSettingsDirty("список шумов восстановлен")
+            }
+        })
+    }
+
+    private fun addCustomNoiseDialog() {
+        val input = com.google.android.material.textfield.TextInputEditText(this).apply {
+            hint = "например, example.com"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            setPadding(dp(18f), dp(12f), dp(18f), dp(8f))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Свой QUIC-шум")
+            .setMessage("Укажи домен для SNI. Приложение создаст QUIC-профиль с этим именем.")
+            .setView(input)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Добавить", null)
+            .create().also { dialog ->
+                dialog.setOnShowListener {
+                    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        if (prefs.addCustomNoise(input.text?.toString().orEmpty())) {
+                            buildJunkChecks()
+                            markSettingsDirty("добавлен свой шум")
+                            dialog.dismiss()
+                        } else {
+                            input.error = "Проверь домен или профиль уже есть в списке"
+                        }
+                    }
+                }
+                dialog.show()
+            }
     }
 
     /** Отметки «Что проверять»: код сервиса → его галочка (см. buildResourceList). */
@@ -1102,8 +1175,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val safe = index.coerceIn(0, pages.size - 1)
             selectedTab = safe
             when (safe) {
-                TAB_ROUTES -> appsListFold?.closeAll()
-                TAB_BYPASS -> bypassGroups?.closeAll()
+                TAB_SCAN -> checksAccordion?.closeAll()
+                TAB_ROUTES -> {
+                    appsListFold?.closeAll()
+                    listsAccordion?.closeAll()
+                }
+                TAB_BYPASS -> {
+                    bypassGroups?.closeAll()
+                    strategyAccordion?.closeAll()
+                }
                 TAB_CONFIG -> {
                     settingsGroups?.closeAll()
                     AboutGuide.collapseAll()
@@ -1344,6 +1424,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Разделы «Настроек» гармошкой (с 1.10.49-beta5); null — не собрались, всё раскрыто. */
     private var settingsGroups: SettingsAccordion? = null
+    private var checksAccordion: SettingsAccordion? = null
+    private var listsAccordion: SettingsAccordion? = null
+    private var strategyAccordion: SettingsAccordion? = null
 
     /**
      * «Настройки» гармошкой: при входе видны только заголовки. Не собралось — разделы остаются
@@ -1439,6 +1522,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }.onFailure { t ->
             runCatching { accordion.showAll() }
             TunnelDebug.error("разделы обхода: " + SafeMode.describe(t))
+        }
+    }
+
+    /** Настраиваемые раскрывающиеся блоки на экранах подбора, маршрутов и обхода. */
+    private fun setupRouteSections() {
+        fun create(key: String, head: View, body: View, arrow: View): SettingsAccordion =
+            SettingsAccordion(prefs) { open -> getString(if (open) R.string.group_expanded else R.string.group_collapsed) }
+                .also { it.add(key, head, body, arrow) }
+        runCatching {
+            checksAccordion = create("checks_resources", binding.checksAccordionHead, binding.checksAccordionBody, binding.checksAccordionArrow)
+            listsAccordion = create("route_lists", binding.listsAccordionHead, binding.listsAccordionBody, binding.listsAccordionArrow)
+            strategyAccordion = create("dpi_strategy", binding.dpiStrategyAccordionHead, binding.dpiStrategyAccordionBody, binding.dpiStrategyAccordionArrow)
+        }.onFailure { t ->
+            listOf(binding.checksAccordionBody, binding.listsAccordionBody, binding.dpiStrategyAccordionBody)
+                .forEach { it.visibility = View.VISIBLE }
+            TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
         }
     }
 

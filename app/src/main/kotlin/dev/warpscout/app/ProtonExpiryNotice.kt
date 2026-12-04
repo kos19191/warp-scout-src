@@ -89,7 +89,7 @@ object ProtonExpiryNotice {
             .setContentTitle(app.getString(R.string.proton_expiry_title))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setSmallIcon(R.drawable.ic_tile_tunnel)
+            .setSmallIcon(R.drawable.ic_stat_wilyscout)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)

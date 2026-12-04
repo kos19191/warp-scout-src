@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome fox shield; Android tints this small foreground-service icon itself. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3,3 L9,5 L12,3 L15,5 L21,3 L20,11 C19.5,16 16,20 12,22 C8,20 4.5,16 4,11 Z M7.2,7.1 L8,11.4 L11,9.9 Z M16.8,7.1 L13,9.9 L16,11.4 Z M9,14.2 C9,15.8 10.3,17 12,17 C13.7,17 15,15.8 15,14.2 L12,12.4 Z" />
+</vector>
