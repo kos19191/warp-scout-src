@@ -2529,7 +2529,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             appendLine("правила выхода приложений в WilyScout: $appRoutes")
             appendLine("время начала: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(startedAt))}")
         }
-        TunnelDebug.note("Сравнение маршрутов: ${header.trim().replace('\n', '; ')}")
+        TunnelDebug.note("Сравнение маршрутов: ${header.trim().replace("\n", "; ")}")
         Thread({
             val result = runCatching {
                 NetworkDiagnostics.speedComparisonReport { line ->
