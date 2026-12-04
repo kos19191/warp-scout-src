@@ -21,11 +21,11 @@
   // ───────── тема ─────────
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
   const effTheme = () => (M.theme === 'system' ? (mq.matches ? 'dark' : 'light') : M.theme);
-  const DESIGN_NAME = { premium: 'Премиум', soft: 'Нежный', glass: 'Стекло' };
+  const DESIGN_NAME = { stealth: 'Stealth', aurora: 'Aurora Glass', signal: 'Signal', premium: 'Премиум', soft: 'Нежный', glass: 'Стекло' };
   const THEME_NAME = { system: 'как в системе', light: 'светлая', dark: 'тёмная' };
   const THEME_NEXT = { system: 'dark', dark: 'light', light: 'system' };
   /** Чем кончается сценарий в каждом дизайне — подпись кнопки «Сценарий». */
-  const FINALE = { premium: 'вспышка щита', soft: 'лепестки', glass: 'блик и волна' };
+  const FINALE = { stealth: 'тихий импульс', aurora: 'северное сияние', signal: 'оранжевый импульс', premium: 'вспышка щита', soft: 'лепестки', glass: 'блик и волна' };
   const tones = () => (M.design === 'soft' ? Designs.SOFT : M.design === 'glass' ? Designs.GLASS : null);
 
   function applyTheme() {
@@ -39,7 +39,9 @@
     mark('#ctlTheme', M.theme);
     mark('#ctlDesign', M.design);
     mark('#mDesign', M.design);
-    $$('#ctlDesign button, #mDesign button').forEach((b) => { b.classList.toggle('soft', b.dataset.v === 'soft'); b.classList.toggle('glass', b.dataset.v === 'glass'); });
+    $$('#ctlDesign button, #mDesign button').forEach((b) => {
+      ['soft', 'glass', 'stealth', 'aurora', 'signal'].forEach((kind) => b.classList.toggle(kind, b.dataset.v === kind));
+    });
     $('#mTheme').dataset.v = M.theme;
     $('#mTheme').title = 'Тема: ' + THEME_NAME[M.theme];
     $('#ctlPlay').textContent = 'Сценарий: подбор, подключение, ' + FINALE[M.design];
@@ -90,7 +92,8 @@
     if (DESIGN_NAME[window.MOCK_DESIGN]) M.design = window.MOCK_DESIGN;
     const h = new URLSearchParams(location.hash.slice(1));
     if (DESIGN_NAME[h.get('design')]) M.design = h.get('design');
-    if (h.get('tone') !== null && M.design !== 'premium') M.tone[M.design] = Math.max(0, parseInt(h.get('tone'), 10) || 0) % tones().length;
+    const toneList = tones();
+    if (h.get('tone') !== null && toneList) M.tone[M.design] = Math.max(0, parseInt(h.get('tone'), 10) || 0) % toneList.length;
     if (THEME_NAME[h.get('theme')]) M.theme = h.get('theme');
   }
   if (mq.addEventListener) mq.addEventListener('change', () => { if (M.theme === 'system') applyTheme(); });

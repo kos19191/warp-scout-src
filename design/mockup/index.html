@@ -6,6 +6,7 @@
 <title>WilyScout — макеты дизайнов</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="designs.css">
+<link rel="stylesheet" href="concepts.css">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -51,9 +52,9 @@
 <div class="page">
   <aside class="panel" id="panel">
     <h1>Wily<span>Scout</span> · макеты</h1>
-    <p class="lead">Все три дизайна — в приложении с 1.10.49. Данные выдуманы. В телефоне всё нажимается: круглая кнопка включает и выключает, стрелка-круг в шапке запускает подбор, карточка маршрута открывает схему, карточки внизу — шторки, тумблер — расширенный режим. Дизайн и цвет меняются и здесь, и в телефоне: «Настройки» → «Оформление».</p>
+    <p class="lead">Три новых концепта для WilyScout — только макеты, не готовые темы приложения. Данные демонстрационные. Переключай Stealth, Aurora Glass и Signal в панели. В телефоне работает навигация, кнопка подключения, карточка маршрута и настройки.</p>
     <h2>Дизайн</h2>
-    <div class="seg" id="ctlDesign"><button data-v="premium">Премиум</button><button data-v="soft">Нежный</button><button data-v="glass">Стекло</button></div>
+    <div class="seg" id="ctlDesign"><button data-v="stealth">Stealth</button><button data-v="aurora">Aurora Glass</button><button data-v="signal">Signal</button><button data-v="premium">Премиум</button><button data-v="soft">Нежный</button><button data-v="glass">Стекло</button></div>
     <div id="ctlToneBox"><h2>Цвет</h2><div class="swatches" id="ctlTone"></div><div class="sw-name" id="ctlToneName"></div></div>
     <h2>Тема</h2>
     <div class="seg" id="ctlTheme"><button data-v="system">Как в системе</button><button data-v="dark">Тёмная</button><button data-v="light">Светлая</button></div>
@@ -80,6 +81,19 @@
       <b>Подключение.</b> По кольцу догоняют друг друга две кометы.<br>
       <b>Подключено.</b> По кольцу пробегает блик и расходится волна — дальше всё замирает: в покое анимаций нет, батарея не тратится.
     </div>
+    <div class="note" data-for="stealth">
+      <b>Stealth.</b> Тихая тёмная панель: графит и navy, холодное cyan-свечение с фиолетовым вторым каналом. Компактная телеметрия, приглушённые карточки, ярко только активный маршрут и статус защиты.<br>
+      <b>Шкала.</b> Указатель показывает состояние защиты: 0 — выключено, ход шкалы — прогресс подбора, 100 — туннель подключён. Это не показатель скорости или качества сети.<br>
+      <b>Акцент.</b> «Подключено» — ледяной голубой; предупреждения остаются янтарными, ошибка — красной.
+    </div>
+    <div class="note" data-for="aurora">
+      <b>Aurora Glass.</b> Светлый матовый интерфейс с молочным стеклом, дымчатой глубиной и мягким переходом бирюза → лиловый → тёплый янтарный. Вдохновлён чистыми карточками и крупной аналитикой из референса, но с маршрутами и статусами WilyScout.<br>
+      <b>Контраст.</b> Для тёмной темы сохраняются стеклянные поверхности и приглушённые северные цвета.
+    </div>
+    <div class="note" data-for="signal">
+      <b>Signal.</b> Почти чёрный фон, сильный оранжевый сигнал и крупное кольцо питания по мотивам VPN-экрана из третьего референса.<br>
+      <b>Геометрия.</b> Показатели входящего и исходящего трафика используют общую колонку значений; таймер и трафик остаются частью общего экрана WilyScout.
+    </div>
     <div class="note">
       <b>Маршрут.</b> Линия прорисовывается от вас через вход и выход WARP до второго выхода; пунктир — приложения, которые идут через каждый выход.<br>
       <b>Расширенный режим.</b> Те же цвета и карточки, шапка с лого, вкладки с иконками, на «Главной» та же кнопка-кольцо.
@@ -89,7 +103,7 @@
   <main class="stage" id="stage">
     <div class="mbar" id="mbar">
       <div class="mrow">
-        <div class="seg mseg" id="mDesign"><button data-v="premium">Премиум</button><button data-v="soft">Нежный</button><button data-v="glass">Стекло</button></div>
+        <div class="seg mseg" id="mDesign"><button data-v="stealth">Stealth</button><button data-v="aurora">Aurora</button><button data-v="signal">Signal</button><button data-v="premium">Премиум</button><button data-v="soft">Нежный</button><button data-v="glass">Стекло</button></div>
         <button class="mbtn" id="mTheme" aria-label="Тема"><svg class="ico t-auto" viewBox="0 0 24 24"><use href="#i-auto"/></svg><svg class="ico t-dark" viewBox="0 0 24 24"><use href="#i-moon"/></svg><svg class="ico t-light" viewBox="0 0 24 24"><use href="#i-sun"/></svg></button>
         <button class="mbtn more" id="mMore">Ещё</button>
       </div>
@@ -311,6 +325,9 @@
                   <div class="fold-b">
                     <div class="look-l">Дизайн</div>
                     <div class="design-list" id="designRadios">
+                      <div class="radio" data-v="stealth"><i></i>Stealth<small>графит + cyan</small></div>
+                      <div class="radio" data-v="aurora"><i></i>Aurora Glass<small>молочное стекло</small></div>
+                      <div class="radio" data-v="signal"><i></i>Signal<small>чёрный + оранжевый</small></div>
                       <div class="radio" data-v="premium"><i></i>Премиум</div>
                       <div class="radio" data-v="soft"><i></i>Нежный</div>
                       <div class="radio" data-v="glass"><i></i>Стекло</div>

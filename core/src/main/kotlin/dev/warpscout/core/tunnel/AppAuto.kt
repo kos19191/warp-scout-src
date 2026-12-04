@@ -88,6 +88,10 @@ object AppAuto {
         val ms: Long,
         val note: String = "",
         val unknown: Boolean = false,
+        /** Bytes read from the response body (used by explicit user-requested route comparisons). */
+        val bytes: Long = 0L,
+        /** Elapsed time until the HTTP response headers arrived; -1 when unavailable. */
+        val ttfbMs: Int = -1,
     )
 
     /** Для аварийного failover достаточно ответа сервиса; не качаем объём ради сравнения скорости. */
@@ -176,6 +180,7 @@ object AppAuto {
                 out.flush()
                 val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
                 val head = readHead(input) ?: return Measure(false, -1, took(), "ответ не HTTP")
+                val ttfb = took().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 if (head.code in 300..399) {
                     val location = head.headers["location"].orEmpty().trim()
                     if (location.isEmpty()) return Measure(false, -1, took(), "перенаправление без адреса", unknown = true)
@@ -184,21 +189,21 @@ object AppAuto {
                     continue
                 }
                 if (head.code !in 200..299) return Measure(false, -1, took(), "HTTP ${head.code}")
-                if (head.code == 204) return Measure(true, -1, took(), "HTTP 204")
+                if (head.code == 204) return Measure(true, -1, took(), "HTTP 204", ttfbMs = ttfb)
                 val expected = head.headers["content-length"]?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
                 val body = readBody(input, expected, maxBytes, maxMs, now)
                 if (body.bytes <= 0L && expected != 0L) return Measure(false, -1, took(), "пустой ответ")
                 if (body.cut && body.bytes < body.limit / 2) {
-                    return Measure(false, -1, took(), "данные встали посреди ответа (${body.bytes / 1024} КБ)")
+                    return Measure(false, -1, took(), "данные встали посреди ответа (${body.bytes / 1024} КБ)", bytes = body.bytes)
                 }
                 if (probe.blockedCountries.isNotEmpty()) {
                     val loc = Regex("""(?m)^loc=([A-Z]{2})\s*$""").find(body.text)?.groupValues?.get(1).orEmpty()
                     if (loc.isEmpty()) return Measure(false, -1, took(), "страна в ответе не видна", unknown = true)
                     if (loc in probe.blockedCountries) return Measure(false, -1, took(), "страна $loc — сервис отказывает")
-                    return Measure(true, -1, took(), "страна $loc")
+                    return Measure(true, -1, took(), "страна $loc", ttfbMs = ttfb)
                 }
                 val kbps = if (body.bytes >= MIN_SPEED_BYTES) TelegramMedia.kbps(body.bytes, body.ms) else -1
-                return Measure(true, kbps, took(), "${body.bytes / 1024} КБ")
+                return Measure(true, kbps, took(), "${body.bytes / 1024} КБ", bytes = body.bytes, ttfbMs = ttfb)
             } catch (e: SocketTimeoutException) {
                 return Measure(false, -1, took(), "нет ответа за ${readTimeoutMs / 1000} с")
             } catch (e: IOException) {

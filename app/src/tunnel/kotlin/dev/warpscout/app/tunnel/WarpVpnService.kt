@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import dev.warpscout.app.ConfigShortlist
 import dev.warpscout.app.EndpointMemory
 import dev.warpscout.app.NoiseMemory
+import dev.warpscout.app.NetworkDiagnostics
 import dev.warpscout.app.R
 import dev.warpscout.app.SiteMemory
 import dev.warpscout.app.TelegramChoiceMemory
@@ -810,6 +811,14 @@ class WarpVpnService : VpnService() {
         }
         if (intent?.action == ACTION_SPEED) {
             handleSpeedRequest(startId)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_TUNNEL_LANE_SPEED_COMPARISON) {
+            handlePinnedSpeedComparison(
+                intent.getStringExtra(EXTRA_SPEED_COMPARISON_ID).orEmpty(),
+                intent.getIntExtra(EXTRA_SPEED_COMPARISON_LANE, -1),
+                startId,
+            )
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_SECOND_ROUTES) {
@@ -4439,6 +4448,89 @@ class WarpVpnService : VpnService() {
         startSpeedTest(epoch.get(), "по нажатию", full = true, delayMs = 0L)
     }
 
+    private val secondExitComparisonBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** A comparable Cloudflare sample whose sockets are pinned to the second-exit lane. */
+    private fun handlePinnedSpeedComparison(requestId: String, lane: Int, startId: Int) {
+        if (requestId.isBlank()) return
+        val d = dispatcher
+        val running = plane != null && worker?.isAlive == true && TunnelState.up
+        val laneReady = lane == 0 || (lane == 1 && d?.multiLane == true && TunnelState.second == TunnelStatus.SECOND_UP)
+        if (!running || d == null || !laneReady) {
+            publishTunnelLaneComparison(requestId, lane, NetworkDiagnostics.SpeedComparisonResult(
+                lines = listOf(if (lane == 1) "Второй выход не поднят в этой сессии; замер не выполнен." else "Туннель WilyScout не поднят; замер не выполнен."),
+                downloadKbps = null, downloadBytes = 0L, downloadMs = 0L, downloadTtfbMs = -1,
+                uploadKbps = null, uploadBytes = 0, uploadMs = 0L, uploadHttpStatus = null,
+            ))
+            if (!running) idleStop(startId)
+            return
+        }
+        if (linkCheckBusy.get() || speedBusy.get() || !secondExitComparisonBusy.compareAndSet(false, true)) {
+            publishTunnelLaneComparison(requestId, lane, NetworkDiagnostics.SpeedComparisonResult(
+                lines = listOf("Замер не запущен: сейчас выполняется другая проверка туннеля. Повтори этап после её окончания."),
+                downloadKbps = null, downloadBytes = 0L, downloadMs = 0L, downloadTtfbMs = -1,
+                uploadKbps = null, uploadBytes = 0, uploadMs = 0L, uploadHttpStatus = null,
+            ))
+            return
+        }
+        val myEpoch = epoch.get()
+        Thread({
+            try {
+                if (!linkAlive(myEpoch) || dispatcher !== d || (lane == 1 && TunnelState.second != TunnelStatus.SECOND_UP)) {
+                    throw IllegalStateException("выбранный туннель изменился перед началом теста")
+                }
+                val result = runPinnedTunnelCloudflareSample(d, lane)
+                if (!linkAlive(myEpoch) || dispatcher !== d || (lane == 1 && TunnelState.second != TunnelStatus.SECOND_UP)) {
+                    throw IllegalStateException("туннель изменился во время теста; результат не сравнивается")
+                }
+                publishTunnelLaneComparison(requestId, lane, result)
+            } catch (t: Throwable) {
+                publishTunnelLaneComparison(requestId, lane, NetworkDiagnostics.SpeedComparisonResult(
+                    lines = listOf("Замер второго выхода не завершён: ${t.javaClass.simpleName} ${t.message.orEmpty().take(120)}"),
+                    downloadKbps = null, downloadBytes = 0L, downloadMs = 0L, downloadTtfbMs = -1,
+                    uploadKbps = null, uploadBytes = 0, uploadMs = 0L, uploadHttpStatus = null,
+                ))
+            } finally {
+                secondExitComparisonBusy.set(false)
+            }
+        }, "warpscout-second-exit-comparison").apply { isDaemon = true }.start()
+    }
+
+    private fun runPinnedTunnelCloudflareSample(d: TunDispatcher, lane: Int): NetworkDiagnostics.SpeedComparisonResult {
+        val pinned = java.util.concurrent.CopyOnWriteArrayList<Triple<Int, String, Int>>()
+        val opener = AppAuto.tlsOpener { localPort, ip, port ->
+            d.pin(localPort, ip, port, lane)
+            pinned += Triple(localPort, ip, port)
+        }
+        return NetworkDiagnostics.speedComparisonReport(
+            progress = { TunnelDebug.stage("сравнение: проба Cloudflare закреплена за ${if (lane == 1) "вторым выходом" else "WARP"} — $it") },
+            opener = opener,
+            releaseConnections = {
+                pinned.forEach { (localPort, ip, port) -> d.unpin(localPort, ip, port) }
+                pinned.clear()
+            },
+        )
+    }
+
+    private fun publishTunnelLaneComparison(requestId: String, lane: Int, result: NetworkDiagnostics.SpeedComparisonResult) {
+        val data = org.json.JSONObject()
+            .put("lines", org.json.JSONArray(result.lines))
+            .put("downloadKbps", result.downloadKbps ?: -1)
+            .put("downloadBytes", result.downloadBytes)
+            .put("downloadMs", result.downloadMs)
+            .put("downloadTtfbMs", result.downloadTtfbMs)
+            .put("uploadKbps", result.uploadKbps ?: -1)
+            .put("uploadBytes", result.uploadBytes)
+            .put("uploadMs", result.uploadMs)
+            .put("uploadHttpStatus", result.uploadHttpStatus ?: -1)
+        getSharedPreferences("guided_speed_comparison", Context.MODE_PRIVATE).edit()
+            .putString("secondExitResultJson", data.toString())
+            .putString("secondExitResultId", requestId)
+            .apply()
+        val routeName = if (lane == 1) "второй выход" else "WilyScout / WARP"
+        result.lines.forEach { TunnelDebug.note("Сравнение маршрутов — $routeName: $it") }
+    }
+
     // ------------------------------------------------------------ проба точки по просьбе экрана
 
     /**
@@ -6966,6 +7058,11 @@ class WarpVpnService : VpnService() {
         /** Замерить скорость через туннель полной загрузкой (см. handleSpeedRequest). */
         const val ACTION_SPEED = "dev.warpscout.app.tunnel.SPEED"
 
+        /** Сравнительная проба с сокетами, закреплёнными за вторым выходом. */
+        const val ACTION_TUNNEL_LANE_SPEED_COMPARISON = "dev.warpscout.app.tunnel.TUNNEL_LANE_SPEED_COMPARISON"
+        const val EXTRA_SPEED_COMPARISON_ID = "speedComparisonId"
+        const val EXTRA_SPEED_COMPARISON_LANE = "speedComparisonLane"
+
         /** Адреса второго выхода обновились: сменить таблицу на лету (см. handleSecondRoutes). */
         const val ACTION_SECOND_ROUTES = "dev.warpscout.app.tunnel.SECOND_ROUTES"
 
@@ -7104,6 +7201,24 @@ class WarpVpnService : VpnService() {
         fun requestSpeedTest(context: Context) {
             runCatching {
                 context.startService(Intent(context, WarpVpnService::class.java).apply { action = ACTION_SPEED })
+            }
+        }
+
+        /** Probe Cloudflare through a selected WilyScout lane (0 = WARP, 1 = second exit). */
+        fun requestTunnelLaneSpeedComparison(context: Context, requestId: String, lane: Int) {
+            runCatching {
+                context.startService(Intent(context, WarpVpnService::class.java).apply {
+                    action = ACTION_TUNNEL_LANE_SPEED_COMPARISON
+                    putExtra(EXTRA_SPEED_COMPARISON_ID, requestId)
+                    putExtra(EXTRA_SPEED_COMPARISON_LANE, lane)
+                })
+            }.onFailure { t ->
+                context.getSharedPreferences("guided_speed_comparison", Context.MODE_PRIVATE).edit()
+                    .putString("secondExitResultJson", org.json.JSONObject().put("lines", org.json.JSONArray()
+                        .put("Сервис сравнения второго выхода не запустился: ${t.javaClass.simpleName} ${t.message.orEmpty().take(100)}"))
+                        .put("downloadKbps", -1).put("uploadKbps", -1).toString())
+                    .putString("secondExitResultId", requestId)
+                    .apply()
             }
         }
 

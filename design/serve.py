@@ -2,9 +2,10 @@
 """
 Сервер живого макета: отдаёт design/mockup и открывает его сразу в нужном дизайне.
 
-    python3 design/serve.py                       # http://localhost:8090, «Премиум»
-    python3 design/serve.py --design soft --port 8091
-    python3 design/serve.py --design glass --port 8092
+    python3 design/serve.py                         # http://localhost:8090, «Премиум»
+    python3 design/serve.py --design stealth --port 8091
+    python3 design/serve.py --design aurora --port 8092
+    python3 design/serve.py --design signal --port 8093
 
 Дизайн можно сменить и в самом макете — панелью слева (на узком экране — полосой сверху)
 или в телефоне: «Расширенный режим» → «Настройки» → «Оформление». Кэш отключён: после правки
@@ -16,7 +17,7 @@ import http.server
 import os
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mockup")
-DESIGNS = ("premium", "soft", "glass")
+DESIGNS = ("premium", "soft", "glass", "stealth", "aurora", "signal")
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
