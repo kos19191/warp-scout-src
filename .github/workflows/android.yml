@@ -15,6 +15,10 @@ on:
         description: "Тег релиза (пусто → latest-preview)"
         required: false
         default: ""
+      ui_layout_path:
+        description: "Путь к файлу макета UI Studio (по умолчанию ui-studio/saved-layout.json, если есть)"
+        required: false
+        default: "ui-studio/saved-layout.json"
 
 # Один прогон на ветку: новый пуш отменяет предыдущий, чтобы не жечь минуты.
 concurrency:
@@ -191,6 +195,17 @@ jobs:
           test -f app/debug.keystore || { echo "::error title=подпись::нет app/debug.keystore"; exit 1; }
           keytool -list -v -keystore app/debug.keystore -storetype PKCS12 \
             -storepass "${WARPSCOUT_STOREPASS:-warpscout}" 2>&1 | tee /tmp/keytool.log | grep -E "Alias|SHA256|Valid"
+
+      - name: "Применить пользовательский макет UI (если есть saved-layout.json)"
+        run: |
+          set -o pipefail
+          LAYOUT_PATH="${{ github.event.inputs.ui_layout_path || 'ui-studio/saved-layout.json' }}"
+          if [ -f "$LAYOUT_PATH" ]; then
+            echo "Найден пользовательский макет: $LAYOUT_PATH — применяю к Android-ресурсам..."
+            python3 tools/apply_ui_layout.py "$LAYOUT_PATH"
+          else
+            echo "Файл макета $LAYOUT_PATH не найден — сборка со стандартным интерфейсом."
+          fi
 
       - name: "Ресурсы и форматные строки (без SDK)"
         run: |

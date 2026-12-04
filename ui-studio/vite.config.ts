@@ -65,6 +65,7 @@ function studioSavePlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [react(), studioSavePlugin()],
   server: {
     host: '0.0.0.0',

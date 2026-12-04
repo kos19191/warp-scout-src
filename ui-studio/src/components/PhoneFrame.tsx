@@ -120,7 +120,7 @@ export function PhoneFrame({
           {/* Screen-specific Top Chrome */}
           {activeScreen.screenRole === 'simple' && (
             <div className="ws-simple-header">
-              <img src="/assets/ic_fox_logo.png" alt="WilyScout" className="ws-logo-img" />
+              <img src={`${import.meta.env.BASE_URL}assets/ic_fox_logo.png`} alt="WilyScout" className="ws-logo-img" />
               <div style={{ flex: 1, minWidth: 0 }}>
                 {editMode && editingBrand ? (
                   <input
@@ -190,7 +190,7 @@ export function PhoneFrame({
               onClick={(e) => e.stopPropagation()}
             >
               {!theme.isClassic && (
-                <img src="/assets/ic_fox_logo.png" alt="" className="ws-conn-logo" />
+                <img src={`${import.meta.env.BASE_URL}assets/ic_fox_logo.png`} alt="" className="ws-conn-logo" />
               )}
               {editMode && editingStatus ? (
                 <input

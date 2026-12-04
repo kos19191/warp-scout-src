@@ -40,7 +40,7 @@ export function PowerOrb({
   if (compact && theme.isClassic) {
     return (
       <div className="ws-classic-shield-wrap" onClick={editMode ? undefined : onToggleSim}>
-        <img src="/assets/ic_fox_shield.png" alt="WilyScout" className="ws-classic-shield" />
+        <img src={`${import.meta.env.BASE_URL}assets/ic_fox_shield.png`} alt="WilyScout" className="ws-classic-shield" />
         <div className="ws-classic-state" style={{ color: simState === 'on' ? theme.ok : theme.onSurfaceVariant }}>
           {simState === 'on'
             ? 'Подключено · ' + formatTime(seconds)

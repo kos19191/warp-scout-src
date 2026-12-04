@@ -391,6 +391,17 @@ export default function App() {
 
   const handleSaveToRepo = useCallback(async () => {
     const migrationMarkdown = generateMigrationMarkdown(INITIAL_LAYOUT, layout);
+    if (import.meta.env.PROD) {
+      const blob = new Blob([JSON.stringify(layout, null, 2) + '\n'], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'saved-layout.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Скачан saved-layout.json — положи его в ui-studio/ перед сборкой');
+      return;
+    }
     const resp = await fetch('/api/save-layout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -455,7 +466,7 @@ export default function App() {
       {/* Top Studio Toolbar */}
       <header className="studio-topbar">
         <div className="topbar-left">
-          <img src="/assets/ic_fox_logo.png" alt="WilyScout" className="topbar-logo" />
+          <img src={`${import.meta.env.BASE_URL}assets/ic_fox_logo.png`} alt="WilyScout" className="topbar-logo" />
           <div>
             <div className="topbar-title">
               WilyScout UI Studio <span className="version-badge">1.10.51-beta3-27</span>

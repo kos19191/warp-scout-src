@@ -44,14 +44,26 @@ export function ExportModal({
     URL.revokeObjectURL(url);
   };
 
+  const isStaticHost = import.meta.env.PROD;
+
   const handleSave = async () => {
+    if (isStaticHost) {
+      handleDownload(jsonText, 'saved-layout.json', 'application/json');
+      setSaveMsg(
+        'Файл saved-layout.json скачан! Положи его в папку ui-studio/saved-layout.json в своём форке на GitHub — и GitHub Actions автоматически применит твой макет при сборке APK.'
+      );
+      return;
+    }
     setSaving(true);
     setSaveMsg(null);
     try {
       await onSaveToRepo();
       setSaveMsg('Сохранено в ui-studio/saved-layout.json и ui-studio/MIGRATION_PLAN.md!');
-    } catch (e) {
-      setSaveMsg(`Ошибка сохранения: ${String(e)}`);
+    } catch {
+      handleDownload(jsonText, 'saved-layout.json', 'application/json');
+      setSaveMsg(
+        'Локальный сервер записи недоступен — файл saved-layout.json скачан на диск. Положи его в ui-studio/saved-layout.json перед сборкой.'
+      );
     } finally {
       setSaving(false);
     }
@@ -82,7 +94,7 @@ export function ExportModal({
           <div>
             <div className="modal-title">Перенос макета в WilyScout</div>
             <div className="modal-sub">
-              Изменений относительно <code>1.10.51-beta3-27</code>: <strong>{changes.length}</strong>
+              Изменений относительно <code>1.10.51-beta3-27</code>: <strong>{changes.length}</strong> · Положи <code>saved-layout.json</code> в <code>ui-studio/</code> своего форка — GitHub Actions применит его при сборке APK
             </div>
           </div>
           <button type="button" className="icon-action-btn" onClick={onClose}>
@@ -160,7 +172,12 @@ export function ExportModal({
             {copied ? 'Скопировано' : 'Копировать'}
           </button>
           <button type="button" className="tb-btn is-accent" disabled={saving} onClick={handleSave}>
-            <Save size={14} /> {saving ? 'Сохраняю…' : 'Сохранить в ветку репозитория'}
+            <Save size={14} />{' '}
+            {saving
+              ? 'Сохраняю…'
+              : isStaticHost
+              ? 'Скачать saved-layout.json для сборки APK'
+              : 'Сохранить в ветку репозитория'}
           </button>
         </div>
       </div>
