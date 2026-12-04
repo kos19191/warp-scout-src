@@ -1977,8 +1977,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val sealed2 = Crypto.chacha20Poly1305SealInto(key2, nonce, pt, 0, pt.size, aad, intoCt2, 0)
         val opened2 = Crypto.chacha20Poly1305OpenInto(key2, nonce, intoCt2, 0, sealed2, aad, intoPt, 0)
         check("chachapoly: смена ключа (кеш SecretKeySpec) работает корректно", opened2 == pt.size && intoPt.copyOf(opened2).contentEquals(pt))
-        val wgTxBuf = ByteArray(128)
-        val wgRxBuf = ByteArray(128)
+        val wgTxBuf = ByteArray(pt.size + 64)
+        val wgRxBuf = ByteArray(pt.size + 64)
         val wgSession = Wg.Session(sendKey = key, receiveKey = key)
         val wgTxLen = Wg.encryptTransportInto(0x11223344, key, 7L, pt, pt.size, wgTxBuf)
         val wgRef = Wg.buildTransport(0x11223344, wgSession.copy(sendCounter = 7L), pt).first
