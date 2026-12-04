@@ -1540,12 +1540,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             checksAccordion = create("checks_resources", binding.checksAccordionHead, binding.checksAccordionBody, binding.checksAccordionArrow)
             listsAccordion = create("route_lists", binding.listsAccordionHead, binding.listsAccordionBody, binding.listsAccordionArrow)
             strategyAccordion = create("dpi_strategy", binding.dpiStrategyAccordionHead, binding.dpiStrategyAccordionBody, binding.dpiStrategyAccordionArrow)
-            endpointsAccordion = create("scan_endpoints", binding.endpointsAccordionHead, binding.endpointsAccordionBody, binding.endpointsAccordionArrow)
-            sitesAccordion = create("route_sites", binding.sitesAccordionHead, binding.sitesAccordionBody, binding.sitesAccordionArrow)
+            fun tagged(tag: String): View = requireNotNull(binding.root.findViewWithTag<View>(tag)) { "missing accordion view: $tag" }
+            endpointsAccordion = create(
+                "scan_endpoints", tagged("endpointsAccordionHead"), tagged("endpointsAccordionBody"), tagged("endpointsAccordionArrow")
+            )
+            sitesAccordion = create(
+                "route_sites", tagged("sitesAccordionHead"), tagged("sitesAccordionBody"), tagged("sitesAccordionArrow")
+            )
         }.onFailure { t ->
-            listOf(
+            listOfNotNull(
                 binding.checksAccordionBody, binding.listsAccordionBody, binding.dpiStrategyAccordionBody,
-                binding.endpointsAccordionBody, binding.sitesAccordionBody,
+                binding.root.findViewWithTag<View>("endpointsAccordionBody"),
+                binding.root.findViewWithTag<View>("sitesAccordionBody"),
             ).forEach { it.visibility = View.VISIBLE }
             TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
         }

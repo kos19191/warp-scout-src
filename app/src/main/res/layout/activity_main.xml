@@ -374,7 +374,7 @@
                 <!-- Эндпоинты сворачиваются так же, как остальные разделы меню. -->
                 <View style="@style/SettingsGroupDivider" />
                 <LinearLayout
-                    android:id="@+id/endpointsAccordionHead"
+                    android:tag="endpointsAccordionHead"
                     style="@style/SettingsGroupHead">
                     <TextView
                         android:layout_width="0dp"
@@ -383,11 +383,11 @@
                         android:text="@string/section_endpoints"
                         android:textAppearance="?attr/textAppearanceTitleMedium" />
                     <ImageView
-                        android:id="@+id/endpointsAccordionArrow"
+                        android:tag="endpointsAccordionArrow"
                         style="@style/SettingsGroupArrow" />
                 </LinearLayout>
                 <LinearLayout
-                    android:id="@+id/endpointsAccordionBody"
+                    android:tag="endpointsAccordionBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
@@ -862,7 +862,7 @@
 
                         <View style="@style/SettingsGroupDivider" />
                         <LinearLayout
-                            android:id="@+id/sitesAccordionHead"
+                            android:tag="sitesAccordionHead"
                             style="@style/SettingsGroupHead">
                             <TextView
                                 android:layout_width="0dp"
@@ -871,11 +871,11 @@
                                 android:text="@string/route_sites_group"
                                 android:textAppearance="?attr/textAppearanceTitleMedium" />
                             <ImageView
-                                android:id="@+id/sitesAccordionArrow"
+                                android:tag="sitesAccordionArrow"
                                 style="@style/SettingsGroupArrow" />
                         </LinearLayout>
                         <LinearLayout
-                            android:id="@+id/sitesAccordionBody"
+                            android:tag="sitesAccordionBody"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:orientation="vertical">
