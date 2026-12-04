@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Warp Scout — Интерактивный макет приложения</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #182028;
+      --surface-2: #212c37;
+      --accent: #4dabf7;
+      --accent-green: #40c057;
+      --text: #e9ecef;
+      --muted: #868e96;
+      --border: #2c3844;
+      --danger: #fa5252;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Roboto, system-ui, -apple-system, sans-serif;
+      background: #090d11;
+      color: var(--text);
+      display: flex;
+      min-height: 100vh;
+    }
+    .sidebar {
+      width: 310px;
+      background: var(--bg);
+      border-right: 1px solid var(--border);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .sidebar h2 { margin: 0; font-size: 17px; color: var(--accent); }
+    .sidebar p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+    .btn {
+      background: var(--accent);
+      color: #090d11;
+      border: none;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .btn.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+    .btn.danger { background: var(--danger); color: #fff; }
+    .main {
+      flex: 1;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 24px;
+      overflow-y: auto;
+    }
+    .phone {
+      width: 400px;
+      min-height: 780px;
+      background: var(--bg);
+      border: 8px solid #2c3844;
+      border-radius: 34px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 24px 48px rgba(0,0,0,0.65);
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 6px;
+    }
+    .editable {
+      outline: none;
+      border-radius: 4px;
+      padding: 1px 4px;
+    }
+    .editable:hover, .editable:focus { background: rgba(77, 171, 247, 0.16); }
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 4px;
+      background: var(--surface);
+      padding: 4px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+    .tab {
+      text-align: center;
+      padding: 6px 2px;
+      border-radius: 8px;
+      font-size: 10.5px;
+      cursor: grab;
+      user-select: none;
+      color: var(--muted);
+    }
+    .tab.active { background: var(--surface-2); color: var(--accent); font-weight: 600; }
+    .items-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: grab;
+    }
+    .card.dragging, .tab.dragging { opacity: 0.45; }
+    .icon-btn {
+      font-size: 18px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      width: 38px;
+      height: 38px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .card-body { flex: 1; min-width: 0; }
+    .card-title { font-weight: 600; font-size: 13.5px; }
+    .card-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+    .del-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 15px;
+    }
+    .del-btn:hover { color: var(--danger); }
+    textarea {
+      width: 100%;
+      height: 150px;
+      background: #090d11;
+      color: #a5f3fc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      font-family: monospace;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div class="sidebar">
+    <h2>Макет Warp Scout</h2>
+    <p>Повторяет текущие 6 вкладок и блоки приложения. Перетаскивайте вкладки и карточки, кликайте по тексту для редактирования, по иконке — для смены значка.</p>
+    <button class="btn" onclick="addItem()">+ Добавить блок</button>
+    <button class="btn secondary" onclick="exportJson()">Экспортировать JSON</button>
+    <button class="btn danger" onclick="resetDefault()">Сбросить</button>
+    <textarea id="jsonOut" placeholder="JSON макета..."></textarea>
+  </div>
+
+  <div class="main">
+    <div class="phone">
+      <div class="topbar">
+        <strong class="editable" contenteditable="true">Warp Scout</strong>
+        <span class="editable" contenteditable="true" style="font-size:11.5px;color:var(--accent-green)">● Готов</span>
+      </div>
+
+      <div class="tabs" id="tabs"></div>
+      <div class="items-list" id="items"></div>
+    </div>
+  </div>
+
+  <script>
+    const ICONS = ['⚡', '🔍', '⚙️', '📱', '📋', '📜', '🛡️', '🧩', '🔄', '🌐', '🚀', '⭐'];
+    const defaultData = {
+      tabs: [
+        { id: 't0', icon: '⚡', label: 'Старт' },
+        { id: 't1', icon: '🔍', label: 'Подбор' },
+        { id: 't2', icon: '⚙️', label: 'Конфиг' },
+        { id: 't3', icon: '📱', label: 'Прилож.' },
+        { id: 't4', icon: '📋', label: 'Списки' },
+        { id: 't5', icon: '📜', label: 'Журнал' }
+      ],
+      items: [
+        { id: 'i1', icon: '🛡️', title: 'Сканировать и подобрать', sub: 'Главная кнопка быстрого запуска и подключения' },
+        { id: 'i2', icon: '🔄', title: 'Резервная точка по умолчанию', sub: 'Автовыбор следующей хорошей точки (чекбокс)' },
+        { id: 'i3', icon: '🧩', title: 'Шумы (профили)', sub: 'Список профилей с кнопками «Добавить свой» и «Удалить»' },
+        { id: 'i4', icon: '🌐', title: 'Что проверять', sub: 'Выпадающий список ресурсов' },
+        { id: 'i5', icon: '📋', title: 'Списки + URL источника', sub: 'Выпадающий список + редактируемый путь откуда тянуть' },
+        { id: 'i6', icon: '🚀', title: 'Стратегии', sub: 'Выпадающий список стратегий' }
+      ]
+    };
+
+    let state = JSON.parse(localStorage.getItem('warp_mockup_v2') || 'null') || structuredClone(defaultData);
+    const save = () => localStorage.setItem('warp_mockup_v2', JSON.stringify(state));
+
+    function makeDraggable(container, listKey, renderFn) {
+      let dragIdx = null;
+      [...container.children].forEach((el, idx) => {
+        el.draggable = true;
+        el.ondragstart = () => { dragIdx = idx; el.classList.add('dragging'); };
+        el.ondragend = () => el.classList.remove('dragging');
+        el.ondragover = (e) => e.preventDefault();
+        el.ondrop = (e) => {
+          e.preventDefault();
+          if (dragIdx === null || dragIdx === idx) return;
+          const [moved] = state[listKey].splice(dragIdx, 1);
+          state[listKey].splice(idx, 0, moved);
+          save();
+          renderFn();
+        };
+      });
+    }
+
+    function renderTabs() {
+      const el = document.getElementById('tabs');
+      el.innerHTML = '';
+      state.tabs.forEach((t, i) => {
+        const d = document.createElement('div');
+        d.className = 'tab' + (i === 0 ? ' active' : '');
+        d.innerHTML = `<div onclick="cycleIcon('tabs',${i})" style="font-size:15px">${t.icon}</div>
+                       <div class="editable" contenteditable="true" oninput="state.tabs[${i}].label=this.innerText;save()">${t.label}</div>`;
+        el.appendChild(d);
+      });
+      makeDraggable(el, 'tabs', renderTabs);
+    }
+
+    function renderItems() {
+      const el = document.getElementById('items');
+      el.innerHTML = '';
+      state.items.forEach((it, i) => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <button class="icon-btn" onclick="cycleIcon('items',${i})">${it.icon}</button>
+          <div class="card-body">
+            <div class="card-title editable" contenteditable="true" oninput="state.items[${i}].title=this.innerText;save()">${it.title}</div>
+            <div class="card-sub editable" contenteditable="true" oninput="state.items[${i}].sub=this.innerText;save()">${it.sub}</div>
+          </div>
+          <button class="del-btn" onclick="state.items.splice(${i},1);save();renderItems()">✕</button>
+        `;
+        el.appendChild(card);
+      });
+      makeDraggable(el, 'items', renderItems);
+    }
+
+    window.cycleIcon = (k, i) => {
+      const cur = state[k][i].icon;
+      state[k][i].icon = ICONS[(ICONS.indexOf(cur) + 1) % ICONS.length];
+      save(); renderTabs(); renderItems();
+    };
+    window.addItem = () => {
+      state.items.push({ id: 'i' + Date.now(), icon: '⭐', title: 'Новый блок', sub: 'Описание' });
+      save(); renderItems();
+    };
+    window.exportJson = () => { document.getElementById('jsonOut').value = JSON.stringify(state, null, 2); };
+    window.resetDefault = () => {
+      state = structuredClone(defaultData);
+      save(); renderTabs(); renderItems();
+      document.getElementById('jsonOut').value = '';
+    };
+
+    renderTabs(); renderItems();
+  </script>
+</body>
+</html>

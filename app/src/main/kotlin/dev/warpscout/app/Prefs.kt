@@ -296,8 +296,39 @@ class Prefs(private val context: Context) {
         get() = sp.getLong("lastChangedAt", 0L)
         set(v) = sp.edit().putLong("lastChangedAt", v).apply()
 
+    var autoBackupEndpoint: Boolean
+        get() = sp.getBoolean("autoBackupEndpoint", true)
+        set(v) = sp.edit().putBoolean("autoBackupEndpoint", v).apply()
+
+    var listsSourceUrl: String
+        get() = sp.getString("listsSourceUrl", "").orEmpty()
+        set(v) = sp.edit().putString("listsSourceUrl", v.trim()).apply()
+
+    var hiddenJunkNames: Set<String>
+        get() = sp.getStringSet("hiddenJunkNames", emptySet()) ?: emptySet()
+        set(v) = sp.edit().putStringSet("hiddenJunkNames", v).apply()
+
+    var customJunkRaw: String
+        get() = sp.getString("customJunkRaw", "").orEmpty()
+        set(v) = sp.edit().putString("customJunkRaw", v).apply()
+
+    fun allJunkProfiles(): List<JunkProfile> {
+        val base = JunkLibrary.defaultPool().filter { it.name !in hiddenJunkNames }
+        val custom = customJunkRaw.lines().mapNotNull { line ->
+            val parts = line.split('|')
+            if (parts.size < 4) return@mapNotNull null
+            val name = parts[0].trim()
+            val jc = parts[1].toIntOrNull() ?: return@mapNotNull null
+            val jmin = parts[2].toIntOrNull() ?: return@mapNotNull null
+            val jmax = parts[3].toIntOrNull() ?: return@mapNotNull null
+            if (name.isEmpty()) return@mapNotNull null
+            JunkProfile(name = name, note = "свой ($jc / $jmin-$jmax)", jc = jc, jmin = jmin, jmax = jmax)
+        }
+        return (base + custom).ifEmpty { listOf(JunkLibrary.none()) }
+    }
+
     val junkPool: List<JunkProfile>
-        get() = JunkLibrary.defaultPool().filter { it.name in enabledJunk }
+        get() = allJunkProfiles().filter { it.name in enabledJunk }
             .ifEmpty { listOf(JunkLibrary.none()) }
 
     /**

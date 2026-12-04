@@ -297,25 +297,113 @@ class MainActivity : AppCompatActivity() {
         binding.junkBox.removeAllViews()
         junkChecks.clear()
         val enabled = prefs.enabledJunk
-        JunkLibrary.defaultPool().forEach { profile ->
-            val box = MaterialCheckBox(this).apply {
-                text = "${profile.name}   ·   ${profile.note}"
-                tag = profile.name
-                isChecked = enabled.isEmpty() || profile.name in enabled
+        prefs.allJunkProfiles().forEach { profile ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             }
+            val box = MaterialCheckBox(this).apply {
+                text = "${profile.name}   ·   ${profile.note}"
+                tag = profile.name
+                isChecked = enabled.isEmpty() || profile.name in enabled
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val delBtn = android.widget.ImageButton(this).apply {
+                setImageResource(android.R.drawable.ic_menu_delete)
+                background = null
+                contentDescription = "Удалить ${profile.name}"
+                setOnClickListener {
+                    val isCustom = prefs.customJunkRaw.lines().any { it.startsWith(profile.name + "|") }
+                    if (isCustom) {
+                        prefs.customJunkRaw = prefs.customJunkRaw.lines()
+                            .filterNot { it.startsWith(profile.name + "|") }
+                            .joinToString("\n")
+                    } else {
+                        prefs.hiddenJunkNames = prefs.hiddenJunkNames + profile.name
+                    }
+                    prefs.enabledJunk = prefs.enabledJunk - profile.name
+                    buildJunkChecks()
+                }
+            }
             junkChecks += box
-            binding.junkBox.addView(box)
+            row.addView(box)
+            row.addView(delBtn)
+            binding.junkBox.addView(row)
         }
+        val addBtn = com.google.android.material.button.MaterialButton(
+            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+        ).apply {
+            text = "+ Добавить свой шум"
+            setOnClickListener { showAddJunkDialog() }
+        }
+        binding.junkBox.addView(addBtn)
+    }
+
+    private fun showAddJunkDialog() {
+        val ctx = this
+        val layout = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, 0)
+        }
+        val editName = android.widget.EditText(ctx).apply { hint = "Название (например, MyJunk)" }
+        val editJc = android.widget.EditText(ctx).apply {
+            hint = "Jc (например, 4)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        val editJmin = android.widget.EditText(ctx).apply {
+            hint = "Jmin (например, 40)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        val editJmax = android.widget.EditText(ctx).apply {
+            hint = "Jmax (например, 70)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        layout.addView(editName)
+        layout.addView(editJc)
+        layout.addView(editJmin)
+        layout.addView(editJmax)
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(ctx)
+            .setTitle("Новый профиль шума")
+            .setView(layout)
+            .setPositiveButton("Добавить") { _, _ ->
+                val name = editName.text.toString().trim().replace("|", "")
+                val jc = editJc.text.toString().toIntOrNull() ?: 4
+                val jmin = editJmin.text.toString().toIntOrNull() ?: 40
+                val jmax = editJmax.text.toString().toIntOrNull() ?: 70
+                if (name.isNotEmpty()) {
+                    val line = "$name|$jc|$jmin|$jmax"
+                    prefs.customJunkRaw = (prefs.customJunkRaw.lines().filter { it.isNotBlank() } + line).joinToString("\n")
+                    prefs.enabledJunk = prefs.enabledJunk + name
+                    buildJunkChecks()
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun buildResourceList() {
         binding.resourceBox.removeAllViews()
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val toggleHeader = android.widget.TextView(this).apply {
+            text = "▸ Что проверять (${Presets.RESOURCE_CHECKS.size}) — нажмите, чтобы развернуть"
+            textSize = 13f
+            setPadding(0, 8, 0, 8)
+            setOnClickListener {
+                val show = listContainer.visibility != View.VISIBLE
+                listContainer.visibility = if (show) View.VISIBLE else View.GONE
+                text = (if (show) "▾ " else "▸ ") + "Что проверять (${Presets.RESOURCE_CHECKS.size})"
+            }
+        }
         Presets.RESOURCE_CHECKS.forEach { check ->
-            binding.resourceBox.addView(
+            listContainer.addView(
                 android.widget.TextView(this).apply {
                     text = "• ${check.name}"
                     textSize = 12f
@@ -326,6 +414,8 @@ class MainActivity : AppCompatActivity() {
                 }
             )
         }
+        binding.resourceBox.addView(toggleHeader)
+        binding.resourceBox.addView(listContainer)
     }
 
     private fun showKeys() {
@@ -1513,11 +1603,44 @@ class MainActivity : AppCompatActivity() {
         binding.listsBlockBox.removeAllViews()
         binding.listsDirectBox.removeAllViews()
         listChecks.clear()
+
+        // Пункт 7: редактируемый путь источника списков
+        val urlInput = android.widget.EditText(this).apply {
+            hint = "URL источника списков (оставьте пустым для стандартного)"
+            setText(prefs.listsSourceUrl)
+            textSize = 12f
+            doAfterTextChanged { prefs.listsSourceUrl = it?.toString().orEmpty() }
+        }
+        binding.listsBlockBox.addView(urlInput)
+
+        fun setupDropdown(parent: LinearLayout, title: String): LinearLayout {
+            val inner = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+            val header = android.widget.TextView(this).apply {
+                text = "▸ $title"
+                textSize = 13f
+                setPadding(0, 8, 0, 8)
+                setOnClickListener {
+                    val show = inner.visibility != View.VISIBLE
+                    inner.visibility = if (show) View.VISIBLE else View.GONE
+                    text = (if (show) "▾ " else "▸ ") + title
+                }
+            }
+            parent.addView(header)
+            parent.addView(inner)
+            return inner
+        }
+
+        val blockInner = setupDropdown(binding.listsBlockBox, "Списки блокировок")
+        val directInner = setupDropdown(binding.listsDirectBox, "Списки прямого доступа")
+
         val wantBlock = prefs.allowBlockIds
         val wantDirect = prefs.allowDirectIds
         dev.warpscout.core.lists.AllowLists.ALL.forEach { list ->
             val want = if (list.side == dev.warpscout.core.lists.ListSide.BLOCK) wantBlock else wantDirect
-            val box = if (list.side == dev.warpscout.core.lists.ListSide.BLOCK) binding.listsBlockBox else binding.listsDirectBox
+            val box = if (list.side == dev.warpscout.core.lists.ListSide.BLOCK) blockInner else directInner
             val cb = MaterialCheckBox(this).apply {
                 text = list.title
                 isChecked = list.id in want

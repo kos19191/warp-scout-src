@@ -1000,7 +1000,7 @@ class WarpVpnService : VpnService() {
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             // Пустая иконка: значок приложения в строке состояния не появляется (см. ic_stat_blank).
-            .setSmallIcon(R.drawable.ic_stat_blank)
+            .setSmallIcon(R.drawable.ic_tile_tunnel)
             .setOngoing(true)
             .setSilent(true)
             .setShowWhen(false)
