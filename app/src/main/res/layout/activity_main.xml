@@ -1809,6 +1809,13 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:text="@string/speed_tuning_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:text="@string/automation_apply_hint"
                         android:textAppearance="?attr/textAppearanceBodySmall"
@@ -2653,6 +2660,22 @@
                                 android:orientation="vertical" />
                         </LinearLayout>
                     </androidx.core.widget.NestedScrollView>
+
+                    <TextView
+                        android:id="@+id/textSpeedTestResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/speed_test_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSpeedTest"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/btn_speed_test" />
 
                     <LinearLayout
                         android:layout_width="match_parent"

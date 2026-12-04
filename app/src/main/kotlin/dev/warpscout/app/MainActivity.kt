@@ -15,6 +15,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.doAfterTextChanged
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.radiobutton.MaterialRadioButton
 import dev.warpscout.app.databinding.ActivityMainBinding
@@ -74,6 +75,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var suppressExportListener = false
     private val listChecks = LinkedHashMap<String, MaterialCheckBox>()
     private val tunnelHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val buttonFeedbackResets = java.util.IdentityHashMap<MaterialButton, Runnable>()
+    private val buttonFeedbackOriginals = java.util.IdentityHashMap<MaterialButton, CharSequence>()
+    @Volatile private var requestedSpeedTestAt = 0L
+    @Volatile private var requestedSpeedBaselineAt = 0L
     /** Продолжение поиска после системного разрешения VPN. */
     private var pendingVpnPermissionAction: (() -> Unit)? = null
 
@@ -3220,13 +3225,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             markSettingsDirtyLater(getString(R.string.dirty_second_sources))
         }
 
-        binding.btnSaveAndApply.setOnClickListener { applyWithRoutes(getString(R.string.dirty_config)) }
+        binding.btnSaveAndApply.setOnClickListener {
+            runSaveAction(binding.btnSaveAndApply) { applyWithRoutes(getString(R.string.dirty_config)) }
+        }
         binding.btnSaveAndSend.setOnClickListener { saveAndSend() }
-        binding.btnSaveScan.setOnClickListener { saveAndApply(getString(R.string.dirty_scan)) }
-        binding.btnSaveApps.setOnClickListener { applyWithRoutes(getString(R.string.dirty_apps)) }
+        binding.btnSaveScan.setOnClickListener {
+            runSaveAction(binding.btnSaveScan) { saveAndApply(getString(R.string.dirty_scan)) }
+        }
+        binding.btnSaveApps.setOnClickListener {
+            runSaveAction(binding.btnSaveApps) { applyWithRoutes(getString(R.string.dirty_apps)) }
+        }
         // Кнопка второго выхода собирает адреса, сохраняет изменения и переподключает туннель.
-        binding.btnSaveSecond.setOnClickListener { applyWithRoutes(getString(R.string.dirty_second_exit)) }
-        binding.btnSaveDpi.setOnClickListener { saveAndApply(getString(R.string.dirty_junk)) }
+        binding.btnSaveSecond.setOnClickListener {
+            runSaveAction(binding.btnSaveSecond) { applyWithRoutes(getString(R.string.dirty_second_exit)) }
+        }
+        binding.btnSaveDpi.setOnClickListener {
+            runSaveAction(binding.btnSaveDpi) { saveAndApply(getString(R.string.dirty_junk)) }
+        }
         binding.cardBanner.setOnClickListener { hideBanner() }
 
         binding.btnPickServer.setOnClickListener { pickServerFromReport() }
@@ -3234,6 +3249,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.btnRefreshLists.setOnClickListener { refreshLists() }
 
         binding.btnTunnelRefresh.setOnClickListener { updateTunnelDiagnostics() }
+        binding.btnSpeedTest.setOnClickListener {
+            if (!tunnel.isUp) {
+                banner(getString(R.string.speed_test_need_tunnel), error = true)
+            } else if (requestedSpeedTestAt == 0L) {
+                requestedSpeedBaselineAt = TunnelStatusBus.snapshot(this).speedAt
+                requestedSpeedTestAt = System.currentTimeMillis()
+                binding.btnSpeedTest.isEnabled = false
+                binding.btnSpeedTest.setText(R.string.btn_speed_test_running)
+                tunnel.requestSpeedTest()
+                banner(getString(R.string.speed_test_started))
+            }
+        }
 
         binding.btnTunnelCopy.setOnClickListener {
             ConfigFiles.copyToClipboard(this, TunnelDebug.dump() + "\n\n" + CrashLog.describe(this))
@@ -3440,6 +3467,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             lastConfigFile = runCatching { File(ConfigFiles.dir(this, "configs"), name).takeIf { it.exists() } }
                 .getOrNull() ?: lastConfigFile
             toast(getString(R.string.saved_ok, path))
+            flashSaved(binding.btnSave)
         }
 
         binding.btnShare.setOnClickListener {
@@ -5720,6 +5748,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             banner(getString(R.string.err_no_config), error = true)
             return
         }
+        flashSaved(binding.btnSaveAndSend)
         lastConfigFile = runCatching { File(ConfigFiles.dir(this, "configs"), name).takeIf { it.exists() } }
             .getOrNull() ?: lastConfigFile
         banner(getString(R.string.banner_sent, path))
@@ -5729,6 +5758,29 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 startActivity(Intent.createChooser(ConfigFiles.shareIntent(this, file), getString(R.string.share_title)))
             }
         }
+    }
+
+    /** Сохранение принято: показываем короткое подтверждение прямо на нажатой кнопке. */
+    private fun runSaveAction(button: MaterialButton, action: () -> Unit) {
+        runCatching(action)
+            .onSuccess { flashSaved(button) }
+            .onFailure { t ->
+                TunnelDebug.error("сохранение настроек: " + SafeMode.describe(t))
+                banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
+            }
+    }
+
+    private fun flashSaved(button: MaterialButton) {
+        buttonFeedbackResets.remove(button)?.let(button::removeCallbacks)
+        val original = buttonFeedbackOriginals.getOrPut(button) { button.text }
+        button.setText(R.string.feedback_saved)
+        val reset = Runnable {
+            if (button.text == getString(R.string.feedback_saved)) button.text = original
+            buttonFeedbackResets.remove(button)
+            buttonFeedbackOriginals.remove(button)
+        }
+        buttonFeedbackResets[button] = reset
+        button.postDelayed(reset, 1_700L)
     }
 
     /** Сообщение внизу первой вкладки вместо всплывающей плашки. Ошибки висят до следующего действия. */
@@ -6208,7 +6260,57 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         updateSimple()
     }
 
+    private fun updateSpeedTestControl() {
+        if (!::binding.isInitialized) return
+        val button = binding.btnSpeedTest
+        val snapshot = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+        val requestedAt = requestedSpeedTestAt
+        if (requestedAt > 0L && snapshot != null) {
+            if (snapshot.speedAt > requestedSpeedBaselineAt && snapshot.speedFull) {
+                requestedSpeedTestAt = 0L
+                button.isEnabled = tunnel.isUp
+                button.setText(R.string.btn_speed_test_again)
+                val result = when (snapshot.speedState) {
+                    TunnelStatus.SPEED_OK -> getString(
+                        R.string.speed_test_done,
+                        SpeedTest.human(snapshot.speedKbps),
+                        (snapshot.speedBytes / 1024).toInt(),
+                        snapshot.speedPingMs.takeIf { it >= 0 }?.toString() ?: "—",
+                    )
+                    TunnelStatus.SPEED_FROZEN -> getString(R.string.speed_test_frozen, (snapshot.speedBytes / 1024).toInt())
+                    else -> getString(R.string.speed_test_failed)
+                }
+                binding.textSpeedTestResult.text = result
+            } else if (System.currentTimeMillis() - requestedAt > 25_000L) {
+                requestedSpeedTestAt = 0L
+                button.isEnabled = tunnel.isUp
+                button.setText(R.string.btn_speed_test_again)
+                binding.textSpeedTestResult.setText(R.string.speed_test_timed_out)
+            } else {
+                button.isEnabled = false
+                button.setText(R.string.btn_speed_test_running)
+            }
+        } else {
+            val fullResult = snapshot?.takeIf { it.speedAt > 0L && it.speedFull }
+            button.isEnabled = tunnel.isUp
+            button.setText(if (fullResult != null) R.string.btn_speed_test_again else R.string.btn_speed_test)
+            if (fullResult != null) {
+                binding.textSpeedTestResult.text = when (fullResult.speedState) {
+                    TunnelStatus.SPEED_OK -> getString(
+                        R.string.speed_test_done,
+                        SpeedTest.human(fullResult.speedKbps),
+                        (fullResult.speedBytes / 1024).toInt(),
+                        fullResult.speedPingMs.takeIf { it >= 0 }?.toString() ?: "—",
+                    )
+                    TunnelStatus.SPEED_FROZEN -> getString(R.string.speed_test_frozen, (fullResult.speedBytes / 1024).toInt())
+                    else -> getString(R.string.speed_test_failed)
+                }
+            }
+        }
+    }
+
     private fun updateTunnelDiagnostics() {
+        updateSpeedTestControl()
         updateConnStatus()
         binding.tunnelDiagBox.visibility = if (tunnel.supported) View.VISIBLE else View.GONE
         if (!tunnel.supported) return

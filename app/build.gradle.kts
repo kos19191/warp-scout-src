@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-21: onboarding VPN permission, visible scan estimate and automatic Proton setup; draft APK.
-        versionCode = 141
-        versionName = "1.10.51-beta3-21"
+        // Beta3-22: full tunnel speed-test control and clear save/apply feedback in advanced mode.
+        versionCode = 142
+        versionName = "1.10.51-beta3-22"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
