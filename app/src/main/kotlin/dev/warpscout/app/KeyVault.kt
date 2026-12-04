@@ -12,12 +12,21 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Приватный ключ аккаунта хранится зашифрованным ключом из AndroidKeyStore (никогда не в
- * открытом виде и не в резервных копиях — см. dataExtractionRules).
+ * Приватный ключ аккаунта хранится зашифрованным ключом из AndroidKeyStore и не уходит в облачные
+ * копии Android (см. dataExtractionRules). В резервную копию WarpScout — файл, который человек сам
+ * сохраняет кнопкой, — он с 1.10.43.1 входит открытым текстом (см. Backup): зашифрованное ключом
+ * этого телефона не прочесть ни в бете, ни на другом телефоне, а рабочий конфиг с ключом в копии был
+ * и раньше.
  */
 class KeyVault(context: Context) {
 
     private val prefs = context.getSharedPreferences("warpscout_vault", Context.MODE_PRIVATE)
+
+    init {
+        // Earlier beta builds could cache a profile from unverified third-party mirrors. Never
+        // reuse that material as an official Cloudflare registration/pinning record.
+        prefs.edit().remove(LEGACY_UNVERIFIED_MASQUE_ACCOUNT).apply()
+    }
 
     private fun secretKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -69,11 +78,34 @@ class KeyVault(context: Context) {
 
     fun clear() = prefs.edit().clear().apply()
 
+    /** Fail before creating a remote device if encrypted local credential storage is unavailable. */
+    fun ensureEncryptionAvailable() {
+        val probe = "$ALIAS_MASQUE_ACCOUNT.keystore-probe"
+        if (!put(probe, "ok") || get(probe) != "ok") {
+            prefs.edit().remove(probe).commit()
+            throw SecurityException("Android Keystore encryption failed; MASQUE registration was not started")
+        }
+        prefs.edit().remove(probe).commit()
+    }
+
     /** [AccountStore] из ядра поверх хранилища: кеш аккаунта генератора лежит в вольте. */
-    fun accountStore(): AccountStore = object : AccountStore {
-        override fun load(): String? = get(ALIAS_ACCOUNT)
+    fun accountStore(): AccountStore = accountStore(ALIAS_ACCOUNT, ALIAS_ACCOUNT_PLAIN)
+
+    /** MASQUE EC credentials are kept separately and fail closed if Android Keystore encryption fails. */
+    fun masqueAccountStore(): AccountStore = object : AccountStore {
+        override fun load(): String? = get(ALIAS_MASQUE_ACCOUNT)
         override fun save(raw: String) {
-            if (!put(ALIAS_ACCOUNT, raw)) prefs.edit().putString(ALIAS_ACCOUNT_PLAIN, raw).apply()
+            if (!put(ALIAS_MASQUE_ACCOUNT, raw)) {
+                throw SecurityException("MASQUE credentials were not cached because Android Keystore encryption failed")
+            }
+        }
+    }
+
+    private fun accountStore(alias: String, plainAlias: String): AccountStore = object : AccountStore {
+        override fun load(): String? = get(alias) ?: prefs.getString(plainAlias, null)
+        override fun save(raw: String) {
+            if (!put(alias, raw)) prefs.edit().putString(plainAlias, raw).apply()
+            else prefs.edit().remove(plainAlias).apply()
         }
     }
 
@@ -83,5 +115,7 @@ class KeyVault(context: Context) {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val ALIAS_ACCOUNT = "account"
         const val ALIAS_ACCOUNT_PLAIN = "account.plain"
+        const val ALIAS_MASQUE_ACCOUNT = "masque.cloudflare-api.account"
+        private const val LEGACY_UNVERIFIED_MASQUE_ACCOUNT = "masque.account"
     }
 }

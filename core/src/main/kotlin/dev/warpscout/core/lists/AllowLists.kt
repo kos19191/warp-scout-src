@@ -101,7 +101,7 @@ object AllowLists {
         AllowList("anime", "Аниме", ListSide.BLOCK, "Categories/17-anime.lst"),
         AllowList("adult", "18+", ListSide.BLOCK, "Categories/18-adult.lst"),
         AllowList("blocked", "Прочее заблокированное", ListSide.BLOCK, "Categories/19-blocked.lst"),
-        AllowList("all-blocked", "Всё заблокированное (russia-all)", ListSide.BLOCK,
+        AllowList("all-blocked", "Все заблокированные — Russia all", ListSide.BLOCK,
             "Russia/russia-all.lst"),
 
         // --- обратная сторона: то, что через туннель портится ---
@@ -121,6 +121,88 @@ object AllowLists {
     val byId: Map<String, AllowList> = ALL.associateBy { it.id }
 
     fun bySide(side: ListSide): List<AllowList> = ALL.filter { it.side == side }
+
+    /**
+     * Подсети, которых нет в самом списке, но без которых сервис из списка не работает (с 1.10.31).
+     *
+     * YouTube: видео идёт с серверов вида rr3---sn-xxxx.googlevideo.com — имена выдаются на каждое
+     * видео, заранее их не узнать и через DoH не развернуть. В списке youtube 18 доменов, и в режиме
+     * «из списков» видео шло мимо туннеля, где YouTube в России замедляют (журнал 22.11 23:08: «ютуб
+     * работает хуже» — сразу после перехода на списки). Здесь собственные сети Google (AS15169), где
+     * стоят эти серверы. Кеши Google внутри сетей провайдеров сюда не входят — для выбранных
+     * приложений надёжнее «все сайты».
+     *
+     * 1.10.33: + 192.178.0.0/15. Сверка с открытым списком адресов YouTube (touhidurrr/iplist-youtube,
+     * BSD-3, 17 765 адресов IPv4 на 22.11.2026): в двенадцати сетях ниже — 87 % адресов, ещё 8 % — в
+     * 192.178.0.0/15, которой здесь не было; вместе — 95 %. Остальное — кеши внутри провайдеров и
+     * подменённые ответы DNS (адреса Facebook, Twitter, Dropbox). IPv6: шесть сетей ниже — 99 %.
+     *
+     * Эти сети добавляются и при сборке маршрутов по спискам, и при подключении (см.
+     * `Prefs.allowedIps` в приложении): маршруты, собранные прежней версией, их не содержали, а
+     * пересобираются они только по «Сохранить и применить» — журнал 23.11: те же 683 маршрута с
+     * 1.10.30 до 1.10.32, исправление 1.10.31 до телефона так и не дошло.
+     */
+    val EXTRA_PREFIXES: Map<String, List<String>> = mapOf(
+        "youtube" to listOf(
+            "64.233.160.0/19", "66.102.0.0/20", "72.14.192.0/18", "74.125.0.0/16", "108.177.0.0/17",
+            "142.250.0.0/15", "172.217.0.0/16", "172.253.0.0/16", "173.194.0.0/16", "192.178.0.0/15",
+            "209.85.128.0/17", "216.58.192.0/19", "216.239.32.0/19",
+            "2001:4860::/32", "2404:6800::/32", "2607:f8b0::/32", "2800:3f0::/32", "2a00:1450::/32", "2c0f:fb50::/32",
+        ),
+    )
+
+    /** Сети Google, откуда идёт видео YouTube (googlevideo.com), — то же, что у списка youtube выше. */
+    val YOUTUBE_VIDEO_NETS: List<String> get() = EXTRA_PREFIXES["youtube"].orEmpty()
+
+    /**
+     * Сети GitHub (с 1.10.40): оттуда WarpScout берёт обновления (github.com, api.github.com,
+     * objects.githubusercontent.com и release-assets.githubusercontent.com) и списки сайтов
+     * (raw.githubusercontent.com). При раздельных маршрутах сервис добавляет их в маршруты туннеля, как
+     * адреса DNS. Без них обновление качалось мимо туннеля — напрямую через оператора, а там GitHub в
+     * 2026 году то открывается, то нет: системная загрузка вставала, и приложение без конца отвечало
+     * «Обновление уже скачивается» (жалоба на 1.10.38–1.10.39). Через туннель 1.10.33 скачалась за
+     * 30 с (журнал 23.11, 08:16, туннель «весь трафик»).
+     *
+     * Адреса — из https://api.github.com/meta (разделы web, api, git): общие для GitHub во всём мире.
+     * Отдельные адреса Azure, которыми GitHub отвечает в Азии, Африке и Австралии, сюда не входят.
+     */
+    val GITHUB_NETS: List<String> = listOf(
+        "140.82.112.0/20", "143.55.64.0/20", "185.199.108.0/22", "192.30.252.0/22",
+        "2606:50c0::/32", "2a0a:a440::/29",
+    )
+
+    /**
+     * Поддомены, без которых сервис из списка не работает (с 1.10.35), и имена сервисов, которых в
+     * списке нет, хотя по смыслу они в нём (с 1.10.38 — Grok в ru-ip-blocked). В списках allow-domains —
+     * правила «домен и все поддомены» для прокси-клиентов, а приложение превращает в адреса ровно
+     * перечисленные имена: поддомен на других адресах в таблицу не попадает. Журнал 23.11:
+     * chatgpt.com открылся через второй выход, а вход (auth.openai.com) ушёл через WARP с российским
+     * адресом — «unsupported_country_region_territory». Имена, которых нет в DNS, просто не дают
+     * адресов и в «не найдено» не считаются.
+     */
+    val EXTRA_HOSTS: Map<String, List<String>> = mapOf(
+        "openai" to listOf(
+            "auth.openai.com", "auth0.openai.com", "api.openai.com", "chat.openai.com", "platform.openai.com",
+            "cdn.openai.com", "cdn.oaistatic.com", "auth-cdn.oaistatic.com", "files.oaiusercontent.com",
+            "ab.chatgpt.com", "ws.chatgpt.com", "android.chat.openai.com", "ios.chat.openai.com",
+            "sora.chatgpt.com", "videos.openai.com",
+        ),
+        "claude" to listOf(
+            "api.anthropic.com", "console.anthropic.com", "www.anthropic.com", "statsig.anthropic.com",
+            "a-cdn.anthropic.com", "s-cdn.anthropic.com", "assets-proxy.anthropic.com", "www.claude.ai",
+        ),
+        "google-ai" to listOf("alkalimakersuite-pa.clients6.google.com"),
+        // Grok (с 1.10.38): xAI сам отказывает российским адресам («This service is not available in
+        // your region», проверено 21.10.2026), а в списке ru-ip-blocked из него только grok.x.com —
+        // grok.com и x.ai лежат в списке X (twitter), который идёт через WARP, то есть с российским
+        // адресом. Человек ставит приложение Grok (23.11) — его имена идут вместе со списком «закрытые
+        // для российских адресов». Поддомены x.ai у xAI на одних адресах (Cloudflare), но вход и API
+        // перечислены явно: адреса могут разойтись.
+        "ru-ip-blocked" to listOf(
+            "grok.com", "www.grok.com", "assets.grok.com",
+            "x.ai", "accounts.x.ai", "auth.x.ai", "api.x.ai", "imagine-public.x.ai",
+        ),
+    )
 
     /** ID категорий по умолчанию: то, что люди обычно и хотят пустить через WARP. */
     val DEFAULT_BLOCK_IDS = listOf("youtube", "discord", "telegram", "meta", "openai", "claude", "google-ai")
@@ -227,11 +309,11 @@ object AllowLists {
     }
 
     /** Скачивание: один список → текст. Возвращает null, если сеть молчит (тогда остаёмся на кеше). */
-    fun fetch(http: (String) -> String?, list: AllowList): Map<String, String> {
+    fun fetch(http: (String) -> String?, list: AllowList, sourceUrl: (path: String) -> String = ::url): Map<String, String> {
         val out = LinkedHashMap<String, String>()
-        out["domains"] = http(url(list.domains)) ?: return emptyMap()
-        list.subnetsV4?.let { out["v4"] = http(url(it)) ?: "" }
-        list.subnetsV6?.let { out["v6"] = http(url(it)) ?: "" }
+        out["domains"] = http(sourceUrl(list.domains)) ?: return emptyMap()
+        list.subnetsV4?.let { out["v4"] = http(sourceUrl(it)) ?: "" }
+        list.subnetsV6?.let { out["v6"] = http(sourceUrl(it)) ?: "" }
         return out
     }
 
