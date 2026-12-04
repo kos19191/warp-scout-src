@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-31: platform ChaCha20-Poly1305 fast path and avoid one receive-side ciphertext copy.
-        versionCode = 151
-        versionName = "1.10.51-beta3-31"
+        // Beta4-1: lock-free zero-alloc WG data plane + reliable MASQUE H2/TCP fallback.
+        versionCode = 152
+        versionName = "1.10.51-beta4-1"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

@@ -1,5 +1,6 @@
 package dev.warpscout.core.tunnel
 
+import dev.warpscout.core.crypto.Crypto
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,6 +21,12 @@ class MasqueDataPlane(
     private val tunReady: ((Long) -> Boolean)? = null,
     private val onTunnelUp: (() -> Unit)? = null,
     private val onFatal: ((String) -> Unit)? = null,
+    /**
+     * Клиентский IPv4 адрес туннеля для активной DNS-пробы (1.1.1.1:53) сразу после CONNECT-IP 200.
+     * Без пробы канал ждал пассивно, пока какое-нибудь приложение случайно отправит пакет, из-за
+     * чего startAndAwait успевал убить MASQUE по таймауту. null — не слать пробу (для тестов).
+     */
+    private val probeIpv4: String? = null,
     private val log: (String) -> Unit = {}
 ) {
     private val stopped = AtomicBoolean(false)
@@ -27,6 +34,8 @@ class MasqueDataPlane(
     private val fatalSent = AtomicBoolean(false)
     private val up = AtomicLong(0)
     private val down = AtomicLong(0)
+    @Volatile private var probePort: Int = 0
+    @Volatile private var probeTxId: Int = 0
 
     val bytesUp: Long get() = up.get()
     val bytesDown: Long get() = down.get()
@@ -39,8 +48,13 @@ class MasqueDataPlane(
         log("MASQUE H2: CONNECT-IP accepted; forwarding IP packets (no WireGuard handshake/rekey)")
         val tx = Thread({ sendLoop() }, "warpscout-masque-tx").apply { isDaemon = true }
         val rx = Thread({ receiveLoop() }, "warpscout-masque-rx").apply { isDaemon = true }
+        val probeSrc = DataProbe.ipv4Of(probeIpv4)
+        val probe = if (probeSrc != null) {
+            Thread({ probeLoop(probeSrc) }, "warpscout-masque-probe").apply { isDaemon = true }
+        } else null
         tx.start()
         rx.start()
+        probe?.start()
         try {
             rx.join()
         } catch (_: InterruptedException) {
@@ -49,8 +63,32 @@ class MasqueDataPlane(
             stop()
             tx.interrupt()
             rx.interrupt()
+            probe?.interrupt()
         }
         return !fatalSent.get()
+    }
+
+    private fun probeLoop(src: ByteArray) {
+        val port = DataProbe.randomPort(Crypto.random)
+        val txId = Crypto.random.nextInt(0x10000)
+        probePort = port
+        probeTxId = txId
+        val delaysMs = longArrayOf(0L, 1_500L, 2_000L)
+        for ((attempt, delay) in delaysMs.withIndex()) {
+            if (delay > 0L) {
+                try { Thread.sleep(delay) } catch (_: InterruptedException) { return }
+            }
+            if (stopped.get() || upSent.get()) return
+            val query = DataProbe.dnsQuery(src, port, txId)
+            try {
+                channel.sendPacket(query)
+                up.addAndGet(query.size.toLong())
+                if (attempt == 0) log("MASQUE H2: sent in-tunnel DNS probe to 1.1.1.1:53")
+            } catch (e: Exception) {
+                if (!stopped.get()) log("MASQUE H2: probe send failed: ${e.javaClass.simpleName}: ${e.message}")
+                return
+            }
+        }
     }
 
     private fun sendLoop() {
@@ -78,6 +116,12 @@ class MasqueDataPlane(
                 val packet = channel.receivePacket() ?: break
                 if (!validIpPacket(packet)) {
                     log("MASQUE: dropped malformed IP packet (${packet.size} bytes)")
+                    continue
+                }
+                val pPort = probePort
+                if (pPort != 0 && DataProbe.isReply(packet, pPort, probeTxId)) {
+                    down.addAndGet(packet.size.toLong())
+                    markUpIfBidirectional()
                     continue
                 }
                 // TUN принимает один IP-пакет на write; объединение пакетов сломает границы пакетов.

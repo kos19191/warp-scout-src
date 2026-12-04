@@ -930,10 +930,13 @@ class Prefs(private val context: Context) {
         }.getOrDefault(TuningPriority.LEGACY)
         set(v) = sp.edit().putString("tunnelPriority", v.name).apply()
 
-    /** Перед UDP-подбором проверять признаки белых списков; не заменяет рабочий UDP-транспорт. */
+    /** Перед UDP-подбором проверять признаки белых списков; при отказе UDP разрешает резерв MASQUE H2/TCP. */
     var considerWhitelist: Boolean
         get() = sp.getBoolean("considerWhitelist", false)
-        set(v) = sp.edit().putBoolean("considerWhitelist", v).apply()
+        set(v) {
+            sp.edit().putBoolean("considerWhitelist", v).apply()
+            pushToService()
+        }
 
     /**
      * «Браузер — только к нужным сайтам» (с 1.10.35, так решил человек 23.11): браузер среди
@@ -1524,6 +1527,7 @@ class Prefs(private val context: Context) {
             dpiOverrides = dpiOverrides,
             dpiCustom = dpiCustom,
             showStatusIcon = showStatusIcon,
+            considerWhitelist = considerWhitelist,
         )
     }
 

@@ -137,7 +137,32 @@ object Crypto {
     private val openCipherPerThread = ThreadLocal.withInitial { org.bouncycastle.crypto.modes.ChaCha20Poly1305() }
 
     /** JCA uses the platform provider (Conscrypt/BoringSSL on Android when available); BC stays as fallback. */
-    private class JcaAead(var seal: Cipher?, var open: Cipher?)
+    private class JcaAead(var seal: Cipher?, var open: Cipher?) {
+        var sealKeyBytes: ByteArray? = null
+        var sealKeySpec: SecretKeySpec? = null
+        var openKeyBytes: ByteArray? = null
+        var openKeySpec: SecretKeySpec? = null
+
+        fun keySpecFor(encrypt: Boolean, key: ByteArray): SecretKeySpec {
+            if (encrypt) {
+                val cachedBytes = sealKeyBytes
+                val cachedSpec = sealKeySpec
+                if (cachedSpec != null && cachedBytes != null && key.contentEquals(cachedBytes)) return cachedSpec
+                val spec = SecretKeySpec(key, "ChaCha20-Poly1305")
+                sealKeyBytes = key.copyOf()
+                sealKeySpec = spec
+                return spec
+            } else {
+                val cachedBytes = openKeyBytes
+                val cachedSpec = openKeySpec
+                if (cachedSpec != null && cachedBytes != null && key.contentEquals(cachedBytes)) return cachedSpec
+                val spec = SecretKeySpec(key, "ChaCha20-Poly1305")
+                openKeyBytes = key.copyOf()
+                openKeySpec = spec
+                return spec
+            }
+        }
+    }
     private val jcaAeadPerThread = ThreadLocal.withInitial {
         val seal = runCatching { Cipher.getInstance("ChaCha20-Poly1305") }.getOrNull()
         val open = runCatching { Cipher.getInstance("ChaCha20-Poly1305") }.getOrNull()
@@ -162,6 +187,18 @@ object Crypto {
         length: Int
     ): ByteArray = chachaPoly(true, key, nonce, plaintext, 0, length, aad)
 
+    /** Зашифровать прямо в целевой буфер [output] со смещением [outputOffset]; возвращает число записанных байт. */
+    fun chacha20Poly1305SealInto(
+        key: ByteArray,
+        nonce: ByteArray,
+        plaintext: ByteArray,
+        plaintextOffset: Int,
+        length: Int,
+        aad: ByteArray,
+        output: ByteArray,
+        outputOffset: Int,
+    ): Int = chachaPolyInto(true, key, nonce, plaintext, plaintextOffset, length, aad, output, outputOffset)
+
     fun chacha20Poly1305Open(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray, aad: ByteArray): ByteArray? =
         chacha20Poly1305Open(key, nonce, ciphertext, 0, ciphertext.size, aad)
 
@@ -179,6 +216,25 @@ object Crypto {
         null
     }
 
+    /**
+     * Расшифровать прямо в переиспользуемый буфер [output] со смещением [outputOffset] без
+     * аллокации выходного массива. Возвращает длину расшифрованных данных или -1 при неверном теге.
+     */
+    fun chacha20Poly1305OpenInto(
+        key: ByteArray,
+        nonce: ByteArray,
+        ciphertext: ByteArray,
+        ciphertextOffset: Int,
+        length: Int,
+        aad: ByteArray,
+        output: ByteArray,
+        outputOffset: Int,
+    ): Int = try {
+        chachaPolyInto(false, key, nonce, ciphertext, ciphertextOffset, length, aad, output, outputOffset)
+    } catch (e: Exception) {
+        -1
+    }
+
     private fun chachaPoly(
         encrypt: Boolean,
         key: ByteArray,
@@ -188,9 +244,33 @@ object Crypto {
         length: Int,
         aad: ByteArray,
     ): ByteArray {
+        val outLen = if (encrypt) length + 16 else length.coerceAtLeast(0)
+        val out = ByteArray(outLen)
+        val written = chachaPolyInto(encrypt, key, nonce, input, inputOffset, length, aad, out, 0)
+        return if (written == out.size) out else out.copyOf(written)
+    }
+
+    private fun chachaPolyInto(
+        encrypt: Boolean,
+        key: ByteArray,
+        nonce: ByteArray,
+        input: ByteArray,
+        inputOffset: Int,
+        length: Int,
+        aad: ByteArray,
+        output: ByteArray,
+        outputOffset: Int,
+    ): Int {
         require(nonce.size == 12) { "ChaCha20-Poly1305 nonce = 12 байт" }
         require(inputOffset >= 0 && length >= 0 && inputOffset <= input.size - length) {
             "диапазон $inputOffset+$length вне 0..${input.size}"
+        }
+        val minOut = if (encrypt) length + 16 else {
+            if (length < 16) throw javax.crypto.BadPaddingException("ChaCha20-Poly1305 ciphertext too short")
+            length - 16
+        }
+        require(outputOffset >= 0 && outputOffset <= output.size - minOut) {
+            "выходной буфер $outputOffset+$minOut вне 0..${output.size}"
         }
 
         val jca = jcaAeadPerThread.get()
@@ -199,13 +279,17 @@ object Crypto {
             try {
                 jcaCipher.init(
                     if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE,
-                    SecretKeySpec(key, "ChaCha20-Poly1305"),
+                    jca.keySpecFor(encrypt, key),
                     IvParameterSpec(nonce),
                 )
                 if (aad.isNotEmpty()) jcaCipher.updateAAD(aad)
-                val output = ByteArray(jcaCipher.getOutputSize(length))
-                val written = jcaCipher.doFinal(input, inputOffset, length, output, 0)
-                return if (written == output.size) output else output.copyOf(written)
+                val needed = jcaCipher.getOutputSize(length)
+                if (output.size - outputOffset >= needed) {
+                    return jcaCipher.doFinal(input, inputOffset, length, output, outputOffset)
+                }
+                val tmp = jcaCipher.doFinal(input, inputOffset, length)
+                System.arraycopy(tmp, 0, output, outputOffset, tmp.size)
+                return tmp.size
             } catch (e: javax.crypto.BadPaddingException) {
                 // Authentication failure is an invalid packet, not a reason to retry another engine.
                 if (!encrypt) throw e
@@ -226,10 +310,9 @@ object Crypto {
             org.bouncycastle.crypto.params.KeyParameter(key), 128, nonce, aad
         )
         c.init(encrypt, params)
-        val out = ByteArray(c.getOutputSize(length))
-        var n = c.processBytes(input, inputOffset, length, out, 0)
-        n += c.doFinal(out, n)
-        return if (n == out.size) out else out.copyOf(n)
+        var n = c.processBytes(input, inputOffset, length, output, outputOffset)
+        n += c.doFinal(output, outputOffset + n)
+        return n
     }
 
     /**

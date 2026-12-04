@@ -22,6 +22,7 @@ import dev.warpscout.app.TunnelLaneComparisonBridge
 import dev.warpscout.app.TunnelDebug
 import dev.warpscout.app.Prefs
 import dev.warpscout.app.KeyVault
+import dev.warpscout.app.MasqueAccountProvisioner
 import dev.warpscout.core.config.SplitRoutes
 import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.crypto.Crypto
@@ -38,11 +39,13 @@ import dev.warpscout.core.model.Endpoint
 import dev.warpscout.core.model.JunkChunk
 import dev.warpscout.core.model.JunkProfile
 import dev.warpscout.core.model.Verdict
+import dev.warpscout.core.model.WarpAccount
 import dev.warpscout.core.model.WarpConfig
 import dev.warpscout.core.net.EndpointPool
 import dev.warpscout.core.net.EndpointSpec
 import dev.warpscout.core.net.ExitSite
 import dev.warpscout.core.net.NetSettings
+import dev.warpscout.core.keys.KeySource
 import dev.warpscout.core.keys.MasqueKeySource
 import dev.warpscout.core.net.SpeedTest
 import dev.warpscout.core.net.TelegramChoice
@@ -895,8 +898,8 @@ class WarpVpnService : VpnService() {
         // хватало plane != null: после неудачного переподъёма мёртвый plane оставался в поле, и
         // следующее «Подключить» получало «уже поднимается или работает» — в журнале 18:44:38
         // первая точка перебора сгорела так впустую, а плитка в этом состоянии не делала ничего.
-        val planeRunning = plane != null && worker?.isAlive == true
-        if ((starting && plane == null) || planeRunning) {
+        val planeRunning = (plane != null || masquePlane != null) && worker?.isAlive == true
+        if ((starting && plane == null && masquePlane == null) || planeRunning) {
             // Повторное нажатие «Подключить» (кнопка, плитка быстрых настроек) не должно
             // поднимать второй туннель поверх первого — только напомнить, что уже работаем.
             // Работающий туннель «поднимающимся» не называем: раньше второе нажатие плитки
@@ -943,7 +946,7 @@ class WarpVpnService : VpnService() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (plane != null || tun != null) {
+        if (plane != null || masquePlane != null || tun != null) {
             // Прошлая попытка кончилась, но её plane и tun остались на месте: освобождаем их сами.
             TunnelDebug.stage("прошлая попытка закончилась, но не освободила туннель — освобождаю")
             epoch.incrementAndGet()
@@ -955,6 +958,9 @@ class WarpVpnService : VpnService() {
         // Проверочный подъём подбора (см. startAndWait): ему не нужен автозамер скорости — он
         // мерит сам, и два замера разом мешали бы друг другу.
         quietSession = explicit != null && intent?.getBooleanExtra(EXTRA_QUIET, false) == true
+        // Ручной старт снимает прежнюю 5-минутную паузу MASQUE-резерва, чтобы повторное «Подключить»
+        // могло сразу перейти на TCP при заблокированном UDP.
+        if (!redelivered && !quietSession) masqueRetryAfterMs = 0L
         // Подключение по кнопке/плитке — не автопереподъём: при неудаче сервис снимает себя, как
         // и раньше, иначе следующее ручное нажатие упрётся в «уже поднимается». Исключение —
         // старт без перебора в интерфейсе: мёртвую точку там меняет сам сервис (см. superviseStart).
@@ -1090,13 +1096,20 @@ class WarpVpnService : VpnService() {
         TunnelState.error = null
         TunnelState.gaveUp = false
         TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_STARTING
+        val masqueMode = text.lineSequence().any { it.trim() == MASQUE_MARKER }
         TunnelState.startedAt = System.currentTimeMillis()
         // Итог проверки связи и замер скорости — про прошлую сессию; у новой их ещё нет.
         TunnelState.clearLink()
         TunnelState.clearSpeed()
-        TunnelState.dataCheckAt = 0L
+        // Для MASQUE H2/TCP сразу отмечаем активную проверку/подъём, чтобы VpnTunnelController.startAndAwait
+        // не обрывал переключение на TCP по 5-секундному таймауту UDP-попытки.
+        TunnelState.dataCheckAt = if (masqueMode) System.currentTimeMillis() else 0L
+        if (masqueMode) {
+            TunnelState.status = "подключаюсь по Cloudflare MASQUE H2/TCP…"
+            TunnelStatusPublisher.request(urgent = true)
+        }
         freezeStreak = 0
-        TunnelDebug.reset()
+        if (!masqueMode) TunnelDebug.reset()
         createChannel()
         postNotification(getString(R.string.notif_starting))
 
@@ -1105,7 +1118,6 @@ class WarpVpnService : VpnService() {
         // экземпляр сервиса — это двойные рукопожатия и двойной расход, а не «просто лог»).
         TunnelDebug.stage("подъём: экземпляр ${System.identityHashCode(this)}, эпоха $myEpoch")
         TunnelDebug.stage("конфиг получен (${text.toByteArray().size} байт)")
-        val masqueMode = text.lineSequence().any { it.trim() == MASQUE_MARKER }
         val parsed = runCatching { WgConf.toWarpConfig(if (masqueMode) "Cloudflare MASQUE" else "WARP", text) }.getOrNull()
         if (parsed == null) {
             fail("конфиг не разбирается: нет PrivateKey или PublicKey", startId, myEpoch)
@@ -1944,6 +1956,7 @@ class WarpVpnService : VpnService() {
                     TunnelState.status = "туннель работает · Cloudflare MASQUE H2/TCP"
                     TunnelState.error = null
                     TunnelState.busy = false
+                    TunnelState.dataCheckAt = 0L
                     starting = false
                     TunnelDebug.ok("Cloudflare MASQUE: двусторонний IP-трафик подтверждён")
                     TunnelStatusPublisher.request(urgent = true)
@@ -1951,6 +1964,7 @@ class WarpVpnService : VpnService() {
                 }
             },
             onFatal = { reason -> TunnelDebug.error(reason) },
+            probeIpv4 = cfg.account.ipv4,
             log = { line -> TunnelDebug.stage(line) }
         )
         val thread = Thread({
@@ -1959,16 +1973,27 @@ class WarpVpnService : VpnService() {
                 false
             }
             if (myEpoch != epoch.get()) return@Thread
+            val wasUp = plane.tunnelUp
             TunnelState.up = false
+            TunnelState.dataCheckAt = 0L
             TunnelState.phase = TunnelStatus.PHASE_IDLE
             TunnelState.busy = false
             starting = false
             if (!stopped.get() && wanted && !destroyed) {
                 masqueRetryAfterMs = System.currentTimeMillis() + MASQUE_RETRY_COOLDOWN_MS
-                restartAfterNetworkChange(
-                    if (ok) "MASQUE CONNECT-IP stream closed" else "MASQUE CONNECT-IP failed",
-                    R.string.status_reconnect_silent
-                )
+                if (!wasUp && !autoRebind && !selfDrivenStart) {
+                    fail(
+                        if (ok) "MASQUE CONNECT-IP закрылся до подтверждения трафика"
+                        else "MASQUE H2/TCP не подтвердил двусторонний IP-трафик",
+                        startId,
+                        myEpoch
+                    )
+                } else {
+                    restartAfterNetworkChange(
+                        if (ok) "MASQUE CONNECT-IP stream closed" else "MASQUE CONNECT-IP failed",
+                        R.string.status_reconnect_silent
+                    )
+                }
             }
         }, "warpscout-masque-h2").apply { isDaemon = true }
         val committed = synchronized(life) {
@@ -1986,11 +2011,11 @@ class WarpVpnService : VpnService() {
             abandon()
             return
         }
-        TunnelState.status = "MASQUE H2/TCP подключён; жду двусторонний IP-трафик"
+        TunnelState.status = "MASQUE H2/TCP подключён; проверяю двусторонний IP-трафик"
         TunnelState.endpoint = connectedEndpointLabel(TunnelState.endpoint)
-        TunnelState.busy = false
-        starting = false
-        TunnelDebug.stage("MASQUE H2/TCP готов; выход по приложениям/спискам маршрутизируется через TUN")
+        TunnelState.dataCheckAt = System.currentTimeMillis()
+        TunnelStatusPublisher.request(urgent = true)
+        TunnelDebug.stage("MASQUE H2/TCP готов; отправлена DNS-проба, трафик маршрутизируется через TUN")
         postNotification(TunnelState.status)
         Thread({
             try { Thread.sleep(MASQUE_FIRST_TRAFFIC_TIMEOUT_MS) } catch (_: InterruptedException) { return@Thread }
@@ -2005,22 +2030,45 @@ class WarpVpnService : VpnService() {
             TunnelDebug.stage("MASQUE fallback disabled: Cloudflare auth, CONNECT-IP handshake and bidirectional IP traffic are not yet validated")
             return false
         }
-        if (quietSession || !isWarpPeer(cfg) || serviceSettings().primaryProton ||
-            !runCatching { Prefs(this).considerWhitelist }.getOrDefault(false)
-        ) return false
+        val settings = serviceSettings()
+        if (quietSession || !isWarpPeer(cfg) || settings.primaryProton) return false
+        val whitelistOn = settings.considerWhitelist ||
+            runCatching { Prefs(this).considerWhitelist }.getOrDefault(false)
+        if (!whitelistOn) {
+            TunnelDebug.stage("MASQUE H2/TCP резерв не запускаю: переключатель «Учитывать признаки белых списков» выключен")
+            return false
+        }
         if (System.currentTimeMillis() < masqueRetryAfterMs) {
             TunnelDebug.stage("MASQUE резерв временно на паузе после недавнего отказа")
             return false
         }
         if (!masqueFallbackAttempting.compareAndSet(false, true)) return true
+        // Сразу продлеваем окно ожидания startAndAwait, пока поток резерва поднимает TCP/HTTP2.
+        TunnelState.dataCheckAt = System.currentTimeMillis()
+        TunnelState.status = "UDP не прошёл — переключаюсь на MASQUE H2/TCP…"
+        TunnelStatusPublisher.request(urgent = true)
         Thread({
             try {
                 if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
                 TunnelDebug.stage("UDP/WireGuard не подтвердил рабочую сессию; переключатель белых списков включён — готовлю MASQUE H2/TCP резерв")
-                val account = MasqueKeySource(
-                    store = KeyVault(this).masqueAccountStore(),
-                    mirrors = emptyList()
-                ).account { TunnelDebug.stage(it) }
+                val vault = KeyVault(this)
+                val store = vault.masqueAccountStore()
+                val account = runCatching {
+                    MasqueKeySource(store = store, mirrors = emptyList()).account { TunnelDebug.stage(it) }
+                }.getOrElse {
+                    // Профиль ещё не регистрировался (или был сброшен): пробуем зарегистрировать его на лету.
+                    TunnelDebug.stage("MASQUE: локальный профиль не найден — регистрирую устройство Cloudflare")
+                    val raw = MasqueAccountProvisioner(applicationContext).registerAndEnroll { stage ->
+                        TunnelDebug.stage("MASQUE registration: $stage")
+                    }
+                    val parsed = KeySource.parseAccount(raw, "Cloudflare official registration")
+                        ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
+                    if (!MasqueKeySource.validMasqueKeys(parsed)) {
+                        throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
+                    }
+                    store.save(raw)
+                    parsed
+                }
                 if (!MasqueKeySource.validMasqueKeys(account)) throw IllegalStateException("MASQUE account keys are invalid")
                 if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
                 val endpointHost = account.masqueEndpoint ?: "162.159.198.2"
@@ -2028,19 +2076,18 @@ class WarpVpnService : VpnService() {
                     if (account.masqueEndpoint != null) "MASQUE: Cloudflare enrollment endpoint $endpointHost:443"
                     else "MASQUE: enrollment has no IPv4 peer endpoint; using fallback 162.159.198.2:443"
                 )
-                val masqueCfg = cfg.copy(
-                    name = "Cloudflare MASQUE",
+                val masqueText = buildMasqueConfigText(
                     account = account,
-                    endpoint = Endpoint(endpointHost, 443),
-                    junk = JunkLibrary.none(),
-                    mtu = cfg.mtu.coerceIn(576, 1280),
-                    comments = cfg.comments + "Cloudflare MASQUE H2/TCP reserve; client EC credentials"
+                    allowedIps = cfg.allowedIps,
+                    dns = cfg.dns,
+                    mtu = cfg.mtu,
+                    extraComments = cfg.comments
                 )
-                val masqueText = MASQUE_MARKER + "\n" + WgConf.render(masqueCfg)
                 TunnelDebug.stage("MASQUE credentials ready; retrying with direct CONNECT-IP (not WireGuard-over-TCP)")
                 startVpn(masqueText, startId)
             } catch (e: Exception) {
                 masqueRetryAfterMs = System.currentTimeMillis() + MASQUE_RETRY_COOLDOWN_MS
+                TunnelState.dataCheckAt = 0L
                 TunnelDebug.error("MASQUE reserve unavailable: ${e.javaClass.simpleName}: ${e.message?.take(180)}")
                 if (myEpoch == epoch.get() && !stopped.get() && !destroyed) {
                     fail("UDP tunnel failed and MASQUE reserve unavailable", startId, myEpoch)
@@ -7010,9 +7057,31 @@ class WarpVpnService : VpnService() {
         // User requested a real-device MASQUE fallback trial. This enables attempts but does not itself
         // imply that CONNECT-IP or bidirectional traffic has already passed end-to-end validation.
         private const val MASQUE_FALLBACK_E2E_VALIDATED = true
-        private const val MASQUE_MARKER = "# WarpScout-Transport: MASQUE-H2"
+        internal const val MASQUE_MARKER = "# WarpScout-Transport: MASQUE-H2"
         private const val MASQUE_FIRST_TRAFFIC_TIMEOUT_MS = 20_000L
         private const val MASQUE_RETRY_COOLDOWN_MS = 5 * 60 * 1000L
+
+        /** Собирает текст конфига с маркером прямого Cloudflare MASQUE H2/TCP (CONNECT-IP). */
+        internal fun buildMasqueConfigText(
+            account: WarpAccount,
+            allowedIps: String,
+            dns: List<String>,
+            mtu: Int,
+            extraComments: List<String> = emptyList(),
+        ): String {
+            val endpointHost = account.masqueEndpoint ?: "162.159.198.2"
+            val masqueCfg = WarpConfig(
+                name = "Cloudflare MASQUE",
+                account = account,
+                endpoint = Endpoint(endpointHost, 443),
+                junk = JunkLibrary.none(),
+                allowedIps = allowedIps.ifBlank { "0.0.0.0/0, ::/0" },
+                dns = dns,
+                mtu = mtu.coerceIn(576, 1280),
+                comments = extraComments + "Cloudflare MASQUE H2/TCP reserve; client EC credentials",
+            )
+            return MASQUE_MARKER + "\n" + WgConf.render(masqueCfg)
+        }
 
         /** Живой экземпляр сервиса в этом процессе (см. onCreate). */
         @Volatile

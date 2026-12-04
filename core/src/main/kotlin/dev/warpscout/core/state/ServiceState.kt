@@ -455,6 +455,11 @@ data class ServiceSettings(
     val dpiCustom: String = "",
     /** Показывать значок приложения в системной строке состояния при активном туннеле. */
     val showStatusIcon: Boolean = false,
+    /**
+     * Включён учёт признаков белых списков (резерв MASQUE H2/TCP при отказе UDP/WireGuard).
+     * Передаётся снимком в процесс `:vpn`, чтобы сервис не читал устаревший кеш SharedPreferences.
+     */
+    val considerWhitelist: Boolean = false,
 ) {
 
     /** Решение для автозапуска после загрузки/обновления с учётом явного разрешения после ручной остановки. */
@@ -497,6 +502,7 @@ data class ServiceSettings(
         "dpiOverrides" to JsonVal.arr(dpiOverrides.map { JsonVal.str(it) }),
         "dpiCustom" to JsonVal.str(dpiCustom),
         "showStatusIcon" to JsonVal.bool(showStatusIcon),
+        "considerWhitelist" to JsonVal.bool(considerWhitelist),
     ).render()
 
     companion object {
@@ -557,6 +563,7 @@ data class ServiceSettings(
                 dpiOverrides = strings(obj, "dpiOverrides"),
                 dpiCustom = obj.str("dpiCustom").orEmpty(),
                 showStatusIcon = obj.bool("showStatusIcon") ?: false,
+                considerWhitelist = obj.bool("considerWhitelist") ?: false,
             )
         }
     }

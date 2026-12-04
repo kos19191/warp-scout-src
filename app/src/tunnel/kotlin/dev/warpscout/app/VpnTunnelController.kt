@@ -68,6 +68,62 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     ): Boolean {
         if (isCancelled()) return false
         if (!startAt(config, requestedAt)) return false
+        return awaitTunnelUp(config.endpoint.render(), waitMs, isCancelled)
+    }
+
+    override fun startMasqueAndAwait(
+        allowedIps: String,
+        dns: List<String>,
+        mtu: Int,
+        waitMs: Int,
+        requestedAt: Long,
+        isCancelled: () -> Boolean,
+    ): Boolean {
+        if (isCancelled()) return false
+        runCatching { WarpVpnService.waitDown(3000) }
+        if (runCatching { VpnService.prepare(context) != null }.getOrDefault(true)) {
+            TunnelDebug.error(
+                "нет разрешения на VPN",
+                "открой приложение и нажми «Включить туннель» ещё раз — система спросит разрешение один раз"
+            )
+            return false
+        }
+        val account = runCatching {
+            val vault = KeyVault(context)
+            val store = vault.masqueAccountStore()
+            runCatching {
+                dev.warpscout.core.keys.MasqueKeySource(store = store, mirrors = emptyList()).account {
+                    TunnelDebug.stage(it)
+                }
+            }.getOrElse {
+                TunnelDebug.stage("MASQUE: локальный профиль не найден — регистрирую устройство Cloudflare")
+                val raw = MasqueAccountProvisioner(context.applicationContext).registerAndEnroll { stage ->
+                    TunnelDebug.stage("MASQUE registration: $stage")
+                }
+                val parsed = dev.warpscout.core.keys.KeySource.parseAccount(raw, "Cloudflare official registration")
+                    ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
+                if (!dev.warpscout.core.keys.MasqueKeySource.validMasqueKeys(parsed)) {
+                    throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
+                }
+                store.save(raw)
+                parsed
+            }
+        }.getOrElse { e ->
+            TunnelDebug.error("MASQUE H2/TCP недоступен: ${e.javaClass.simpleName}: ${e.message?.take(160)}")
+            return false
+        }
+        if (isCancelled()) return false
+        val masqueText = WarpVpnService.buildMasqueConfigText(
+            account = account,
+            allowedIps = allowedIps,
+            dns = dns,
+            mtu = mtu,
+        )
+        WarpVpnService.startWithText(context, masqueText, requestedAt)
+        return awaitTunnelUp("Cloudflare MASQUE H2/TCP", waitMs.coerceAtLeast(15_000), isCancelled)
+    }
+
+    private fun awaitTunnelUp(label: String, waitMs: Int, isCancelled: () -> Boolean): Boolean {
         val startMark = System.currentTimeMillis()
         var deadline = startMark + waitMs.coerceAtLeast(3000)
         var announced = false
@@ -82,7 +138,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
                 runCatching { dev.warpscout.app.status.TunnelStatusBus.refresh(context) }
             }
             if (TunnelState.up) {
-                TunnelDebug.ok("туннель работает: ${config.endpoint.render()}")
+                val activeEndpoint = TunnelState.endpoint.trim().ifBlank { label }
+                TunnelDebug.ok("туннель работает: $activeEndpoint")
                 return true
             }
             // Сервис уже сдался (или упал) — ждать дальше смысла нет. Но только если это про
@@ -91,10 +148,15 @@ class VpnTunnelController(private val context: Context) : TunnelController {
             // и в итоге работали два туннеля сразу (двойные рукопожатия, двойной расход).
             val ours = TunnelState.startedAt >= startMark
             // С 1.10.29 «работает» объявляется после проверки данных (до 3,5 с после рукопожатия).
-            // Пока она идёт, попытку не обрываем: иначе медленное рукопожатие плюс проверка не
-            // укладывались в 5 с, и рабочая точка уходила в «не поднялась».
+            // При переключении на MASQUE H2/TCP даём достаточное окно (до 15 с), чтобы startAndAwait
+            // не убивал TCP-резерв посреди TLS/CONNECT-IP рукопожатия.
             val checkAt = TunnelState.dataCheckAt
-            if (ours && checkAt > 0L) deadline = maxOf(deadline, checkAt + DATA_CHECK_WAIT_MS)
+            if (ours && checkAt > 0L) {
+                val isMasque = TunnelState.status.contains("MASQUE", ignoreCase = true) ||
+                    TunnelState.endpoint.contains("MASQUE", ignoreCase = true)
+                val extra = if (isMasque) MASQUE_CHECK_WAIT_MS else DATA_CHECK_WAIT_MS
+                deadline = maxOf(deadline, checkAt + extra)
+            }
             if (!announced && ours && System.currentTimeMillis() - startMark > 500 && WarpVpnService.gaveUp()) {
                 announced = true
                 // Причину уже назвал сервис, и она попадает в журнал отдельной строкой. Второй
@@ -206,6 +268,9 @@ class VpnTunnelController(private val context: Context) : TunnelController {
          * снимка между процессами.
          */
         private const val DATA_CHECK_WAIT_MS = 5_500L
+
+        /** Сколько ждать переключения и подтверждения двустороннего IP-трафика по MASQUE H2/TCP. */
+        private const val MASQUE_CHECK_WAIT_MS = 15_000L
     }
 }
 

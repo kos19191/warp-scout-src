@@ -84,19 +84,48 @@ class TcpGuard(
         }
     }
 
-    private data class Key(val v6: Boolean, val a: Long, val b: Long, val c: Long, val d: Long, val ports: Int)
+    private class Key(
+        var v6: Boolean = false,
+        var a: Long = 0L,
+        var b: Long = 0L,
+        var c: Long = 0L,
+        var d: Long = 0L,
+        var ports: Int = 0,
+    ) {
+        fun copy(): Key = Key(v6, a, b, c, d, ports)
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Key) return false
+            return v6 == other.v6 && ports == other.ports &&
+                a == other.a && b == other.b && c == other.c && d == other.d
+        }
+
+        override fun hashCode(): Int {
+            var r = if (v6) 1231 else 1237
+            r = 31 * r + ports
+            r = 31 * r + (a xor (a ushr 32)).toInt()
+            r = 31 * r + (b xor (b ushr 32)).toInt()
+            r = 31 * r + (c xor (c ushr 32)).toInt()
+            r = 31 * r + (d xor (d ushr 32)).toInt()
+            return r
+        }
+    }
 
     private class Parsed(
-        val v6: Boolean,
-        val srcOff: Int,
-        val dstOff: Int,
-        val sport: Int,
-        val dport: Int,
-        val seq: Int,
-        val ack: Int,
-        val flags: Int,
-        val payload: Int,
+        var v6: Boolean = false,
+        var srcOff: Int = 0,
+        var dstOff: Int = 0,
+        var sport: Int = 0,
+        var dport: Int = 0,
+        var seq: Int = 0,
+        var ack: Int = 0,
+        var flags: Int = 0,
+        var payload: Int = 0,
     )
+
+    private val parsedPerThread = ThreadLocal.withInitial { Parsed() }
+    private val lookupKeyPerThread = ThreadLocal.withInitial { Key() }
 
     private val flows = ConcurrentHashMap<Key, Flow>()
 
@@ -243,7 +272,7 @@ class TcpGuard(
                 s.v6, p.copyOfRange(s.srcOff, s.srcOff + n), s.sport, p.copyOfRange(s.dstOff, s.dstOff + n), s.dport,
                 created = if (synOnly) now else 0L
             )
-            f = flows.putIfAbsent(key, fresh) ?: fresh
+            f = flows.putIfAbsent(key.copy(), fresh) ?: fresh
         }
         f.lastUp = now
         if (rst) {
@@ -281,6 +310,7 @@ class TcpGuard(
         if (emitting.get() == true) return
         val now = clock()
         lastAnyDown = now
+        if (flows.isEmpty()) return
         val s = parse(p, off, len) ?: return
         val key = keyOf(s.v6, p, s.dstOff, s.srcOff, s.dport, s.sport)
         val f = flows[key] ?: return
@@ -430,18 +460,36 @@ class TcpGuard(
         val t = off + ipLen
         val doff = ((p[t + 12].toInt() ushr 4) and 0x0F) * 4
         if (doff < 20 || ipLen + doff > total) return null
-        return Parsed(
-            v6, srcOff, dstOff, u16(p, t), u16(p, t + 2), s32(p, t + 4), s32(p, t + 8),
-            p[t + 13].toInt() and 0xFF, total - ipLen - doff
-        )
+        val parsed = parsedPerThread.get() ?: Parsed()
+        parsed.v6 = v6
+        parsed.srcOff = srcOff
+        parsed.dstOff = dstOff
+        parsed.sport = u16(p, t)
+        parsed.dport = u16(p, t + 2)
+        parsed.seq = s32(p, t + 4)
+        parsed.ack = s32(p, t + 8)
+        parsed.flags = p[t + 13].toInt() and 0xFF
+        parsed.payload = total - ipLen - doff
+        return parsed
     }
 
-    private fun keyOf(v6: Boolean, p: ByteArray, appOff: Int, srvOff: Int, appPort: Int, srvPort: Int): Key =
+    private fun keyOf(v6: Boolean, p: ByteArray, appOff: Int, srvOff: Int, appPort: Int, srvPort: Int): Key {
+        val key = lookupKeyPerThread.get() ?: Key()
+        key.v6 = v6
+        key.ports = (appPort shl 16) or srvPort
         if (v6) {
-            Key(true, s64(p, appOff), s64(p, appOff + 8), s64(p, srvOff), s64(p, srvOff + 8), (appPort shl 16) or srvPort)
+            key.a = s64(p, appOff)
+            key.b = s64(p, appOff + 8)
+            key.c = s64(p, srvOff)
+            key.d = s64(p, srvOff + 8)
         } else {
-            Key(false, s32(p, appOff).toLong() and 0xFFFFFFFFL, s32(p, srvOff).toLong() and 0xFFFFFFFFL, 0L, 0L, (appPort shl 16) or srvPort)
+            key.a = s32(p, appOff).toLong() and 0xFFFFFFFFL
+            key.b = s32(p, srvOff).toLong() and 0xFFFFFFFFL
+            key.c = 0L
+            key.d = 0L
         }
+        return key
+    }
 
     companion object {
         /** Ответа по прежнему соединению нет столько — сбрасываем. */

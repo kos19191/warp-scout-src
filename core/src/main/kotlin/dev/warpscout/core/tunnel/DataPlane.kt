@@ -17,7 +17,21 @@ import java.util.concurrent.TimeUnit
 /** Куда отправлять собранные пакеты и откуда брать входящие (сокет, туннель, пара сокетов в тестах). */
 interface UdpChannel {
     fun send(packet: ByteArray)
+    /** Отправка первых [length] байт без копии, если канал это поддерживает. */
+    fun send(packet: ByteArray, length: Int) {
+        send(if (length == packet.size) packet else packet.copyOf(length))
+    }
     fun receive(): ByteArray?
+    /**
+     * Приём прямо в буфер вызывающего [buf] без выделения массива на каждый пакет.
+     * Возвращает длину пакета или -1 при таймауте/отсутствии пакета.
+     */
+    fun receiveInto(buf: ByteArray): Int {
+        val pkt = receive() ?: return -1
+        val n = minOf(pkt.size, buf.size)
+        System.arraycopy(pkt, 0, buf, 0, n)
+        return n
+    }
     fun close()
 }
 
@@ -39,6 +53,7 @@ class SocketUdpChannel(
      */
     private val rxBuf = ByteArray(4096)
     private val rxPacket = java.net.DatagramPacket(rxBuf, rxBuf.size)
+    private val txLock = Any()
     private val txPacket = java.net.DatagramPacket(ByteArray(1), 0)
 
     init {
@@ -51,21 +66,33 @@ class SocketUdpChannel(
         socket.soTimeout = timeoutMs
     }
 
-    override fun send(packet: ByteArray) {
+    override fun send(packet: ByteArray) = send(packet, packet.size)
+
+    override fun send(packet: ByteArray, length: Int) {
         // Пакет отправки переиспользуется: send() копирует данные в ядро сразу и не держит ссылку.
-        txPacket.data = packet
-        txPacket.length = packet.size
-        socket.send(txPacket)
+        // Замок только на txPacket — чтобы keepalive/probe и основной поток не перетирали его.
+        synchronized(txLock) {
+            txPacket.setData(packet, 0, length)
+            socket.send(txPacket)
+        }
     }
 
     override fun receive(): ByteArray? = try {
-        rxPacket.setLength(rxBuf.size)
+        rxPacket.setData(rxBuf, 0, rxBuf.size)
         socket.receive(rxPacket)
         // Копия нужна: буфер приёма переиспользуется, а расшифровка идёт уже после возврата.
         // Но это одна копия размера пакета вместо 64 КБ мусора на каждый пакет.
         rxPacket.data.copyOfRange(0, rxPacket.length)
     } catch (e: java.net.SocketTimeoutException) {
         null
+    }
+
+    override fun receiveInto(buf: ByteArray): Int = try {
+        rxPacket.setData(buf, 0, buf.size)
+        socket.receive(rxPacket)
+        rxPacket.length
+    } catch (e: java.net.SocketTimeoutException) {
+        -1
     }
 
     override fun close() {
@@ -282,6 +309,7 @@ class DataPlane(
 
     private val lock = Any()
     private var session: Wg.Session? = null
+    private var sendCounter: Long = 0L
     private var peerIndex: Int = 0
     private var localIndex: Int = 0
 
@@ -346,17 +374,23 @@ class DataPlane(
         val port = DataProbe.randomPort(Crypto.random)
         val txId = Crypto.random.nextInt(0x10000)
         val query = DataProbe.dnsQuery(src, port, txId)
-        val pkt = synchronized(lock) {
+        var sendKey: ByteArray? = null
+        var peer = 0
+        var counter = 0L
+        synchronized(lock) {
             val s = session ?: return false
-            val (bytes, next) = Wg.buildTransport(peerIndex, s, query)
-            session = next
-            bytes
+            sendKey = s.sendKey
+            peer = peerIndex
+            counter = sendCounter++
         }
+        val key = sendKey ?: return false
+        val pkt = ByteArray(32 + query.size)
+        val pktLen = Wg.encryptTransportInto(peer, key, counter, query, query.size, pkt)
         // Порт и номер — до отправки: ответ может прийти раньше, чем вернётся send().
         probeTxId = txId
         probePort = port
         probeSentAt = System.currentTimeMillis()
-        sendTracked(pkt)
+        sendTracked(pkt, pktLen)
         return true
     }
 
@@ -436,10 +470,12 @@ class DataPlane(
     // --------------------------------------------------------------- читатель
 
     private fun readerLoop() {
+        val rxBuf = ByteArray(4096)
+        val plainBuf = ByteArray(4096)
         while (!stopped) {
             // Закрытие сокета при stop() — штатный выход, а не ошибка: ловим и уходим.
-            val pkt = try {
-                udp.receive()
+            val n = try {
+                udp.receiveInto(rxBuf)
             } catch (e: java.net.PortUnreachableException) {
                 // ICMP port unreachable — сервер явно сказал «на этом порту WARP нет». Это не
                 // потеря пакета и не «сеть пропала»: точка мертва прямо сейчас, и ждать остальные
@@ -453,19 +489,19 @@ class DataPlane(
             } catch (e: Exception) {
                 if (!stopped) log("чтение сокета: ${e.javaClass.simpleName}: ${e.message}")
                 return
-            } ?: continue
-            if (pkt.isEmpty()) continue
+            }
+            if (n <= 0) continue
             // Любой пришедший пакет (даже чужой/мусорный) значит, что путь до сервера жив.
             lastRxAt = System.currentTimeMillis()
             burstPackets = 0
             burstStartAt = 0L
             stallReported = false
             suspectReported = false
-            val type = if (pkt.size >= 4) Crypto.readLe32(pkt, 0) else -1
+            val type = if (n >= 4) Crypto.readLe32(rxBuf, 0) else -1
             when (type) {
                 // Ответ на инициацию (в том числе на rekey) или cookie reply — отдаём ожидающему.
-                Wg.TYPE_RESPONSE, Wg.TYPE_COOKIE -> handshakeInbox.offer(pkt)
-                Wg.TYPE_TRANSPORT -> deliver(pkt)
+                Wg.TYPE_RESPONSE, Wg.TYPE_COOKIE -> handshakeInbox.offer(rxBuf.copyOf(n))
+                Wg.TYPE_TRANSPORT -> deliver(rxBuf, n, plainBuf)
                 else -> Unit // junk/чужое: молча игнорируем, иначе журнал забьётся мусором
             }
         }
@@ -475,9 +511,9 @@ class DataPlane(
      * Отправка с распознаванием «сеть ушла». Одиночный сбой — норма (UDP теряется постоянно);
      * пять подряд с ошибкой маршрута/доступа — это уже мёртвый сокет, о котором надо сказать наверх.
      */
-    private fun sendTracked(pkt: ByteArray) {
+    private fun sendTracked(pkt: ByteArray, length: Int = pkt.size) {
         val error = try {
-            udp.send(pkt)
+            udp.send(pkt, length)
             null
         } catch (e: Exception) {
             e
@@ -498,25 +534,40 @@ class DataPlane(
         }
     }
 
-    private fun deliver(pkt: ByteArray) {
-        val plain = synchronized(lock) {
-            val s = session ?: return
-            val opened = Wg.openTransport(pkt, localIndex, s)
-            if (opened != null) {
-                session = opened.second
-                opened.first
+    private fun deliver(pkt: ByteArray, pktLen: Int, plainBuf: ByteArray) {
+        if (pktLen < 32) return
+        val recvIndex = Crypto.readLe32(pkt, 4)
+        val counter = Crypto.readLe64(pkt, 8)
+        // Под замком — только выбор сессии по receiver_index; AEAD идёт вне lock, чтобы
+        // поток отправки (TCP ACK при скачивании) и поток приёма не блокировали друг друга.
+        val target = synchronized(lock) {
+            val s = session
+            if (s != null && recvIndex == localIndex) {
+                s
             } else {
-                val ps = prevSession ?: return
-                val old = Wg.openTransport(pkt, prevLocalIndex, ps) ?: return
-                prevSession = old.second
-                old.first
+                val ps = prevSession
+                if (ps != null && recvIndex == prevLocalIndex) ps else null
+            }
+        } ?: return
+        val acceptable = synchronized(target.replayWindow) {
+            target.replayWindow.isAcceptable(counter)
+        }
+        if (!acceptable) return
+        val plainLen = Wg.decryptTransportInto(pkt, pktLen, target.receiveKey, counter, plainBuf)
+        if (plainLen < 0) return
+        val accepted = synchronized(target.replayWindow) {
+            if (target.replayWindow.isAcceptable(counter)) {
+                target.replayWindow.mark(counter)
+                true
+            } else {
+                false
             }
         }
-        if (plain.isEmpty()) return
+        if (!accepted || plainLen == 0) return
         // Ответ на нашу пробу данных — не для приложений: считаем его и в tun не пишем. Иначе
         // система ответила бы на него «порт закрыт», и этот ответ ушёл бы обратно в туннель.
         val port = probePort
-        if (port != 0 && DataProbe.isReply(plain, port, probeTxId)) {
+        if (port != 0 && DataProbe.isReply(plainBuf, port, probeTxId, plainLen)) {
             if (probeReplyMs < 0L) probeReplyMs = (System.currentTimeMillis() - probeSentAt).coerceAtLeast(0L)
             probeReplies += 1
             return
@@ -524,8 +575,8 @@ class DataPlane(
         try {
             // Одна запись = один IP-пакет для Android TUN; склеивать пакеты в один write нельзя.
             // В приложении это FileOutputStream без буфера: flush() был бы no-op, не syscall, поэтому не вызываем.
-            tunOutput.write(plain)
-            bytesDown += plain.size
+            tunOutput.write(plainBuf, 0, plainLen)
+            bytesDown += plainLen
             lastUserTrafficAt = System.currentTimeMillis()
         } catch (e: java.io.IOException) {
             // EIO/EBADF на запись в tun — это закрытый файловый дескриптор, а не сбой данных:
@@ -675,6 +726,7 @@ class DataPlane(
                 prevLocalIndex = 0
             }
             session = s
+            sendCounter = s.sendCounter
             peerIndex = peer
             localIndex = local
             sessionStartedAt = System.currentTimeMillis()
@@ -888,13 +940,19 @@ class DataPlane(
     }
 
     private fun sendKeepalive() {
-        val pkt = synchronized(lock) {
+        var sendKey: ByteArray? = null
+        var peer = 0
+        var counter = 0L
+        synchronized(lock) {
             val s = session ?: return
-            val (bytes, next) = Wg.buildTransport(peerIndex, s, ByteArray(0))
-            session = next
-            bytes
+            sendKey = s.sendKey
+            peer = peerIndex
+            counter = sendCounter++
         }
-        sendTracked(pkt)
+        val key = sendKey ?: return
+        val pkt = ByteArray(32)
+        val pktLen = Wg.encryptTransportInto(peer, key, counter, Crypto.EMPTY_AAD, 0, pkt)
+        sendTracked(pkt, pktLen)
         keepalivesSent += 1
         // Отметку времени ставим даже при ошибке: иначе таймер будет пытаться слать keepalive
         // вплотную, пока сеть не вернётся.
@@ -927,6 +985,7 @@ class DataPlane(
     private fun tunToUdp() {
         val mtu = config.mtu.coerceIn(576, 1420)
         val buf = ByteArray(mtu)
+        val txBuf = ByteArray(mtu + 64)
         while (!stopped) {
             val n = try {
                 tunInput.read(buf)
@@ -969,23 +1028,28 @@ class DataPlane(
                     kickTimer()
                 }
             }
-            // Без копии: буфер tun переиспользуется, а длина передаётся отдельно. Раньше под
-            // каждый пакет делался ByteArray(n) только ради того, чтобы «подрезать» буфер.
-            val packet: ByteArray? = synchronized(lock) {
+            // Под замком — только резервирование ключа и счётчика; шифрование идёт вне lock
+            // прямо в переиспользуемый txBuf без аллокаций на пакет.
+            var sendKey: ByteArray? = null
+            var peer = 0
+            var counter = 0L
+            synchronized(lock) {
                 val s = session
-                if (s == null) null else {
-                    val (pkt, next) = Wg.buildTransport(peerIndex, s, buf, n)
-                    session = next
-                    pkt
+                if (s != null) {
+                    sendKey = s.sendKey
+                    peer = peerIndex
+                    counter = sendCounter++
                 }
             }
-            if (packet == null) {
+            val key = sendKey
+            if (key == null) {
                 // Сессии нет (только что стартовали или идёт rekey) — пакет теряем, но туннель живой.
                 runCatching { Thread.sleep(20) }
                 continue
             }
+            val txLen = Wg.encryptTransportInto(peer, key, counter, buf, n, txBuf)
             try {
-                sendTracked(packet)
+                sendTracked(txBuf, txLen)
                 bytesUp += n
                 noteUserPacketSent()
             } catch (e: Exception) {

@@ -323,6 +323,65 @@ object Wg {
         return ProbeReply(ResponseKind.HANDSHAKE_RESPONSE, respEph, Session(t3, t2), peerSenderIndex)
     }
 
+    private val noncePerThread = ThreadLocal.withInitial { ByteArray(12) }
+
+    private fun putLe32(dst: ByteArray, offset: Int, value: Int) {
+        dst[offset] = (value and 0xFF).toByte()
+        dst[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+        dst[offset + 2] = ((value ushr 16) and 0xFF).toByte()
+        dst[offset + 3] = ((value ushr 24) and 0xFF).toByte()
+    }
+
+    private fun threadNonce(counter: Long): ByteArray {
+        val nonce = noncePerThread.get() ?: ByteArray(12)
+        nonce[0] = 0; nonce[1] = 0; nonce[2] = 0; nonce[3] = 0
+        putLe64(nonce, 4, counter)
+        return nonce
+    }
+
+    /**
+     * Зашифровать transport-пакет прямо в [out] без промежуточных аллокаций и без удержания замка
+     * на сессии: счётчик [counter] резервируется вызывающим под коротким замком заранее.
+     * Возвращает полную длину пакета (`32 + dataLength`).
+     */
+    fun encryptTransportInto(
+        receiverIndex: Int,
+        sendKey: ByteArray,
+        counter: Long,
+        data: ByteArray,
+        dataLength: Int,
+        out: ByteArray,
+    ): Int {
+        putLe32(out, 0, TYPE_TRANSPORT)
+        putLe32(out, 4, receiverIndex)
+        putLe64(out, 8, counter)
+        val nonce = threadNonce(counter)
+        val sealed = Crypto.chacha20Poly1305SealInto(
+            sendKey, nonce, data, 0, dataLength, Crypto.EMPTY_AAD, out, 16
+        )
+        return 16 + sealed
+    }
+
+    /**
+     * Расшифровать transport-пакет из `packet[0 until packetLength]` прямо в [out] без промежуточных
+     * аллокаций. Вызывающий уже проверил заголовок, индекс получателя и окно повторов, а после
+     * успешной расшифровки обязан отметить [counter] в [Session.replayWindow].
+     * Возвращает длину расшифрованных данных или -1 при неверном теге.
+     */
+    fun decryptTransportInto(
+        packet: ByteArray,
+        packetLength: Int,
+        receiveKey: ByteArray,
+        counter: Long,
+        out: ByteArray,
+    ): Int {
+        if (packetLength < 32) return -1
+        val nonce = threadNonce(counter)
+        return Crypto.chacha20Poly1305OpenInto(
+            receiveKey, nonce, packet, 16, packetLength - 16, Crypto.EMPTY_AAD, out, 0
+        )
+    }
+
     /**
      * Transport-пакет (type=4): `type | receiver | counter | AEAD(sendKey, nonce=counter, data, ∅)`.
      * Возвращает пакет и сессию с увеличенным счётчиком отправки.
@@ -341,11 +400,7 @@ object Wg {
         dataLength: Int
     ): Pair<ByteArray, Session> {
         val out = ByteArray(32 + dataLength)
-        Crypto.le32(TYPE_TRANSPORT).copyInto(out, 0)
-        Crypto.le32(receiverIndex).copyInto(out, 4)
-        putLe64(out, 8, session.sendCounter)
-        val nonce = ByteArray(12).also { putLe64(it, 4, session.sendCounter) }
-        Crypto.chacha20Poly1305Seal(session.sendKey, nonce, data, Crypto.EMPTY_AAD, dataLength).copyInto(out, 16)
+        encryptTransportInto(receiverIndex, session.sendKey, session.sendCounter, data, dataLength, out)
         return out to session.copy(sendCounter = session.sendCounter + 1)
     }
 
@@ -363,7 +418,7 @@ object Wg {
         if (Crypto.readLe32(packet, 4) != receiverIndex) return null
         val counter = Crypto.readLe64(packet, 8)
         if (!session.replayWindow.isAcceptable(counter)) return null
-        val nonce = ByteArray(12).also { putLe64(it, 4, counter) }
+        val nonce = threadNonce(counter)
         // AEAD accepts an offset/length: don't copy the ciphertext out of the UDP packet first.
         val plain = Crypto.chacha20Poly1305Open(
             session.receiveKey, nonce, packet, 16, packet.size - 16, Crypto.EMPTY_AAD

@@ -292,6 +292,54 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             val ran = dataPlane.run()
             check("MASQUE CONNECT-IP считает канал рабочим только после IP в обе стороны",
                 ran && upEvent && dataPlane.bytesUp == 20L && dataPlane.bytesDown == 20L && out.size() == 20 && closed.get())
+
+            // Активная DNS-проба в MASQUE: канал подтверждается сам без трафика приложений и ответ не течёт в TUN.
+            val probeSent = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
+            val probeLatch = java.util.concurrent.CountDownLatch(1)
+            val probeFake = object : dev.warpscout.core.tunnel.IpPacketChannel {
+                override fun sendPacket(packet: ByteArray) {
+                    if (probeSent.compareAndSet(null, packet.copyOf())) probeLatch.countDown()
+                }
+                override fun receivePacket(): ByteArray? {
+                    if (!probeLatch.await(2, java.util.concurrent.TimeUnit.SECONDS)) return null
+                    val q = probeSent.get() ?: return null
+                    if (q.size < 40) return null
+                    val srcPort = ((q[20].toInt() and 0xff) shl 8) or (q[21].toInt() and 0xff)
+                    val txId = ((q[28].toInt() and 0xff) shl 8) or (q[29].toInt() and 0xff)
+                    val dnsReply = ByteArray(12).apply {
+                        this[0] = (txId ushr 8).toByte()
+                        this[1] = txId.toByte()
+                        this[2] = 0x81.toByte()
+                    }
+                    return dev.warpscout.core.tunnel.DataProbe.udp4(
+                        dev.warpscout.core.tunnel.DataProbe.TARGET,
+                        dev.warpscout.core.tunnel.DataProbe.TARGET_PORT,
+                        byteArrayOf(172.toByte(), 16, 0, 2),
+                        srcPort,
+                        dnsReply,
+                    )
+                }
+                override fun close() = Unit
+            }
+            val probeOut = java.io.ByteArrayOutputStream()
+            var probeUp = false
+            lateinit var probePlane: dev.warpscout.core.tunnel.MasqueDataPlane
+            probePlane = dev.warpscout.core.tunnel.MasqueDataPlane(
+                channel = probeFake,
+                tunInput = java.io.ByteArrayInputStream(ByteArray(0)),
+                tunOutput = probeOut,
+                onTunnelUp = { probeUp = true; probePlane.stop() },
+                probeIpv4 = "172.16.0.2/32",
+            )
+            val probeRan = probePlane.run()
+            check("MASQUE: активная DNS-проба подтверждает канал сама и не пишет ответ в TUN",
+                probeRan && probeUp && probeSent.get() != null && probeOut.size() == 0)
+
+            val wsSettings = dev.warpscout.core.state.ServiceSettings(considerWhitelist = true)
+            expect("настройки сервиса: considerWhitelist переживает JSON",
+                dev.warpscout.core.state.ServiceSettings.fromJson(wsSettings.toJson())?.considerWhitelist, true)
+            expect("настройки сервиса: старый снимок без considerWhitelist = false",
+                dev.warpscout.core.state.ServiceSettings.fromJson("{}")?.considerWhitelist, false)
         }
         section("отмена подбора") {
             scanCancel()
@@ -1916,6 +1964,27 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val prefixedCiphertext = ByteArray(ct.size + 9).also { ct.copyInto(it, 4) }
         val openedRange = Crypto.chacha20Poly1305Open(key, nonce, prefixedCiphertext, 4, ct.size, aad)
         check("chachapoly: расшифровка диапазона без копии", openedRange?.contentEquals(pt) == true)
+        val intoCt = ByteArray(ct.size + 16)
+        val sealedIntoLen = Crypto.chacha20Poly1305SealInto(key, nonce, pt, 0, pt.size, aad, intoCt, 8)
+        check("chachapoly: sealInto совпадает побайтно", sealedIntoLen == ct.size && intoCt.copyOfRange(8, 8 + sealedIntoLen).contentEquals(ct))
+        val intoPt = ByteArray(pt.size + 32)
+        val openedIntoLen = Crypto.chacha20Poly1305OpenInto(key, nonce, intoCt, 8, sealedIntoLen, aad, intoPt, 0)
+        check("chachapoly: openInto без аллокации расшифровывает верно", openedIntoLen == pt.size && intoPt.copyOf(openedIntoLen).contentEquals(pt))
+        val badCt = intoCt.copyOf().also { it[8] = (it[8].toInt() xor 0x01).toByte() }
+        check("chachapoly: openInto отвергает битый тег (-1)", Crypto.chacha20Poly1305OpenInto(key, nonce, badCt, 8, sealedIntoLen, aad, intoPt, 0) == -1)
+        val key2 = key.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+        val intoCt2 = ByteArray(pt.size + 16)
+        val sealed2 = Crypto.chacha20Poly1305SealInto(key2, nonce, pt, 0, pt.size, aad, intoCt2, 0)
+        val opened2 = Crypto.chacha20Poly1305OpenInto(key2, nonce, intoCt2, 0, sealed2, aad, intoPt, 0)
+        check("chachapoly: смена ключа (кеш SecretKeySpec) работает корректно", opened2 == pt.size && intoPt.copyOf(opened2).contentEquals(pt))
+        val wgTxBuf = ByteArray(128)
+        val wgRxBuf = ByteArray(128)
+        val wgSession = Wg.Session(sendKey = key, receiveKey = key)
+        val wgTxLen = Wg.encryptTransportInto(0x11223344, key, 7L, pt, pt.size, wgTxBuf)
+        val wgRef = Wg.buildTransport(0x11223344, wgSession.copy(sendCounter = 7L), pt).first
+        check("wg: encryptTransportInto совпадает с buildTransport", wgTxLen == wgRef.size && wgTxBuf.copyOf(wgTxLen).contentEquals(wgRef))
+        val wgRxLen = Wg.decryptTransportInto(wgTxBuf, wgTxLen, key, 7L, wgRxBuf)
+        check("wg: decryptTransportInto расшифровывает пакет без копий", wgRxLen == pt.size && wgRxBuf.copyOf(wgRxLen).contentEquals(pt))
         check("chachapoly: рабочая JCA-проверка параметров доступна", jcaChaChaAvailable())
 
         val jca = javax.crypto.Cipher.getInstance("ChaCha20-Poly1305")
