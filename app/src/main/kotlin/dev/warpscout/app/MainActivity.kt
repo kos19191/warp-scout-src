@@ -2452,17 +2452,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Открыть/продолжить пошаговый тест; не меняет VPN автоматически. */
     private fun handleGuidedSpeedDiagnostic() {
         if (speedComparisonRunning) return
-        if (networkDiagnosticRunning || engine.running || availChecking || dpiChecking) {
+        if (networkDiagnosticRunning || engine.running || Availability.processBound(this) || availChecking || dpiChecking) {
             banner(getString(R.string.network_diag_busy), error = true)
             return
         }
         val active = speedCompareStore.getBoolean("active", false)
         val route = detectSpeedRoute()
         if (!active) {
-            if (route.kind != "wily") {
-                banner(getString(R.string.speed_compare_need_warp), error = true)
-                return
-            }
             speedCompareStore.edit()
                 .putBoolean("active", true)
                 .putLong("startedAt", System.currentTimeMillis())
@@ -2526,7 +2522,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             appendLine("Этап ${speedCompareStore.getInt("step", 0) + 1}: $label")
             appendLine("обнаружение: ${route.kind}; системная сеть: $network")
             appendLine("WilyScout endpoint: $endpoint; MTU: $mtu")
-            appendLine("правила выхода приложений в WilyScout: $appRoutes")
+            appendLine("правила выхода приложений в WilyScout (справочно, не маршрут пробного сокета): $appRoutes")
             appendLine("время начала: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(startedAt))}")
         }
         TunnelDebug.note("Сравнение маршрутов: ${header.trim().replace("\n", "; ")}")

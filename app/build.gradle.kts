@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta3-23: guided, resumable comparison across WilyScout, direct, and external VPN routes.
-        versionCode = 143
-        versionName = "1.10.51-beta3-23"
+        // Beta3-24: route checks can start on the currently active system network, with explicit probe scope.
+        versionCode = 144
+        versionName = "1.10.51-beta3-24"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

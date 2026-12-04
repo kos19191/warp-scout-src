@@ -163,10 +163,10 @@
     <string name="tunnel_state_idle">туннель не запущен</string>
     <string name="btn_tunnel_refresh">Обновить журнал</string>
     <string name="btn_tunnel_copy">Скопировать журнал</string>
-    <string name="btn_speed_test">Измерить скорость через туннель</string>
+    <string name="btn_speed_test">Скорость WilyScout/WARP (при подключении)</string>
     <string name="btn_speed_test_running">Измеряю…</string>
     <string name="btn_speed_test_again">Повторить замер скорости</string>
-    <string name="speed_test_hint">Полный тест скачивает до 10 МБ за 6 секунд. Показывает скорость загрузки через текущий туннель, не скорость отправки. Для сравнения оставьте ту же сеть и настройки; результат зависит также от Cloudflare и точки выхода.</string>
+    <string name="speed_test_hint">Этот отдельный тест работает только с подключённым WilyScout и измеряет загрузку через его туннель (до 10 МБ, максимум 6 секунд). Он не проверяет другие VPN и не измеряет скорость отправки.</string>
     <string name="speed_tuning_hint">На скорость могут влиять сеть, точка входа/выхода и настройки MTU, DNS и профиля шума. При сравнении меняйте только один параметр за раз. Переключатели автозамера и смены точки при заморозке управляют автоматикой, но сами не ускоряют канал. Приоритет «Скорость/надёжность» влияет на выбор точки, а не ускоряет уже подключённый туннель.</string>
     <string name="speed_test_need_tunnel">Для замера сначала подключите туннель.</string>
     <string name="speed_test_started">Полный замер скорости начат — до 10 МБ трафика.</string>
@@ -589,12 +589,11 @@
     <string name="avail_direct_none">Без VPN ещё не проверяли: эта проверка идёт при подборе, если включена в «Что проверять».</string>
     <string name="avail_check_now">Проверить доступность</string>
     <string name="network_diag_global_button">Глобальная диагностика сети</string>
-    <string name="speed_compare_start">Начать сравнение маршрутов</string>
+    <string name="speed_compare_start">Проверить текущий маршрут</string>
     <string name="speed_compare_continue">Продолжить сравнение</string>
     <string name="speed_compare_measure">Снять замер этого режима</string>
     <string name="speed_compare_running">Идёт замер…</string>
-    <string name="speed_compare_hint">Пошагово сравнивает один и тот же Cloudflare-тест (загрузка и отправка), контрольную загрузку официального APK с IPv4-адреса Telegram и ответы YouTube/Instagram. Это не CDN Telegram-медиа. Сначала подключите WilyScout; затем можно переключиться на прямую сеть или другой VPN и продолжить. Если у другого VPN включён выбор приложений, добавьте WilyScout. Проверка YouTube/Instagram — только HTTPS-ответ, не скорость видео.</string>
-    <string name="speed_compare_need_warp">Для первого этапа подключите WilyScout/WARP. После него можно будет измерить прямую сеть и другие VPN.</string>
+    <string name="speed_compare_hint">Можно запускать с WilyScout, другим VPN или без VPN. Сравниваются запросы самого WilyScout: Cloudflare download/upload, загрузка контрольного APK через сеть Telegram и HTTPS-ответы страниц YouTube/Instagram. Это не измерение трафика UID самих приложений и не скорости видео/ленты. С другим VPN разрешите WilyScout в его списке приложений; иначе запросы могут идти мимо него. Для нового маршрута нажмите «Продолжить».</string>
     <string name="speed_compare_no_route">Не удалось определить активный маршрут. Проверьте подключение VPN и попробуйте ещё раз.</string>
     <string name="speed_compare_confirm_title">Подтвердите режим</string>
     <string name="speed_compare_confirm_message">Сейчас обнаружено: %1$s. Введите короткое имя этого режима (например, «WilyScout/WARP», «без VPN» или «Amnezia») и запустите пробу. Если у VPN раздельное туннелирование, проверьте, что WilyScout разрешён в нём.</string>
