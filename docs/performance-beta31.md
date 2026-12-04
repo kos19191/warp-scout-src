@@ -21,6 +21,8 @@ Use the same phone, network, test endpoint, and app routing both before and afte
 
 Next candidate after this isolated experiment: reduce time holding `DataPlane.lock` across AEAD, but only with explicit session-generation, send-counter, and replay-window tests. Do not parallelize packet decryption or change batching until there is evidence they are the next bottleneck.
 
-## Beta numbering convention
+## Beta numbering convention and handoff
 
-For requests to publish a beta, continue the existing trailing beta build number by one and increment `versionCode` by one. Last published: `1.10.51-beta3-30` (`versionCode 150`); next: `1.10.51-beta3-31` (`versionCode 151`).
+For requests to publish a beta, continue the existing trailing beta build number by one and increment `versionCode` by one. Beta `1.10.51-beta3-31` (`versionCode 151`) is now published at https://github.com/kos19191/warp-scout-src/releases/tag/v1.10.51-beta3-31. The next beta request should use `1.10.51-beta3-32` (`versionCode 152`).
+
+Keep this note current when new on-device observations arrive. On a follow-up, read this file and the current version in `app/build.gradle.kts` before repeating diagnosis or choosing the next beta number.
