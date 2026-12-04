@@ -71,7 +71,6 @@
                   — в «Настройках».
                 -->
                 <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/cardConnect"
                     style="@style/Card.Panel"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -240,7 +239,6 @@
                 </com.google.android.material.card.MaterialCardView>
 
                 <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/cardLastTune"
                     style="@style/Card.Section"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -292,7 +290,6 @@
                         android:padding="@dimen/space_l">
 
                         <TextView
-                            android:id="@+id/textTop3Title"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/top3_title"
@@ -380,7 +377,6 @@
                     android:text="@string/section_endpoints" />
 
                 <com.google.android.material.textfield.TextInputLayout
-                    android:id="@+id/tilHosts"
                     style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -401,7 +397,6 @@
                     android:orientation="horizontal">
 
                     <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/tilPorts"
                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -416,7 +411,6 @@
                     </com.google.android.material.textfield.TextInputLayout>
 
                     <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/tilCount"
                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -1529,7 +1523,6 @@
                         android:id="@+id/dpiStrategyAccordionHead"
                         style="@style/SettingsGroupHead">
                         <TextView
-                            android:id="@+id/textDpiStrategyHead"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
@@ -1568,7 +1561,6 @@
                         android:orientation="vertical" />
 
                     <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/tilDpiCustom"
                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1716,7 +1708,6 @@
                     style="@style/SettingsGroupBody">
 
                     <TextView
-                        android:id="@+id/textTgProxyHint"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/tg_proxy_hint"
