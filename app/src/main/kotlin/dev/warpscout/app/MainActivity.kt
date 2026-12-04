@@ -79,6 +79,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private val buttonFeedbackOriginals = java.util.IdentityHashMap<MaterialButton, CharSequence>()
     @Volatile private var requestedSpeedTestAt = 0L
     @Volatile private var requestedSpeedBaselineAt = 0L
+    private val speedCompareStore by lazy { getSharedPreferences("guided_speed_comparison", MODE_PRIVATE) }
+    private var speedComparisonRunning = false
     /** Продолжение поиска после системного разрешения VPN. */
     private var pendingVpnPermissionAction: (() -> Unit)? = null
 
@@ -333,6 +335,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             buildJunkChecks()
             buildResourceList()
             setupButtons()
+            renderGuidedSpeedDiagnostic()
             runCatching { setupFeatureSwitches() }.onFailure { t ->
                 TunnelDebug.error("переключатели автоматики: " + SafeMode.describe(t))
             }
@@ -2444,6 +2447,167 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }, "warpscout-dpi-strategy").apply { isDaemon = true }.start()
     }
 
+    private data class DetectedSpeedRoute(val kind: String, val suggestedName: String)
+
+    /** Открыть/продолжить пошаговый тест; не меняет VPN автоматически. */
+    private fun handleGuidedSpeedDiagnostic() {
+        if (speedComparisonRunning) return
+        if (networkDiagnosticRunning || engine.running || availChecking || dpiChecking) {
+            banner(getString(R.string.network_diag_busy), error = true)
+            return
+        }
+        val active = speedCompareStore.getBoolean("active", false)
+        val route = detectSpeedRoute()
+        if (!active) {
+            if (route.kind != "wily") {
+                banner(getString(R.string.speed_compare_need_warp), error = true)
+                return
+            }
+            speedCompareStore.edit()
+                .putBoolean("active", true)
+                .putLong("startedAt", System.currentTimeMillis())
+                .putInt("step", 0)
+                .putString("report", "")
+                .apply()
+        }
+        confirmSpeedComparisonStep(route)
+    }
+
+    private fun detectSpeedRoute(): DetectedSpeedRoute {
+        val externalVpn = ForeignVpn.find(this, ownUp = tunnel.supported && (tunnel.isUp || tunnel.active))
+        if (externalVpn != null) return DetectedSpeedRoute("external", "Внешний VPN ($externalVpn)")
+        if (tunnel.supported && tunnel.isUp) return DetectedSpeedRoute("wily", "WilyScout / WARP")
+        return DetectedSpeedRoute("direct", "Без VPN (прямое подключение)")
+    }
+
+    private fun confirmSpeedComparisonStep(route: DetectedSpeedRoute) {
+        val input = android.widget.EditText(this).apply {
+            setSingleLine(true)
+            setText(route.suggestedName)
+            setSelection(text?.length ?: 0)
+            hint = "Название режима"
+        }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.speed_compare_confirm_title)
+            .setMessage(getString(R.string.speed_compare_confirm_message, route.suggestedName))
+            .setView(input)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.speed_compare_measure) { _, _ ->
+                val latest = detectSpeedRoute()
+                if (latest.kind != route.kind) {
+                    banner(getString(R.string.speed_compare_no_route), error = true)
+                    return@setPositiveButton
+                }
+                val label = input.text?.toString()?.trim()?.take(48).orEmpty().ifBlank { route.suggestedName }
+                runGuidedSpeedComparison(label, route)
+            }
+            .show()
+    }
+
+    private fun runGuidedSpeedComparison(label: String, route: DetectedSpeedRoute) {
+        if (speedComparisonRunning) return
+        speedComparisonRunning = true
+        val startedAt = System.currentTimeMillis()
+        speedCompareStore.edit().putLong("runningAt", startedAt).apply()
+        binding.btnGuidedSpeedDiagnostic.isEnabled = false
+        binding.btnGuidedSpeedDiagnostic.setText(R.string.speed_compare_running)
+        binding.textGuidedSpeedDiagnostic.text = getString(R.string.speed_compare_running) + "\n$label"
+        val network = NetIdentity.currentKey(applicationContext).ifBlank { "не определена" }
+        val ownTunnel = tunnel.supported && tunnel.isUp
+        val endpoint = if (ownTunnel) TunnelDebug.endpoint.ifBlank { prefs.lastEndpoint } else "не относится / не определён"
+        val mtu = if (ownTunnel) Regex("(?im)^\\s*MTU\\s*=\\s*(\\d+)")
+            .find(prefs.lastConfigText)?.groupValues?.getOrNull(1) ?: "неизвестно" else "—"
+        val appRoutes = listOf(
+            "org.telegram.messenger" to "Telegram",
+            "com.google.android.youtube" to "YouTube",
+            "com.instagram.android" to "Instagram",
+        ).joinToString("; ") { (pkg, name) -> "$name=${routeName(prefs.appExitsActive()[pkg] ?: AppExit.AUTO)}" }
+        val header = buildString {
+            appendLine("Этап ${speedCompareStore.getInt("step", 0) + 1}: $label")
+            appendLine("обнаружение: ${route.kind}; системная сеть: $network")
+            appendLine("WilyScout endpoint: $endpoint; MTU: $mtu")
+            appendLine("правила выхода приложений в WilyScout: $appRoutes")
+            appendLine("время начала: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(startedAt))}")
+        }
+        TunnelDebug.note("Сравнение маршрутов: ${header.trim().replace('\n', '; ')}")
+        Thread({
+            val result = runCatching {
+                NetworkDiagnostics.speedComparisonReport { line ->
+                    runOnUiThread {
+                        if (::binding.isInitialized && !isFinishing && !isDestroyed) {
+                            binding.textGuidedSpeedDiagnostic.text = getString(R.string.speed_compare_running) + "\n$label\n$line"
+                        }
+                    }
+                }.joinToString("\n")
+            }
+            val fullEntry = header + result.fold({ it }, { "Ошибка диагностики: ${SafeMode.describe(it)}" })
+            val oldReport = speedCompareStore.getString("report", "").orEmpty()
+            val updated = (oldReport + "\n" + fullEntry).trim().takeLast(24_000)
+            val nextStep = speedCompareStore.getInt("step", 0) + 1
+            speedCompareStore.edit()
+                .putLong("runningAt", 0L)
+                .putInt("step", nextStep)
+                .putString("report", updated)
+                .apply()
+            fullEntry.lineSequence().filter { it.isNotBlank() }.forEach { TunnelDebug.note("Сравнение: $it") }
+            runOnUiThread {
+                speedComparisonRunning = false
+                if (!::binding.isInitialized || isFinishing || isDestroyed) return@runOnUiThread
+                renderGuidedSpeedDiagnostic()
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.speed_compare_final_report)
+                    .setMessage(getString(R.string.speed_compare_saved) + "\n\n" + fullEntry.take(5000))
+                    .setPositiveButton(R.string.speed_compare_later, null)
+                    .setNegativeButton(R.string.speed_compare_finish) { _, _ -> finishGuidedSpeedComparison() }
+                    .setNeutralButton(R.string.speed_compare_send_log) { _, _ ->
+                        finishGuidedSpeedComparison()
+                        exportJournal()
+                    }
+                    .show()
+            }
+        }, "warpscout-guided-speed-comparison").apply { isDaemon = true }.start()
+    }
+
+    private fun routeName(exit: Int): String = when (exit) {
+        AppExit.WARP -> "WARP"
+        AppExit.SECOND -> "второй выход"
+        else -> "автовыбор"
+    }
+
+    private fun renderGuidedSpeedDiagnostic() {
+        if (!::binding.isInitialized) return
+        val runningAt = speedCompareStore.getLong("runningAt", 0L)
+        if (runningAt > 0L && System.currentTimeMillis() - runningAt > 90_000L) {
+            speedCompareStore.edit().putLong("runningAt", 0L).apply()
+        }
+        val active = speedCompareStore.getBoolean("active", false)
+        val running = speedComparisonRunning || speedCompareStore.getLong("runningAt", 0L) > 0L
+        binding.btnGuidedSpeedDiagnostic.isEnabled = !running
+        binding.btnGuidedSpeedDiagnostic.setText(
+            when {
+                running -> R.string.speed_compare_running
+                active -> R.string.speed_compare_continue
+                else -> R.string.speed_compare_start
+            }
+        )
+        val report = speedCompareStore.getString("report", "").orEmpty()
+        val hint = getString(R.string.speed_compare_hint)
+        val state = when {
+            active && report.isNotBlank() -> "\n\n${getString(R.string.speed_compare_saved)}"
+            active -> "\n\nСессия готова: включите нужный маршрут и нажмите «Продолжить сравнение»."
+            report.isNotBlank() -> "\n\nПоследний отчёт сохранён в журнале."
+            else -> ""
+        }
+        binding.textGuidedSpeedDiagnostic.text = hint + state + if (report.isNotBlank()) "\n\n$report" else ""
+    }
+
+    private fun finishGuidedSpeedComparison() {
+        speedCompareStore.edit().putBoolean("active", false).putLong("runningAt", 0L).apply()
+        TunnelDebug.note("Сравнение маршрутов завершено; этапов: ${speedCompareStore.getInt("step", 0)}")
+        renderGuidedSpeedDiagnostic()
+        banner(getString(R.string.speed_compare_finished))
+    }
+
     /** Полная диагностика напрямую через текущую сеть, без собственного VPN. */
     private fun runGlobalNetworkDiagnostic() {
         if (networkDiagnosticRunning) return
@@ -3249,6 +3413,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.btnRefreshLists.setOnClickListener { refreshLists() }
 
         binding.btnTunnelRefresh.setOnClickListener { updateTunnelDiagnostics() }
+        binding.btnGuidedSpeedDiagnostic.setOnClickListener { handleGuidedSpeedDiagnostic() }
         binding.btnSpeedTest.setOnClickListener {
             if (!tunnel.isUp) {
                 banner(getString(R.string.speed_test_need_tunnel), error = true)

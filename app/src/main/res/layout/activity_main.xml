@@ -1333,6 +1333,24 @@
                         android:layout_marginTop="4dp"
                         android:text="@string/network_diag_global_button" />
 
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnGuidedSpeedDiagnostic"
+                        style="@style/Widget.Material3.Button"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/speed_compare_start" />
+
+                    <TextView
+                        android:id="@+id/textGuidedSpeedDiagnostic"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/speed_compare_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textIsSelectable="true" />
+
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

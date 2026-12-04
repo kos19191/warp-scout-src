@@ -3,6 +3,8 @@ package dev.warpscout.app
 import dev.warpscout.core.model.ResourceCheck
 import dev.warpscout.core.net.DnsInspector
 import dev.warpscout.core.net.ResourceProber
+import dev.warpscout.core.net.SpeedTest
+import dev.warpscout.core.net.TelegramMedia
 import dev.warpscout.core.net.NetSettings
 import dev.warpscout.core.tune.ProgressSink
 import dev.warpscout.core.tune.WhitelistDetector
@@ -10,7 +12,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
 
-/** On-demand, underlay diagnostics: descriptive evidence only; never selects a tunnel automatically. */
+/** On-demand network diagnostics: direct audit or current-route comparison; never changes VPN state. */
 object NetworkDiagnostics {
     private val dnsDomains = listOf("youtube.com", "discord.com", "whatsapp.com", "github.com")
 
@@ -92,6 +94,99 @@ object NetworkDiagnostics {
                 "Проба отправки данных остановилась на этапе «$stage»: передано приложению сокета $sent из ${payload.size} байт за ${elapsed} мс.",
                 "Ошибка: ${t.message ?: t.javaClass.simpleName}. Неполная отправка — только наблюдение, не доказательство блокировки."
             )
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    /**
+     * Reproducible route-comparison sample. Called by the guided wizard from the app process so the
+     * OS routes the same HTTP probes through whichever VPN the user has currently enabled.
+     * This measures a common Cloudflare control, an official Telegram APK download served from a
+     * Telegram IPv4 range, and service-page reachability; it does not claim to test media CDN traffic
+     * or video playback inside YouTube/Instagram.
+     */
+    fun speedComparisonReport(progress: (String) -> Unit = {}): List<String> {
+        val lines = mutableListOf<String>()
+        progress("Cloudflare: загрузка контрольного файла")
+        val bytes = 4L * 1024 * 1024
+        val download = SpeedTest.run(
+            SpeedTest.cloudflareUrl(bytes),
+            maxBytes = bytes,
+            maxMs = 8_000L,
+            stallMs = 4_000,
+            connectMs = 6_000,
+        )
+        val downloadState = when (download.state) {
+            SpeedTest.OK -> "${SpeedTest.human(download.kbps)}"
+            SpeedTest.FROZEN -> "поток остановился после ${download.bytes / 1024} КБ"
+            else -> "не прошёл (${download.note})"
+        }
+        lines += "Cloudflare download: $downloadState; получено ${download.bytes / 1024} КБ за ${download.ms} мс; TTFB ${download.ttfbMs} мс."
+
+        progress("Cloudflare: отправка контрольных данных")
+        lines += uploadSpeedReport()
+
+        progress("Telegram: контрольная загрузка официального APK (IPv4)")
+        val telegram = TelegramMedia.fetch(
+            resolve = { host ->
+                runCatching { java.net.InetAddress.getAllByName(host).mapNotNull { it.hostAddress } }.getOrDefault(emptyList())
+            },
+            connector = TelegramMedia.TLS,
+            maxBytes = TelegramMedia.PROBE_BYTES,
+            maxMs = TelegramMedia.PROBE_MAX_MS,
+        )
+        lines += "Telegram APK probe (IPv4, сервер в диапазоне Telegram; не CDN пользовательского медиа): " +
+            "${TelegramMedia.describe(telegram.verdict, telegram.kbps, telegram.maxGapMs)}; " +
+            "${telegram.bytes / 1024} КБ, ${telegram.ip.ifBlank { "IP неизвестен" }}${telegram.note.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}."
+
+        progress("YouTube и Instagram: HTTPS-контроль")
+        val checks = listOf(
+            ResourceCheck("YouTube", "https://www.youtube.com/", timeoutMs = 6000),
+            ResourceCheck("Instagram", "https://www.instagram.com/", timeoutMs = 6000),
+        )
+        val results = ResourceProber().checkParallel(checks, "default")
+        checks.zip(results).forEach { (target, result) ->
+            lines += "${target.name} HTTPS: " + (result.status?.let { "HTTP $it" } ?: result.errorClass ?: "нет ответа") +
+                (result.elapsedMs.takeIf { it > 0 }?.let { "; ${it} мс" }.orEmpty()) +
+                " (проверена страница/ответ, не скорость воспроизведения медиа)."
+        }
+        lines += "Проба выполнялась из процесса WilyScout через текущую системную сеть/VPN. При per-app режиме внешнего VPN включите сам WilyScout в его список туннелируемых приложений."
+        lines += "Это сравнительные контрольные запросы: они не имитируют фактическое воспроизведение внутри Instagram или YouTube."
+        return lines
+    }
+
+    private fun uploadSpeedReport(): String {
+        val payload = ByteArray(256 * 1024).also { SecureRandom().nextBytes(it) }
+        val started = System.nanoTime()
+        var sent = 0
+        var stage = "соединение"
+        var conn: HttpURLConnection? = null
+        return try {
+            val connection = (URL("https://speed.cloudflare.com/__up").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 6000
+                requestMethod = "POST"
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/octet-stream")
+                setRequestProperty("User-Agent", "WilyScout-RouteComparison")
+                setFixedLengthStreamingMode(payload.size)
+            }
+            conn = connection
+            stage = "передача тела"
+            connection.outputStream.use { out ->
+                out.write(payload)
+                out.flush()
+                sent = payload.size
+            }
+            stage = "ответ сервера"
+            val status = connection.responseCode
+            val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+            val mbps = sent * 8.0 / elapsed / 1000.0
+            "Cloudflare upload: передано $sent байт за ${elapsed} мс (приблизительно %.2f Мбит/с, HTTP $status).".format(java.util.Locale.US, mbps)
+        } catch (t: Exception) {
+            "Cloudflare upload: прервано на этапе «$stage», передано $sent из ${payload.size} байт; ${t.javaClass.simpleName}: ${t.message.orEmpty().take(100)}."
         } finally {
             runCatching { conn?.disconnect() }
         }
