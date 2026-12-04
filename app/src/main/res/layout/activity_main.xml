@@ -371,59 +371,75 @@
                 android:paddingEnd="16dp"
                 android:paddingBottom="24dp">
 
-                <!-- ── эндпоинты ─────────────────────────────────────────── -->
-                <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_endpoints" />
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                <!-- Эндпоинты сворачиваются так же, как остальные разделы меню. -->
+                <View style="@style/SettingsGroupDivider" />
+                <LinearLayout
+                    android:id="@+id/endpointsAccordionHead"
+                    style="@style/SettingsGroupHead">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/section_endpoints"
+                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+                    <ImageView
+                        android:id="@+id/endpointsAccordionArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/endpointsAccordionBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:hint="@string/hint_hosts">
+                    android:orientation="vertical">
 
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/editHosts"
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:gravity="top"
-                        android:inputType="textMultiLine"
-                        android:minLines="2" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="2"
-                        android:hint="@string/hint_ports">
+                        android:hint="@string/hint_hosts">
 
                         <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editPorts"
+                            android:id="@+id/editHosts"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:inputType="text" />
+                            android:gravity="top"
+                            android:inputType="textMultiLine"
+                            android:minLines="2" />
                     </com.google.android.material.textfield.TextInputLayout>
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="0dp"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:hint="@string/label_endpoint_count">
+                        android:orientation="horizontal">
 
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editCount"
-                            android:layout_width="match_parent"
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:inputType="number" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            android:layout_weight="2"
+                            android:hint="@string/hint_ports">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editPorts"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="text" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:hint="@string/label_endpoint_count">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editCount"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="number" />
+                        </com.google.android.material.textfield.TextInputLayout>
                 </LinearLayout>
 
                 <com.google.android.material.button.MaterialButtonToggleGroup
@@ -467,7 +483,9 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
                     android:textAppearance="?attr/textAppearanceBodySmall" />
+                </LinearLayout>
 
+                <View style="@style/SettingsGroupDivider" />
                 <!--
                   ── что проверять (с 1.10.30) ──────────────────────────────
                   Сервисы для списка «Доступность» в Журнале: отметки строятся в коде из
@@ -842,67 +860,87 @@
                         android:layout_height="wrap_content"
                         android:orientation="vertical">
 
-                        <TextView
+                        <View style="@style/SettingsGroupDivider" />
+                        <LinearLayout
+                            android:id="@+id/sitesAccordionHead"
+                            style="@style/SettingsGroupHead">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/route_sites_group"
+                                android:textAppearance="?attr/textAppearanceTitleMedium" />
+                            <ImageView
+                                android:id="@+id/sitesAccordionArrow"
+                                style="@style/SettingsGroupArrow" />
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/sitesAccordionBody"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="@string/sites_first_exit_label"
-                            android:textAppearance="?attr/textAppearanceTitleSmall" />
+                            android:orientation="vertical">
 
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:hint="@string/hint_tunnel_sites">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/editTunnelSites"
+                            <TextView
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:gravity="top"
-                                android:inputType="textMultiLine|textNoSuggestions"
-                                android:minLines="4" />
-                        </com.google.android.material.textfield.TextInputLayout>
+                                android:layout_marginTop="8dp"
+                                android:text="@string/sites_first_exit_label"
+                                android:textAppearance="?attr/textAppearanceTitleSmall" />
 
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnBuildSites"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="@string/btn_build_sites" />
-
-                        <TextView
-                            android:id="@+id/textSitesState"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:text="@string/sites_second_exit_label"
-                            android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:hint="@string/hint_second_domains">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/editSecondDomains"
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:gravity="top"
-                                android:inputType="textMultiLine|textNoSuggestions"
-                                android:minLines="3" />
-                        </com.google.android.material.textfield.TextInputLayout>
+                                android:layout_marginTop="6dp"
+                                android:hint="@string/hint_tunnel_sites">
 
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/editTunnelSites"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="top"
+                                    android:inputType="textMultiLine|textNoSuggestions"
+                                    android:minLines="4" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnBuildSites"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="@string/btn_build_sites" />
+
+                            <TextView
+                                android:id="@+id/textSitesState"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="12dp"
+                                android:text="@string/sites_second_exit_label"
+                                android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="@string/hint_second_domains">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/editSecondDomains"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="top"
+                                    android:inputType="textMultiLine|textNoSuggestions"
+                                    android:minLines="3" />
+                            </com.google.android.material.textfield.TextInputLayout>
+                        </LinearLayout>
                     </LinearLayout>
 
                     <!-- «Списки» — раскрывающийся раздел категорий и источников. -->
@@ -913,6 +951,7 @@
                         android:orientation="vertical"
                         android:visibility="gone">
 
+                        <View style="@style/SettingsGroupDivider" />
                         <LinearLayout
                             android:id="@+id/listsAccordionHead"
                             style="@style/SettingsGroupHead">
@@ -1339,6 +1378,7 @@
                   подписи. Теперь у каждого списка написано, откуда проверяли, через какую точку
                   и когда; через туннель можно проверить сразу — кнопкой.
                 -->
+                <View style="@style/SettingsGroupDivider" />
                 <LinearLayout
                     android:id="@+id/bypassAvailHead"
                     style="@style/SettingsGroupHead">

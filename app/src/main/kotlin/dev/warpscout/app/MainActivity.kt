@@ -1175,10 +1175,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val safe = index.coerceIn(0, pages.size - 1)
             selectedTab = safe
             when (safe) {
-                TAB_SCAN -> checksAccordion?.closeAll()
+                TAB_SCAN -> {
+                    checksAccordion?.closeAll()
+                    endpointsAccordion?.closeAll()
+                }
                 TAB_ROUTES -> {
                     appsListFold?.closeAll()
                     listsAccordion?.closeAll()
+                    sitesAccordion?.closeAll()
                 }
                 TAB_BYPASS -> {
                     bypassGroups?.closeAll()
@@ -1427,6 +1431,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var checksAccordion: SettingsAccordion? = null
     private var listsAccordion: SettingsAccordion? = null
     private var strategyAccordion: SettingsAccordion? = null
+    private var endpointsAccordion: SettingsAccordion? = null
+    private var sitesAccordion: SettingsAccordion? = null
 
     /**
      * «Настройки» гармошкой: при входе видны только заголовки. Не собралось — разделы остаются
@@ -1534,9 +1540,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             checksAccordion = create("checks_resources", binding.checksAccordionHead, binding.checksAccordionBody, binding.checksAccordionArrow)
             listsAccordion = create("route_lists", binding.listsAccordionHead, binding.listsAccordionBody, binding.listsAccordionArrow)
             strategyAccordion = create("dpi_strategy", binding.dpiStrategyAccordionHead, binding.dpiStrategyAccordionBody, binding.dpiStrategyAccordionArrow)
+            endpointsAccordion = create("scan_endpoints", binding.endpointsAccordionHead, binding.endpointsAccordionBody, binding.endpointsAccordionArrow)
+            sitesAccordion = create("route_sites", binding.sitesAccordionHead, binding.sitesAccordionBody, binding.sitesAccordionArrow)
         }.onFailure { t ->
-            listOf(binding.checksAccordionBody, binding.listsAccordionBody, binding.dpiStrategyAccordionBody)
-                .forEach { it.visibility = View.VISIBLE }
+            listOf(
+                binding.checksAccordionBody, binding.listsAccordionBody, binding.dpiStrategyAccordionBody,
+                binding.endpointsAccordionBody, binding.sitesAccordionBody,
+            ).forEach { it.visibility = View.VISIBLE }
             TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
         }
     }
