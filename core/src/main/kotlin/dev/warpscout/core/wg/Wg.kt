@@ -364,8 +364,10 @@ object Wg {
         val counter = Crypto.readLe64(packet, 8)
         if (!session.replayWindow.isAcceptable(counter)) return null
         val nonce = ByteArray(12).also { putLe64(it, 4, counter) }
-        val data = packet.copyOfRange(16, packet.size)
-        val plain = Crypto.chacha20Poly1305Open(session.receiveKey, nonce, data, Crypto.EMPTY_AAD) ?: return null
+        // AEAD accepts an offset/length: don't copy the ciphertext out of the UDP packet first.
+        val plain = Crypto.chacha20Poly1305Open(
+            session.receiveKey, nonce, packet, 16, packet.size - 16, Crypto.EMPTY_AAD
+        ) ?: return null
         session.replayWindow.mark(counter)
         return plain to session.copy(receiveCounter = maxOf(session.receiveCounter, counter))
     }

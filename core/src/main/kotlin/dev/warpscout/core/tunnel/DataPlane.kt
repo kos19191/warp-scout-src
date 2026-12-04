@@ -391,6 +391,11 @@ class DataPlane(
 
     /** @return true, если handshake удался и передача шла (поток завершается при stop()). */
     fun run(): Boolean {
+        val jcaProvider = dev.warpscout.core.crypto.jcaChaChaProvider()
+        log(
+            if (jcaProvider == null) "ChaCha20-Poly1305: BouncyCastle (JCA недоступен)"
+            else "ChaCha20-Poly1305: JCA/$jcaProvider, BouncyCastle fallback"
+        )
         if (localPriv == null || localPub == null) return fail("PrivateKey не разбирается как base64 или короче ${Wg.KEY_LEN} байт")
         if (peerPub == null) return fail("PublicKey пира не разбирается как base64 или короче ${Wg.KEY_LEN} байт")
 

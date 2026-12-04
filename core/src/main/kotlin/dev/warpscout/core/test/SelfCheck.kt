@@ -17,6 +17,7 @@ import dev.warpscout.core.tune.CachedPoint
 import dev.warpscout.core.tunnel.IpPacket
 import dev.warpscout.core.crypto.Blake2s
 import dev.warpscout.core.crypto.Crypto
+import dev.warpscout.core.crypto.jcaChaChaAvailable
 import dev.warpscout.core.junk.ChromeQuic
 import dev.warpscout.core.junk.JunkLibrary
 import dev.warpscout.core.junk.QuicMask
@@ -1912,6 +1913,10 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             openedPart != null && openedPart.contentEquals(full.copyOf(40)),
             "раскрылось ${openedPart?.size} байт"
         )
+        val prefixedCiphertext = ByteArray(ct.size + 9).also { ct.copyInto(it, 4) }
+        val openedRange = Crypto.chacha20Poly1305Open(key, nonce, prefixedCiphertext, 4, ct.size, aad)
+        check("chachapoly: расшифровка диапазона без копии", openedRange?.contentEquals(pt) == true)
+        check("chachapoly: рабочая JCA-проверка параметров доступна", jcaChaChaAvailable())
 
         val jca = javax.crypto.Cipher.getInstance("ChaCha20-Poly1305")
         jca.init(
