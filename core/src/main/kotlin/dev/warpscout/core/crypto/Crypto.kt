@@ -5,13 +5,13 @@ import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
-import javax.crypto.spec.ChaCha20ParameterSpec
+import javax.crypto.spec.IvParameterSpec
 
 /**
  * Примитивы, которые нужны для сборки/разбора пакетов WireGuard и QUIC-масок.
  *
- * X25519 и ChaCha20-Poly1305 берём из BouncyCastle (работает идентично на Android и JVM),
- * AES-GCM/AES-ECB и HMAC-SHA256 — из стандартного JCA (есть на Android с API 1).
+ * X25519 — из BouncyCastle. ChaCha20-Poly1305 берётся из системного JCA-провайдера, если его
+ * реальная инициализация доступна; иначе используется BouncyCastle. AES-GCM/AES-ECB и HMAC-SHA256 — JCA.
  */
 object Crypto {
 
@@ -127,18 +127,25 @@ object Crypto {
     val EMPTY_AAD = ByteArray(0)
 
     /**
-     * Переиспользуемый экземпляр AEAD — **только для расшифровки**, свой на поток.
+     * Переиспользуемый BouncyCastle AEAD — **только для расшифровки**, свой на поток; используется,
+     * когда системный JCA-провайдер недоступен или отверг параметры на текущем потоке.
      *
-     * Для шифрования так делать нельзя: BouncyCastle помнит последний nonce и запрещает повторное
-     * использование на одном экземпляре. После пересогласования счётчик начинается заново, поэтому
-     * nonce первого пакета новой сессии совпадает с каким-то из прошлой — и вместо пакета
-     * получалось исключение, то есть случайный обрыв туннеля после rekey. Экземпляр на каждый
-     * пакет при шифровании остаётся; экономию даёт приём, а он и есть основной путь загрузки.
+     * BC-шифрование в fallback оставляет отдельный AEAD на пакет: переиспользование того же объекта
+     * могло запрещать повтор nonce после rekey, когда счётчик начинался заново. На поддерживаемых
+     * устройствах рабочий путь — JCA Cipher, переиспользуемый по одному экземпляру на поток.
      */
     private val openCipherPerThread = ThreadLocal.withInitial { org.bouncycastle.crypto.modes.ChaCha20Poly1305() }
 
+    /** JCA uses the platform provider (Conscrypt/BoringSSL on Android when available); BC stays as fallback. */
+    private class JcaAead(var seal: Cipher?, var open: Cipher?)
+    private val jcaAeadPerThread = ThreadLocal.withInitial {
+        val seal = runCatching { Cipher.getInstance("ChaCha20-Poly1305") }.getOrNull()
+        val open = runCatching { Cipher.getInstance("ChaCha20-Poly1305") }.getOrNull()
+        JcaAead(seal, open)
+    }
+
     fun chacha20Poly1305Seal(key: ByteArray, nonce: ByteArray, plaintext: ByteArray, aad: ByteArray): ByteArray =
-        chachaPoly(true, key, nonce, plaintext, aad, plaintext.size)
+        chachaPoly(true, key, nonce, plaintext, 0, plaintext.size, aad)
 
     /**
      * То же, но шифрует только первые [length] байт.
@@ -153,25 +160,63 @@ object Crypto {
         plaintext: ByteArray,
         aad: ByteArray,
         length: Int
-    ): ByteArray = chachaPoly(true, key, nonce, plaintext, aad, length)
+    ): ByteArray = chachaPoly(true, key, nonce, plaintext, 0, length, aad)
 
     fun chacha20Poly1305Open(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray, aad: ByteArray): ByteArray? =
-        try {
-            chachaPoly(false, key, nonce, ciphertext, aad)
-        } catch (e: Exception) {
-            null
-        }
+        chacha20Poly1305Open(key, nonce, ciphertext, 0, ciphertext.size, aad)
+
+    /** Расшифровать диапазон входного буфера без промежуточной копии шифротекста. */
+    fun chacha20Poly1305Open(
+        key: ByteArray,
+        nonce: ByteArray,
+        ciphertext: ByteArray,
+        offset: Int,
+        length: Int,
+        aad: ByteArray,
+    ): ByteArray? = try {
+        chachaPoly(false, key, nonce, ciphertext, offset, length, aad)
+    } catch (e: Exception) {
+        null
+    }
 
     private fun chachaPoly(
         encrypt: Boolean,
         key: ByteArray,
         nonce: ByteArray,
         input: ByteArray,
+        inputOffset: Int,
+        length: Int,
         aad: ByteArray,
-        length: Int = input.size
     ): ByteArray {
         require(nonce.size == 12) { "ChaCha20-Poly1305 nonce = 12 байт" }
-        require(length in 0..input.size) { "длина $length вне 0..${input.size}" }
+        require(inputOffset >= 0 && length >= 0 && inputOffset <= input.size - length) {
+            "диапазон $inputOffset+$length вне 0..${input.size}"
+        }
+
+        val jca = jcaAeadPerThread.get()
+        val jcaCipher = if (encrypt) jca.seal else jca.open
+        if (jcaCipher != null) {
+            try {
+                jcaCipher.init(
+                    if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE,
+                    SecretKeySpec(key, "ChaCha20-Poly1305"),
+                    IvParameterSpec(nonce),
+                )
+                if (aad.isNotEmpty()) jcaCipher.updateAAD(aad)
+                val output = ByteArray(jcaCipher.getOutputSize(length))
+                val written = jcaCipher.doFinal(input, inputOffset, length, output, 0)
+                return if (written == output.size) output else output.copyOf(written)
+            } catch (e: javax.crypto.BadPaddingException) {
+                // Authentication failure is an invalid packet, not a reason to retry another engine.
+                if (!encrypt) throw e
+                jca.seal = null
+            } catch (e: Exception) {
+                // A provider can expose the algorithm yet reject a parameter/key combination at runtime.
+                // Disable only this thread's failing engine and transparently use the known-good BC path.
+                if (encrypt) jca.seal = null else jca.open = null
+            }
+        }
+
         val c = if (encrypt) {
             org.bouncycastle.crypto.modes.ChaCha20Poly1305()
         } else {
@@ -181,13 +226,27 @@ object Crypto {
             org.bouncycastle.crypto.params.KeyParameter(key), 128, nonce, aad
         )
         c.init(encrypt, params)
-        // Паттерн BC: processBytes + doFinal в тот же буфер, размер — из getOutputSize().
         val out = ByteArray(c.getOutputSize(length))
-        var n = c.processBytes(input, 0, length, out, 0)
+        var n = c.processBytes(input, inputOffset, length, out, 0)
         n += c.doFinal(out, n)
-        // Копируем только если размер не совпал: при шифровании он совпадает всегда, и лишняя
-        // копия каждого пакета — это ещё один объект в кучу на ровном месте.
         return if (n == out.size) out else out.copyOf(n)
+    }
+
+    /**
+     * ChaCha20 (RFC 8439: 12-байтный nonce, счётчик блоков с 0) — XOR ключевого потока поверх
+     * data[off until off+len] на месте, без Poly1305. Для защиты заголовков AmneziaWG 3 (с
+     * 1.10.49-beta1): так же, как chacha20.NewUnauthenticatedCipher у amneziawg-go.
+     */
+    fun chacha20Xor(key: ByteArray, nonce: ByteArray, data: ByteArray, off: Int, len: Int) {
+        require(key.size == 32 && nonce.size == 12) { "ChaCha20: ключ 32 байта, nonce 12 байт" }
+        require(off >= 0 && len >= 0 && off + len <= data.size) { "ChaCha20: $off+$len вне 0..${data.size}" }
+        if (len == 0) return
+        val engine = org.bouncycastle.crypto.engines.ChaCha7539Engine()
+        engine.init(
+            true,
+            org.bouncycastle.crypto.params.ParametersWithIV(org.bouncycastle.crypto.params.KeyParameter(key), nonce)
+        )
+        engine.processBytes(data, off, len, data, off)
     }
 
 // ------------------------------------------------ xchacha20poly1305 (cookie WG)
@@ -324,20 +383,20 @@ object Crypto {
     }
 }
 
-/** Проверка, что JCA-реализация ChaCha20-Poly1305 доступна (нужно для SelfTest). */
-fun jcaChaChaAvailable(): Boolean = try {
-    val key = ByteArray(32)
+/** Probe the exact JCA initialization and operation used by the packet path. */
+fun jcaChaChaProvider(): String? = try {
     val c = Cipher.getInstance("ChaCha20-Poly1305")
     c.init(
-        Cipher.ENCRYPT_MODE, SecretKeySpec(key, "ChaCha20"),
-        ChaCha20ParameterSpec(ByteArray(12), 0)
+        Cipher.ENCRYPT_MODE,
+        SecretKeySpec(ByteArray(32), "ChaCha20-Poly1305"),
+        IvParameterSpec(ByteArray(12)),
     )
-    c.updateAAD(ByteArray(0))
-    c.doFinal(ByteArray(4))
-    true
-} catch (e: Throwable) {
-    false
+    if (c.doFinal(ByteArray(4)).size == 20) c.provider.name else null
+} catch (e: Exception) {
+    null
 }
+
+fun jcaChaChaAvailable(): Boolean = jcaChaChaProvider() != null
 
 data class KeyPair(val privateBase64: ByteArray, val public: ByteArray) {
     val private: String get() = Crypto.base64(privateBase64)

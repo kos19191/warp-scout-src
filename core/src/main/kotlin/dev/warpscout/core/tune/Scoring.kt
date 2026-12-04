@@ -16,7 +16,21 @@ import dev.warpscout.core.model.Verdict
  *  • jitter         — разброс;
  *  • junk_survival  — handshake дошёл, даже когда перед ним летел мусор профиля (значит DPI его не режет);
  *  • resource_bonus — сколько целевых сайтов открылось через эту конфигурацию (когда проверяли туннелем);
- *  • penalty        — закрытый порт / не разрешился хост.
+ *  • penalty        — закрытый порт / не разрешился хост;
+ *  • data_path      — после рукопожатия пришёл ответ через туннель (+300) или нет (−900). Минус
+ *                     больше любого набора прочих плюсов: «рукопожатие есть, данных нет» не должно
+ *                     обгонять точку, через которую данные идут (журнал 22.11: «вверх 5542, вниз 0»).
+ *                     С 1.10.30 «данные пошли и встали» — тоже −900;
+ *  • masking        — чистому WireGuard (без шума) −150, данным, которые идут и после первых секунд,
+ *                     +200. Без этого «none» выигрывал на одном пинге: шума у него нет, значит и
+ *                     рукопожатие на долю секунды быстрее. А на сети человека чистый WireGuard
+ *                     замерзает через секунду, и работает только маскировка (журнал 22.11: с ней
+ *                     туннель держался 12 часов, без неё не поднялся ни разу).
+ *  • exit           — где выходит точка (с 1.10.34): за рубежом +200, в России −200, не узнали — 0.
+ *                     Через российскую площадку Cloudflare трафик идёт под фильтры РКН (журнал
+ *                     23.11: все точки вышли через Москву — медиа Telegram «через раз и рывками»).
+ *                     Разница 400 больше разброса задержки и джиттера, но меньше провала данных:
+ *                     точка без данных за рубежом всё равно хуже рабочей московской.
  */
 data class Weights(
     val handshakeOk: Int = 1000,
@@ -36,8 +50,37 @@ data class Weights(
     val junkBlocked: Int = 150,
     val closedPenalty: Int = 500,
     val dnsPenalty: Int = 800,
-    val perResourceOk: Int = 60
-)
+    val perResourceOk: Int = 60,
+    val dataOk: Int = 300,
+    val dataBlocked: Int = 900,
+    val plainPenalty: Int = 150,
+    val dataSustained: Int = 200,
+    val exitAbroad: Int = 200,
+    val exitRussia: Int = 200
+) {
+    /** Профили весов стратегии, не отменяющие базовые проверки работоспособности. */
+    fun forPriority(priority: TuningPriority): Weights = when (priority) {
+        TuningPriority.LEGACY -> this
+        TuningPriority.SPEED -> copy(exitAbroad = 100, exitRussia = 100)
+        TuningPriority.AVAILABILITY -> copy(perResourceOk = 220, exitAbroad = 160, exitRussia = 160)
+        TuningPriority.ABROAD -> copy(
+            latencyBands = latencyBands.map { (limit, score) -> limit to (score * 0.65).toInt() },
+            exitAbroad = 750,
+            exitRussia = 500
+        )
+        TuningPriority.STABILITY -> copy(
+            latencyBands = latencyBands.map { (limit, score) -> limit to (score * 0.4).toInt() },
+            stableBands = stableBands.map { (limit, score) -> limit to (score * 2).coerceAtMost(400) },
+            jitterBands = jitterBands.map { (limit, score) -> limit to (score * 2).coerceAtMost(200) },
+            junkSurvived = 650,
+            junkBlocked = 350,
+            plainPenalty = 350,
+            dataSustained = 700,
+            exitAbroad = 80,
+            exitRussia = 80
+        )
+    }
+}
 
 object Scoring {
 
@@ -49,7 +92,11 @@ object Scoring {
         junkSurvived: Boolean?,
         resourcesOk: Int = 0,
         resourcesTotal: Int = 0,
-        weights: Weights = Weights()
+        weights: Weights = Weights(),
+        /** Вариант без шума (чистый WireGuard): см. [Weights.plainPenalty]. */
+        plain: Boolean = false,
+        /** Площадка выхода («HEL», «DME»; null — не узнали): см. [Weights.exitAbroad]. */
+        site: String? = null
     ): ScoreParts {
         val confirmed = when (stats.bestVerdict) {
             Verdict.HANDSHAKE_OK -> weights.handshakeOk
@@ -72,6 +119,26 @@ object Scoring {
             stats.samples.any { it.verdict == Verdict.DNS_FAIL } -> weights.dnsPenalty
             else -> 0
         }
+        // Данные после рукопожатия — главный признак «точка работает», а не только «сервер жив».
+        // «Пошли и встали» (dataBlocked с 1.10.30 включает и это) — тот же нерабочий туннель.
+        val data = when {
+            stats.dataTried == 0 -> 0
+            stats.dataBlocked -> -weights.dataBlocked
+            else -> weights.dataOk
+        }
+        // Маскировка: при прочих равных вариант с шумом выше. Цена шума — один пакет перед каждым
+        // рукопожатием (раз в две с половиной минуты), цена его отсутствия на сети с DPI — туннель,
+        // который замерзает через секунду. Долгая проверка данных — самый сильный довод «за».
+        val masking = (if (plain && stats.replies > 0) -weights.plainPenalty else 0) +
+            (if (stats.dataSustained && !stats.dataBlocked) weights.dataSustained else 0)
+        // Где выходит: только для точки, через которую идут данные, — иначе бонус за заграницу
+        // поднимал бы мёртвую точку над рабочей.
+        val exit = when {
+            stats.replies == 0 || stats.dataBlocked -> 0
+            dev.warpscout.core.net.ExitSite.isAbroad(site) -> weights.exitAbroad
+            dev.warpscout.core.net.ExitSite.isRussian(site) -> -weights.exitRussia
+            else -> 0
+        }
         return ScoreParts(
             confirmed = maxOf(0, confirmed),
             latency = latency,
@@ -79,7 +146,10 @@ object Scoring {
             jitter = jitter,
             junkSurvival = junk,
             resourceBonus = resource,
-            penalty = penalty
+            penalty = penalty,
+            dataPath = data,
+            masking = masking,
+            exit = exit
         )
     }
 }

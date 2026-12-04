@@ -60,7 +60,30 @@ data class ProbeSample(
     val rttMs: Double? = null,
     val attempt: Int = 0,
     val profile: String = "none",
-    val note: String = ""
+    val note: String = "",
+    /**
+     * После рукопожатия проверяли, идут ли данные: DNS-запрос внутри сессии (см.
+     * [dev.warpscout.core.tunnel.DataProbe]). Рукопожатие само по себе ничего не обещает — в журнале
+     * 22.11 точка отвечала на него за 200 мс, а данных через неё не шло ни байта.
+     */
+    val dataTried: Boolean = false,
+    /** За сколько пришёл ответ на этот запрос, мс; null — не пришёл (или не проверяли). */
+    val dataMs: Double? = null,
+    /**
+     * Данные пошли и встали: на первый запрос ответ пришёл, а на запросы через полторы секунды и
+     * позже — нет. Так сеть режет «опознанный» туннель: пропускает рукопожатие и первые пакеты, а
+     * дальше молчит (журнал 22.11 19:04–19:10: «данные идут: ответ за 82 мс», а приложениям за 8 с
+     * не пришло ни байта и проверка связи провалилась на каждой точке без шума).
+     */
+    val dataFrozen: Boolean = false,
+    /** Данные идут и через полторы секунды после начала: поздние запросы тоже получили ответ. */
+    val dataSustained: Boolean = false,
+    /**
+     * Площадка Cloudflare, через которую выходит эта точка («DME», «HEL»; с 1.10.34) — ответ
+     * 1.1.1.1 на «id.server» внутри сессии (см. DataProbe.siteQuery); null — не спрашивали или
+     * ответа нет. Через Москву трафик выходит под российские фильтры (журнал 23.11: медиа Telegram).
+     */
+    val site: String? = null
 )
 
 /** Агрегированная статистика по конечной точке. */
@@ -76,6 +99,33 @@ data class EndpointStats(
     val medianRtt: Double? get() = rtts.getOrNull(rtts.size / 2)
     val meanRtt: Double? get() = rtts.takeIf { it.isNotEmpty() }?.average()
     val minRtt: Double? get() = rtts.firstOrNull()
+
+    /** Сколько раз после рукопожатия проверяли данные (0 — не проверяли вовсе). */
+    val dataTried: Int get() = samples.count { it.dataTried }
+
+    /** Сколько раз ответ через туннель пришёл. */
+    val dataReplies: Int get() = samples.count { it.dataMs != null }
+
+    /** Лучшее время ответа через туннель, мс (null — ответа не было или не проверяли). */
+    val dataMs: Double? get() = samples.mapNotNull { it.dataMs }.minOrNull()
+
+    /**
+     * Данные встали через секунду-другую (см. [ProbeSample.dataFrozen]) и ни одна долгая проверка
+     * этой точки с этим шумом не показала обратного.
+     */
+    val dataFrozen: Boolean get() = samples.any { it.dataFrozen } && samples.none { it.dataSustained }
+
+    /** Долгая проверка показала: данные идут и через полторы секунды после начала. */
+    val dataSustained: Boolean get() = samples.any { it.dataSustained }
+
+    /** Площадка выхода по пробам (см. [ProbeSample.site]); null — не узнали. */
+    val site: String? get() = samples.firstNotNullOfOrNull { it.site }
+
+    /**
+     * Рукопожатие было, а данные не пошли: ровно «вверх есть, вниз 0». С 1.10.30 сюда же — «пошли и
+     * встали»: для человека это тот же нерабочий туннель, только обман длится на секунду дольше.
+     */
+    val dataBlocked: Boolean get() = dataTried > 0 && (dataReplies == 0 || dataFrozen)
 
     /** Джиттер = среднее отклонение от медианы (в мс). */
     val jitterMs: Double?
@@ -157,7 +207,9 @@ data class WarpAccount(
     val peerPublicB64: String,
     val ipv4: String = "172.16.0.2",
     val ipv6: String? = null,
-    val source: String = "manual"
+    val source: String = "manual",
+    /** Cloudflare MASQUE peer IPv4 from the enrollment response; null for older/manual profiles. */
+    val masqueEndpoint: String? = null
 )
 
 /** Готовая конфигурация, которую можно положить в Amnezia. */
@@ -182,7 +234,18 @@ data class ResourceCheck(
     val mustContain: String? = null,
     val timeoutMs: Int = 8000,
     /** true — ресурс должен работать без VPN (контрольная точка: если падает и она, проблема не в блокировке). */
-    val baselineExpected: Boolean = false
+    val baselineExpected: Boolean = false,
+    /** Код сервиса в настройке «Что проверять» (с 1.10.30); пусто — служебная проверка. */
+    val id: String = "",
+    /** Как проверяется — для человека: «страна, которую видит сайт», «серверы Telegram». */
+    val hint: String = "",
+    /**
+     * Страны, которые сервис не обслуживает (с 1.10.30). Непусто — ответ разбирается как trace
+     * Cloudflare (`loc=XX`): сайт ответил, но видит страну из списка — значит, сервис откажет.
+     * Без этого ChatGPT стоял «открылся»: на `cdn-cgi/trace` отвечает Cloudflare перед сайтом, а
+     * сам ChatGPT отказывал по стране.
+     */
+    val blockedCountries: Set<String> = emptySet()
 )
 
 data class ResourceResult(
@@ -192,7 +255,9 @@ data class ResourceResult(
     val elapsedMs: Long = 0,
     val errorClass: String? = null,
     val via: NetworkVia = NetworkVia.DEFAULT,
-    val bytes: Int = 0
+    val bytes: Int = 0,
+    /** Какую страну видит сайт — код «NL» (с 1.10.30, для сервисов с запретом по странам). */
+    val detail: String = ""
 )
 
 /** Оценка кандидата: из чего сложился балл — отчёт должен быть объяснимым. */
@@ -203,9 +268,26 @@ data class ScoreParts(
     val jitter: Int = 0,
     val junkSurvival: Int = 0,
     val resourceBonus: Int = 0,
-    val penalty: Int = 0
+    val penalty: Int = 0,
+    /**
+     * Данные после рукопожатия: плюс, если ответ через туннель пришёл, большой минус, если нет
+     * (см. [dev.warpscout.core.tune.Weights.dataBlocked]), ноль — не проверяли.
+     */
+    val dataPath: Int = 0,
+    /**
+     * Маскировка: минус варианту без шума (чистый WireGuard), плюс — данным, которые идут и после
+     * первых секунд. С 1.10.30: «без шума» выигрывал подбор за подбором на одном пинге, а на сети
+     * человека он замерзает через секунду — работала только маскировка (журнал 22.11).
+     */
+    val masking: Int = 0,
+    /**
+     * Где выходит точка (с 1.10.34): плюс — за рубежом, минус — в России, ноль — не узнали. Через
+     * российскую площадку Cloudflare трафик идёт под фильтры РКН: журнал 23.11 — все точки вышли
+     * через Москву, и медиа Telegram стало грузиться «через раз и рывками».
+     */
+    val exit: Int = 0
 ) {
-    val total: Int get() = confirmed + latency + stability + jitter + junkSurvival + resourceBonus - penalty
+    val total: Int get() = confirmed + latency + stability + jitter + junkSurvival + resourceBonus - penalty + dataPath + masking + exit
     fun asMap(): Map<String, Int> = linkedMapOf(
         "confirmed" to confirmed,
         "latency" to latency,
@@ -213,7 +295,10 @@ data class ScoreParts(
         "jitter" to jitter,
         "junk_survival" to junkSurvival,
         "resource_bonus" to resourceBonus,
-        "penalty" to -penalty
+        "penalty" to -penalty,
+        "data_path" to dataPath,
+        "masking" to masking,
+        "exit" to exit
     )
 }
 
@@ -228,10 +313,34 @@ data class Candidate(
      */
     val resourcesOk: Int = -1,
     /** Сколько ресурсов проверяли (0 — не проверяли). */
-    val resourcesTotal: Int = 0
+    val resourcesTotal: Int = 0,
+    /**
+     * Скорость загрузки через туннель этого кандидата, Кбит/с (-1 — не мерили). Из двух точек,
+     * открывших одинаково много сайтов, лучше та, через которую быстрее качается: «открылось» не
+     * отличает 50 Мбит/с от 300 Кбит/с.
+     */
+    val speedKbps: Int = -1,
+    /**
+     * Что открылось изнутри туннеля этого кандидата — построчно (с 1.10.30). Раньше от проверки
+     * оставалось только «открылось 7 из 9», и список «Доступность» показывать было нечего.
+     */
+    val resourceResults: List<ResourceResult> = emptyList(),
+    /**
+     * Площадка Cloudflare, через которую выходит точка (с 1.10.34): «HEL», «DME»; null — не узнали.
+     * Узнаётся один раз на адрес в подробной проверке (площадка зависит от адреса и сети, а не от
+     * шума) и отдаётся всем вариантам этого адреса.
+     */
+    val site: String? = null
 ) {
     val score: Int get() = parts.total
     val junk: dev.warpscout.core.model.JunkProfile get() = config.junk
+
+    /**
+     * Годится в очередь: сервер ответил, и данные через него пошли (или их не проверяли — старые
+     * отчёты), либо изнутри туннеля открылся хоть один сайт. «Рукопожатие есть, данных нет» и
+     * молчащие точки — нет: подключение к ним кончается «вверх есть, вниз 0».
+     */
+    val usable: Boolean get() = resourcesOk > 0 || (stats.replies > 0 && !stats.dataBlocked)
 }
 
 data class TuningReport(
@@ -241,7 +350,16 @@ data class TuningReport(
     val candidates: List<Candidate>,
     val resources: List<ResourceResult>,
     val endpointsTested: Int,
-    val notes: List<String> = emptyList()
+    val notes: List<String> = emptyList(),
+    /**
+     * Профили шума, на которых данные пошли и встали (по одной записи на каждую такую точку). По
+     * ним приложение запоминает, что на этой сети такой шум не годится (см. NoiseMemory).
+     */
+    val frozenProfiles: List<String> = emptyList()
 ) {
-    val best: Candidate? get() = candidates.maxByOrNull { it.score }
+    /**
+     * Лучший из годных (см. [Candidate.usable]). Раньше — просто максимум балла, и при «живых 0»
+     * лучшим становилась молчащая точка с 60 баллами: её конфиг записывался как подобранный.
+     */
+    val best: Candidate? get() = candidates.filter { it.usable }.maxByOrNull { it.score }
 }

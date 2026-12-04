@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WilyScout — редактор макета меню</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">W</span><div><strong>WilyScout</strong><small>Редактор макета меню</small></div></div>
+    <div class="top-actions"><button id="reset" class="quiet">Сбросить макет</button></div>
+  </header>
+  <main class="workspace">
+    <aside class="editor panel">
+      <div class="panel-heading"><div><span class="eyebrow">НАСТРОЙКА</span><h1>Пункты меню</h1></div><button id="add" class="add" aria-label="Добавить пункт">＋</button></div>
+      <p class="help">Перетаскивай строки, чтобы менять порядок. Выбери пункт, чтобы изменить подпись и значок. Изменения сохраняются в этом браузере.</p>
+      <div id="items" class="items" aria-label="Перетаскиваемые пункты меню"></div>
+      <div class="edit-fields">
+        <label>Текст пункта<input id="label" maxlength="28" placeholder="Название пункта"></label>
+        <label>Значок <span class="muted">(эмодзи или символ)</span><input id="icon" maxlength="4" placeholder="Например, 🏠"></label>
+        <button id="apply" class="primary full">Применить к пункту</button>
+      </div>
+      <div class="tip"><span>↕</span><div><b>Управление</b><br>Потяни за ⋮⋮ слева, чтобы передвинуть пункт. Кнопка × убирает его только из этого макета.</div></div>
+    </aside>
+    <section class="preview-area">
+      <div class="preview-title"><div><span class="eyebrow">ПРЕДПРОСМОТР</span><h2>Так меню будет выглядеть на телефоне</h2></div><span class="live"><i></i> обновляется сразу</span></div>
+      <div class="phone-wrap"><div class="phone">
+        <div class="phone-top"><span>9:41</span><span>● ● ●　▰</span></div>
+        <div class="screen-head"><div><strong>WilyScout</strong><small>Защищённое соединение</small></div><span class="status">●</span></div>
+        <div class="screen-card"><div class="orb"><span>✓</span></div><strong>Туннель активен</strong><small>точка 188.114.96.1:4233</small><div class="stats"><span>↓ 14,0 <small>Мбит/с</small></span><span>↑ 828 <small>Кбит/с</small></span></div></div>
+        <div class="screen-section"><span>РАЗДЕЛЫ</span><div id="phoneMenu" class="phone-menu"></div></div>
+        <div class="phone-bottom"><span>●</span><span>Главная</span><span>Журнал</span><span>⚙</span></div>
+      </div></div>
+      <p class="caption">Это самостоятельный кликабельный прототип. Он ничего не меняет в APK и не трогает файлы приложения.</p>
+    </section>
+  </main>
+  <script src="editor.js"></script>
+</body>
+</html>

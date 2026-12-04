@@ -101,7 +101,7 @@ object ScanGuard {
     internal fun build(context: Context, text: String): android.app.Notification {
         ensureChannel(context)
         return NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_tile_tunnel)
+            .setSmallIcon(R.drawable.ic_stat_wilyscout)
             .setContentTitle(context.getString(R.string.scan_notif_title))
             .setContentText(text)
             .setOngoing(true)
