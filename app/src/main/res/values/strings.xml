@@ -589,11 +589,7 @@
     <string name="avail_direct_none">Без VPN ещё не проверяли: эта проверка идёт при подборе, если включена в «Что проверять».</string>
     <string name="avail_check_now">Проверить доступность</string>
     <string name="network_diag_global_button">Глобальная диагностика сети</string>
-    <string name="simple_compare_routes">Сравнить маршруты</string>
-    <string name="simple_compare_continue">Продолжить сравнение маршрутов</string>
-    <string name="simple_compare_repeat">Сравнить маршруты ещё раз</string>
-    <string name="simple_compare_summary_hint">Чистая сеть · WilyScout/WARP · сторонний VPN · второй выход</string>
-    <string name="speed_compare_start">Начать сравнение скоростей</string>
+    <string name="speed_compare_start">Сравнить маршруты</string>
     <string name="speed_compare_continue">Следующий замер маршрута</string>
     <string name="speed_compare_measure">Замерить этот маршрут</string>
     <string name="speed_compare_running">Идёт замер…</string>
