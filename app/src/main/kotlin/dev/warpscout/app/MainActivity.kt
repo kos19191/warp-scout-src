@@ -1020,7 +1020,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val remove = com.google.android.material.button.MaterialButton(
-                this, null, com.google.android.material.R.attr.materialButtonTextButtonStyle
+                this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
             ).apply {
                 text = "×"
                 contentDescription = "Удалить шум ${profile.name} из списка"
@@ -1050,7 +1050,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             setOnClickListener { addCustomNoiseDialog() }
         })
         binding.junkBox.addView(com.google.android.material.button.MaterialButton(
-            this, null, com.google.android.material.R.attr.materialButtonTextButtonStyle
+            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
         ).apply {
             text = "Вернуть стандартные"
             setOnClickListener {
