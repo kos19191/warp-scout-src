@@ -307,9 +307,19 @@ class DataPlane(
     private val sendFailures = java.util.concurrent.atomic.AtomicInteger(0)
 
 
+    private class SessionSnap(
+        val session: Wg.Session,
+        val peerIndex: Int,
+        val localIndex: Int,
+        val prevSession: Wg.Session?,
+        val prevLocalIndex: Int,
+        val sendCounter: java.util.concurrent.atomic.AtomicLong,
+    )
+
     private val lock = Any()
+    @Volatile
+    private var snap: SessionSnap? = null
     private var session: Wg.Session? = null
-    private var sendCounter: Long = 0L
     private var peerIndex: Int = 0
     private var localIndex: Int = 0
 
@@ -374,18 +384,10 @@ class DataPlane(
         val port = DataProbe.randomPort(Crypto.random)
         val txId = Crypto.random.nextInt(0x10000)
         val query = DataProbe.dnsQuery(src, port, txId)
-        var sendKey: ByteArray? = null
-        var peer = 0
-        var counter = 0L
-        synchronized(lock) {
-            val s = session ?: return false
-            sendKey = s.sendKey
-            peer = peerIndex
-            counter = sendCounter++
-        }
-        val key = sendKey ?: return false
+        val cur = snap ?: return false
+        val counter = cur.sendCounter.getAndIncrement()
         val pkt = ByteArray(32 + query.size)
-        val pktLen = Wg.encryptTransportInto(peer, key, counter, query, query.size, pkt)
+        val pktLen = Wg.encryptTransportInto(cur.peerIndex, cur.session.sendKey, counter, query, query.size, pkt)
         // Порт и номер — до отправки: ответ может прийти раньше, чем вернётся send().
         probeTxId = txId
         probePort = port
@@ -440,7 +442,7 @@ class DataPlane(
             } catch (e: InterruptedException) {
                 stopped = true   // штатная остановка
             }
-        }, "ws-tun-in").apply { isDaemon = true; start() }
+        }, "ws-tun-in").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
 
         if (!negotiate(initial = true)) {
             log("handshake не прошёл — туннель не поднят")
@@ -459,7 +461,7 @@ class DataPlane(
                 stopped = true   // штатная остановка, а не сбой
             }
         }, "ws-tun-timer").apply { isDaemon = true; start() }
-        val sender = Thread({ tunToUdp() }, "ws-tun-out").apply { isDaemon = true; start() }
+        val sender = Thread({ tunToUdp() }, "ws-tun-out").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
 
         reader.join()
         sender.join(1000)
@@ -538,16 +540,12 @@ class DataPlane(
         if (pktLen < 32) return
         val recvIndex = Crypto.readLe32(pkt, 4)
         val counter = Crypto.readLe64(pkt, 8)
-        // Под замком — только выбор сессии по receiver_index; AEAD идёт вне lock, чтобы
-        // поток отправки (TCP ACK при скачивании) и поток приёма не блокировали друг друга.
-        val target = synchronized(lock) {
-            val s = session
-            if (s != null && recvIndex == localIndex) {
-                s
-            } else {
-                val ps = prevSession
-                if (ps != null && recvIndex == prevLocalIndex) ps else null
-            }
+        // Полностью без замка: читаем неизменяемый снимок сессии (volatile read).
+        val cur = snap ?: return
+        val target = when (recvIndex) {
+            cur.localIndex -> cur.session
+            cur.prevLocalIndex -> cur.prevSession
+            else -> null
         } ?: return
         val acceptable = synchronized(target.replayWindow) {
             target.replayWindow.isAcceptable(counter)
@@ -726,10 +724,17 @@ class DataPlane(
                 prevLocalIndex = 0
             }
             session = s
-            sendCounter = s.sendCounter
             peerIndex = peer
             localIndex = local
             sessionStartedAt = System.currentTimeMillis()
+            snap = SessionSnap(
+                session = s,
+                peerIndex = peer,
+                localIndex = local,
+                prevSession = prevSession,
+                prevLocalIndex = prevLocalIndex,
+                sendCounter = java.util.concurrent.atomic.AtomicLong(s.sendCounter),
+            )
         }
         handshakeInbox.clear() // чужие/старые ответы больше не нужны
         // WireGuard подтверждает новую сессию первым transport-пакетом; пустой keepalive делает это
@@ -940,18 +945,10 @@ class DataPlane(
     }
 
     private fun sendKeepalive() {
-        var sendKey: ByteArray? = null
-        var peer = 0
-        var counter = 0L
-        synchronized(lock) {
-            val s = session ?: return
-            sendKey = s.sendKey
-            peer = peerIndex
-            counter = sendCounter++
-        }
-        val key = sendKey ?: return
+        val cur = snap ?: return
+        val counter = cur.sendCounter.getAndIncrement()
         val pkt = ByteArray(32)
-        val pktLen = Wg.encryptTransportInto(peer, key, counter, Crypto.EMPTY_AAD, 0, pkt)
+        val pktLen = Wg.encryptTransportInto(cur.peerIndex, cur.session.sendKey, counter, Crypto.EMPTY_AAD, 0, pkt)
         sendTracked(pkt, pktLen)
         keepalivesSent += 1
         // Отметку времени ставим даже при ошибке: иначе таймер будет пытаться слать keepalive
@@ -1016,11 +1013,12 @@ class DataPlane(
             // пока сессия ещё действовала: на медленной сети пакеты стояли на всё окно рукопожатия
             // при каждой попытке. Действующая сессия везёт пакеты дальше, а rekey делает таймер —
             // если он спал, пока было тихо, будим его.
-            val age = sessionAgeMs()
+            val now = System.currentTimeMillis()
+            val started = sessionStartedAt
+            val age = if (started == 0L) 0L else now - started
             if (age >= settings.rejectAfterMs) {
                 rekey()
             } else if (age > settings.rekeyAfterMs) {
-                val now = System.currentTimeMillis()
                 if (lastUserTrafficAt == 0L || now - lastUserTrafficAt >= settings.rekeyAfterMs) {
                     // Сначала отметка «трафик идёт», потом будильник: проснувшись, таймер должен
                     // увидеть трафик, а не тишину, — иначе он снова уснул бы до keepalive.
@@ -1028,30 +1026,19 @@ class DataPlane(
                     kickTimer()
                 }
             }
-            // Под замком — только резервирование ключа и счётчика; шифрование идёт вне lock
-            // прямо в переиспользуемый txBuf без аллокаций на пакет.
-            var sendKey: ByteArray? = null
-            var peer = 0
-            var counter = 0L
-            synchronized(lock) {
-                val s = session
-                if (s != null) {
-                    sendKey = s.sendKey
-                    peer = peerIndex
-                    counter = sendCounter++
-                }
-            }
-            val key = sendKey
-            if (key == null) {
+            // Полностью без замка: читаем volatile-снимок сессии и атомарно берём счётчик.
+            val cur = snap
+            if (cur == null) {
                 // Сессии нет (только что стартовали или идёт rekey) — пакет теряем, но туннель живой.
                 runCatching { Thread.sleep(20) }
                 continue
             }
-            val txLen = Wg.encryptTransportInto(peer, key, counter, buf, n, txBuf)
+            val counter = cur.sendCounter.getAndIncrement()
+            val txLen = Wg.encryptTransportInto(cur.peerIndex, cur.session.sendKey, counter, buf, n, txBuf)
             try {
                 sendTracked(txBuf, txLen)
                 bytesUp += n
-                noteUserPacketSent()
+                noteUserPacketSent(now)
             } catch (e: Exception) {
                 if (!stopped) log("отправка: ${e.javaClass.simpleName}: ${e.message}")
                 break
@@ -1070,8 +1057,7 @@ class DataPlane(
      * одного ответа, соединение мертво. Проверка стоит одно сравнение времени на пакет, никаких
      * таймеров и пробуждений.
      */
-    private fun noteUserPacketSent() {
-        val now = System.currentTimeMillis()
+    private fun noteUserPacketSent(now: Long = System.currentTimeMillis()) {
         lastUserTrafficAt = now
         if (stallReported) return
         val sent = burstPackets + 1

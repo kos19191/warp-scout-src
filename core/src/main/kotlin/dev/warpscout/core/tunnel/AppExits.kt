@@ -233,8 +233,41 @@ class AppExitTable(
     /** Отметки для [secondUsage] «за интервал»: uid → [пакетов, байт] на прошлый вызов. */
     private val marks = HashMap<Int, LongArray>()
 
-    /** Соединение → правило его приложения и uid (см. [encode]). Старые вытесняются: соединение спросим ещё раз. */
-    private val flows = object : LinkedHashMap<FlowKey, Int>(256, 0.75f, true) {
+    /** Компактный ключ IPv4-соединения без ByteArray; scratchV4 используется для поиска без аллокаций. */
+    private class V4Key(
+        var proto: Int = 0,
+        var srcIp: Int = 0,
+        var sport: Int = 0,
+        var dstIp: Int = 0,
+        var dport: Int = 0,
+    ) {
+        fun set(proto: Int, srcIp: Int, sport: Int, dstIp: Int, dport: Int) {
+            this.proto = proto
+            this.srcIp = srcIp
+            this.sport = sport
+            this.dstIp = dstIp
+            this.dport = dport
+        }
+
+        fun copy(): V4Key = V4Key(proto, srcIp, sport, dstIp, dport)
+
+        override fun hashCode(): Int =
+            ((((proto * 31 + srcIp) * 31 + sport) * 31 + dstIp) * 31 + dport)
+
+        override fun equals(other: Any?): Boolean =
+            other is V4Key && proto == other.proto && srcIp == other.srcIp &&
+                sport == other.sport && dstIp == other.dstIp && dport == other.dport
+    }
+
+    private val scratchV4 = V4Key()
+
+    /** IPv4-соединения: поиск по scratchV4 не создаёт объектов; при промахе кладётся copy(). */
+    private val v4Flows = object : LinkedHashMap<V4Key, Int>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<V4Key, Int>?): Boolean = size > maxFlows
+    }
+
+    /** IPv6-соединения → правило его приложения и uid (см. [encode]). Старые вытесняются: соединение спросим ещё раз. */
+    private val flows = object : LinkedHashMap<FlowKey, Int>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FlowKey, Int>?): Boolean = size > maxFlows
     }
 
@@ -295,10 +328,47 @@ class AppExitTable(
         val need = (base == 1 && (anyWarp || autoWarp || lingerWarp || restrictAddressRouting)) ||
             (base == 0 && (anySecond || autoSecond || lingerSecond))
         if (!need) return base
+        if (len < 1 || len > p.size) return base
         return try {
-            val key = FlowKey.of(p, len) ?: return base
-            if (key.dport == 53 || key.sport == 53) return base
-            val code = flows[key] ?: lookup(key, p, len).also { flows[key] = it }
+            val ver = (p[0].toInt() ushr 4) and 0x0F
+            val code = if (ver == 4) {
+                if (len < 20) return base
+                val ihl = (p[0].toInt() and 0x0F) * 4
+                if (ihl < 20 || len < ihl + 4) return base
+                val fragOffset = ((p[6].toInt() and 0x1F) shl 8) or (p[7].toInt() and 0xFF)
+                if (fragOffset != 0) return base
+                val proto = p[9].toInt() and 0xFF
+                if (proto != FlowKey.TCP && proto != FlowKey.UDP) return base
+                val sport = ((p[ihl].toInt() and 0xFF) shl 8) or (p[ihl + 1].toInt() and 0xFF)
+                val dport = ((p[ihl + 2].toInt() and 0xFF) shl 8) or (p[ihl + 3].toInt() and 0xFF)
+                if (dport == 53 || sport == 53) return base
+                val srcIp = ((p[12].toInt() and 0xFF) shl 24) or ((p[13].toInt() and 0xFF) shl 16) or
+                    ((p[14].toInt() and 0xFF) shl 8) or (p[15].toInt() and 0xFF)
+                val dstIp = ((p[16].toInt() and 0xFF) shl 24) or ((p[17].toInt() and 0xFF) shl 16) or
+                    ((p[18].toInt() and 0xFF) shl 8) or (p[19].toInt() and 0xFF)
+                scratchV4.set(proto, srcIp, sport, dstIp, dport)
+                v4Flows[scratchV4] ?: run {
+                    // Без ручных правил и без ограничения по адресу (только автовыбор) новые
+                    // уже-идущие TCP-потоки (без SYN) и потоки во время linger гарантированно AUTO:
+                    // не тратим 2–5 мс на Binder-запрос getConnectionOwnerUid.
+                    if (rules.isEmpty() && !restrictAddressRouting && base == 0 &&
+                        (!autoSecond || (proto == FlowKey.TCP && !FlowKey.isTcpOpen(p, len)))
+                    ) {
+                        return base
+                    }
+                    val fk = FlowKey.of(p, len) ?: return base
+                    lookup(fk, p, len).also { v4Flows[scratchV4.copy()] = it }
+                }
+            } else if (ver == 6) {
+                // Автовыбор действует только на IPv4: без ручных правил и без addressScopedRouting
+                // IPv6-пакеты при base == 0 гарантированно идут по адресу без запросов системе.
+                if (rules.isEmpty() && !restrictAddressRouting && base == 0) return base
+                val key = FlowKey.of(p, len) ?: return base
+                if (key.dport == 53 || key.sport == 53) return base
+                flows[key] ?: lookup(key, p, len).also { flows[key] = it }
+            } else {
+                return base
+            }
             val rule = code and RULE_MASK
             val uid = (code ushr RULE_BITS) - 1
             val addressBase = if (!restrictAddressRouting || uid in addressScopedUids) base else 0

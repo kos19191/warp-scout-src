@@ -1391,7 +1391,7 @@ class WarpVpnService : VpnService() {
                     .getOrNull()
             }
             this.dispatcher = splitter
-            Thread(splitter, "warpscout-tun-split").apply { isDaemon = true; start() }
+            Thread(splitter, "warpscout-tun-split").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
         } else if (exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
             // Честно: «Второй выход» выбран, а второго выхода в этой сессии нет (решил человек 23.11:
             // такие приложения идут через WARP, а не остаются без интернета).

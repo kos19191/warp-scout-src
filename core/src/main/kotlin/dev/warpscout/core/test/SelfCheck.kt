@@ -1148,6 +1148,44 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("замер: своё соединение — во второй выход, чужое к тому же адресу — по адресу", disp.sentSecondary to disp.sentPrimary, 1L to 1L)
         disp.unpin(43000, "157.240.1.174", 443)
 
+        // Кольцевая очередь PacketQueueIn: копирует в слот при offer(src, len) и сохраняет порядок FIFO.
+        val ring = PacketQueueIn("ring")
+        val scratch = byteArrayOf(1, 2, 3, 4)
+        ring.offer(scratch, 4)
+        scratch[0] = 9
+        ring.offer(scratch, 3)
+        val out1 = ByteArray(16)
+        val out2 = ByteArray(16)
+        val r1 = ring.read(out1, 0, out1.size)
+        val r2 = ring.read(out2, 0, out2.size)
+        check("PacketQueueIn кольцо: изоляция буфера и FIFO",
+            r1 == 4 && out1[0].toInt() == 1 && out1[3].toInt() == 4 && r2 == 3 && out2[0].toInt() == 9)
+        ring.close()
+
+        // ExitRouter.routePacket: без аллокаций совпадает с route(dst).
+        val rpRouter = ExitRouter.of(listOf("157.240.0.0/16", "2a03:2880::1/128"))
+        val rp4Hit = syn(43200, "157.240.1.174")
+        val rp4Miss = syn(43201, "8.8.8.8")
+        val rp6Hit = tcpSyn6("2606:4700:110::2", "2a03:2880::1")
+        check("ExitRouter.routePacket: IPv4/IPv6 и битый пакет",
+            rpRouter.routePacket(rp4Hit, rp4Hit.size) == 1 &&
+                rpRouter.routePacket(rp4Miss, rp4Miss.size) == 0 &&
+                rpRouter.routePacket(rp6Hit, rp6Hit.size) == 1 &&
+                rpRouter.routePacket(ByteArray(4), 4) == -1)
+
+        // AppExitTable: при одних автоправилах не дёргает owner() на non-SYN TCP и IPv6.
+        var autoAsked = 0
+        val fastAuto = dev.warpscout.core.tunnel.AppExitTable(
+            emptyMap(), owner = { _, local, _ -> autoAsked++; whose[local.port] ?: -1 }
+        )
+        fastAuto.setAuto(mapOf(insta to e.SECOND))
+        val nonSynFast = syn(41002, "157.240.1.175").also { it[33] = 0x10 }
+        val v6Fast = tcpSyn6("2606:4700:110::2", "2a03:2880::1")
+        check("AppExitTable: non-SYN TCP и IPv6 в авто-режиме не дёргают owner()",
+            fastAuto.decide(nonSynFast, nonSynFast.size, 0) == 0 &&
+                fastAuto.decide(v6Fast, v6Fast.size, 0) == 0 &&
+                autoAsked == 0)
+
         val heldPacket = syn(43100, "8.8.8.8")
         val heldInput = object : java.io.InputStream() {
             private var sent = false
