@@ -179,6 +179,26 @@
             android:textAppearance="?attr/textAppearanceBodyMedium"
             android:textColor="?attr/colorOnSurfaceVariant" />
 
+        <!-- Сравнение расположено рядом с живой скоростью: это отдельная проба четырёх маршрутов. -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/simpleCompareRoutes"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/simple_compare_routes" />
+
+        <TextView
+            android:id="@+id/simpleCompareSummary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:maxLines="4"
+            android:ellipsize="end"
+            android:text="@string/simple_compare_summary_hint"
+            android:textAppearance="?attr/textAppearanceBodySmall"
+            android:textColor="?attr/colorOnSurfaceVariant" />
+
         <Space
             android:layout_width="match_parent"
             android:layout_height="0dp"

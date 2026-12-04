@@ -2740,6 +2740,30 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         binding.textGuidedSpeedDiagnostic.text = getString(R.string.speed_compare_hint) + state + summary +
             if (report.isNotBlank()) "\n\nЭтапы:\n$report" else ""
+
+        val simpleButton = binding.simple.simpleCompareRoutes
+        simpleButton.isEnabled = !running
+        simpleButton.setText(
+            when {
+                running -> R.string.speed_compare_running
+                active -> R.string.simple_compare_continue
+                stages.length() > 0 -> R.string.simple_compare_repeat
+                else -> R.string.simple_compare_routes
+            }
+        )
+        val recent = buildList {
+            for (i in (stages.length() - 4).coerceAtLeast(0) until stages.length()) {
+                val item = stages.optJSONObject(i) ?: continue
+                val label = item.optString("label").ifBlank { item.optString("kind", "Маршрут") }
+                val down = item.optInt("downloadKbps", -1).takeIf { it > 0 }
+                    ?.let { SpeedTest.human(it) } ?: "—"
+                val up = item.optInt("uploadKbps", -1).takeIf { it > 0 }
+                    ?.let { SpeedTest.human(it) } ?: "—"
+                add("$label: ↓ $down · ↑ $up")
+            }
+        }
+        binding.simple.simpleCompareSummary.text = recent.takeIf { it.isNotEmpty() }
+            ?.joinToString("\n") ?: getString(R.string.simple_compare_summary_hint)
     }
 
     private fun finishGuidedSpeedComparison() {
@@ -6812,6 +6836,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun setupSimple() {
         val s = binding.simple
         s.simpleOrb.setOnClickListener { onSimpleOrbClick() }
+        s.simpleCompareRoutes.setOnClickListener { handleGuidedSpeedDiagnostic() }
         // «Туннелирование» (с 1.10.31) — на месте карточки скорости: приложения, сайты, списки.
         s.simpleCardTunnel.setOnClickListener { showAppsSheet() }
         s.simpleCardBackup.setOnClickListener { showBackupSheet() }

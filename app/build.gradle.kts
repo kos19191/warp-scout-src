@@ -12,8 +12,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Beta3-24: route checks can start on the currently active system network, with explicit probe scope.
-        versionCode = 144
-        versionName = "1.10.51-beta3-24"
+        versionCode = 145
+        versionName = "1.10.51-beta3-25"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
