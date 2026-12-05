@@ -3971,8 +3971,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
 
+        binding.checkExportAllowedIps.setOnCheckedChangeListener { _, checked ->
+            if (suppressExportListener) return@setOnCheckedChangeListener
+            prefs.exportAllowedIps = checked
+            lastConfigFile = null
+            updateServerNote()
+            if (binding.configBox.visibility == View.VISIBLE) {
+                setConfigPreview(exportConfig()?.let { currentConfigText(it) }.orEmpty())
+            }
+        }
+
         binding.btnExportAmnezia.setOnClickListener {
-            val cfg = currentConfig() ?: return@setOnClickListener noConfig()
+            val cfg = exportConfig() ?: return@setOnClickListener noConfig()
             val text = currentConfigText(cfg)
             ConfigFiles.copyToClipboard(this, text)
             val target = prefs.confTargetEnum()
@@ -3990,13 +4000,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         binding.btnCopy.setOnClickListener {
-            val cfg = currentConfig() ?: return@setOnClickListener noConfig()
+            val cfg = exportConfig() ?: return@setOnClickListener noConfig()
             ConfigFiles.copyToClipboard(this, currentConfigText(cfg))
             toast(getString(R.string.copied_ok))
         }
 
         binding.btnSave.setOnClickListener {
-            val cfg = currentConfig() ?: return@setOnClickListener noConfig()
+            val cfg = exportConfig() ?: return@setOnClickListener noConfig()
             val name = ConfigComposer.fileName(cfg, prefs)
             val path = ConfigFiles.saveToDownloads(this, cfg, currentConfigText(cfg), name)
             lastConfigFile = runCatching { File(ConfigFiles.dir(this, "configs"), name).takeIf { it.exists() } }
@@ -4006,12 +4016,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         binding.btnShare.setOnClickListener {
-            val cfg = currentConfig() ?: return@setOnClickListener noConfig()
-            val file = lastConfigFile
-                ?: runCatching { ConfigFiles.write(this, cfg, currentConfigText(cfg)) }.getOrNull()
+            val cfg = exportConfig() ?: return@setOnClickListener noConfig()
+            val file = runCatching { ConfigFiles.write(this, cfg, currentConfigText(cfg)) }.getOrNull()
             if (file == null) {
                 toast(getString(R.string.err_no_config))
             } else {
+                lastConfigFile = file
                 runCatching { startActivity(Intent.createChooser(ConfigFiles.shareIntent(this, file), getString(R.string.share_title))) }
                     .onFailure { toast(getString(R.string.share_failed)) }
             }

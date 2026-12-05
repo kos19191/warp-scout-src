@@ -1330,6 +1330,24 @@ class Prefs(private val context: Context) {
         }
     }
 
+    /** Учитывать настроенные маршруты (AllowedIPs) при экспорте конфига для внешнего клиента. */
+    var exportAllowedIps: Boolean
+        get() = sp.getBoolean("exportAllowedIps", true)
+        set(v) = sp.edit().putBoolean("exportAllowedIps", v).apply()
+
+    /**
+     * AllowedIPs для экспорта во внешний клиент (AmneziaWG, WireGuard, Clash).
+     * При выключенной галочке — весь трафик (0.0.0.0/0 [, ::/0]).
+     * При включённой — реально собранные маршруты (списки сайтов + свои сайты + сети выбранных
+     * приложений + сети YouTube), без подмены на 0.0.0.0/0 ради внутреннего второго выхода.
+     */
+    fun exportAllowedIpsValue(): String {
+        if (!exportAllowedIps) return onlyUsable(dev.warpscout.core.config.TunnelRoutes.FULL)
+        val parts = routeParts()
+        val combined = parts.all().ifBlank { dev.warpscout.core.config.TunnelRoutes.FULL }
+        return onlyUsable(combined)
+    }
+
     fun allowedIps(): String {
         // Основной выход Proton: весь захваченный Android VPN-трафик должен попасть в tun,
         // после чего сервис отправит его напрямую во второй WireGuard data plane.

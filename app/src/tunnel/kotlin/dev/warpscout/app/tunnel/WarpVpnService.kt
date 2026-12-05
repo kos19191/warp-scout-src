@@ -6298,7 +6298,19 @@ class WarpVpnService : VpnService() {
             } else {
                 emptyList()
             }
-            ConfigShortlist.save(this, (fresh + old).take(ConfigShortlist.MAX))
+            val combined = (fresh + old).take(ConfigShortlist.MAX)
+            ConfigShortlist.save(this, combined)
+            val firstEp = combined.firstOrNull()?.endpoint
+            val automaticBackup = combined.firstOrNull { it.endpoint != firstEp }?.endpoint
+                ?: combined.getOrNull(1)?.endpoint
+            if (automaticBackup != null) {
+                val p = Prefs(this)
+                if (p.updateAutomaticBackup(group, automaticBackup)) {
+                    runCatching { ServiceSettingsStore.syncFromPrefs(this) }
+                    val where = if (group == ConfigShortlist.GROUP_MOBILE) "мобильной сети" else "Wi-Fi"
+                    TunnelDebug.stage("резервная точка по умолчанию для $where: $automaticBackup")
+                }
+            }
         }
         rescueQueue = ready.map { it.first.endpoint.render() }
         rescueNet = kind
