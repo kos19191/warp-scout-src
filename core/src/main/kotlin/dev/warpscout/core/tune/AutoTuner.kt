@@ -466,7 +466,7 @@ class AutoTuner(
     // --- фаза 2: подробно, по профилям шума ---------------------------------------
     // В режиме белых списков AWG handshake недоступен (UDP режется на L3) — фаза 2
     // пропускается: за TLS_OK уже ответила фаза 1, шум не нужен.
-    val activeProfiles = spec.junkProfiles.filter { it.name !in spec.excludeJunk }.ifEmpty { spec.junkProfiles }
+    val activeProfiles = resolveActiveProfiles(spec.junkProfiles, spec.excludeJunk)
     val perProfile = LinkedHashMap<Endpoint, MutableMap<String, EndpointStats>>()
     val siteByHost = HashMap<String, String>()
     if (whitelistMode) {
@@ -476,7 +476,16 @@ class AutoTuner(
         }
     } else {
         val skipped = spec.junkProfiles.filter { it.name in spec.excludeJunk }.map { it.name }
-        if (skipped.isNotEmpty() && activeProfiles.size < spec.junkProfiles.size) {
+        // Все выбранные профили замерзли на этой сети: подставленные маски — это уже не «пропуск
+        // части профилей», а замена, и человеку полезно знать, что именно проверяется.
+        val substituted = skipped.isNotEmpty() && spec.junkProfiles.none { it.name !in spec.excludeJunk } &&
+            activeProfiles.any { it.name !in spec.excludeJunk }
+        if (substituted) {
+            val line = "Все выбранные профили шума на этой сети замерзают (${skipped.joinToString(", ")}) — " +
+                "проверяю маски: ${activeProfiles.joinToString(", ") { it.name }}"
+            notes += line
+            progress.log(line)
+        } else if (skipped.isNotEmpty() && activeProfiles.size < spec.junkProfiles.size) {
             val line = "На этой сети замерзает шум: ${skipped.joinToString(", ")} — не проверяю его"
             notes += line
             progress.log(line)
@@ -894,4 +903,24 @@ class AutoTuner(
 
     private fun EndpointSpec.name(): String =
     "pool[${subnets.size} подсетей × ${ports.size} портов, ${mode.name.lowercase()}, seed=$seed]"
+}
+
+/**
+ * Профили шума для фазы 2 с учётом замерзающих на текущей сети ([excluded]) (с 1.10.58, из
+ * беты 1.10.51-beta4-4).
+ *
+ * Раньше пустой результат подменялся исходным списком (`ifEmpty { requested }`) — то есть
+ * возвращался ровно тот профиль, который только что признали замерзающим. Здесь вместо него
+ * берутся маскирующие профили: подключение с «none» на сети с DPI рвётся, а с маской — нет.
+ */
+fun resolveActiveProfiles(
+    requested: List<JunkProfile>,
+    excluded: Set<String>,
+    fallback: List<JunkProfile> = JunkLibrary.defaultPool(),
+): List<JunkProfile> {
+    val filtered = requested.filter { it.name !in excluded }
+    if (filtered.isNotEmpty()) return filtered
+    val masks = fallback.filter { !it.isEmpty && it.name !in excluded }.take(4)
+    if (masks.isNotEmpty()) return masks
+    return requested
 }

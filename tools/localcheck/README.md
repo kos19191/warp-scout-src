@@ -40,10 +40,16 @@ python3 tools/localcheck/settings_roundtrip_check.py
 
 ```bash
 # 4. Крипто и WireGuard
-for t in CryptoCheck WgCheck QueueCheck; do
+for t in CryptoCheck WgCheck QueueCheck TuneCheck; do
   /tmp/package/bin/kotlinc -jvm-target 17 -cp /tmp/out-core tools/localcheck/$t.kt -d /tmp/out-$t
   $JAVA_HOME/bin/java -cp /tmp/out-$t:/tmp/out-core:/tmp/package/lib/kotlin-stdlib.jar ${t}Kt
 done
 ```
 
 Compose- и JNA-зависимые части десктопа локально не собираются — их проверяет CI.
+
+## Профили шума в тюнере (фаза 2)
+
+`TuneCheck.kt` — 7 проверок `resolveActiveProfiles`: если единственный выбранный профиль
+замерзает на сети, вместо него подставляются маскирующие (chrome/tls/quic). Раньше
+`ifEmpty { requested }` возвращал ровно тот профиль, который только что признали мёртвым.
