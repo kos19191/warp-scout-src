@@ -30,7 +30,9 @@ import dev.warpscout.core.dpi.DpiPlan
 import dev.warpscout.core.dpi.DpiRelay
 import dev.warpscout.core.dpi.DpiServices
 import dev.warpscout.core.dpi.DpiTrick
+import dev.warpscout.core.junk.AwgJunk
 import dev.warpscout.core.junk.JunkLibrary
+import dev.warpscout.core.junk.withJunkSet
 import dev.warpscout.core.lists.AllowLists
 import dev.warpscout.core.lists.AppServices
 import dev.warpscout.core.lists.ProtonFree
@@ -1146,7 +1148,11 @@ class WarpVpnService : VpnService() {
         val runText = noiseFix?.second ?: routedText
         if (noiseFix != null && myEpoch == epoch.get() && !masqueMode) lastConfigText = runText
         TunnelState.endpoint = cfg.endpoint.render()
-        TunnelDebug.stage(if (masqueMode) "MASQUE server ${cfg.endpoint.render()}, MTU ${cfg.mtu}" else "сервер ${cfg.endpoint.render()}, шум ${JunkLibrary.nameOf(cfg.junk)}, MTU ${cfg.mtu}")
+        TunnelDebug.stage(
+            if (masqueMode) "MASQUE server ${cfg.endpoint.render()}, MTU ${cfg.mtu}"
+            else "сервер ${cfg.endpoint.render()}, шум ${JunkLibrary.nameOf(cfg.junk)}, " +
+                "мусор ${cfg.junk.awg.jc}/${cfg.junk.awg.jmin}/${cfg.junk.awg.jmax}, MTU ${cfg.mtu}"
+        )
         if (masqueMode) {
             startMasqueDataPath(cfg, startId, myEpoch, ::alive, ::abandon)
             return
@@ -2266,7 +2272,11 @@ class WarpVpnService : VpnService() {
             ?: return@runCatching null
         val lib = JunkLibrary.byName(pick) ?: return@runCatching null
         val old = cfg.junk.awg
+        // Jc/Jmin/Jmax — из настроек (beta4-10.4): их меняют, когда WARP перестаёт работать, и смена
+        // шума не должна возвращать прежние числа.
+        val settings = serviceSettings()
         val awg = lib.awg.copy(
+            jc = settings.junkJc, jmin = settings.junkJmin, jmax = settings.junkJmax,
             h1 = old.h1, h2 = old.h2, h3 = old.h3, h4 = old.h4,
             s1 = old.s1, s2 = old.s2, s3 = old.s3, s4 = old.s4,
             extra = old.extra
@@ -6138,7 +6148,7 @@ class WarpVpnService : VpnService() {
             .filter { it.family == AddrFamily.IPV4 }
         val warp = isWarpPeer(cfg)
         val net = memoryNetKind()
-        val profiles = rescueProfiles(cfg)
+        var profiles = rescueProfiles(cfg)
         // Если на этой сети чистый WireGuard уже замерзал или работала маска, не тратим ~8 с на
         // грубый обход «без шума» (который даёт 0 из 101) — сразу проверяем пул с первой маской.
         val badNoise = if (warp) runCatching { NoiseMemory.frozen(this, net) }.getOrDefault(emptySet()) else emptySet()
@@ -6162,6 +6172,21 @@ class WarpVpnService : VpnService() {
             ranked.take(RESCUE_REFINE)
         }
         TunnelDebug.stage("подбор сервиса: шум по порядку — " + profiles.joinToString { JunkLibrary.nameOf(it) })
+        // Никто не ответил на текущих «мусорных» параметрах — пробуем другие наборы (beta4-10.4):
+        // после волны блокировок рабочими стали 16/40/70 и 6/10/50 вместо прежних 4/40/70, и
+        // «Подбор сервиса» — единственное место, где это видно сразу.
+        if (warp && alive.isEmpty()) {
+            val cur = serviceSettings()
+            val others = AwgJunk.others(cur.junkJc, cur.junkJmin, cur.junkJmax)
+            if (others.isNotEmpty()) {
+                profiles = (profiles + others.flatMap { set -> profiles.take(2).map { it.withJunkSet(set) } })
+                    .distinctBy { junkKey(it) }
+                TunnelDebug.stage(
+                    "подбор сервиса: на мусоре ${cur.junkJc}/${cur.junkJmin}/${cur.junkJmax} никто не ответил — " +
+                        "пробую ещё " + others.joinToString { it.line() }
+                )
+            }
+        }
         val found = ArrayList<RescuePoint>()
         // Подсети, о которых уже известно «выход в России», — поиск выхода за рубежом их пропускает.
         val russianNets = HashSet<String>()
@@ -6239,9 +6264,12 @@ class WarpVpnService : VpnService() {
         // Свой сервер AmneziaWG: шум и параметры H/S — договорённость с сервером, их не трогаем.
         if (!isWarpPeer(cfg)) return listOf(cfg.junk)
         val net = memoryNetKind()
+        val settings = serviceSettings()
+        val set = AwgJunk.of(settings.junkJc, settings.junkJmin, settings.junkJmax)
         val bad = runCatching { NoiseMemory.frozen(this, net) }.getOrDefault(emptySet())
-        val worked = runCatching { NoiseMemory.preferred(this, net) }.getOrNull()?.let { JunkLibrary.byName(it) }
-        val library = JunkLibrary.serviceOrder()
+        val worked = runCatching { NoiseMemory.preferred(this, net) }.getOrNull()
+            ?.let { JunkLibrary.byName(it)?.withJunkSet(set) }
+        val library = JunkLibrary.serviceOrder().map { it.withJunkSet(set) }
         // У разобранного из текста конфига профиль называется «imported»: возвращаем ему имя из
         // библиотеки, если шум тот же, — иначе в «Лучших конфигах» стояло бы непонятное «imported».
         val current = library.firstOrNull { sameJunk(it, cfg.junk) }?.let { cfg.junk.copy(name = it.name) } ?: cfg.junk
@@ -6251,7 +6279,13 @@ class WarpVpnService : VpnService() {
         return ordered.take(4).ifEmpty { listOf(JunkLibrary.tlsFixed()) }
     }
 
-    private fun junkKey(p: JunkProfile): String = JunkChunk.renderAll(p.i1 + p.i2)
+    /**
+     * Отпечаток шума: сами пакеты и «мусорные» параметры AWG. Числа входят в ключ с beta4-10.4 —
+     * иначе профиль, найденный с 16/40/70, считался бы тем же, что и с 4/40/70, и подъём потерял бы
+     * рабочие параметры (свап только строки Endpoint в готовом тексте).
+     */
+    private fun junkKey(p: JunkProfile): String =
+        JunkChunk.renderAll(p.i1 + p.i2) + "|" + p.awg.jc + "," + p.awg.jmin + "," + p.awg.jmax
 
     private fun sameJunk(a: JunkProfile, b: JunkProfile): Boolean = junkKey(a) == junkKey(b)
 

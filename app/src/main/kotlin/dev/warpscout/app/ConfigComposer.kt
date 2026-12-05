@@ -4,6 +4,7 @@ import android.content.Context
 import dev.warpscout.core.config.ConfTarget
 import dev.warpscout.core.config.SplitRoutes
 import dev.warpscout.core.config.WgConf
+import dev.warpscout.core.junk.withJunkSet
 import dev.warpscout.core.lists.AllowList
 import dev.warpscout.core.lists.AllowLists
 import dev.warpscout.core.lists.AllowListPlanner
@@ -49,11 +50,26 @@ object ConfigComposer {
         } else {
             withServer
         }
+        // «Мусорные» параметры AWG (с 1.10.51-beta4-10.4): их меняют, когда WARP перестаёт работать
+        // (16/40/70, 6/10/50 вместо 4/40/70). Своему серверу AmneziaWG числа не подменяем: там это
+        // договорённость с сервером, а не маскировка от провайдера.
+        val junkSet = prefs.junkSet()
+        val warpPeer = withJunk.account.peerPublicB64.trim() == dev.warpscout.core.net.WarpDefaults.WARP_PEER_PUBLIC
+        val paramsDiffer = withJunk.junk.awg.jc != junkSet.jc ||
+            withJunk.junk.awg.jmin != junkSet.jmin || withJunk.junk.awg.jmax != junkSet.jmax
+        val withParams = if (warpPeer && paramsDiffer) {
+            withJunk.copy(
+                junk = withJunk.junk.withJunkSet(junkSet),
+                comments = withJunk.comments + "параметры мусора: ${junkSet.line()}"
+            )
+        } else {
+            withJunk
+        }
         // DNS — тот, что выбран в настройках сейчас (с адресами, найденными по имени), а не тот,
         // что стоял во время подбора: раньше смена DNS доходила до туннеля только после нового
         // подбора, хотя «Сохранить и применить» обещало применить её сразу.
         val dns = runCatching { prefs.dnsServers() }.getOrDefault(emptyList())
-        val withDns = if (dns.isNotEmpty() && dns != withJunk.dns) withJunk.copy(dns = dns) else withJunk
+        val withDns = if (dns.isNotEmpty() && dns != withParams.dns) withParams.copy(dns = dns) else withParams
         val allowed = if (forExport) prefs.exportAllowedIpsValue() else prefs.allowedIps()
         val routesChanged = allowed.trim() != withDns.allowedIps.trim()
         val note = when {

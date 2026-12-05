@@ -4,6 +4,7 @@ import dev.warpscout.core.backup.BackupFormat
 import dev.warpscout.core.config.ConfTarget
 import dev.warpscout.core.config.SplitRoutes
 import dev.warpscout.core.config.WgConf
+import dev.warpscout.core.junk.withJunkSet
 import dev.warpscout.core.lists.AllowList
 import dev.warpscout.core.lists.AllowListPlanner
 import dev.warpscout.core.lists.AllowLists
@@ -433,6 +434,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         }
         section("бета: сравнение маршрутов — медиана, ранжирование и таблица (1.10.51-beta4-10)") {
             routeRankingChecks()
+        }
+        section("бета: параметры мусора AWG (Jc/Jmin/Jmax) — наборы и подмена (1.10.51-beta4-10.4)") {
+            awgJunkChecks()
         }
         section("бета: смена сети и сим-карты — без зависших соединений, второй выход повторяет сам (1.10.50-beta1)") {
             ReconnectChecks { name, ok, detail -> check(name, ok, detail) }.run()
@@ -1979,6 +1983,42 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("сравнение: пустая скорость — прочерк", r.speed(null), "—")
         check("сравнение: таблица называет победителя", r.table(listOf(fast, slow)).any { it.contains("Быстрее всех: WARP") })
         check("сравнение: у маршрута с ошибкой видно причину", r.table(listOf(broken)).any { it.contains("не поднят") })
+    }
+
+    /**
+     * 1.10.51-beta4-10.4: «мусорные» параметры AWG. Их меняют, когда WARP перестаёт работать
+     * (16/40/70, 6/10/50 вместо 4/40/70), поэтому числа должны подменяться в профиле и попадать в
+     * конфиг, а H1–H4/S1–S4 — оставаться как были.
+     */
+    private fun awgJunkChecks() {
+        val j = dev.warpscout.core.junk.AwgJunk
+        expect("параметры мусора: набор «16 / 40 / 70» как в совете", j.WIDE.line(), "16 / 40 / 70")
+        expect("параметры мусора: набор «6 / 10 / 50» как в совете", j.LIGHT.line(), "6 / 10 / 50")
+        expect("параметры мусора: по умолчанию прежние 4 / 40 / 70", j.STANDARD.jc, 4)
+        check("параметры мусора: свои числа собираются в набор", j.of(9, 11, 13).line() == "9 / 11 / 13")
+        check("параметры мусора: свои числа не выходят за разумные рамки", j.of(-5, 9999, 9999).jc == 0)
+        expect("параметры мусора: другие наборы — кроме текущего",
+            j.others(4, 40, 70).map { it.id }, listOf("wide", "light"))
+        check("параметры мусора: свой набор не считается известным", j.matching(9, 11, 13) == null)
+
+        val profile = dev.warpscout.core.junk.JunkLibrary.tlsFixed()
+        val wide = profile.withJunkSet(j.WIDE)
+        expect("параметры мусора: Jc подменяется", wide.awg.jc, 16)
+        expect("параметры мусора: Jmin подменяется", wide.awg.jmin, 40)
+        expect("параметры мусора: Jmax подменяется", wide.awg.jmax, 70)
+        expect("параметры мусора: H1 остаётся прежним", wide.awg.h1, profile.awg.h1)
+        expect("параметры мусора: S1 остаётся прежним", wide.awg.s1, profile.awg.s1)
+        check("параметры мусора: пакеты шума не меняются",
+            dev.warpscout.core.model.JunkChunk.renderAll(wide.i1) == dev.warpscout.core.model.JunkChunk.renderAll(profile.i1))
+        check("параметры мусора: «без шума» остаётся чистым WireGuard",
+            dev.warpscout.core.junk.JunkLibrary.none().withJunkSet(j.WIDE).awg.jc == 0)
+        val rendered = dev.warpscout.core.config.WgConf.render(dev.warpscout.core.model.WarpConfig(
+            name = "test",
+            account = dev.warpscout.core.model.WarpAccount("a", "b"),
+            endpoint = dev.warpscout.core.model.Endpoint("engage.cloudflareclient.com", 2408),
+            junk = wide
+        ))
+        check("параметры мусора: числа попадают в конфиг", rendered.contains("Jc = 16") && rendered.contains("Jmin = 40"))
     }
 
     /**

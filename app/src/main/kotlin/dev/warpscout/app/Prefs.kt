@@ -603,6 +603,31 @@ class Prefs(private val context: Context) {
     var pinnedJunk: String
         get() = sp.getString("pinnedJunk", "").orEmpty().trim()
         set(v) = sp.edit().putString("pinnedJunk", v.trim()).apply()
+    /**
+     * «Мусорные» параметры AWG (Jc / Jmin / Jmax) — с 1.10.51-beta4-10.4. Именно их меняют, когда
+     * WARP перестаёт работать: после очередной волны блокировок совет — 16/40/70 или 6/10/50 вместо
+     * прежних 4/40/70. Раньше числа были зашиты в профилях шума, и поменять их было нечем.
+     */
+    var junkJc: Int
+        get() = sp.getInt("junkJc", 4).coerceIn(0, 128)
+        set(v) = sp.edit().putInt("junkJc", v.coerceIn(0, 128)).apply()
+
+    var junkJmin: Int
+        get() = sp.getInt("junkJmin", 40).coerceIn(0, 1280)
+        set(v) = sp.edit().putInt("junkJmin", v.coerceIn(0, 1280)).apply()
+
+    var junkJmax: Int
+        get() = sp.getInt("junkJmax", 70).coerceIn(0, 1280)
+        set(v) = sp.edit().putInt("junkJmax", v.coerceIn(0, 1280)).apply()
+
+    /** Текущий набор «мусорных» параметров AWG. */
+    fun junkSet(): dev.warpscout.core.junk.AwgJunk.Set3 = dev.warpscout.core.junk.AwgJunk.of(junkJc, junkJmin, junkJmax)
+
+    fun applyJunkSet(set: dev.warpscout.core.junk.AwgJunk.Set3) {
+        junkJc = set.jc
+        junkJmin = set.jmin
+        junkJmax = set.jmax
+    }
 
     /** 0 = весь трафик, 2 = по спискам allow-domains, 3 = вручную; 1 мигрируется в списки. */
     var routesMode: Int
@@ -1609,6 +1634,10 @@ class Prefs(private val context: Context) {
             // и точке из подбора, и сохранённому для автоподъёма.
             routes = if (primaryProtonNow) "0.0.0.0/0, ::/0" else runCatching { allowedIpsForTunnel() }.getOrDefault(""),
             routesConfigured = true,
+            // Текущие «мусорные» параметры AWG: сервис поднимает туннель и меняет шум с ними.
+            junkJc = junkJc,
+            junkJmin = junkJmin,
+            junkJmax = junkJmax,
             routesNote = if (primaryProtonNow) "основной выход Proton VPN — весь трафик напрямую" else runCatching { routesNote() }.getOrDefault(""),
             abroadSearch = featAbroadSearch,
             // «Само» у Telegram автоматически проверяет медиа и использует второй выход при отказе WARP.

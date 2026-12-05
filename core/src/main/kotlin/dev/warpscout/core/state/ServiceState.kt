@@ -408,6 +408,15 @@ data class ServiceSettings(
     val routes: String = "",
     /** Различает намеренно пустой список маршрутов и старый снимок без настроек маршрутов. */
     val routesConfigured: Boolean = false,
+    /**
+     * «Мусорные» параметры AWG (Jc / Jmin / Jmax) — с 1.10.51-beta4-10.4. Их меняют, когда WARP
+     * перестаёт работать (16/40/70, 6/10/50). Сервис берёт их из снимка, чтобы подъём и смена шума
+     * шли с теми же числами, что выбраны в настройках.
+     */
+    val junkJc: Int = 4,
+    val junkJmin: Int = 40,
+    val junkJmax: Int = 70,
+
     /** Те же маршруты словами — строка в журнал при подъёме («сайты из списков: 679 + …»). */
     val routesNote: String = "",
     /**
@@ -489,6 +498,9 @@ data class ServiceSettings(
         "secondPeers" to JsonVal.arr(secondPeers.map { JsonVal.str(it) }),
         "routes" to JsonVal.str(routes),
         "routesConfigured" to JsonVal.bool(routesConfigured),
+        "junkJc" to JsonVal.num(junkJc.toLong()),
+        "junkJmin" to JsonVal.num(junkJmin.toLong()),
+        "junkJmax" to JsonVal.num(junkJmax.toLong()),
         "routesNote" to JsonVal.str(routesNote),
         "abroadSearch" to JsonVal.bool(abroadSearch),
         "tgSecond" to JsonVal.bool(tgSecond),
@@ -545,6 +557,10 @@ data class ServiceSettings(
                 // Нет поля routesConfigured (снимок от прежней версии) — маршруты остаются как в конфиге.
                 routes = obj.str("routes").orEmpty(),
                 routesConfigured = obj.bool("routesConfigured") ?: false,
+                // Нет поля (снимок от прежней версии) — прежние 4 / 40 / 70.
+                junkJc = obj.num("junkJc")?.toInt() ?: 4,
+                junkJmin = obj.num("junkJmin")?.toInt() ?: 40,
+                junkJmax = obj.num("junkJmax")?.toInt() ?: 70,
                 routesNote = obj.str("routesNote").orEmpty(),
                 // Нет поля (снимок от прежней версии) — включено, как и по умолчанию.
                 abroadSearch = obj.bool("abroadSearch") ?: true,

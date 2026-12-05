@@ -47,6 +47,15 @@
     <string name="label_endpoint_count">Сколько точек проверять</string>
 
     <string name="section_junk">Шум / обфускация (AWG)</string>
+    <string name="junk_params_title">Параметры мусора: Jc / Jmin / Jmax</string>
+    <string name="junk_params_note">Их меняют, когда WARP перестаёт работать: после блокировок рабочими становятся другие числа. Если перестало подключаться — нажмите 16 / 40 / 70 или 6 / 10 / 50 (или впишите свои). Приложение подставит их и в туннель, и в экспорт.</string>
+    <string name="junk_label_jc">Jc</string>
+    <string name="junk_label_jmin">Jmin</string>
+    <string name="junk_label_jmax">Jmax</string>
+    <string name="junk_preset_standard">4 / 40 / 70</string>
+    <string name="junk_preset_wide">16 / 40 / 70</string>
+    <string name="junk_preset_light">6 / 10 / 50</string>
+    <string name="dirty_junk_params">параметры мусора AWG</string>
     <string name="junk_note">Профиль считается годным, только если handshake проходит с этим шумом. Так приложение замечает, что провайдер начал резать конкретный паттерн.</string>
     <string name="junk_none">Без шума (чистый WireGuard)</string>
 

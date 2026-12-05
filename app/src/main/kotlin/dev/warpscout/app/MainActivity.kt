@@ -551,6 +551,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.editCount.setText(prefs.endpointCount.toString())
         binding.editKeepalive.setText(prefs.keepalive.toString())
         binding.editMtu.setText(prefs.mtu.toString())
+        // «Мусорные» параметры AWG (beta4-10.4): поля без id — только теги, см. activity_main.xml.
+        binding.root.findViewWithTag<android.widget.EditText>("editJunkJc")?.setText(prefs.junkJc.toString())
+        binding.root.findViewWithTag<android.widget.EditText>("editJunkJmin")?.setText(prefs.junkJmin.toString())
+        binding.root.findViewWithTag<android.widget.EditText>("editJunkJmax")?.setText(prefs.junkJmax.toString())
         binding.switchIpv6.isChecked = prefs.enableIpv6
         binding.switchStatusIcon.isChecked = prefs.showStatusIcon
         binding.switchResources.isChecked = prefs.checkResources
@@ -645,6 +649,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.editCount.text?.toString()?.toIntOrNull()?.let { prefs.endpointCount = it }
         binding.editKeepalive.text?.toString()?.toIntOrNull()?.let { prefs.keepalive = it }
         binding.editMtu.text?.toString()?.toIntOrNull()?.let { prefs.mtu = it }
+        // Пустое поле не трогаем: иначе стёртая цифра обнулила бы Jc и выключила мусорные пакеты.
+        binding.root.findViewWithTag<android.widget.EditText>("editJunkJc")?.text?.toString()?.toIntOrNull()
+            ?.let { prefs.junkJc = it }
+        binding.root.findViewWithTag<android.widget.EditText>("editJunkJmin")?.text?.toString()?.toIntOrNull()
+            ?.let { prefs.junkJmin = it }
+        binding.root.findViewWithTag<android.widget.EditText>("editJunkJmax")?.text?.toString()?.toIntOrNull()
+            ?.let { prefs.junkJmax = it }
         prefs.enableIpv6 = binding.switchIpv6.isChecked
         prefs.checkResources = binding.switchResources.isChecked
         prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
@@ -4055,6 +4066,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         binding.btnSaveDpi.setOnClickListener {
             runSaveAction(binding.btnSaveDpi) { saveAndApply(getString(R.string.dirty_junk)) }
+        }
+        // Готовые наборы «мусорных» параметров: их советуют, когда WARP перестал работать.
+        fun applyJunkPreset(set: dev.warpscout.core.junk.AwgJunk.Set3) {
+            prefs.applyJunkSet(set)
+            binding.root.findViewWithTag<android.widget.EditText>("editJunkJc")?.setText(set.jc.toString())
+            binding.root.findViewWithTag<android.widget.EditText>("editJunkJmin")?.setText(set.jmin.toString())
+            binding.root.findViewWithTag<android.widget.EditText>("editJunkJmax")?.setText(set.jmax.toString())
+            TunnelDebug.stage("параметры мусора AWG: ${set.journal()}")
+            markSettingsDirtyLater(getString(R.string.dirty_junk_params))
+        }
+        binding.root.findViewWithTag<View>("btnJunkPresetStandard")?.setOnClickListener {
+            applyJunkPreset(dev.warpscout.core.junk.AwgJunk.STANDARD)
+        }
+        binding.root.findViewWithTag<View>("btnJunkPresetWide")?.setOnClickListener {
+            applyJunkPreset(dev.warpscout.core.junk.AwgJunk.WIDE)
+        }
+        binding.root.findViewWithTag<View>("btnJunkPresetLight")?.setOnClickListener {
+            applyJunkPreset(dev.warpscout.core.junk.AwgJunk.LIGHT)
         }
         binding.cardBanner.setOnClickListener { hideBanner() }
 
