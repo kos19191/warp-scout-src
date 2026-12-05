@@ -644,8 +644,16 @@ class Prefs(private val context: Context) {
         set(v) {
             val normalized = if (v == 1) 2 else v.coerceIn(0, 3)
             val edit = sp.edit().putInt("routesMode", normalized)
-            if (normalized == 2 && sp.getStringSet("allowBlock", null).isNullOrEmpty()) {
+            // Russia all ставим сами, только пока человек ни разу не выбирал списки. После явного
+            // выбора пустой набор — это «никаких списков», и снятая галочка возвращаться не должна
+            // (1.10.51-beta4-10.7). Здесь она и возвращалась: сохранение панели «Туннели» пишет
+            // пустой набор, а сразу за ним prefs.routesMode = 2 засевал Russia all заново — в журнале
+            // видно «записано — списков 0» и через секунду «панель открыта — списков 1».
+            if (normalized == 2 && !sp.getBoolean("allowBlockChosen", false) &&
+                sp.getStringSet("allowBlock", null).isNullOrEmpty()
+            ) {
                 edit.putStringSet("allowBlock", setOf("all-blocked"))
+                dev.warpscout.app.TunnelDebug.stage("маршруты: списки включены впервые — отмечаю Russia all")
             }
             edit.apply()
             // Маршруты сервис берёт из снимка (с 1.10.33) — снимок следует за настройкой.
