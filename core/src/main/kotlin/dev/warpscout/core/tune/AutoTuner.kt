@@ -407,6 +407,10 @@ class AutoTuner(
     // --- фаза 1: быстрый скан -------------------------------------------------------
     // В режиме белых списков UDP к MASQUE endpoint'ам не пробиться — режется на L3.
     // Используем TLS-пробу (TCP 443) вместо WG handshake.
+    val baseActiveProfiles = resolveActiveProfiles(spec.junkProfiles, spec.excludeJunk)
+    val wgAliveVerdicts = setOf(Verdict.HANDSHAKE_OK, Verdict.COOKIE_REPLY)
+    var plainDeadInCoarse = false
+    var coarseWinningMask: JunkProfile? = null
     val coarse = if (whitelistMode) {
         progress.log("первичный TLS-скан (MASQUE TCP 443)")
         endpoints.map { ep ->
@@ -425,8 +429,51 @@ class AutoTuner(
             }
         }.filterNotNull()
     } else {
-        wgProber.scan(endpoints, account, peerPublic, junk = null, isCancelled = { progress.isCancelled() }) { d, t, _ ->
+        val plainCoarse = wgProber.scan(endpoints, account, peerPublic, junk = null, isCancelled = { progress.isCancelled() }) { d, t, _ ->
             if (d % 25 == 0 || d == t) progress.progress(d, t, "первичный UDP-скан")
+        }
+        val plainAlive = plainCoarse.count { it.bestVerdict in wgAliveVerdicts }
+        if (plainAlive >= 2 || progress.isCancelled()) {
+            plainCoarse
+        } else {
+            // На части операторов (в журнале беты — мобильный 25020) чистый WireGuard режется на
+            // этапе рукопожатия: скан без маски даёт «0 из 120», хотя те же точки с маской
+            // отвечают. Второй проход стоит времени, но без него человек на такой сети видит
+            // «точек нет» и уходит (с 1.10.58, из беты 1.10.51-beta4-5).
+            val primaryMask = preferredCoarseMask(baseActiveProfiles)
+            progress.log(
+                "чистый WireGuard молчит ($plainAlive из ${plainCoarse.size}) — повторяю первичный скан " +
+                    "с маской ${primaryMask.name}…"
+            )
+            val maskedCoarse = wgProber.scan(endpoints, account, peerPublic, junk = primaryMask, isCancelled = { progress.isCancelled() }) { d, t, _ ->
+                if (d % 25 == 0 || d == t) progress.progress(d, t, "первичный UDP-скан (${primaryMask.name})")
+            }
+            var merged = mergeCoarse(plainCoarse, maskedCoarse)
+            var mergedAlive = merged.count { it.bestVerdict in wgAliveVerdicts }
+            if (mergedAlive > plainAlive) coarseWinningMask = primaryMask
+            if (mergedAlive < 2 && !progress.isCancelled()) {
+                // Другое семейство масок: chrome (QUIC-обёртка) и tls-fixed режутся по-разному.
+                val secondMask = secondaryCoarseMask(baseActiveProfiles, primaryMask)
+                if (secondMask != null) {
+                    val sampleEndpoints = endpoints.take(42)
+                    progress.log(
+                        "маска ${primaryMask.name} дала $mergedAlive из ${merged.size} — " +
+                            "пробую ${secondMask.name} по ${sampleEndpoints.size} точкам…"
+                    )
+                    val secondCoarse = wgProber.scan(
+                        sampleEndpoints, account, peerPublic, junk = secondMask,
+                        isCancelled = { progress.isCancelled() }
+                    ) { d, t, _ ->
+                        if (d % 15 == 0 || d == t) progress.progress(d, t, "первичный UDP-скан (${secondMask.name})")
+                    }
+                    val beforeSecond = mergedAlive
+                    merged = mergeCoarse(merged, secondCoarse)
+                    mergedAlive = merged.count { it.bestVerdict in wgAliveVerdicts }
+                    if (mergedAlive > beforeSecond && coarseWinningMask == null) coarseWinningMask = secondMask
+                }
+            }
+            plainDeadInCoarse = (plainAlive == 0 && mergedAlive > 0)
+            merged
         }
     }
     if (whitelistResult != null && !whitelistMode) {
@@ -446,9 +493,13 @@ class AutoTuner(
             .thenBy { it.minRtt ?: Double.MAX_VALUE }
             .thenBy { it.lossPct }
     )
-    val aliveVerdicts = if (whitelistMode) setOf(Verdict.TLS_OK) else setOf(Verdict.HANDSHAKE_OK, Verdict.COOKIE_REPLY)
+    val aliveVerdicts = if (whitelistMode) setOf(Verdict.TLS_OK) else wgAliveVerdicts
     val alive = ranked.filter { it.bestVerdict in aliveVerdicts }
-    notes += "Живых (${if (whitelistMode) "TLS OK" else "подтверждённый handshake/cookie"}): ${alive.size} из ${ranked.size}"
+    // Строка про живых всегда, а не только в заметках: без неё в журнале подбора непонятно,
+    // нашлись ли вообще точки (с 1.10.58, из беты 1.10.51-beta4-5).
+    val aliveLine = "Живых (${if (whitelistMode) "TLS OK" else "подтверждённый handshake/cookie"}): ${alive.size} из ${ranked.size}"
+    notes += aliveLine
+    progress.log(aliveLine)
 
     // Ответившие точки прежней очереди проверяются подробно в любом случае — первыми.
     val prior = spec.priority.mapTo(HashSet()) { it.render() }
@@ -466,7 +517,7 @@ class AutoTuner(
     // --- фаза 2: подробно, по профилям шума ---------------------------------------
     // В режиме белых списков AWG handshake недоступен (UDP режется на L3) — фаза 2
     // пропускается: за TLS_OK уже ответила фаза 1, шум не нужен.
-    val activeProfiles = resolveActiveProfiles(spec.junkProfiles, spec.excludeJunk)
+    val activeProfiles = resolvePhase2Profiles(baseActiveProfiles, plainDeadInCoarse, coarseWinningMask, spec.excludeJunk)
     val perProfile = LinkedHashMap<Endpoint, MutableMap<String, EndpointStats>>()
     val siteByHost = HashMap<String, String>()
     if (whitelistMode) {
@@ -475,6 +526,12 @@ class AutoTuner(
             perProfile.getOrPut(stats.endpoint) { LinkedHashMap() }["none"] = stats
         }
     } else {
+        if (plainDeadInCoarse && baseActiveProfiles.any { it.isEmpty }) {
+            val line = "Чистый WireGuard (none) в первичном скане не ответил — фазу 2 проверяю с масками: " +
+                activeProfiles.joinToString(", ") { it.name }
+            notes += line
+            progress.log(line)
+        }
         val skipped = spec.junkProfiles.filter { it.name in spec.excludeJunk }.map { it.name }
         // Все выбранные профили замерзли на этой сети: подставленные маски — это уже не «пропуск
         // части профилей», а замена, и человеку полезно знать, что именно проверяется.
@@ -591,7 +648,11 @@ class AutoTuner(
         sustainCheck(spec, candidates, account, peerPublic, progress, notes, frozenNames)
     }
 
-    val ordered = candidates.sortedByDescending { it.score }
+    // При равном балле (в том числе при 0 ответов) маскировка выше «none»: если дальше проверять
+    // вслепую, важно проверять сначала то, что имеет шанс сработать (из беты 1.10.51-beta4-5).
+    val ordered = candidates.sortedWith(
+        compareByDescending<Candidate> { it.score }.thenBy { maskPriority(it.junk) }
+    )
 
     // --- ресурсы ---------------------------------------------------------------------
     // После «Остановить подбор» ни замеров ресурсов, ни проверки изнутри: это ещё минута работы.
@@ -923,4 +984,67 @@ fun resolveActiveProfiles(
     val masks = fallback.filter { !it.isEmpty && it.name !in excluded }.take(4)
     if (masks.isNotEmpty()) return masks
     return requested
+}
+
+/**
+ * Профили для фазы 2 после первичного скана (с 1.10.58, из беты 1.10.51-beta4-6).
+ *
+ * Если чистый WireGuard в фазе 1 не ответил ни разу, а маска нашла живые точки, `none` из фазы 2
+ * убираем: он уже доказал свою бесполезность на этой сети. Когда кроме `none` ничего не выбрано,
+ * подставляем сработавшую маску из фазы 1 и базовый набор — иначе фаза 2 снова упрётся в мёртвый
+ * профиль и покажет «кандидатов нет».
+ */
+fun resolvePhase2Profiles(
+    baseActiveProfiles: List<JunkProfile>,
+    plainDeadInCoarse: Boolean,
+    coarseWinningMask: JunkProfile?,
+    excluded: Set<String> = emptySet(),
+    fallback: List<JunkProfile> = JunkLibrary.serviceOrder(),
+): List<JunkProfile> {
+    if (!plainDeadInCoarse) return baseActiveProfiles
+    val nonEmpty = baseActiveProfiles.filter { !it.isEmpty }
+    if (nonEmpty.isNotEmpty()) return nonEmpty
+    val substituted = buildList {
+        if (coarseWinningMask != null && !coarseWinningMask.isEmpty) add(coarseWinningMask)
+        addAll(fallback.filter { !it.isEmpty && it.name !in excluded })
+    }.distinctBy { it.name }.take(4)
+    return substituted.ifEmpty { baseActiveProfiles }
+}
+
+/** Приоритет профиля шума при равенстве баллов и при выборе маски для первичного скана (меньше — выше). */
+fun maskPriority(profile: JunkProfile): Int = when {
+    profile.isEmpty -> 5
+    profile.name.startsWith("chrome:") -> 0
+    profile.name == "tls-fixed" -> 1
+    profile.name.startsWith("quic:") -> 2
+    profile.name == "sip-invite" -> 3
+    else -> 4
+}
+
+/** Лучшая маска для первичного UDP-скана, когда чистый WireGuard режется DPI. */
+fun preferredCoarseMask(profiles: List<JunkProfile>): JunkProfile =
+    profiles.filter { !it.isEmpty }.minByOrNull { maskPriority(it) } ?: JunkLibrary.chrome()
+
+/** Запасная маска другого семейства: chrome (QUIC-обёртка) и tls-fixed режутся по-разному. */
+fun secondaryCoarseMask(profiles: List<JunkProfile>, primary: JunkProfile): JunkProfile? =
+    profiles.filter { !it.isEmpty && it.name != primary.name && it.kind != primary.kind }
+        .minByOrNull { maskPriority(it) }
+        ?: profiles.filter { !it.isEmpty && it.name != primary.name }.minByOrNull { maskPriority(it) }
+
+/** Объединение двух проходов первичного скана: для каждой точки — лучший вердикт, затем меньший RTT. */
+fun mergeCoarse(first: List<EndpointStats>, second: List<EndpointStats>): List<EndpointStats> {
+    val byEp = LinkedHashMap<String, EndpointStats>(first.size)
+    fun better(a: EndpointStats, b: EndpointStats): EndpointStats {
+        if (b.bestVerdict.rank != a.bestVerdict.rank) return if (b.bestVerdict.rank < a.bestVerdict.rank) b else a
+        val ra = a.minRtt ?: Double.MAX_VALUE
+        val rb = b.minRtt ?: Double.MAX_VALUE
+        return if (rb < ra) b else a
+    }
+    for (st in first) byEp[st.endpoint.render()] = st
+    for (st in second) {
+        val k = st.endpoint.render()
+        val prev = byEp[k]
+        byEp[k] = if (prev == null) st else better(prev, st)
+    }
+    return byEp.values.toList()
 }

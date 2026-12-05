@@ -42,16 +42,23 @@ object PointMix {
         val endpoints = HashSet<String>()
         val subnets = HashSet<String>()
         val families = HashSet<String>()
+        val ports = HashSet<Int>()
         fun add(s: EndpointStats): Boolean {
             if (out.size >= limit || !endpoints.add(s.endpoint.render())) return false
             subnets += subnetOf(s.endpoint)
             families += familyOf(s.endpoint)
+            ports += s.endpoint.port
             out += s
             return true
         }
         first.forEach { add(it) }
+        // Сначала разные семейства и порты (с 1.10.51-beta4-5): если один порт (например, 500)
+        // заблокирован провайдером, фаза 2 сразу проверяет разные порты, а не 10× «:500».
+        for (s in ranked) if (familyOf(s.endpoint) !in families && s.endpoint.port !in ports) add(s)
         for (s in ranked) if (familyOf(s.endpoint) !in families) add(s)
+        for (s in ranked) if (subnetOf(s.endpoint) !in subnets && s.endpoint.port !in ports) add(s)
         for (s in ranked) if (subnetOf(s.endpoint) !in subnets) add(s)
+        for (s in ranked) if (s.endpoint.port !in ports) add(s)
         for (s in ranked) add(s)
         return out
     }
@@ -60,7 +67,8 @@ object PointMix {
      * Кого проверять изнутри туннеля, в каком порядке. [ordered] — кандидаты «точка + шум», лучшие
      * первыми. Только годные ([Candidate.usable]): сначала лучший от каждого семейства адресов, потом
      * из новых подсетей /24, потом новые точки, потом остальные годные. Негодные — лишь чтобы набрать
-     * [floor] (столько проверялось до 1.10.49-beta2: годных может не быть вовсе).
+     * [floor] (столько проверялось до 1.10.49-beta2: годных может не быть вовсе); среди негодных
+     * отдаём приоритет кандидатам с маскировкой, чтобы не тратить 25 с на три мёртвых «none».
      */
     fun forVerification(ordered: List<Candidate>, max: Int, floor: Int = 3): List<Candidate> {
         if (max <= 0 || ordered.isEmpty()) return emptyList()
@@ -87,6 +95,9 @@ object PointMix {
         for (c in usable) add(c, newSubnet = false, newEndpoint = true)
         for (c in usable) add(c, newSubnet = false, newEndpoint = false)
         val cap = minOf(max, floor)
+        val maskedFallback = ordered.filter { !it.junk.isEmpty }
+        for (c in maskedFallback) if (familyOf(c.config.endpoint) !in families) add(c, newSubnet = true, newEndpoint = true, cap = cap)
+        for (c in maskedFallback) add(c, newSubnet = false, newEndpoint = true, cap = cap)
         for (c in ordered) add(c, newSubnet = false, newEndpoint = true, cap = cap)
         for (c in ordered) add(c, newSubnet = false, newEndpoint = false, cap = cap)
         return out

@@ -40,7 +40,7 @@ python3 tools/localcheck/settings_roundtrip_check.py
 
 ```bash
 # 4. Крипто и WireGuard
-for t in CryptoCheck WgCheck QueueCheck TuneCheck; do
+for t in CryptoCheck WgCheck QueueCheck TuneCheck TuneCheck2; do
   /tmp/package/bin/kotlinc -jvm-target 17 -cp /tmp/out-core tools/localcheck/$t.kt -d /tmp/out-$t
   $JAVA_HOME/bin/java -cp /tmp/out-$t:/tmp/out-core:/tmp/package/lib/kotlin-stdlib.jar ${t}Kt
 done
@@ -53,3 +53,9 @@ Compose- и JNA-зависимые части десктопа локально 
 `TuneCheck.kt` — 7 проверок `resolveActiveProfiles`: если единственный выбранный профиль
 замерзает на сети, вместо него подставляются маскирующие (chrome/tls/quic). Раньше
 `ifEmpty { requested }` возвращал ровно тот профиль, который только что признали мёртвым.
+
+## Скан с маской и профили фазы 2 (beta4-5/4-6)
+
+`TuneCheck2.kt` — 22 проверки: `maskPriority`, `preferredCoarseMask`, `secondaryCoarseMask`,
+`resolvePhase2Profiles` (при мёртвом чистом WG и выбранном только `none` подставляется рабочая
+маска из фазы 1) и `mergeCoarse` (лучший вердикт, затем меньший RTT).

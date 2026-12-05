@@ -88,10 +88,20 @@ object EndpointPool {
             // «живых 0 из 120» (сеть как раз резала 162.159.192.x), а 188.114.97.1:500 отвечала.
             // Теперь любой предел даёт срез по всем подсетям: в каждой — сначала популярные порты,
             // потом остальные вперемешку, и у соседних портов разные октеты.
-            val perSubnet = spec.subnets.map { prefix ->
+            val perSubnet = spec.subnets.mapIndexed { subnetIdx, prefix ->
                 val chosen = if (octets.isEmpty()) listOf(1) else
                     octets.shuffled(rnd).take(spec.samplesPerKey).sorted()
-                val popular = WarpDefaults.POPULAR_PORTS.filter { it in spec.ports }
+                val popularBase = WarpDefaults.POPULAR_PORTS.filter { it in spec.ports }
+                // Чередуем популярные порты между подсетями (с 1.10.51-beta4-5): если оператор
+                // режет/закрывает порт 500, первые 14 точек пула не состоят целиком из «:500»,
+                // а сразу покрывают 500, 2408, 1701 и 4500. Все популярные порты по-прежнему
+                // попадают в каждую подсеть в первых 4 слотах.
+                val popular = if (popularBase.size > 1) {
+                    val shift = subnetIdx % popularBase.size
+                    popularBase.drop(shift) + popularBase.take(shift)
+                } else {
+                    popularBase
+                }
                 val ports = popular + spec.ports.filter { it !in popular }.shuffled(rnd)
                 val firstPass = ports.mapIndexed { j, port -> Endpoint(prefix + chosen[j % chosen.size], port) }
                 val allPairs = ports.flatMap { port -> chosen.map { o -> Endpoint(prefix + o, port) } }
