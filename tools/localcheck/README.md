@@ -40,7 +40,7 @@ python3 tools/localcheck/settings_roundtrip_check.py
 
 ```bash
 # 4. Крипто и WireGuard
-for t in CryptoCheck WgCheck QueueCheck TuneCheck TuneCheck2; do
+for t in CryptoCheck WgCheck QueueCheck TuneCheck TuneCheck2 DeadCheck; do
   /tmp/package/bin/kotlinc -jvm-target 17 -cp /tmp/out-core tools/localcheck/$t.kt -d /tmp/out-$t
   $JAVA_HOME/bin/java -cp /tmp/out-$t:/tmp/out-core:/tmp/package/lib/kotlin-stdlib.jar ${t}Kt
 done
@@ -59,3 +59,9 @@ Compose- и JNA-зависимые части десктопа локально 
 `TuneCheck2.kt` — 22 проверки: `maskPriority`, `preferredCoarseMask`, `secondaryCoarseMask`,
 `resolvePhase2Profiles` (при мёртвом чистом WG и выбранном только `none` подставляется рабочая
 маска из фазы 1) и `mergeCoarse` (лучший вердикт, затем меньший RTT).
+
+## Мёртвый шум на этой сети (1.10.60)
+
+`DeadCheck.kt` — 10 проверок `deadProfiles`/`workingMask`: профиль объявляется мёртвым,
+только если проверен минимум на двух точках и ни одна не ответила, а с другим профилем
+данные пошли. Проверяет и осторожные случаи (один ответ, одна точка, нет данных вообще).

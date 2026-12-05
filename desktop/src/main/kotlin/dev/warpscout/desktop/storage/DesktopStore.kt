@@ -207,6 +207,7 @@ class DesktopStore(val paths: DesktopPaths) {
             "lastTuneJunk" to JsonVal.str(s.lastTuneJunk),
             "lastTuneSummary" to JsonVal.str(s.lastTuneSummary),
             "lastAccountSource" to JsonVal.str(s.lastAccountSource),
+            "deadJunkProfiles" to JsonVal.arr(s.deadJunkProfiles.map { JsonVal.str(it) }),
             // 1.10.56: без этих трёх полей окно приветствия и профиль MASQUE не сохранялись,
             // поэтому приветствие всплывало при каждом запуске, а регистрация терялась.
             "welcomeShown" to JsonVal.bool(s.welcomeShown),
@@ -296,6 +297,7 @@ class DesktopStore(val paths: DesktopPaths) {
                 lastTuneJunk = o.str("lastTuneJunk") ?: d.lastTuneJunk,
                 lastTuneSummary = o.str("lastTuneSummary") ?: d.lastTuneSummary,
                 lastAccountSource = o.str("lastAccountSource") ?: d.lastAccountSource,
+                deadJunkProfiles = strList("deadJunkProfiles", d.deadJunkProfiles),
                 welcomeShown = o.bool("welcomeShown") ?: d.welcomeShown,
                 masqueEnabled = o.bool("masqueEnabled") ?: d.masqueEnabled,
                 masqueProfileJson = o.str("masqueProfileJson") ?: d.masqueProfileJson

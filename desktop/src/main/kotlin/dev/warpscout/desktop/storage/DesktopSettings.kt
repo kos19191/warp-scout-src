@@ -202,7 +202,13 @@ data class DesktopSettings(
     val lastTuneEndpoint: String = "",
     val lastTuneJunk: String = "",
     val lastTuneSummary: String = "",
-    val lastAccountSource: String = ""
+    val lastAccountSource: String = "",
+    /**
+     * Профили шума, которые на этой сети уже доказали свою бесполезность (1.10.60): с ними не
+     * нашлось ни одной точки с данными, а с другими — нашлись. Следующий подбор их не предлагает,
+     * иначе на сети с DPI он снова начинался бы с `none` и снова показывал «живых 0».
+     */
+    val deadJunkProfiles: List<String> = emptyList()
 ) {
     fun effectiveDns(): List<String> =
         customDns.split(',', ';', ' ', '\n', '\r', '\t')

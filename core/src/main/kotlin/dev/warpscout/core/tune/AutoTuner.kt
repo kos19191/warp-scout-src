@@ -319,7 +319,10 @@ class AutoTuner(
         val names = (listOf(cached.junkName) + cached.queueJunk).filter { it.isNotBlank() }.toSet()
         // Замерзающий на этой сети шум не проверяем и в быстром старте: иначе он снова «подтвердился»
         // бы одним ответом и затёр очередь (журнал 22.11: быстрый старт брал точки с шумом none).
-        val allowed = spec.junkProfiles.filter { it.name !in spec.excludeJunk }.ifEmpty { spec.junkProfiles }
+        // НЕ откатываемся к исходному списку, если все профили оказались замерзшими: именно так
+        // быстрый старт снова брал точки с `none`, который только что признали мёртвым (журнал:
+        // «быстрый старт брал точки с шумом none»). Вместо отката — маски из пула (1.10.60).
+        val allowed = resolveActiveProfiles(spec.junkProfiles, spec.excludeJunk)
         val saved = allowed.filter { it.name in names }
         // Сохранённая очередь целиком «без шума» (так её оставил 1.10.29) — рядом всегда проверяем и
         // TLS-маску: только сравнение двух вариантов на тех же точках показывает, что чистый
@@ -328,10 +331,14 @@ class AutoTuner(
         val masked = allowed.firstOrNull { it.name == JunkLibrary.tlsFixed().name }
             ?: allowed.firstOrNull { !it.isEmpty }
         val profiles = when {
+            // Сохранённая очередь целиком «без шума» — проверяем её рядом с маской.
             saved.isNotEmpty() && saved.all { it.isEmpty } && masked != null -> saved + masked
             // Сохранённый шум весь замерзает на этой сети — те же точки проверяем с маской, а не
             // со всем пулом шума: быстрый старт должен остаться быстрым.
             saved.isEmpty() && names.isNotEmpty() && masked != null -> listOf(masked)
+            // Ни одного живого сохранённого профиля не осталось (например, в настройках оставили
+            // только `none`, а он здесь мёртв) — берём маску, а не то, что уже не работает (1.10.60).
+            saved.isNotEmpty() && saved.none { it.name !in spec.excludeJunk } && masked != null -> listOf(masked)
             else -> saved
         }
         progress.log(
@@ -1048,3 +1055,51 @@ fun mergeCoarse(first: List<EndpointStats>, second: List<EndpointStats>): List<E
     }
     return byEp.values.toList()
 }
+
+/**
+ * Профили шума, бесполезные на этой сети по итогам подбора (с 1.10.60).
+ *
+ * Зачем: на сетях с DPI чистый WireGuard (`none`) проходит первичную пробу «порт открыт», но
+ * рукопожатие остаётся без ответа. Без этой пометки следующий подбор снова начинал с `none`,
+ * тратил полный скан и снова показывал «живых 0» (ровно жалоба из мобильного журнала).
+ *
+ * Правило осторожное: профиль считается мёртвым, только если с ним не нашлось НИ ОДНОЙ точки с
+ * данными, а с каким-то другим профилем точки нашлись. Иначе (сеть режет всё, проверка соврала)
+ * не помечаем ничего.
+ */
+fun deadProfiles(report: TuningReport): Set<String> {
+    val withData = report.candidates.filter { it.usable }
+    // Данных не было ни с одним профилем — вывода о конкретном шуме сделать нельзя.
+    if (withData.isEmpty()) return emptySet()
+    val workingNames = withData.mapTo(HashSet()) { it.junk.name }
+    val dead = HashSet<String>()
+    for ((name, group) in report.candidates.groupBy { it.junk.name }) {
+        if (name in workingNames) continue
+        // Осторожность: судим только по профилю, который реально проверили на нескольких точках,
+        // и у которого ни одна точка даже не ответила. Если ответы были, а данных нет — это может
+        // быть плохая точка, а не сеть, и трогать профиль нельзя.
+        if (group.size < MIN_POINTS_TO_JUDGE) continue
+        if (group.any { it.stats.replies > 0 }) continue
+        dead += name
+    }
+    return dead
+}
+
+/** Сколько точек должно быть проверено с профилем, прежде чем объявлять его мёртвым. */
+private const val MIN_POINTS_TO_JUDGE = 2
+
+/**
+ * Профиль шума, которым эта сеть точно пробивается, по итогам подбора (с 1.10.60). null — данных
+ * не было ни с одним профилем.
+ */
+fun workingMask(report: TuningReport): JunkProfile? =
+    report.candidates
+        .filter { it.usable && !it.junk.isEmpty }
+        .sortedWith(
+            compareByDescending<Candidate> { it.stats.dataReplies > 0 }
+                .thenByDescending { it.resourcesOk }
+                .thenByDescending { it.score }
+                .thenBy { maskPriority(it.junk) }
+        )
+        .firstOrNull()
+        ?.junk

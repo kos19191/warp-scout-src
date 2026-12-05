@@ -994,6 +994,16 @@ class DesktopController(
                     )
                 }
 
+                // Профили шума, доказавшие на этой сети бесполезность (1.10.60): запоминаем, чтобы
+                // следующий подбор не начинался с них. Осторожное правило — в deadProfiles().
+                val dead = dev.warpscout.core.tune.deadProfiles(result.report)
+                if (dead.isNotEmpty()) {
+                    appendLog(
+                        "Шум без единого ответа на этой сети: ${dead.joinToString(", ")} — " +
+                            "в следующий раз проверять не буду", LogLevel.WARN
+                    )
+                }
+
                 val bestConfText = result.configText ?: newShortlist.firstOrNull()?.confText
                 val bestEndpoint = result.best?.endpoint?.render().orEmpty()
                 val bestJunk = result.best?.junk?.name.orEmpty()
@@ -1021,7 +1031,9 @@ class DesktopController(
                         lastTuneEndpoint = bestEndpoint,
                         lastTuneJunk = bestJunk,
                         lastTuneSummary = summary,
-                        lastAccountSource = result.accountSource
+                        lastAccountSource = result.accountSource,
+                        // Только добавляем: то, что перестало работать раньше, не забываем.
+                        deadJunkProfiles = (it.deadJunkProfiles + dead).distinct()
                     )
                 }
 
@@ -2246,7 +2258,14 @@ class DesktopController(
                 }
             }
             if (s.includeSipJunk) add(JunkLibrary.sip())
-        }.ifEmpty { JunkLibrary.defaultPool(sniCount = s.sniCount) }
+        }.ifEmpty { JunkLibrary.defaultPool(sniCount = s.sniCount) }.let { built ->
+            // Человек мог оставить включённым только шум, который на этой сети уже не работал
+            // (например, один `none`): тогда подбор снова упёрся бы в мёртвый профиль. Добавляем
+            // маску, чтобы у него был заведомо живой вариант (1.10.60).
+            val alive = built.filter { it.name !in s.deadJunkProfiles }
+            if (alive.isNotEmpty()) built
+            else (built + JunkLibrary.chrome()).distinctBy { it.name }
+        }
 
         val cachedStart = if (skipCache) null else s.lastTuneEndpoint.takeIf { it.isNotBlank() }?.let { epStr ->
             runCatching { CachedStart(WgConf.parseEndpoint(epStr), s.lastTuneJunk) }.getOrNull()
@@ -2263,6 +2282,9 @@ class DesktopController(
         return TuningSpec(
             endpointSpec = endpointSpec,
             junkProfiles = profiles,
+            // Профили, уже доказавшие бесполезность на этой сети (1.10.60): подбор их не берёт,
+            // иначе на сети с DPI он снова начинал бы с `none` и показывал «живых 0».
+            excludeJunk = s.deadJunkProfiles.toSet(),
             net = NetSettings(attempts = 3, timeoutMs = 1200, concurrency = 64),
             resources = if (s.checkResources) Presets.RESOURCE_CHECKS else emptyList(),
             dns = s.effectiveDns(),
