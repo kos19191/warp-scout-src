@@ -105,6 +105,13 @@ object Wg {
 
     private fun aeadKey(counter: Long = 0): ByteArray = ByteArray(12) // nonce = 0 (4 байта нуля + le64(0))
 
+    private fun putLe32(dst: ByteArray, off: Int, value: Int) {
+        dst[off] = (value and 0xFF).toByte()
+        dst[off + 1] = ((value ushr 8) and 0xFF).toByte()
+        dst[off + 2] = ((value ushr 16) and 0xFF).toByte()
+        dst[off + 3] = ((value ushr 24) and 0xFF).toByte()
+    }
+
     private fun putLe64(dst: ByteArray, off: Int, value: Long) {
         var v = value
         for (i in 0 until 8) {
@@ -341,12 +348,67 @@ object Wg {
         dataLength: Int
     ): Pair<ByteArray, Session> {
         val out = ByteArray(32 + dataLength)
-        Crypto.le32(TYPE_TRANSPORT).copyInto(out, 0)
-        Crypto.le32(receiverIndex).copyInto(out, 4)
-        putLe64(out, 8, session.sendCounter)
-        val nonce = ByteArray(12).also { putLe64(it, 4, session.sendCounter) }
-        Crypto.chacha20Poly1305Seal(session.sendKey, nonce, data, Crypto.EMPTY_AAD, dataLength).copyInto(out, 16)
+        encryptTransportInto(receiverIndex, session.sendKey, session.sendCounter, data, dataLength, out)
         return out to session.copy(sendCounter = session.sendCounter + 1)
+    }
+
+    /** Nonce переиспользуется на поток: 12 байт на пакет — это мусор для сборщика. */
+    private val noncePerThread = ThreadLocal.withInitial { ByteArray(12) }
+
+    private fun threadNonce(counter: Long): ByteArray {
+        val nonce = noncePerThread.get() ?: ByteArray(12)
+        nonce[0] = 0; nonce[1] = 0; nonce[2] = 0; nonce[3] = 0
+        putLe64(nonce, 4, counter)
+        return nonce
+    }
+
+    /**
+     * Зашифровать transport-пакет прямо в [out] — без промежуточного массива под шифротекст
+     * и без копии из него в пакет.
+     *
+     * Зачем: раньше на каждый отправленный пакет создавался массив под шифротекст, а затем
+     * копировался в пакет. На канале 100 Мбит/с это ~8000 лишних массивов и копий в секунду;
+     * теперь пишем сразу на место (заголовок 16 байт, данные с 16-го).
+     *
+     * [counter] резервируется вызывающим заранее — так шифрование не держит замок сессии.
+     * @return полная длина пакета (16 + dataLength + 16 байт тега).
+     */
+    fun encryptTransportInto(
+        receiverIndex: Int,
+        sendKey: ByteArray,
+        counter: Long,
+        data: ByteArray,
+        dataLength: Int,
+        out: ByteArray,
+    ): Int {
+        putLe32(out, 0, TYPE_TRANSPORT)
+        putLe32(out, 4, receiverIndex)
+        putLe64(out, 8, counter)
+        val sealed = Crypto.chacha20Poly1305SealInto(
+            sendKey, threadNonce(counter), data, 0, dataLength, Crypto.EMPTY_AAD, out, 16
+        )
+        return 16 + sealed
+    }
+
+    /**
+     * Расшифровать transport-пакет из `packet[0 until packetLength]` прямо в [out], без копии
+     * шифротекста и без массива под открытый текст.
+     *
+     * Заголовок, индекс получателя и окно повторов проверяет вызывающий; после успешной
+     * расшифровки он обязан отметить [counter] в окне повторов.
+     * @return длина открытых данных или -1 при неверном теге.
+     */
+    fun decryptTransportInto(
+        packet: ByteArray,
+        packetLength: Int,
+        receiveKey: ByteArray,
+        counter: Long,
+        out: ByteArray,
+    ): Int {
+        if (packetLength < 32) return -1
+        return Crypto.chacha20Poly1305OpenInto(
+            receiveKey, threadNonce(counter), packet, 16, packetLength - 16, Crypto.EMPTY_AAD, out, 0
+        )
     }
 
     /** Пустой transport-пакет (keepalive) — 32 байта: type(4)+receiver(4)+counter(8)+tag(16). */
@@ -363,9 +425,10 @@ object Wg {
         if (Crypto.readLe32(packet, 4) != receiverIndex) return null
         val counter = Crypto.readLe64(packet, 8)
         if (!session.replayWindow.isAcceptable(counter)) return null
-        val nonce = ByteArray(12).also { putLe64(it, 4, counter) }
-        val data = packet.copyOfRange(16, packet.size)
-        val plain = Crypto.chacha20Poly1305Open(session.receiveKey, nonce, data, Crypto.EMPTY_AAD) ?: return null
+        // Без копии шифротекста: расшифровываем диапазон прямо из пакета.
+        val plain = Crypto.chacha20Poly1305Open(
+            session.receiveKey, threadNonce(counter), packet, 16, packet.size - 16, Crypto.EMPTY_AAD
+        ) ?: return null
         session.replayWindow.mark(counter)
         return plain to session.copy(receiveCounter = maxOf(session.receiveCounter, counter))
     }

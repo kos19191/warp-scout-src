@@ -9,6 +9,10 @@
 - `MasqueBehaviorCheck.kt` — автономная проверка профиля MASQUE и валидации (без JUnit).
 - `settings_roundtrip_check.py` — проверяет, что каждое поле `DesktopSettings` пишется и
   читается в JSON настроек. Ловит забытые поля (в 1.10.56 так «потерялся» флаг приветствия).
+- `CryptoCheck.kt` — ChaCha20-Poly1305: эталонный вектор RFC 8439, путь «в буфер» без
+  аллокаций, битые теги, короткие пакеты. Ловит расхождения JCA и BouncyCastle.
+- `WgCheck.kt` — транспортный пакет WireGuard: шифрование в буфер даёт байт-в-байт то же,
+  что старый путь, плюс счётчик, окно повторов и битые теги.
 
 ## Как повторить
 
@@ -32,6 +36,14 @@ $JAVA_HOME/bin/java -cp /tmp/out-check:/tmp/out-core:/tmp/package/lib/kotlin-std
 ```bash
 # 3. Настройки: каждое поле сохраняется и читается
 python3 tools/localcheck/settings_roundtrip_check.py
+```
+
+```bash
+# 4. Крипто и WireGuard
+for t in CryptoCheck WgCheck; do
+  /tmp/package/bin/kotlinc -jvm-target 17 -cp /tmp/out-core tools/localcheck/$t.kt -d /tmp/out-$t
+  $JAVA_HOME/bin/java -cp /tmp/out-$t:/tmp/out-core:/tmp/package/lib/kotlin-stdlib.jar ${t}Kt
+done
 ```
 
 Compose- и JNA-зависимые части десктопа локально не собираются — их проверяет CI.

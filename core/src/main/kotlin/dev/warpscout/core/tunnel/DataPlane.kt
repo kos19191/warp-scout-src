@@ -18,6 +18,18 @@ import java.util.concurrent.TimeUnit
 interface UdpChannel {
     fun send(packet: ByteArray)
     fun receive(): ByteArray?
+
+    /**
+     * Прочитать датаграмму прямо в [buf]; вернуть длину или 0 при таймауте.
+     * Реализация по умолчанию — через [receive]: тестовые/виртуальные каналы могут не
+     * поддерживать запись в чужой буфер, и им достаточно старого метода.
+     */
+    fun receiveInto(buf: ByteArray): Int {
+        val packet = receive() ?: return 0
+        val n = minOf(packet.size, buf.size)
+        System.arraycopy(packet, 0, buf, 0, n)
+        return n
+    }
     fun close()
 }
 
@@ -59,13 +71,26 @@ class SocketUdpChannel(
     }
 
     override fun receive(): ByteArray? = try {
-        rxPacket.setLength(rxBuf.size)
-        socket.receive(rxPacket)
-        // Копия нужна: буфер приёма переиспользуется, а расшифровка идёт уже после возврата.
-        // Но это одна копия размера пакета вместо 64 КБ мусора на каждый пакет.
-        rxPacket.data.copyOfRange(0, rxPacket.length)
+        val n = receiveInto(rxBuf)
+        if (n <= 0) null else rxBuf.copyOf(n)
     } catch (e: java.net.SocketTimeoutException) {
         null
+    }
+
+    /**
+     * Читает датаграмму прямо в [buf] и возвращает её длину (0 — таймаут).
+     *
+     * Зачем: раньше каждая входящая датаграмма копировалась в новый массив, хотя следующий шаг
+     * (расшифровка) умеет работать по диапазону. На канале 100 Мбит/с это около 8000 лишних
+     * массивов в секунду; приём — основной путь загрузки, поэтому копию убрали.
+     */
+    override fun receiveInto(buf: ByteArray): Int = try {
+        rxPacket.setLength(0)
+        rxPacket.data = buf
+        socket.receive(rxPacket)
+        rxPacket.length
+    } catch (e: java.net.SocketTimeoutException) {
+        0
     }
 
     override fun close() {
