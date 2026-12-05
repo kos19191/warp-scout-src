@@ -76,6 +76,7 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
                     text = upd.statusMessage,
                     dotColor = when {
                         upd.error != null -> warp.error
+                        upd.warning != null -> warp.accentOrange
                         upd.available != null -> warp.accentOrange
                         upd.checking || upd.downloading || upd.installing -> warp.accentOrange
                         else -> warp.ok

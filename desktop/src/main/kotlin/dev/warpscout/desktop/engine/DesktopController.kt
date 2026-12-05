@@ -104,7 +104,9 @@ data class UpdateUiState(
     val available: ReleaseInfo? = null,
     val bannerDismissed: Boolean = false,
     val statusMessage: String = "",
-    val error: String? = null
+    val error: String? = null,
+    /** Не ошибка, но данные неполные: например, GitHub недоступен и показана последняя проверка. */
+    val warning: String? = null
 ) {
     val busy: Boolean get() = checking || downloading || installing
     val progressFraction: Float
@@ -234,6 +236,7 @@ class DesktopController(
         onState = { snap ->
             if (_state.value.settings.backendMode == TunnelBackendMode.BUILTIN_WINTUN) {
                 _state.update { it.copy(tunnel = snap) }
+                maybeRecheckUpdatesOnTunnelUp(snap)
             }
         },
         onLog = { msg -> appendLog(msg) }
@@ -246,6 +249,7 @@ class DesktopController(
         onState = { snap ->
             if (_state.value.settings.backendMode == TunnelBackendMode.EXTERNAL_AWG) {
                 _state.update { it.copy(tunnel = snap) }
+                maybeRecheckUpdatesOnTunnelUp(snap)
             }
         },
         onLog = { msg -> appendLog(msg) },
@@ -389,6 +393,26 @@ class DesktopController(
         _state.update { it.copy(update = it.update.copy(bannerDismissed = true)) }
     }
 
+    @Volatile
+    private var tunnelWasUpForUpdate = false
+
+    /**
+     * Туннель поднялся, а предыдущая проверка обновлений не дошла до GitHub (типичный случай:
+     * проверка при запуске, когда туннель ещё выключен) — повторяем её молча (1.10.63).
+     */
+    private fun maybeRecheckUpdatesOnTunnelUp(snap: TunnelSnapshot) {
+        if (snap.phase != TunnelPhase.CONNECTED) {
+            tunnelWasUpForUpdate = false
+            return
+        }
+        if (tunnelWasUpForUpdate) return
+        tunnelWasUpForUpdate = true
+        val u = _state.value.update
+        if (u.busy) return
+        if (u.error == null && u.warning == null) return
+        scheduler.schedule({ checkForUpdates(manual = false) }, 3, TimeUnit.SECONDS)
+    }
+
     /** Проверяет наличие новых релизов WarpScout Desktop на GitHub Releases. */
     fun checkForUpdates(manual: Boolean = true) {
         if (_state.value.update.busy) return
@@ -397,6 +421,7 @@ class DesktopController(
                 update = it.update.copy(
                     checking = true,
                     error = null,
+                    warning = null,
                     statusMessage = if (manual) "Проверяю новые релизы на GitHub…" else it.update.statusMessage
                 )
             )
@@ -405,8 +430,12 @@ class DesktopController(
             val includePre = _state.value.settings.includePrereleaseUpdates
             val res = AppUpdater.checkForUpdate(
                 current = BuildInfo.current,
-                includePrereleases = includePre
+                includePrereleases = includePre,
+                cacheDir = store.paths.updatesDir
             )
+            val cacheNote = if (res.ok && res.fromCache) {
+                "GitHub сейчас недоступен — показываю данные проверки от ${AppUpdater.cacheStampText(res.cachedAtEpochMs)}"
+            } else null
             if (!res.ok) {
                 if (manual) {
                     appendLog("Проверка обновлений: ${res.error}", LogLevel.WARN)
@@ -417,13 +446,18 @@ class DesktopController(
                         update = it.update.copy(
                             checking = false,
                             error = if (manual) res.error else null,
-                            statusMessage = if (manual) (res.error ?: "Ошибка проверки") else it.update.statusMessage
+                            // Автопроверка не показывает красную плашку, но оставляет янтарную заметку:
+                            // по ней видно, что GitHub не ответил, и она же включает автоповтор при подъёме туннеля.
+                            warning = if (manual) null else res.error,
+                            statusMessage = if (manual) (res.error ?: "Ошибка проверки")
+                            else (res.error ?: it.update.statusMessage)
                         )
                     )
                 }
                 return@execute
             }
 
+            if (cacheNote != null) appendLog(cacheNote, LogLevel.WARN)
             if (res.updateAvailable && res.release != null) {
                 val rel = res.release
                 appendLog("Доступно обновление: ${rel.title} (${rel.tagName})", LogLevel.OK)
@@ -439,7 +473,8 @@ class DesktopController(
                             available = rel,
                             bannerDismissed = false,
                             statusMessage = res.message,
-                            error = null
+                            error = null,
+                            warning = cacheNote
                         )
                     )
                 }
@@ -454,7 +489,8 @@ class DesktopController(
                             checking = false,
                             available = null,
                             statusMessage = res.message,
-                            error = null
+                            error = null,
+                            warning = cacheNote
                         )
                     )
                 }

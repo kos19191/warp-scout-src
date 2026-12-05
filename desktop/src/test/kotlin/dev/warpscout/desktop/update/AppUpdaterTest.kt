@@ -173,6 +173,54 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun `release cache keeps update panel meaningful when GitHub is unreachable`(@TempDir dir: File) {
+        val json = """
+            [
+              {
+                "tag_name": "desktop-windows-preview",
+                "name": "WilyScout Desktop 1.10.63 (Windows)",
+                "html_url": "https://github.com/kos19191/warp-scout-src/releases/tag/desktop-windows-preview",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2026-12-05T14:00:00Z",
+                "assets": [
+                  {
+                    "name": "WilyScout-1.10.63-windows-x64.msi",
+                    "browser_download_url": "https://example/1.10.63.msi",
+                    "size": 111000000,
+                    "updated_at": "2026-12-05T14:05:00Z"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val current = BuildInfo(version = "1.10.60", buildTimeUtc = "2026-12-01T10:00:00Z")
+
+        // Первая проверка удалась — ответ GitHub лёг в кэш.
+        val online = AppUpdater.checkForUpdate(current, includePrereleases = true, forLinux = false, cacheDir = dir) { json }
+        assertTrue(online.ok)
+        assertFalse(online.fromCache)
+        assertTrue(online.updateAvailable)
+
+        // GitHub недоступен (туннель выключен) — показываем последнюю удачную проверку, а не ошибку.
+        val offline = AppUpdater.checkForUpdate(current, includePrereleases = true, forLinux = false, cacheDir = dir) { null }
+        assertTrue(offline.ok, "Cached data must keep the panel usable")
+        assertTrue(offline.fromCache)
+        assertTrue(offline.updateAvailable)
+        assertEquals("1.10.63", offline.release?.version)
+        assertTrue(offline.cachedAtEpochMs > 0L)
+        assertTrue(offline.message.contains("данные проверки от"), offline.message)
+
+        // Совсем без кэша — честная ошибка с подсказкой про туннель.
+        val empty = File(dir, "empty")
+        val failed = AppUpdater.checkForUpdate(current, includePrereleases = true, forLinux = false, cacheDir = empty) { null }
+        assertFalse(failed.ok)
+        assertNotNull(failed.error)
+        assertTrue(failed.error!!.contains("туннель", ignoreCase = true), failed.error)
+        assertNull(failed.release)
+    }
+
+    @Test
     fun `truncated download is reported instead of installed`() {
         // Полный файл — успех.
         assertNull(AppUpdater.checkDownloadedSize(110_939_294L, 110_939_294L))

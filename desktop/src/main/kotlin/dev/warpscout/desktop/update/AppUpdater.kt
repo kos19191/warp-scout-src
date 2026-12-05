@@ -12,6 +12,9 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.Properties
 
 data class BuildInfo(
@@ -88,7 +91,10 @@ data class UpdateCheckResult(
     val updateAvailable: Boolean,
     val release: ReleaseInfo? = null,
     val message: String = "",
-    val error: String? = null
+    val error: String? = null,
+    /** Данные взяты из кэша последней удачной проверки: GitHub сейчас недоступен. */
+    val fromCache: Boolean = false,
+    val cachedAtEpochMs: Long = 0L
 )
 
 data class UpdateDownloadResult(
@@ -178,23 +184,38 @@ object AppUpdater {
         includePrereleases: Boolean = true,
         previewTag: String = defaultPreviewTag(),
         forLinux: Boolean = WindowsAutostart.isLinux(),
+        cacheDir: File? = null,
         fetcher: (String) -> String? = ::httpGetText
     ): UpdateCheckResult {
         val tagUrl = "https://api.github.com/repos/${current.githubRepo}/releases/tags/$previewTag"
         val listUrl = "https://api.github.com/repos/${current.githubRepo}/releases?per_page=30"
 
-        val bodies = buildList {
+        val fresh = buildList {
             if (includePrereleases) {
                 fetcher(tagUrl)?.let { add(it) }
             }
             fetcher(listUrl)?.let { add(it) }
         }
-        if (bodies.isEmpty()) {
-            return UpdateCheckResult(
-                ok = false,
-                updateAvailable = false,
-                error = "Не удалось связаться с GitHub Releases (проверьте интернет или включите туннель)"
-            )
+        // GitHub без туннеля у российских провайдеров часто недоступен: вместо красной ошибки
+        // показываем данные последней удачной проверки (1.10.63).
+        var fromCache = false
+        var cachedAt = 0L
+        val bodies = if (fresh.isNotEmpty()) {
+            runCatching { cacheDir?.let { saveReleaseCache(it, fresh) } }
+            fresh
+        } else {
+            val cached = cacheDir?.let { loadReleaseCache(it) }
+            if (cached == null || cached.bodies.isEmpty()) {
+                return UpdateCheckResult(
+                    ok = false,
+                    updateAvailable = false,
+                    error = "GitHub недоступен. Без туннеля GitHub у российских провайдеров часто не открывается — " +
+                        "включите туннель, проверка повторится автоматически"
+                )
+            }
+            fromCache = true
+            cachedAt = cached.savedAt
+            cached.bodies
         }
 
         val byTag = LinkedHashMap<String, ReleaseInfo>()
@@ -229,17 +250,20 @@ object AppUpdater {
         )!!
 
         val newer = isNewer(best, current)
+        val stale = if (fromCache) " · данные проверки от ${cacheStampText(cachedAt)}" else ""
         val msg = if (newer) {
             val tagPart = if (best.prerelease) " (${best.tagName})" else ""
-            "Доступна новая версия ${best.version}$tagPart"
+            "Доступна новая версия ${best.version}$tagPart$stale"
         } else {
-            "У вас установлена актуальная версия ${current.version}"
+            "У вас установлена актуальная версия ${current.version}$stale"
         }
         return UpdateCheckResult(
             ok = true,
             updateAvailable = newer,
             release = best,
-            message = msg
+            message = msg,
+            fromCache = fromCache,
+            cachedAtEpochMs = cachedAt
         )
     }
 
@@ -350,6 +374,8 @@ object AppUpdater {
 
     /** Имя файла с прошлыми контрольными суммами: нужен, когда GitHub CDN недоступен. */
     private const val SUMS_CACHE_FILE = "SHA256SUMS.cached.txt"
+    private const val RELEASE_CACHE_STAMP = "release-cache.stamp"
+    private const val RELEASE_CACHE_SLOTS = 4
 
     fun parseSha256Sums(content: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
@@ -699,15 +725,61 @@ object AppUpdater {
         throw IllegalStateException("Слишком много перенаправлений: $url")
     }
 
-    private fun httpGetText(url: String, timeoutMs: Int = 10_000): String? = runCatching {
-        val conn = openWithRedirects(url, timeoutMs, "application/vnd.github+json")
-        try {
-            if (conn.responseCode !in 200..299) return@runCatching null
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            conn.disconnect()
+    /**
+     * Загрузка JSON с GitHub с одной повторной попыткой: у российских провайдеров соединение
+     * то рвётся, то проходит, и одиночная попытка давала ложное «GitHub недоступен» (1.10.63).
+     */
+    private fun httpGetText(url: String, timeoutMs: Int = 8_000): String? {
+        repeat(2) { attempt ->
+            val body = runCatching {
+                val conn = openWithRedirects(url, timeoutMs, "application/vnd.github+json")
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (!body.isNullOrBlank()) return body
+            if (attempt == 0) runCatching { Thread.sleep(800) }
         }
-    }.getOrNull()
+        return null
+    }
+
+    internal data class ReleaseCache(val bodies: List<String>, val savedAt: Long)
+
+    /** Кэш ответов GitHub Releases: панель обновлений остаётся осмысленной без туннеля. */
+    internal fun saveReleaseCache(dir: File, bodies: List<String>) {
+        dir.mkdirs()
+        bodies.forEachIndexed { i, body -> File(dir, "release-cache-$i.json").writeText(body, Charsets.UTF_8) }
+        var i = bodies.size
+        while (i < RELEASE_CACHE_SLOTS) {
+            File(dir, "release-cache-$i.json").delete()
+            i++
+        }
+        File(dir, RELEASE_CACHE_STAMP).writeText(System.currentTimeMillis().toString(), Charsets.UTF_8)
+    }
+
+    internal fun loadReleaseCache(dir: File): ReleaseCache? {
+        val savedAt = File(dir, RELEASE_CACHE_STAMP).takeIf { it.isFile }
+            ?.let { runCatching { it.readText(Charsets.UTF_8).trim().toLongOrNull() }.getOrNull() }
+            ?: return null
+        val bodies = (0 until RELEASE_CACHE_SLOTS).mapNotNull { i ->
+            File(dir, "release-cache-$i.json")
+                .takeIf { it.isFile && it.length() > 0L }
+                ?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() }
+        }
+        if (bodies.isEmpty()) return null
+        return ReleaseCache(bodies, savedAt)
+    }
+
+    /** «5 декабря, 15:23» — чтобы было видно, насколько данные устарели. */
+    internal fun cacheStampText(epochMs: Long): String {
+        if (epochMs <= 0L) return "неизвестно"
+        val fmt = DateTimeFormatter.ofPattern("d MMMM, HH:mm", Locale("ru"))
+        return runCatching { Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(fmt) }
+            .getOrDefault("неизвестно")
+    }
 
     /**
      * Проверка, что файл скачан целиком. null — всё в порядке.
