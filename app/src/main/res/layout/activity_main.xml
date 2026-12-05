@@ -561,7 +561,7 @@
 
                 <View style="@style/SettingsGroupDivider" />
                 <LinearLayout
-                    android:id="@+id/scanModeHead"
+                    android:tag="scanModeHead"
                     style="@style/SettingsGroupHead">
 
                     <LinearLayout
@@ -580,12 +580,12 @@
                     </LinearLayout>
 
                     <ImageView
-                        android:id="@+id/scanModeArrow"
+                        android:tag="scanModeArrow"
                         style="@style/SettingsGroupArrow" />
                 </LinearLayout>
 
                 <LinearLayout
-                    android:id="@+id/scanModeBody"
+                    android:tag="scanModeBody"
                     style="@style/SettingsGroupBody">
 
                 <com.google.android.material.materialswitch.MaterialSwitch
@@ -748,7 +748,7 @@
                 <!-- 1. Приложения -->
                 <View style="@style/SettingsGroupDivider" />
                 <LinearLayout
-                    android:id="@+id/routeAppsHead"
+                    android:tag="routeAppsHead"
                     style="@style/SettingsGroupHead">
 
                     <LinearLayout
@@ -768,12 +768,12 @@
                     </LinearLayout>
 
                     <ImageView
-                        android:id="@+id/routeAppsArrow"
+                        android:tag="routeAppsArrow"
                         style="@style/SettingsGroupArrow" />
                 </LinearLayout>
 
                 <LinearLayout
-                    android:id="@+id/routeAppsBody"
+                    android:tag="routeAppsBody"
                     style="@style/SettingsGroupBody">
 
                 <LinearLayout
@@ -2298,7 +2298,7 @@
                     </LinearLayout>
 
                     <com.google.android.material.checkbox.MaterialCheckBox
-                        android:id="@+id/checkExportAllowedIps"
+                        android:tag="checkExportAllowedIps"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
@@ -2385,7 +2385,7 @@
                         android:text="@string/btn_quick_config" />
 
                     <androidx.core.widget.NestedScrollView
-                        android:id="@+id/configBox"
+                        android:tag="configBox"
                         android:layout_width="match_parent"
                         android:layout_height="260dp"
                         android:layout_marginTop="@dimen/space_s"
@@ -2924,7 +2924,7 @@
                         android:text="@string/speed_compare_start" />
 
                     <androidx.core.widget.NestedScrollView
-                        android:id="@+id/guidedSpeedBox"
+                        android:tag="guidedSpeedBox"
                         android:layout_width="match_parent"
                         android:layout_height="220dp"
                         android:layout_marginTop="6dp"
@@ -2946,7 +2946,7 @@
                     </androidx.core.widget.NestedScrollView>
 
                     <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnGuidedSpeedClear"
+                        android:tag="btnGuidedSpeedClear"
                         style="@style/Widget.Material3.Button.TextButton"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

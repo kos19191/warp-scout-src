@@ -572,7 +572,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         suppressExportListener = true
         binding.exportGroup.check(exportButtonId(prefs.confTarget))
-        binding.checkExportAllowedIps.isChecked = prefs.exportAllowedIps
+        binding.root.findViewWithTag<com.google.android.material.checkbox.MaterialCheckBox>("checkExportAllowedIps")?.isChecked = prefs.exportAllowedIps
         binding.spinnerRoutes.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item, routeLabels()
         )
@@ -650,7 +650,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.poolMode = poolModeOf(binding.poolGroup.checkedButtonId)
         prefs.autoApply = binding.checkAutoApply.isChecked
         prefs.confTarget = confTargetOf(binding.exportGroup.checkedButtonId)
-        prefs.exportAllowedIps = binding.checkExportAllowedIps.isChecked
+        prefs.exportAllowedIps = binding.root.findViewWithTag<com.google.android.material.checkbox.MaterialCheckBox>("checkExportAllowedIps")?.isChecked ?: prefs.exportAllowedIps
         prefs.routesMode = routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition)
         prefs.secondExitOn = binding.switchSecondExit.isChecked
         prefs.secondConf = binding.editSecondConf.text?.toString()?.trim().orEmpty()
@@ -1547,7 +1547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 .also { it.add(key, head, body, arrow) }
         runCatching {
             checksAccordion = create("checks_resources", binding.checksAccordionHead, binding.checksAccordionBody, binding.checksAccordionArrow)
-            scanModeAccordion = create("scan_mode", binding.scanModeHead, binding.scanModeBody, binding.scanModeArrow)
+            scanModeAccordion = create("scan_mode", requireNotNull(binding.root.findViewWithTag<View>("scanModeHead")), requireNotNull(binding.root.findViewWithTag<View>("scanModeBody")), requireNotNull(binding.root.findViewWithTag<View>("scanModeArrow")))
             listsAccordion = create("route_lists", binding.listsAccordionHead, binding.listsAccordionBody, binding.listsAccordionArrow)
             strategyAccordion = create("dpi_strategy", binding.dpiStrategyAccordionHead, binding.dpiStrategyAccordionBody, binding.dpiStrategyAccordionArrow)
             fun tagged(tag: String): View = requireNotNull(binding.root.findViewWithTag<View>(tag)) { "missing accordion view: $tag" }
@@ -1559,7 +1559,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             )
         }.onFailure { t ->
             listOfNotNull(
-                binding.checksAccordionBody, binding.scanModeBody, binding.listsAccordionBody, binding.dpiStrategyAccordionBody,
+                binding.checksAccordionBody, binding.root.findViewWithTag<View>("scanModeBody"), binding.listsAccordionBody, binding.dpiStrategyAccordionBody,
                 binding.root.findViewWithTag<View>("endpointsAccordionBody"),
                 binding.root.findViewWithTag<View>("sitesAccordionBody"),
             ).forEach { it.visibility = View.VISIBLE }
@@ -1581,7 +1581,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         runCatching {
             binding.appsListBody.visibility = View.VISIBLE
-            fold.add(GROUP_APPS_LIST, binding.routeAppsHead, binding.routeAppsBody, binding.routeAppsArrow)
+            fold.add(GROUP_APPS_LIST, requireNotNull(binding.root.findViewWithTag<View>("routeAppsHead")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsBody")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsArrow")))
             fold.add(GROUP_ROUTES_SECOND_EXIT, binding.bypassSecondHead, binding.bypassSecondBody, binding.bypassSecondArrow)
             appsListFold = fold
         }.onFailure { t ->
@@ -2873,7 +2873,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.textGuidedSpeedDiagnostic.text = getString(R.string.speed_compare_hint) + state + summary +
             if (report.isNotBlank()) "\n\nЭтапы:\n$report" else ""
         val hasResults = active || report.isNotBlank() || stages.length() > 0
-        binding.btnGuidedSpeedClear.visibility = if (hasResults && !running) View.VISIBLE else View.GONE
+        binding.root.findViewWithTag<View>("btnGuidedSpeedClear")?.visibility = if (hasResults && !running) View.VISIBLE else View.GONE
     }
 
     private fun clearGuidedSpeedComparison() {
@@ -3585,7 +3585,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.textTargetNote.text = dev.warpscout.core.config.ConfTarget.values()[prefs.confTarget].note
             refreshRoutesState()
             updateServerNote()
-            if (binding.configBox.visibility == View.VISIBLE) {
+            if (binding.root.findViewWithTag<View>("configBox")?.visibility == View.VISIBLE) {
                 setConfigPreview(exportConfig()?.let { currentConfigText(it) }.orEmpty())
             }
         }
@@ -3783,7 +3783,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         binding.btnTunnelRefresh.setOnClickListener { updateTunnelDiagnostics() }
         binding.btnGuidedSpeedDiagnostic.setOnClickListener { handleGuidedSpeedDiagnostic() }
-        binding.btnGuidedSpeedClear.setOnClickListener { clearGuidedSpeedComparison() }
+        binding.root.findViewWithTag<View>("btnGuidedSpeedClear")?.setOnClickListener { clearGuidedSpeedComparison() }
         binding.btnSpeedTest.setOnClickListener {
             if (!tunnel.isUp) {
                 banner(getString(R.string.speed_test_need_tunnel), error = true)
@@ -3971,12 +3971,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
 
-        binding.checkExportAllowedIps.setOnCheckedChangeListener { _, checked ->
+        binding.root.findViewWithTag<com.google.android.material.checkbox.MaterialCheckBox>("checkExportAllowedIps")?.setOnCheckedChangeListener { _, checked ->
             if (suppressExportListener) return@setOnCheckedChangeListener
             prefs.exportAllowedIps = checked
             lastConfigFile = null
             updateServerNote()
-            if (binding.configBox.visibility == View.VISIBLE) {
+            if (binding.root.findViewWithTag<View>("configBox")?.visibility == View.VISIBLE) {
                 setConfigPreview(exportConfig()?.let { currentConfigText(it) }.orEmpty())
             }
         }
@@ -4377,7 +4377,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     private fun setConfigPreview(text: String) {
         binding.textConfig.text = text
-        binding.configBox.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
+        binding.root.findViewWithTag<View>("configBox")?.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
     }
 
     /**
@@ -9901,8 +9901,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.bypassTgHead to R.drawable.ic_byp_tg,
             binding.root.findViewWithTag<LinearLayout>("endpointsAccordionHead") to R.drawable.ic_server,
             binding.checksAccordionHead to R.drawable.ic_byp_avail,
-            binding.scanModeHead to R.drawable.ic_rescan,
-            binding.routeAppsHead to R.drawable.ic_cards,
+            binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
+            binding.root.findViewWithTag<LinearLayout>("routeAppsHead") to R.drawable.ic_cards,
             binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
             binding.listsAccordionHead to R.drawable.ic_nav_routes,
             binding.bypassSecondHead to R.drawable.ic_server,
