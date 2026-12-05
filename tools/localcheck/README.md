@@ -40,7 +40,7 @@ python3 tools/localcheck/settings_roundtrip_check.py
 
 ```bash
 # 4. Крипто и WireGuard
-for t in CryptoCheck WgCheck; do
+for t in CryptoCheck WgCheck QueueCheck; do
   /tmp/package/bin/kotlinc -jvm-target 17 -cp /tmp/out-core tools/localcheck/$t.kt -d /tmp/out-$t
   $JAVA_HOME/bin/java -cp /tmp/out-$t:/tmp/out-core:/tmp/package/lib/kotlin-stdlib.jar ${t}Kt
 done

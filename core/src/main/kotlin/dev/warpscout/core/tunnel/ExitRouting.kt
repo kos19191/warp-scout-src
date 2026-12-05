@@ -109,10 +109,22 @@ object IpPacket {
     /** 4 — IPv4, 6 — IPv6, 0 — не IP. */
     fun version(raw: ByteArray): Int = if (raw.isEmpty()) 0 else (raw[0].toInt() shr 4) and 0x0F
 
-    fun dst(raw: ByteArray): ByteArray? = when (version(raw)) {
-        4 -> if (raw.size < 20) null else raw.copyOfRange(16, 20)
-        6 -> if (raw.size < 40) null else raw.copyOfRange(24, 40)
-        else -> null
+    fun dst(raw: ByteArray): ByteArray? = dst(raw, raw.size)
+
+    /**
+     * Адрес назначения из первых [len] байт буфера.
+     *
+     * Длина нужна, когда пакет читают в переиспользуемый буфер: за его концом лежат байты
+     * предыдущего, более длинного пакета, и проверка «хватает ли 20 байт» по размеру массива
+     * пропустила бы обрезанный пакет.
+     */
+    fun dst(raw: ByteArray, len: Int): ByteArray? {
+        val n = minOf(len, raw.size)
+        return when (version(raw)) {
+            4 -> if (n < 20) null else raw.copyOfRange(16, 20)
+            6 -> if (n < 40) null else raw.copyOfRange(24, 40)
+            else -> null
+        }
     }
 
     fun protocol(raw: ByteArray): Int = when (version(raw)) {
@@ -129,12 +141,41 @@ object IpPacket {
  */
 class PacketQueueIn(private val name: String) : InputStream() {
 
-    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val lock = Object()
+    private val slots = Array(CAPACITY) { ByteArray(DEFAULT_SLOT) }
+    private val lengths = IntArray(CAPACITY)
+    private var head = 0
+    private var tail = 0
+    private var count = 0
+
     @Volatile
     private var closed = false
 
-    fun offer(packet: ByteArray) {
-        if (!closed) queue.offer(packet)
+    fun offer(packet: ByteArray) = offer(packet, packet.size)
+
+    /**
+     * Записать пакет [src] длиной [len] в предвыделенный слот кольца.
+     *
+     * Кольцо на 512 слотов вместо `LinkedBlockingQueue`: очередь принимает каждый пакет из tun, а
+     * раньше под каждый заводился узел очереди и массив — на быстром канале это тысячи объектов в
+     * секунду в самом горячем месте. Слоты выделяются один раз, дальше только копирование.
+     */
+    fun offer(src: ByteArray, len: Int) {
+        if (closed || len <= 0 || len > src.size) return
+        synchronized(lock) {
+            if (closed || count >= CAPACITY) return
+            var slot = slots[tail]
+            if (slot.size < len) {
+                slot = ByteArray(len)
+                slots[tail] = slot
+            }
+            System.arraycopy(src, 0, slot, 0, len)
+            lengths[tail] = len
+            tail = (tail + 1) and MASK
+            val wasEmpty = count == 0
+            count++
+            if (wasEmpty) lock.notifyAll()
+        }
     }
 
     /** Очередь закрыта — выход больше не обслуживается (диспетчер тогда вернётся к основному). */
@@ -149,7 +190,13 @@ class PacketQueueIn(private val name: String) : InputStream() {
     var paused: Boolean = false
         set(value) {
             field = value
-            if (value) queue.clear()
+            if (value) {
+                synchronized(lock) {
+                    head = 0
+                    tail = 0
+                    count = 0
+                }
+            }
         }
 
     /** Пакеты можно отдавать этому выходу: очередь открыта и не на паузе. */
@@ -162,17 +209,26 @@ class PacketQueueIn(private val name: String) : InputStream() {
     }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
-        while (true) {
-            if (closed && queue.isEmpty()) return -1
-            val packet = queue.poll(250, TimeUnit.MILLISECONDS) ?: continue
-            val n = minOf(len, packet.size)
-            System.arraycopy(packet, 0, b, off, n)
+        synchronized(lock) {
+            while (count == 0) {
+                if (closed) return -1
+                try {
+                    lock.wait(250L)
+                } catch (_: InterruptedException) {
+                    return -1
+                }
+            }
+            val n = minOf(len, lengths[head])
+            System.arraycopy(slots[head], 0, b, off, n)
+            head = (head + 1) and MASK
+            count--
             return n
         }
     }
 
     override fun close() {
         closed = true
+        synchronized(lock) { lock.notifyAll() }
     }
 
     /**
@@ -182,6 +238,7 @@ class PacketQueueIn(private val name: String) : InputStream() {
      * выхода в WARP на время смены сервера.
      */
     fun view(): InputStream = object : InputStream() {
+
         @Volatile
         private var viewClosed = false
 
@@ -192,23 +249,37 @@ class PacketQueueIn(private val name: String) : InputStream() {
         }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
-            while (true) {
-                if (viewClosed || (closed && queue.isEmpty())) return -1
-                val packet = queue.poll(250, TimeUnit.MILLISECONDS) ?: continue
-                // Вид закрыли, пока ждали: пакет теряется (TCP повторит), очередь — нет.
+            synchronized(lock) {
+                while (count == 0) {
+                    if (viewClosed || closed) return -1
+                    try {
+                        lock.wait(250L)
+                    } catch (_: InterruptedException) {
+                        return -1
+                    }
+                }
                 if (viewClosed) return -1
-                val n = minOf(len, packet.size)
-                System.arraycopy(packet, 0, b, off, n)
+                val n = minOf(len, lengths[head])
+                System.arraycopy(slots[head], 0, b, off, n)
+                head = (head + 1) and MASK
+                count--
                 return n
             }
         }
 
         override fun close() {
             viewClosed = true
+            synchronized(lock) { lock.notifyAll() }
         }
     }
 
     override fun toString(): String = "PacketQueueIn($name)"
+
+    companion object {
+        private const val CAPACITY = 512
+        private const val MASK = CAPACITY - 1
+        private const val DEFAULT_SLOT = 2048
+    }
 }
 
 /**
@@ -397,21 +468,22 @@ class TunDispatcher(
                 }
                 continue
             }
-            val packet = buf.copyOf(n)
+            // Копии нет: ring копирует пакет в свой слот, tap читает по (buf, n), маршрутизация
+            // смотрит только байты назначения. Раньше здесь на каждый пакет выделялся массив.
             val t = tap
-            if (t != null && runCatching { t.take(packet, n) }.getOrDefault(false)) {
+            if (t != null && runCatching { t.take(buf, n) }.getOrDefault(false)) {
                 tapped++
                 continue
             }
-            val dst = IpPacket.dst(packet)
+            val dst = IpPacket.dst(buf, n)
             if (dst == null) {
                 dropped++
                 continue
             }
             val byAddress = router.route(dst)
-            val pin = if (anyPinned) pinnedLane(packet, n) else -1
+            val pin = if (anyPinned) pinnedLane(buf, n) else -1
             val table = appExits
-            val wanted = if (pin >= 0) pin else table?.decide(packet, n, byAddress) ?: byAddress
+            val wanted = if (pin >= 0) pin else table?.decide(buf, n, byAddress) ?: byAddress
             // «Только второй выход» (TikTok, с 1.10.44-beta1): второй выход лёг — пакет не уходит в
             // WARP, а придерживается (приложение повторит само). Иначе TikTok увидел бы российский адрес
             // московской площадки WARP и снова запомнил бы регион.
@@ -437,7 +509,7 @@ class TunDispatcher(
                 else -> wanted
             }
             if (lane in lanes.indices) {
-                lanes[lane].offer(packet)
+                lanes[lane].offer(buf, n)
                 if (lane == 0) sentPrimary++ else sentSecondary++
             } else {
                 dropped++
