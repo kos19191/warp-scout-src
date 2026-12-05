@@ -2931,6 +2931,50 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return answer.get()
     }
 
+    private fun ensureWarpUp(): String? {
+        if (!tunnel.supported) return getString(R.string.compare_no_tunnel)
+        if (tunnel.isUp) return null
+        val cfg = currentConfig() ?: return getString(R.string.compare_no_config)
+        val allowed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        runOnUiThread {
+            allowed.set(runCatching { tunnel.ensurePermission(this) }.getOrDefault(false))
+            latch.countDown()
+        }
+        runCatching { latch.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+        if (!allowed.get()) return getString(R.string.compare_need_permission)
+        setCompareProgress(getString(R.string.compare_raising_tunnel))
+        val ok = runCatching {
+            tunnel.startAndAwait(cfg, 15_000, System.currentTimeMillis()) { compareCancelled }
+        }.getOrDefault(false)
+        return if (ok) null else getString(R.string.compare_tunnel_failed, tunnel.lastError() ?: getString(R.string.no_answer))
+    }
+
+    private fun ensureSecondExitUp(): String? {
+        val problem = ensureWarpUp()
+        if (problem != null) return problem
+        val until = System.currentTimeMillis() + 15_000L
+        while (System.currentTimeMillis() < until && !compareCancelled) {
+            val snapshot = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+            if (snapshot?.second == TunnelStatus.SECOND_UP) return null
+            Thread.sleep(300L)
+        }
+        return getString(R.string.compare_second_failed)
+    }
+
+    private fun ensureCleanNetwork(): String? {
+        if (tunnel.isUp || tunnel.active) {
+            runCatching { tunnel.stop() }
+            runCatching { tunnel.waitStopped(8_000) }
+        }
+        val until = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < until && !compareCancelled) {
+            if (!anyVpnNetworkUp()) return null
+            Thread.sleep(300L)
+        }
+        return if (anyVpnNetworkUp()) getString(R.string.compare_other_vpn_on) else null
+    }
+
     /** Подготовка маршрута: поднять туннель или погасить его (чужой VPN уже включил человек). */
     private fun prepareCompareLane(lane: CompareLane): String? = when (lane.kind) {
         "warp" -> ensureWarpUp()
