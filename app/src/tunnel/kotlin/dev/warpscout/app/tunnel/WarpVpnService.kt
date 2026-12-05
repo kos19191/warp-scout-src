@@ -2047,7 +2047,7 @@ class WarpVpnService : VpnService() {
         val whitelistOn = settings.considerWhitelist ||
             runCatching { Prefs(this).considerWhitelist }.getOrDefault(false)
         if (!whitelistOn) {
-            TunnelDebug.stage("MASQUE H2/TCP резерв не запускаю: переключатель «Учитывать признаки белых списков» выключен")
+            TunnelDebug.stage("MASQUE H2/TCP резерв не запускаю: переключатель «Учитывать MASQUE TCP при подборе» выключен")
             return false
         }
         if (System.currentTimeMillis() < masqueRetryAfterMs) {
@@ -2062,7 +2062,7 @@ class WarpVpnService : VpnService() {
         Thread({
             try {
                 if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
-                TunnelDebug.stage("UDP/WireGuard не подтвердил рабочую сессию; переключатель белых списков включён — готовлю MASQUE H2/TCP резерв")
+                TunnelDebug.stage("UDP/WireGuard не подтвердил рабочую сессию; учёт MASQUE TCP включён — готовлю MASQUE H2/TCP резерв")
                 val vault = KeyVault(this)
                 val store = vault.masqueAccountStore()
                 val account = runCatching {

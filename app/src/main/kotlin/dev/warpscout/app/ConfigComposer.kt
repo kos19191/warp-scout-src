@@ -30,7 +30,12 @@ object ConfigComposer {
         runCatching { WgConf.parseEndpoint(if (line.contains(':')) line else "$line:2408") }.getOrNull()
     }
 
-    fun applyPrefs(base: WarpConfig, prefs: Prefs, junkPool: List<JunkProfile>): WarpConfig {
+    fun applyPrefs(
+        base: WarpConfig,
+        prefs: Prefs,
+        junkPool: List<JunkProfile>,
+        forExport: Boolean = false
+    ): WarpConfig {
         val ep = pinnedEndpoint(prefs)
         val junk = prefs.pinnedJunk.takeIf { it.isNotBlank() }
             ?.let { name -> junkPool.firstOrNull { it.name == name } }
@@ -49,12 +54,14 @@ object ConfigComposer {
         // подбора, хотя «Сохранить и применить» обещало применить её сразу.
         val dns = runCatching { prefs.dnsServers() }.getOrDefault(emptyList())
         val withDns = if (dns.isNotEmpty() && dns != withJunk.dns) withJunk.copy(dns = dns) else withJunk
-        val allowed = prefs.allowedIps()
+        val allowed = if (forExport) prefs.exportAllowedIpsValue() else prefs.allowedIps()
         val routesChanged = allowed.trim() != withDns.allowedIps.trim()
-        val note = if (routesChanged && prefs.routesMode != 0) {
-            withDns.comments + "каналы: ${prefs.routesModeName()} (${SplitRoutes.prefixesOf(allowed).size} маршрутов)"
-        } else {
-            withDns.comments
+        val note = when {
+            forExport && !prefs.exportAllowedIps ->
+                withDns.comments + "экспорт AllowedIPs: весь трафик"
+            routesChanged && (prefs.routesMode != 0 || SplitRoutes.prefixesOf(allowed).size > 2) ->
+                withDns.comments + "каналы: ${prefs.routesModeName()} (${SplitRoutes.prefixesOf(allowed).size} маршрутов)"
+            else -> withDns.comments
         }
         return withDns.copy(allowedIps = allowed, comments = note)
     }
@@ -74,9 +81,12 @@ object ConfigComposer {
     fun explain(cfg: WarpConfig, prefs: Prefs): String {
         val t = target(prefs)
         val server = pinnedEndpoint(prefs)?.let { "сервер вручную $it" } ?: "сервер из подбора"
-        val routes = when (prefs.routesMode) {
-            0 -> "весь трафик"
-            else -> "${SplitRoutes.prefixesOf(cfg.allowedIps).size} маршрутов (${prefs.routesModeName()})"
+        val prefixes = SplitRoutes.prefixesOf(cfg.allowedIps)
+        val isFull = prefixes.all { it == "0.0.0.0/0" || it == "::/0" }
+        val routes = when {
+            !prefs.exportAllowedIps -> "весь трафик (AllowedIPs не учитываются)"
+            isFull -> "весь трафик"
+            else -> "${prefixes.size} маршрутов (${prefs.routesModeName()})"
         }
         return "${t.title} · $server · $routes"
     }

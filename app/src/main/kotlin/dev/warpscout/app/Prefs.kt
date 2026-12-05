@@ -849,21 +849,44 @@ class Prefs(private val context: Context) {
      */
     fun setBackupFor(group: String, endpoint: String) {
         val mobile = group == ConfigShortlist.GROUP_MOBILE
+        val trimmed = endpoint.trim()
         if (mobile) {
-            backupMobile = endpoint
-            sp.edit().putBoolean("backupManualMobile", endpoint.isNotBlank()).apply()
+            backupMobile = trimmed
+            sp.edit()
+                .putBoolean("backupManualMobile", trimmed.isNotBlank())
+                .putBoolean("backupClearedMobile", trimmed.isBlank())
+                .apply()
         } else {
-            backupEndpoint = endpoint
-            sp.edit().putBoolean("backupManualWifi", endpoint.isNotBlank()).apply()
+            backupEndpoint = trimmed
+            sp.edit()
+                .putBoolean("backupManualWifi", trimmed.isNotBlank())
+                .putBoolean("backupClearedWifi", trimmed.isBlank())
+                .apply()
         }
     }
 
-    /** Автоматически поставить вторую лучшую проверенную точку, но не трогать ручной выбор. */
-    fun updateAutomaticBackup(group: String, endpoint: String): Boolean {
-        if (endpoint.isBlank()) return false
+    /** Пользователь вручную очистил резервную точку в этой группе сетей. */
+    fun isBackupCleared(group: String): Boolean =
+        sp.getBoolean(if (group == ConfigShortlist.GROUP_MOBILE) "backupClearedMobile" else "backupClearedWifi", false)
+
+    /**
+     * Автоматически поставить вторую лучшую проверенную точку, не трогая ручной выбор.
+     * При [respectCleared] == true (подстановка из уже сохранённой очереди в UI) также уважает
+     * явное «Убрать резервную»; новый подбор ([respectCleared] == false) ставит свежую пару.
+     */
+    fun updateAutomaticBackup(group: String, endpoint: String, respectCleared: Boolean = false): Boolean {
+        val trimmed = endpoint.trim()
+        if (trimmed.isBlank()) return false
         val mobile = group == ConfigShortlist.GROUP_MOBILE
         if (sp.getBoolean(if (mobile) "backupManualMobile" else "backupManualWifi", false)) return false
-        if (mobile) backupMobile = endpoint else backupEndpoint = endpoint
+        if (respectCleared && isBackupCleared(group)) return false
+        if (mobile) {
+            backupMobile = trimmed
+            sp.edit().putBoolean("backupClearedMobile", false).apply()
+        } else {
+            backupEndpoint = trimmed
+            sp.edit().putBoolean("backupClearedWifi", false).apply()
+        }
         return true
     }
 

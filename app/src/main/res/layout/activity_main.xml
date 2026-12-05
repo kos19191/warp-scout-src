@@ -376,21 +376,27 @@
                 <LinearLayout
                     android:tag="endpointsAccordionHead"
                     style="@style/SettingsGroupHead">
-                    <TextView
+                    <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="@string/section_endpoints"
-                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/section_endpoints" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_scan_endpoints_summary" />
+                    </LinearLayout>
                     <ImageView
                         android:tag="endpointsAccordionArrow"
                         style="@style/SettingsGroupArrow" />
                 </LinearLayout>
                 <LinearLayout
                     android:tag="endpointsAccordionBody"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical">
+                    style="@style/SettingsGroupBody">
 
                     <com.google.android.material.textfield.TextInputLayout
                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
@@ -495,21 +501,27 @@
                 <LinearLayout
                     android:id="@+id/checksAccordionHead"
                     style="@style/SettingsGroupHead">
-                    <TextView
+                    <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="@string/section_checks"
-                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/section_checks" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_scan_checks_summary" />
+                    </LinearLayout>
                     <ImageView
                         android:id="@+id/checksAccordionArrow"
                         style="@style/SettingsGroupArrow" />
                 </LinearLayout>
                 <LinearLayout
                     android:id="@+id/checksAccordionBody"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical">
+                    style="@style/SettingsGroupBody">
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -546,6 +558,35 @@
                     android:text="@string/avail_custom_note"
                     android:textAppearance="?attr/textAppearanceBodySmall" />
                 </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+                <LinearLayout
+                    android:id="@+id/scanModeHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/group_scan_mode_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_scan_mode_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/scanModeArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/scanModeBody"
+                    style="@style/SettingsGroupBody">
 
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchTunnelVerify"
@@ -600,13 +641,16 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/feat_abroad" />
+                </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSaveScan"
                     style="@style/Widget.Material3.Button"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="12dp"
                     android:text="@string/btn_save_plain" />
 
 
@@ -645,6 +689,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
+                    android:visibility="gone"
                     app:selectionRequired="true"
                     app:singleSelection="true">
 
@@ -687,6 +732,50 @@
                     android:layout_marginTop="8dp"
                     android:textAppearance="?attr/textAppearanceBodyMedium" />
 
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="@string/label_routes"
+                    android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                <Spinner
+                    android:id="@+id/spinnerRoutes"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" />
+
+                <!-- 1. Приложения -->
+                <View style="@style/SettingsGroupDivider" />
+                <LinearLayout
+                    android:id="@+id/routeAppsHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/group_route_apps_title" />
+
+                        <TextView
+                            android:id="@+id/textAppsListSummary"
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_route_apps_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/routeAppsArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/routeAppsBody"
+                    style="@style/SettingsGroupBody">
+
                 <LinearLayout
                     android:id="@+id/panelApps"
                     android:layout_width="match_parent"
@@ -696,14 +785,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:text="@string/section_apps"
-                        android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="4dp"
                         android:text="@string/apps_mode_label"
                         android:textAppearance="?attr/textAppearanceLabelLarge" />
 
@@ -736,40 +818,27 @@
                         android:textAppearance="?attr/textAppearanceBodySmall" />
 
                     <!--
-                      Список приложений сворачивается (с 1.10.49-beta6, человек попросил): виден заголовок
-                      с итогом — сколько отмечено и у скольких свой выход, нажатие раскрывает поиск и сам
-                      список. Раскрыт ли он, помнит Prefs.settingsOpen (ключ apps_list), как разделы
-                      «Настроек». Тело в разметке видно: не соберётся гармошка — список останется на виду.
-                      Группа целиком прячется там же, где раньше прятались поиск и список (updateAppsState).
+                      Список приложений: внутри раздела «Приложения» сразу раскрыт, чтобы не
+                      делать двойное раскрытие; группа целиком прячется при режиме «Все».
                     -->
                     <LinearLayout
                         android:id="@+id/appsListGroup"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="4dp"
                         android:orientation="vertical">
-
-                        <View style="@style/SettingsGroupDivider" />
 
                         <LinearLayout
                             android:id="@+id/appsListHead"
-                            style="@style/SettingsGroupHead">
+                            style="@style/SettingsGroupHead"
+                            android:visibility="gone">
 
-                            <LinearLayout
+                            <TextView
+                                style="@style/SettingsGroupTitle"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    style="@style/SettingsGroupTitle"
-                                    android:text="@string/apps_list_title"
-                                    android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-                                <TextView
-                                    android:id="@+id/textAppsListSummary"
-                                    style="@style/SettingsGroupSummary" />
-                            </LinearLayout>
+                                android:text="@string/apps_list_title"
+                                android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                             <ImageView
                                 android:id="@+id/appsListArrow"
@@ -827,33 +896,18 @@
                                     android:orientation="vertical" />
                             </androidx.core.widget.NestedScrollView>
                         </LinearLayout>
-
-                        <View style="@style/SettingsGroupDivider" />
                     </LinearLayout>
 
+                </LinearLayout>
                 </LinearLayout>
 
                 <LinearLayout
                     android:id="@+id/panelRoutes"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:visibility="gone">
+                    android:orientation="vertical">
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:text="@string/label_routes"
-                        android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-                    <Spinner
-                        android:id="@+id/spinnerRoutes"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp" />
-
-                    <!-- «Сайты»: свои домены, адреса и подсети. -->
+                    <!-- 2. «Сайты»: свои домены, адреса и подсети. -->
                     <LinearLayout
                         android:id="@+id/panelSites"
                         android:layout_width="match_parent"
@@ -864,21 +918,27 @@
                         <LinearLayout
                             android:tag="sitesAccordionHead"
                             style="@style/SettingsGroupHead">
-                            <TextView
+                            <LinearLayout
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="@string/route_sites_group"
-                                android:textAppearance="?attr/textAppearanceTitleMedium" />
+                                android:orientation="vertical">
+
+                                <TextView
+                                    style="@style/SettingsGroupTitle"
+                                    android:text="@string/route_sites_group" />
+
+                                <TextView
+                                    style="@style/SettingsGroupSummary"
+                                    android:text="@string/group_route_sites_summary" />
+                            </LinearLayout>
                             <ImageView
                                 android:tag="sitesAccordionArrow"
                                 style="@style/SettingsGroupArrow" />
                         </LinearLayout>
                         <LinearLayout
                             android:tag="sitesAccordionBody"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical">
+                            style="@style/SettingsGroupBody">
 
                             <TextView
                                 android:layout_width="match_parent"
@@ -943,33 +1003,38 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <!-- «Списки» — раскрывающийся раздел категорий и источников. -->
+                    <!-- 3. «Списки» — раскрывающийся раздел категорий и источников. -->
                     <LinearLayout
                         android:id="@+id/panelLists"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:visibility="gone">
+                        android:orientation="vertical">
 
                         <View style="@style/SettingsGroupDivider" />
                         <LinearLayout
                             android:id="@+id/listsAccordionHead"
                             style="@style/SettingsGroupHead">
-                            <TextView
+                            <LinearLayout
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="Списки"
-                                android:textAppearance="?attr/textAppearanceTitleMedium" />
+                                android:orientation="vertical">
+
+                                <TextView
+                                    style="@style/SettingsGroupTitle"
+                                    android:text="@string/group_route_lists_title" />
+
+                                <TextView
+                                    style="@style/SettingsGroupSummary"
+                                    android:text="@string/group_route_lists_summary" />
+                            </LinearLayout>
                             <ImageView
                                 android:id="@+id/listsAccordionArrow"
                                 style="@style/SettingsGroupArrow" />
                         </LinearLayout>
                         <LinearLayout
                             android:id="@+id/listsAccordionBody"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical">
+                            style="@style/SettingsGroupBody">
 
                             <com.google.android.material.textfield.TextInputLayout
                                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
@@ -1052,33 +1117,11 @@
 
                         </LinearLayout>
                     </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/textRoutesState"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
                 </LinearLayout>
-
-                <!-- С 1.10.49-beta5 здесь (было в «Настройках» → «Автоматика»): DNS при раздельных маршрутах. -->
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/switchFeatDns"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/feat_dns" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnSaveApps"
-                    style="@style/Widget.Material3.Button"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="@string/btn_save_apply" />
 
                 <View style="@style/SettingsGroupDivider" />
 
-                <!-- Второй выход и назначение его приложениям — часть «Маршрутов». -->
+                <!-- 4. Второй выход и назначение его приложениям — часть «Маршрутов». -->
                 <LinearLayout
                     android:id="@+id/bypassSecondHead"
                     style="@style/SettingsGroupHead">
@@ -1341,6 +1384,30 @@
                         android:layout_marginTop="12dp"
                         android:text="@string/btn_save_apply" />
                 </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <TextView
+                    android:id="@+id/textRoutesState"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                <!-- С 1.10.49-beta5 здесь (было в «Настройках» → «Автоматика»): DNS при раздельных маршрутах. -->
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchFeatDns"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/feat_dns" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSaveApps"
+                    style="@style/Widget.Material3.Button"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/btn_save_apply" />
             </LinearLayout>
         </ScrollView>
 
@@ -1486,6 +1553,7 @@
                   YouTube, Discord и др. напрямую через провайдера: как есть и с приёмами обхода DPI
                   (как у ByeDPI). Итог — по каждой сети: подробно по текущей, по остальным строкой.
                 -->
+                <View style="@style/SettingsGroupDivider" />
                 <LinearLayout
                     android:id="@+id/bypassDpiHead"
                     style="@style/SettingsGroupHead">
@@ -2229,10 +2297,18 @@
                             android:text="@string/btn_pick_server" />
                     </LinearLayout>
 
+                    <com.google.android.material.checkbox.MaterialCheckBox
+                        android:id="@+id/checkExportAllowedIps"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:checked="true"
+                        android:text="@string/check_export_allowed_ips" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="4dp"
                         android:orientation="horizontal">
 
                         <com.google.android.material.button.MaterialButton
@@ -2308,10 +2384,25 @@
                         android:layout_marginTop="@dimen/space_s"
                         android:text="@string/btn_quick_config" />
 
-                    <TextView
-                        android:id="@+id/textConfig"
-                        style="@style/Text.Mono"
-                        android:layout_marginTop="@dimen/space_s" />
+                    <androidx.core.widget.NestedScrollView
+                        android:id="@+id/configBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="260dp"
+                        android:layout_marginTop="@dimen/space_s"
+                        android:background="?attr/colorSurfaceContainerLow"
+                        android:fadeScrollbars="false"
+                        android:fillViewport="true"
+                        android:padding="8dp"
+                        android:scrollbars="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/textConfig"
+                            style="@style/Text.Mono"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:textIsSelectable="true" />
+                    </androidx.core.widget.NestedScrollView>
 
                     <LinearLayout
                         android:tag="configEditActions"
@@ -2774,43 +2865,10 @@
                         </LinearLayout>
                     </androidx.core.widget.NestedScrollView>
 
-                    <TextView
-                        android:id="@+id/textSpeedTestResult"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/speed_test_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSpeedTest"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/btn_speed_test" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnGuidedSpeedDiagnostic"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/speed_compare_start" />
-
-                    <TextView
-                        android:id="@+id/textGuidedSpeedDiagnostic"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/speed_compare_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant"
-                        android:textIsSelectable="true" />
-
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
                         android:orientation="horizontal">
 
                         <com.google.android.material.button.MaterialButton
@@ -2840,6 +2898,61 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/btn_log_export" />
+
+                    <TextView
+                        android:id="@+id/textSpeedTestResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/speed_test_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSpeedTest"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/btn_speed_test" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnGuidedSpeedDiagnostic"
+                        style="@style/Widget.Material3.Button"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/speed_compare_start" />
+
+                    <androidx.core.widget.NestedScrollView
+                        android:id="@+id/guidedSpeedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="220dp"
+                        android:layout_marginTop="6dp"
+                        android:background="?attr/colorSurfaceContainerLow"
+                        android:fadeScrollbars="false"
+                        android:fillViewport="true"
+                        android:padding="8dp"
+                        android:scrollbars="vertical">
+
+                        <TextView
+                            android:id="@+id/textGuidedSpeedDiagnostic"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:text="@string/speed_compare_hint"
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:textColor="?attr/colorOnSurfaceVariant"
+                            android:textIsSelectable="true" />
+                    </androidx.core.widget.NestedScrollView>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnGuidedSpeedClear"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="@string/btn_speed_compare_clear"
+                        android:visibility="gone" />
                 </LinearLayout>
 
                 <TextView

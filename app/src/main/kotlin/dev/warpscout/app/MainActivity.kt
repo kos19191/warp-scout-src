@@ -572,6 +572,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         suppressExportListener = true
         binding.exportGroup.check(exportButtonId(prefs.confTarget))
+        binding.checkExportAllowedIps.isChecked = prefs.exportAllowedIps
         binding.spinnerRoutes.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item, routeLabels()
         )
@@ -649,6 +650,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.poolMode = poolModeOf(binding.poolGroup.checkedButtonId)
         prefs.autoApply = binding.checkAutoApply.isChecked
         prefs.confTarget = confTargetOf(binding.exportGroup.checkedButtonId)
+        prefs.exportAllowedIps = binding.checkExportAllowedIps.isChecked
         prefs.routesMode = routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition)
         prefs.secondExitOn = binding.switchSecondExit.isChecked
         prefs.secondConf = binding.editSecondConf.text?.toString()?.trim().orEmpty()
@@ -1184,6 +1186,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 TAB_SCAN -> {
                     checksAccordion?.closeAll()
                     endpointsAccordion?.closeAll()
+                    scanModeAccordion?.closeAll()
                 }
                 TAB_ROUTES -> {
                     appsListFold?.closeAll()
@@ -1320,7 +1323,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     input.error = getString(R.string.config_edit_invalid)
                     return@setOnClickListener
                 }
-                binding.textConfig.text = edited
+                setConfigPreview(edited)
                 prefs.primaryProton = false
                 prefs.secondProfile = 0
                 prefs.secondOwnConf = edited
@@ -1343,15 +1346,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * не на «Главной», а в «Настройки» → «Экспорт конфига», прямо над окном конфига.
      */
     private fun quickGenerate() {
-        val cfg = currentConfig()
+        val cfg = exportConfig()
         if (cfg == null) {
             toast(getString(R.string.err_no_config))
             showSettingsGroup(GROUP_EXPORT)
             return
         }
-        binding.textConfig.text = currentConfigText(cfg)
+        setConfigPreview(currentConfigText(cfg))
         binding.root.findViewWithTag<View>("configEditActions")?.visibility = View.VISIBLE
-        prefs.lastConfigText = runCatching { WgConf.render(cfg) }.getOrDefault(prefs.lastConfigText)
         // Кнопка — к верху экрана, конфиг сразу под ней и виден целиком, насколько влезает.
         showSettingsGroup(GROUP_EXPORT, binding.btnQuickConfig)
         toast(getString(R.string.quick_config_ready))
@@ -1438,6 +1440,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var listsAccordion: SettingsAccordion? = null
     private var strategyAccordion: SettingsAccordion? = null
     private var endpointsAccordion: SettingsAccordion? = null
+    private var scanModeAccordion: SettingsAccordion? = null
     private var sitesAccordion: SettingsAccordion? = null
 
     /**
@@ -1544,6 +1547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 .also { it.add(key, head, body, arrow) }
         runCatching {
             checksAccordion = create("checks_resources", binding.checksAccordionHead, binding.checksAccordionBody, binding.checksAccordionArrow)
+            scanModeAccordion = create("scan_mode", binding.scanModeHead, binding.scanModeBody, binding.scanModeArrow)
             listsAccordion = create("route_lists", binding.listsAccordionHead, binding.listsAccordionBody, binding.listsAccordionArrow)
             strategyAccordion = create("dpi_strategy", binding.dpiStrategyAccordionHead, binding.dpiStrategyAccordionBody, binding.dpiStrategyAccordionArrow)
             fun tagged(tag: String): View = requireNotNull(binding.root.findViewWithTag<View>(tag)) { "missing accordion view: $tag" }
@@ -1555,7 +1559,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             )
         }.onFailure { t ->
             listOfNotNull(
-                binding.checksAccordionBody, binding.listsAccordionBody, binding.dpiStrategyAccordionBody,
+                binding.checksAccordionBody, binding.scanModeBody, binding.listsAccordionBody, binding.dpiStrategyAccordionBody,
                 binding.root.findViewWithTag<View>("endpointsAccordionBody"),
                 binding.root.findViewWithTag<View>("sitesAccordionBody"),
             ).forEach { it.visibility = View.VISIBLE }
@@ -1576,7 +1580,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             getString(if (open) R.string.group_expanded else R.string.group_collapsed)
         }
         runCatching {
-            fold.add(GROUP_APPS_LIST, binding.appsListHead, binding.appsListBody, binding.appsListArrow)
+            binding.appsListBody.visibility = View.VISIBLE
+            fold.add(GROUP_APPS_LIST, binding.routeAppsHead, binding.routeAppsBody, binding.routeAppsArrow)
             fold.add(GROUP_ROUTES_SECOND_EXIT, binding.bypassSecondHead, binding.bypassSecondBody, binding.bypassSecondArrow)
             appsListFold = fold
         }.onFailure { t ->
@@ -1725,11 +1730,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         updateTunnelSummary()
     }
 
-    private fun showTunnelPanel(kind: Int) {
-        binding.panelApps.visibility = if (kind == KIND_APPS) View.VISIBLE else View.GONE
-        binding.panelRoutes.visibility = if (kind == KIND_APPS) View.GONE else View.VISIBLE
-        binding.panelSites.visibility = if (kind == KIND_SITES) View.VISIBLE else View.GONE
-        binding.panelLists.visibility = if (kind == KIND_LISTS) View.VISIBLE else View.GONE
+    private fun showTunnelPanel(@Suppress("UNUSED_PARAMETER") kind: Int) {
+        // Все 4 раздела «Маршрутов» (Приложения, Мои сайты, Списки сайтов, Второй выход)
+        // всегда видны одновременно как сворачиваемые секции с иконками и разделителями.
+        binding.panelApps.visibility = View.VISIBLE
+        binding.panelRoutes.visibility = View.VISIBLE
+        binding.panelSites.visibility = View.VISIBLE
+        binding.panelLists.visibility = View.VISIBLE
     }
 
     /** Сколько маршрутов в строке CIDR через запятую. */
@@ -2865,6 +2872,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         binding.textGuidedSpeedDiagnostic.text = getString(R.string.speed_compare_hint) + state + summary +
             if (report.isNotBlank()) "\n\nЭтапы:\n$report" else ""
+        val hasResults = active || report.isNotBlank() || stages.length() > 0
+        binding.btnGuidedSpeedClear.visibility = if (hasResults && !running) View.VISIBLE else View.GONE
+    }
+
+    private fun clearGuidedSpeedComparison() {
+        speedCompareStore.edit().clear().apply()
+        renderGuidedSpeedDiagnostic()
+        toast(getString(R.string.speed_compare_cleared))
     }
 
     private fun finishGuidedSpeedComparison() {
@@ -3566,8 +3581,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.exportGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked || suppressExportListener) return@addOnButtonCheckedListener
             prefs.confTarget = confTargetOf(checkedId)
+            lastConfigFile = null
             binding.textTargetNote.text = dev.warpscout.core.config.ConfTarget.values()[prefs.confTarget].note
             refreshRoutesState()
+            updateServerNote()
+            if (binding.configBox.visibility == View.VISIBLE) {
+                setConfigPreview(exportConfig()?.let { currentConfigText(it) }.orEmpty())
+            }
         }
 
         // Спиннер сам сообщает о выборе при первой раскладке, а вкладка «Настройки» раскладывается
@@ -3582,10 +3602,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 syncListLinkedApps()
                 refreshRoutesState()
                 updateTunnelSummary()
-                // «Только мои сайты» / «Только из списков» — сразу показываем, где их выбирать.
+                // «Только мои сайты» / «Только из списков» — сразу раскрываем нужный раздел.
                 when (mode) {
-                    3 -> binding.tunnelKindGroup.check(R.id.btnKindSites)
-                    2 -> binding.tunnelKindGroup.check(R.id.btnKindLists)
+                    3 -> sitesAccordion?.open("route_sites")
+                    2 -> listsAccordion?.open("route_lists")
                 }
                 markSettingsDirty(getString(R.string.dirty_routes_mode))
             }
@@ -3763,6 +3783,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         binding.btnTunnelRefresh.setOnClickListener { updateTunnelDiagnostics() }
         binding.btnGuidedSpeedDiagnostic.setOnClickListener { handleGuidedSpeedDiagnostic() }
+        binding.btnGuidedSpeedClear.setOnClickListener { clearGuidedSpeedComparison() }
         binding.btnSpeedTest.setOnClickListener {
             if (!tunnel.isUp) {
                 banner(getString(R.string.speed_test_need_tunnel), error = true)
@@ -4339,6 +4360,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         (engine.last?.best ?: savedConfig() ?: manualConfig())
             ?.let { ConfigComposer.applyPrefs(it, prefs, prefs.junkPool) }
 
+    /** Конфиг для экспорта во внешний клиент — учитывает флажок «Учитывать AllowedIPs». */
+    private fun exportConfig(): WarpConfig? =
+        (engine.last?.best ?: savedConfig() ?: manualConfig())
+            ?.let { ConfigComposer.applyPrefs(it, prefs, prefs.junkPool, forExport = true) }
+
+    private fun setConfigPreview(text: String) {
+        binding.textConfig.text = text
+        binding.configBox.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
+    }
+
     /**
      * Конфиг, которым поднимали туннель в прошлый раз (тот самый текст, что работает у плитки).
      * Нужен, чтобы «Отключить → Подключить» не требовало нового подбора: подключаемся ровно тем,
@@ -4376,9 +4407,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             getString(R.string.best_endpoint, it.endpoint.render(), it.junk.name, result.report.best?.score ?: 0)
         } ?: getString(R.string.report_no_alive)
         binding.textKeys.text = getString(R.string.keys_source, result.accountSource)
-        binding.textConfig.text = currentConfig()?.let { runCatching { ConfigComposer.render(it, prefs) }.getOrNull() }
-            ?: result.configText
-            ?: best?.let { ConfigFiles.render(it) }.orEmpty()
+        setConfigPreview(
+            exportConfig()?.let { runCatching { ConfigComposer.render(it, prefs) }.getOrNull() }
+                ?: result.configText
+                ?: best?.let { ConfigFiles.render(it) }.orEmpty()
+        )
         updateServerNote()
         renderAvailability()
         binding.textReport.text = runCatching { Report.toMarkdown(result.report) + appsByPointSection(result.report) }
@@ -5390,6 +5423,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (isCurrent && live.isNotEmpty() && entries.none { it.endpoint.trim() == live }) {
                 container.addView(caption(dotLine(getString(R.string.points_live_other, live), ContextCompat.getColor(this, R.color.check_ok))))
             }
+            // Автоматически подставляем вторую лучшую точку как резервную (и для Wi-Fi, и для мобильной),
+            // если резервная ещё не задана и пользователь её явно не очищал.
+            if (entries.size >= 2 && prefs.backupFor(group).isBlank() && !prefs.isBackupCleared(group)) {
+                val firstEp = entries.first().endpoint.trim()
+                val candidate = entries.firstOrNull { it.endpoint.trim() != firstEp }?.endpoint?.trim()
+                    ?: entries[1].endpoint.trim()
+                if (prefs.updateAutomaticBackup(group, candidate, respectCleared = true)) {
+                    runCatching { ServiceSettingsStore.syncFromPrefs(this) }
+                }
+            }
             val backup = prefs.backupFor(group)
             val radios = ArrayList<MaterialRadioButton>()
             for (entry in entries) {
@@ -5902,7 +5945,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun updateServerNote() {
-        val cfg = currentConfig() ?: return
+        val cfg = exportConfig() ?: return
         binding.textBest.text = getString(
             R.string.best_endpoint, cfg.endpoint.render(), cfg.junk.name,
             engine.last?.report?.best?.score ?: 0
@@ -6269,7 +6312,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         runCatching { ServiceSettingsStore.syncFromPrefs(this) }
         updateServerNote()
         refreshRoutesState()
-        binding.textConfig.text = runCatching { currentConfig()?.let { currentConfigText(it) } }.getOrNull().orEmpty()
+        setConfigPreview(runCatching { exportConfig()?.let { currentConfigText(it) } }.getOrNull().orEmpty())
         if (tunnel.supported && (tunnel.isUp || tunnel.active)) {
             val cfg = currentConfig()
             if (cfg == null) {
@@ -6299,7 +6342,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun saveAndSend() {
         persistUi()
-        val cfg = currentConfig()
+        val cfg = exportConfig()
         if (cfg == null) {
             noConfig()
             return
@@ -6307,7 +6350,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val text = currentConfigText(cfg)
         val name = runCatching { ConfigComposer.fileName(cfg, prefs) }.getOrDefault("warpscout.conf")
         val path = runCatching { ConfigFiles.saveToDownloads(this, cfg, text, name) }.getOrNull()
-        binding.textConfig.text = text
+        setConfigPreview(text)
         if (path == null) {
             banner(getString(R.string.err_no_config), error = true)
             return
@@ -9832,9 +9875,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         showPage(selectedTab)
     }
 
-    /** Значки слева от заголовков разделов «Настроек» и (с 1.10.49-beta8) «Обхода» — в новом облике. */
+    /** Значки слева от заголовков разделов в «Настройках», «Обходе», «Подборе» и «Маршрутах» — в новом облике. */
     private fun settingsIcons(tint: Int) {
-        val heads = listOf(
+        val heads: List<Pair<LinearLayout?, Int>> = listOf(
             binding.groupConnHead to R.drawable.ic_set_conn,
             binding.groupAutoHead to R.drawable.ic_set_auto,
             binding.groupExportHead to R.drawable.ic_set_export,
@@ -9846,9 +9889,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.bypassAvailHead to R.drawable.ic_byp_avail,
             binding.bypassDpiHead to R.drawable.ic_byp_dpi,
             binding.bypassTgHead to R.drawable.ic_byp_tg,
+            binding.root.findViewWithTag<LinearLayout>("endpointsAccordionHead") to R.drawable.ic_server,
+            binding.checksAccordionHead to R.drawable.ic_byp_avail,
+            binding.scanModeHead to R.drawable.ic_rescan,
+            binding.routeAppsHead to R.drawable.ic_cards,
+            binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
+            binding.listsAccordionHead to R.drawable.ic_nav_routes,
             binding.bypassSecondHead to R.drawable.ic_server,
         )
         for ((head, icon) in heads) {
+            if (head == null) continue
             val image = android.widget.ImageView(this)
             image.setImageResource(icon)
             image.imageTintList = android.content.res.ColorStateList.valueOf(tint)
