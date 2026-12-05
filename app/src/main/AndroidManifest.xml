@@ -23,6 +23,11 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- С 1.10.51-beta4-10: «Сравнение маршрутов» само находит VPN-приложения на телефоне
+             (у них есть сервис с действием android.net.VpnService). Это тоже не разрешение. -->
+        <intent>
+            <action android:name="android.net.VpnService" />
+        </intent>
     </queries>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Подбор точек для мобильной сети, не уходя с Wi-Fi: попросить у системы мобильную сеть

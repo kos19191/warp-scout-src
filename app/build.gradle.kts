@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta4-9: ForeignVpn false-positive fix, unified Tunneling UI (simple+advanced), live auto-pulled subnets, exit indicator fix.
-        versionCode = 160
-        versionName = "1.10.51-beta4-9"
+        // Beta4-10: explicit empty allow-list selection, «Туннели» tab, saved-check on apply, automated route comparison, UI Studio refresh.
+        versionCode = 161
+        versionName = "1.10.51-beta4-10"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

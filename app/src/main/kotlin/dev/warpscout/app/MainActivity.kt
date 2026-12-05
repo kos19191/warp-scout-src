@@ -35,6 +35,9 @@ import dev.warpscout.core.lists.ProtonFree
 import dev.warpscout.core.lists.SiteList
 import dev.warpscout.core.model.WarpConfig
 import dev.warpscout.core.net.ExitCheck
+import dev.warpscout.core.net.RouteRanking
+import dev.warpscout.core.net.RouteSample
+import dev.warpscout.core.net.RouteScore
 import dev.warpscout.core.net.SpeedTest
 import dev.warpscout.core.net.WarpDefaults
 import dev.warpscout.core.presets.Presets
@@ -1924,8 +1927,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Маршруты по спискам (сеть: не из UI-потока): недостающие списки скачиваются сами. */
     private fun buildListsSync(): String {
-        val ids = (prefs.allowBlockIds.ifEmpty { dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS.toSet() } +
-            prefs.allowDirectIds).toList()
+        val ids = (prefs.allowBlockIds + prefs.allowDirectIds).toList()
         val cache = lists.cached()
         val missing = ids.filter { cache[it] == null }
         if (missing.isNotEmpty()) lists.refresh(missing) { line -> runOnUiThread { sink().log(line) } }
@@ -1952,7 +1954,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val browser = runCatching { prefs.browserSitesWanted() }.getOrDefault(false)
         val sites = (prefs.routesMode == 3 || browser) && prefs.tunnelSites.isNotBlank() &&
             (prefs.tunnelSitesSig != prefs.tunnelSites.trim() || prefs.tunnelSitesCidrs.isBlank())
-        val lists = (prefs.routesMode == 2 || browser) &&
+        // Ни одного отмеченного списка (в том числе осознанно пустой выбор) — собирать нечего.
+        val anyLists = prefs.allowBlockIds.isNotEmpty() || prefs.allowDirectIds.isNotEmpty()
+        val lists = anyLists && (prefs.routesMode == 2 || browser) &&
             (prefs.allowedIpsText.isBlank() || prefs.listsBuiltSig != listsSignature())
         val partial = browser || prefs.routesMode == 2 || prefs.routesMode == 3
         // Сети нужны выбранным приложениям («только выбранные») и, с 1.10.39, приложениям с выходом
@@ -2586,215 +2590,376 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }, "warpscout-dpi-strategy").apply { isDaemon = true }.start()
     }
 
-    private data class DetectedSpeedRoute(val kind: String, val suggestedName: String)
+    // ------------------------------------------------ сравнение маршрутов (1.10.51-beta4-10)
 
-    /** Start or continue a manual four-route comparison; the app never switches VPNs itself. */
+    /**
+     * Маршрут в «Сравнении маршрутов»: WARP, чистая сеть, второй выход или найденный на телефоне
+     * VPN-сервис (с 1.10.51-beta4-10). Пакет нужен, чтобы открыть его приложение и дождаться
+     * подключения — Android не даёт подключать чужой VPN за него.
+     */
+    private data class CompareLane(val key: String, val kind: String, val title: String, val pkg: String? = null)
+
+    private val compareLanes = LinkedHashMap<String, MutableList<RouteSample>>()
+    @Volatile private var compareCancelled = false
+    @Volatile private var compareStatus: String = ""
+    private var compareLastReport: String = ""
+    private val compareLog = StringBuilder()
+    private var compareConnectDialog: androidx.appcompat.app.AlertDialog? = null
+
+    /** Кнопка «Сравнить маршруты»: запускает мастер или останавливает идущее сравнение. */
     private fun handleGuidedSpeedDiagnostic() {
-        if (speedComparisonRunning) return
+        if (speedComparisonRunning) {
+            compareCancelled = true
+            compareStatus = getString(R.string.compare_stopping)
+            banner(getString(R.string.compare_stopping))
+            renderGuidedSpeedDiagnostic()
+            return
+        }
         if (networkDiagnosticRunning || engine.running || Availability.processBound(this) || availChecking || dpiChecking) {
             banner(getString(R.string.network_diag_busy), error = true)
             return
         }
-        val active = speedCompareStore.getBoolean("active", false)
-        if (!active) {
-            speedCompareStore.edit()
-                .putBoolean("active", true)
-                .putLong("startedAt", System.currentTimeMillis())
-                .putInt("step", 0)
-                .putString("report", "")
-                .putString("stages", "[]")
-                .apply()
+        openCompareLanePicker()
+    }
+
+    /**
+     * VPN-приложения на телефоне: те, у кого есть сервис с действием `android.net.VpnService`.
+     * Android 11+ показывает такие приложения только при наличии `<queries>` в манифесте — он там
+     * есть (это не разрешение «видеть все приложения»).
+     */
+    private fun vpnAppsOnDevice(): List<CompareLane> {
+        val seen = LinkedHashSet<String>()
+        val out = ArrayList<CompareLane>()
+        val intent = android.content.Intent("android.net.VpnService")
+        runCatching { packageManager.queryIntentServices(intent, 0) }.getOrDefault(emptyList()).forEach { info ->
+            val pkg = runCatching { info.serviceInfo?.packageName }.getOrNull() ?: return@forEach
+            if (pkg == packageName || !seen.add(pkg)) return@forEach
+            val label = runCatching {
+                packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+            }.getOrDefault(pkg)
+            out += CompareLane("app:$pkg", "external", label, pkg)
         }
-        confirmSpeedComparisonStep(detectSpeedRoute())
+        return out.sortedBy { it.title.lowercase(java.util.Locale.US) }
     }
 
-    private fun detectSpeedRoute(): DetectedSpeedRoute {
-        val ownUp = tunnel.supported && tunnel.isUp
-        if (ownUp) {
-            val secondUp = TunnelStatusBus.snapshot(this)?.second == TunnelStatus.SECOND_UP
-            return DetectedSpeedRoute(
-                "warp",
-                if (secondUp) "WilyScout / WARP (второй выход тоже поднят)" else "WilyScout / WARP",
-            )
+    /** Какие маршруты вообще можно сравнить на этом телефоне. */
+    private fun compareAvailableLanes(): List<CompareLane> {
+        val out = ArrayList<CompareLane>()
+        if (tunnel.supported) out += CompareLane("warp", "warp", getString(R.string.compare_lane_warp))
+        out += CompareLane("direct", "direct", getString(R.string.compare_lane_direct))
+        if (tunnel.supported && prefs.secondExitOn && prefs.secondConf.isNotBlank()) {
+            out += CompareLane("second", "second", getString(R.string.compare_lane_second))
         }
-        val externalVpn = ForeignVpn.find(this, ownUp = false)
-        if (externalVpn != null) return DetectedSpeedRoute("external", "Сторонний VPN ($externalVpn)")
-        return DetectedSpeedRoute("direct", "Чистая сеть (VPN выключены)")
+        out += vpnAppsOnDevice()
+        return out
     }
 
-    private fun comparisonRouteName(kind: String): String = when (kind) {
-        "direct" -> "Чистая сеть"
-        "warp" -> "WilyScout / WARP"
-        "external" -> ForeignVpn.find(this, ownUp = false)?.let { "Сторонний VPN ($it)" } ?: "Сторонний VPN"
-        "second" -> TunnelStatusBus.snapshot(this)?.secondPeer?.takeIf { it.isNotBlank() }
-            ?.let { "Второй выход ($it)" } ?: "Второй выход WilyScout"
-        else -> "Маршрут"
-    }
-
-    private fun comparisonRouteReady(kind: String): Boolean {
-        val ownUp = tunnel.supported && tunnel.isUp
-        val foreign = if (ownUp) null else ForeignVpn.find(this, ownUp = false)
-        return when (kind) {
-            "direct" -> !ownUp && foreign == null
-            "warp" -> ownUp
-            "external" -> !ownUp && foreign != null
-            "second" -> ownUp && TunnelStatusBus.snapshot(this)?.second == TunnelStatus.SECOND_UP
-            else -> false
+    private fun openCompareLanePicker() {
+        if (speedComparisonRunning) return
+        val lanes = compareAvailableLanes()
+        if (lanes.isEmpty()) {
+            banner(getString(R.string.compare_no_lanes), error = true)
+            return
         }
-    }
-
-    private fun confirmSpeedComparisonStep(detected: DetectedSpeedRoute) {
-        val kinds = listOf("direct", "warp", "external", "second")
-        val names = arrayOf("Чистая сеть (оба VPN выключены)", "WilyScout / WARP", "Сторонний VPN", "Второй выход WilyScout")
-        var selected = kinds.indexOf(detected.kind).coerceAtLeast(0)
+        val labels = lanes.map { it.title }.toTypedArray()
+        // По умолчанию — WARP и чистая сеть; сторонние VPN отмечает человек.
+        val checked = BooleanArray(lanes.size) { lanes[it].kind == "warp" || lanes[it].kind == "direct" }
+        if (checked.none { it }) checked[0] = true
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle("Какой маршрут сейчас проверяем?")
-            .setMessage("Обнаружено: ${detected.suggestedName}. Сторонний VPN должен пропускать запросы WilyScout.")
-            .setSingleChoiceItems(names, selected) { _, which -> selected = which }
+            .setTitle(R.string.compare_pick_title)
+            .setMessage(R.string.compare_pick_hint)
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton("Далее") { _, _ ->
-                val route = DetectedSpeedRoute(kinds[selected], comparisonRouteName(kinds[selected]))
-                if (!comparisonRouteReady(route.kind)) {
-                    banner(getString(R.string.speed_compare_no_route), error = true)
+            .setPositiveButton(R.string.compare_next) { _, _ ->
+                val picked = lanes.filterIndexed { index, _ -> checked[index] }
+                if (picked.isEmpty()) {
+                    banner(getString(R.string.compare_nothing_picked), error = true)
                     return@setPositiveButton
                 }
-                confirmSpeedComparisonLabel(route)
+                askCompareProbes(picked)
             }
             .show()
     }
 
-    private fun confirmSpeedComparisonLabel(route: DetectedSpeedRoute) {
-        val input = android.widget.EditText(this).apply {
-            setSingleLine(true)
-            setText(route.suggestedName)
-            setSelection(text?.length ?: 0)
-            hint = "Название маршрута"
-        }
+    private fun askCompareProbes(lanes: List<CompareLane>) {
+        val names = arrayOf(
+            getString(R.string.compare_probe_1), getString(R.string.compare_probe_2),
+            getString(R.string.compare_probe_3), getString(R.string.compare_probe_4),
+            getString(R.string.compare_probe_5),
+        )
+        var picked = 2
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.speed_compare_confirm_title)
-            .setMessage(getString(R.string.speed_compare_confirm_message, route.suggestedName))
-            .setView(input)
+            .setTitle(R.string.compare_probes_title)
+            .setSingleChoiceItems(names, picked) { _, which -> picked = which }
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.speed_compare_measure) { _, _ ->
-                if (!comparisonRouteReady(route.kind)) {
-                    banner(getString(R.string.speed_compare_no_route), error = true)
-                    return@setPositiveButton
-                }
-                val label = input.text?.toString()?.trim()?.replace(Regex("\\s+"), " ")
-                    ?.take(48).orEmpty().ifBlank { route.suggestedName }
-                runGuidedSpeedComparison(label, route)
-            }
+            .setPositiveButton(R.string.compare_start) { _, _ -> startRouteComparison(lanes, picked + 1) }
             .show()
     }
 
-    private fun runGuidedSpeedComparison(label: String, route: DetectedSpeedRoute) {
+    private fun startRouteComparison(lanes: List<CompareLane>, probes: Int) {
         if (speedComparisonRunning) return
         speedComparisonRunning = true
-        val startedAt = System.currentTimeMillis()
-        speedCompareStore.edit().putLong("runningAt", startedAt).apply()
-        binding.btnGuidedSpeedDiagnostic.isEnabled = false
-        binding.btnGuidedSpeedDiagnostic.setText(R.string.speed_compare_running)
-        binding.textGuidedSpeedDiagnostic.text = getString(R.string.speed_compare_running) + "\n$label"
-        val network = NetIdentity.currentKey(applicationContext).ifBlank { "не определена" }
-        val ownTunnel = tunnel.supported && tunnel.isUp
-        val endpoint = if (ownTunnel) TunnelDebug.endpoint.ifBlank { prefs.lastEndpoint } else "не относится / не определён"
-        val mtu = if (ownTunnel) Regex("(?im)^\\s*MTU\\s*=\\s*(\\d+)")
-            .find(prefs.lastConfigText)?.groupValues?.getOrNull(1) ?: "неизвестно" else "—"
-        val appRoutes = listOf(
-            "org.telegram.messenger" to "Telegram",
-            "com.google.android.youtube" to "YouTube",
-            "com.instagram.android" to "Instagram",
-        ).joinToString("; ") { (pkg, name) -> "$name=${routeName(prefs.appExitsActive()[pkg] ?: AppExit.AUTO)}" }
-        val header = buildString {
-            appendLine("Этап ${speedCompareStore.getInt("step", 0) + 1}: $label [${route.kind}]")
-            appendLine("обнаружение: ${route.suggestedName}; системная сеть: $network")
-            if (route.kind == "warp" || route.kind == "second") {
-                appendLine("WilyScout endpoint: $endpoint; MTU: $mtu")
-                appendLine("второй выход: ${TunnelStatusBus.snapshot(this@MainActivity)?.secondPeer.orEmpty().ifBlank { "не поднят" }}")
-                appendLine("правила выхода приложений (справочно; не влияют на закреплённую пробу): $appRoutes")
-            }
-            appendLine("время начала: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(startedAt))}")
-            appendLine("метод: одинаковая проба Cloudflare — загрузка 4 МиБ и отправка 256 КиБ")
-        }
-        TunnelDebug.note("Сравнение маршрутов: ${header.trim().replace("\n", "; ")}")
-        Thread({
-            var measurement: NetworkDiagnostics.SpeedComparisonResult? = null
-            var error = ""
-            try {
-                if ((route.kind == "direct" || route.kind == "external") && !comparisonRouteReady(route.kind)) {
-                    throw IllegalStateException("выбранный маршрут изменился перед началом замера")
-                }
-                val result = if (route.kind == "second" || route.kind == "warp") {
-                    runTunnelLaneComparison(if (route.kind == "second") 1 else 0)
-                } else {
-                    NetworkDiagnostics.speedComparisonReport(
-                        progress = { line ->
-                            runOnUiThread {
-                                if (::binding.isInitialized && !isFinishing && !isDestroyed) {
-                                    binding.textGuidedSpeedDiagnostic.text = getString(R.string.speed_compare_running) + "\n$label\n$line"
-                                }
-                            }
-                        },
-                    )
-                }
-                if ((route.kind == "direct" || route.kind == "external") && !comparisonRouteReady(route.kind)) {
-                    throw IllegalStateException("маршрут изменился во время пробы; результат не сохранён как сопоставимый")
-                }
-                measurement = result
-            } catch (t: Throwable) {
-                measurement = null
-                error = "Ошибка замера: ${SafeMode.describe(t)}"
-            }
-            val reportLines = measurement?.lines ?: listOf(error.ifBlank { "Замер не получен." })
-            val fullEntry = header + reportLines.joinToString("\n", prefix = "", postfix = "\n")
-            val stage = org.json.JSONObject()
-                .put("kind", route.kind)
-                .put("label", label)
-                .put("network", network)
-                .put("at", startedAt)
-                .put("downloadKbps", measurement?.downloadKbps ?: -1)
-                .put("downloadBytes", measurement?.downloadBytes ?: 0L)
-                .put("downloadMs", measurement?.downloadMs ?: 0L)
-                .put("downloadTtfbMs", measurement?.downloadTtfbMs ?: -1)
-                .put("uploadKbps", measurement?.uploadKbps ?: -1)
-                .put("uploadBytes", measurement?.uploadBytes ?: 0)
-                .put("uploadMs", measurement?.uploadMs ?: 0L)
-                .put("uploadHttpStatus", measurement?.uploadHttpStatus ?: -1)
-                .put("error", error)
-            val oldReport = speedCompareStore.getString("report", "").orEmpty()
-            val updated = (oldReport + "\n" + fullEntry).trim().takeLast(24_000)
-            val stages = runCatching { org.json.JSONArray(speedCompareStore.getString("stages", "[]")) }
-                .getOrElse { org.json.JSONArray() }
-            stages.put(stage)
-            val nextStep = speedCompareStore.getInt("step", 0) + 1
-            speedCompareStore.edit()
-                .putLong("runningAt", 0L)
-                .putInt("step", nextStep)
-                .putString("report", updated)
-                .putString("stages", stages.toString())
-                .apply()
-            fullEntry.lineSequence().filter { it.isNotBlank() }.forEach { TunnelDebug.note("Сравнение: $it") }
-            val summary = formatSpeedComparisonSummary(stages)
-            summary.lineSequence().filter { it.isNotBlank() }.forEach { TunnelDebug.note("Сводка сравнения: $it") }
-            runOnUiThread {
-                speedComparisonRunning = false
-                if (!::binding.isInitialized || isFinishing || isDestroyed) return@runOnUiThread
-                renderGuidedSpeedDiagnostic()
-                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                    .setTitle(R.string.speed_compare_final_report)
-                    .setMessage(getString(R.string.speed_compare_saved) + "\n\n" + summary + "\n\n" + fullEntry.take(3000))
-                    .setPositiveButton(R.string.speed_compare_later, null)
-                    .setNegativeButton(R.string.speed_compare_finish) { _, _ -> finishGuidedSpeedComparison() }
-                    .setNeutralButton(R.string.speed_compare_send_log) { _, _ ->
-                        finishGuidedSpeedComparison()
-                        exportJournal()
-                    }
-                    .show()
-            }
-        }, "warpscout-guided-speed-comparison").apply { isDaemon = true }.start()
+        compareCancelled = false
+        compareLanes.clear()
+        lanes.forEach { compareLanes[it.key] = ArrayList() }
+        compareLog.setLength(0)
+        compareLastReport = ""
+        compareStatus = getString(R.string.compare_started)
+        speedCompareStore.edit()
+            .putBoolean("active", true)
+            .putLong("runningAt", System.currentTimeMillis())
+            .putString("report", "")
+            .apply()
+        TunnelDebug.note(
+            "Сравнение маршрутов: старт, проб на маршрут $probes; маршруты: " +
+                lanes.joinToString(", ") { it.title }
+        )
+        renderGuidedSpeedDiagnostic()
+        Thread({ runRouteComparison(lanes, probes) }, "warpscout-route-compare").apply { isDaemon = true }.start()
     }
 
-    /** Ask the tunnel service to pin the identical Cloudflare probe to lane 0 (WARP) or lane 1 (second). */
+    private fun setCompareProgress(text: String) {
+        compareStatus = text
+        runOnUiThread {
+            if (::binding.isInitialized && !isFinishing && !isDestroyed) {
+                binding.textGuidedSpeedDiagnostic.text = text
+            }
+        }
+    }
+
+    private fun runRouteComparison(lanes: List<CompareLane>, probes: Int) {
+        val startedAt = System.currentTimeMillis()
+        try {
+            lanes.forEachIndexed { index, lane ->
+                if (compareCancelled) return@forEachIndexed
+                setCompareProgress(getString(R.string.compare_preparing, lane.title))
+                val problem = prepareCompareLane(lane)
+                if (compareCancelled) return@forEachIndexed
+                if (problem != null) {
+                    compareLanes[lane.key]?.add(RouteSample(note = problem))
+                    compareLog.append("• ${lane.title}: $problem\n")
+                    return@forEachIndexed
+                }
+                for (probe in 1..probes) {
+                    if (compareCancelled) break
+                    setCompareProgress(
+                        getString(R.string.compare_progress, index + 1, lanes.size, lane.title, probe, probes)
+                    )
+                    val sample = measureCompareLane(lane)
+                    compareLanes[lane.key]?.add(sample)
+                    compareLog.append("• ${lane.title} · проба $probe: ${RouteRanking.sampleLine(sample)}\n")
+                }
+            }
+        } catch (t: Throwable) {
+            compareLog.append("• сравнение прервалось: ${SafeMode.describe(t)}\n")
+            TunnelDebug.error("сравнение маршрутов: " + SafeMode.describe(t))
+        } finally {
+            runOnUiThread {
+                speedComparisonRunning = false
+                speedCompareStore.edit().putLong("runningAt", 0L).apply()
+                showCompareResults(lanes, startedAt)
+            }
+        }
+    }
+
+    /** Подготовка маршрута: поднять туннель, погасить его или дождаться чужого VPN. */
+    private fun prepareCompareLane(lane: CompareLane): String? = when (lane.kind) {
+        "warp" -> ensureWarpUp()
+        "second" -> ensureSecondExitUp()
+        "direct" -> ensureCleanNetwork()
+        else -> ensureExternalVpn(lane)
+    }
+
+    private fun ensureWarpUp(): String? {
+        if (!tunnel.supported) return getString(R.string.compare_no_tunnel)
+        if (tunnel.isUp) return null
+        val cfg = currentConfig() ?: return getString(R.string.compare_no_config)
+        val allowed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        runOnUiThread {
+            allowed.set(runCatching { tunnel.ensurePermission(this) }.getOrDefault(false))
+            latch.countDown()
+        }
+        runCatching { latch.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+        if (!allowed.get()) return getString(R.string.compare_need_permission)
+        setCompareProgress(getString(R.string.compare_raising_tunnel))
+        val ok = runCatching {
+            tunnel.startAndAwait(cfg, 15_000, System.currentTimeMillis()) { compareCancelled }
+        }.getOrDefault(false)
+        return if (ok) null else getString(R.string.compare_tunnel_failed, tunnel.lastError() ?: getString(R.string.no_answer))
+    }
+
+    private fun ensureSecondExitUp(): String? {
+        val problem = ensureWarpUp()
+        if (problem != null) return problem
+        val until = System.currentTimeMillis() + 15_000L
+        while (System.currentTimeMillis() < until && !compareCancelled) {
+            val snapshot = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+            if (snapshot?.second == TunnelStatus.SECOND_UP) return null
+            Thread.sleep(300L)
+        }
+        return getString(R.string.compare_second_failed)
+    }
+
+    private fun ensureCleanNetwork(): String? {
+        if (tunnel.isUp || tunnel.active) {
+            runCatching { tunnel.stop() }
+            runCatching { tunnel.waitStopped(8_000) }
+        }
+        val until = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < until && !compareCancelled) {
+            if (!anyVpnNetworkUp()) return null
+            Thread.sleep(300L)
+        }
+        return if (anyVpnNetworkUp()) getString(R.string.compare_other_vpn_on) else null
+    }
+
+    /** Чужой VPN Android сам подключить не даёт: открываем приложение и ждём, пока человек включит. */
+    private fun ensureExternalVpn(lane: CompareLane): String? {
+        ensureCleanNetwork()
+        if (compareCancelled) return getString(R.string.compare_stopped)
+        val skip = java.util.concurrent.atomic.AtomicBoolean(false)
+        val pkg = lane.pkg
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.compare_connect_title, lane.title))
+                .setMessage(R.string.compare_connect_msg)
+                .setPositiveButton(R.string.compare_open_app) { _, _ ->
+                    val opened = runCatching {
+                        val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
+                        if (intent != null) {
+                            startActivity(intent)
+                            true
+                        } else false
+                    }.getOrDefault(false)
+                    if (!opened) openVpnSettings()
+                }
+                .setNeutralButton(R.string.compare_skip) { _, _ -> skip.set(true) }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> compareCancelled = true }
+                .create()
+            compareConnectDialog = dialog
+            dialog.show()
+        }
+        compareStatus = getString(R.string.compare_wait_vpn, lane.title)
+        val until = System.currentTimeMillis() + 180_000L
+        var connected = false
+        while (System.currentTimeMillis() < until && !compareCancelled && !skip.get()) {
+            if (anyVpnNetworkUp()) {
+                connected = true
+                break
+            }
+            Thread.sleep(400L)
+        }
+        runOnUiThread {
+            compareConnectDialog?.dismiss()
+            compareConnectDialog = null
+        }
+        return when {
+            skip.get() -> getString(R.string.compare_skipped)
+            compareCancelled -> getString(R.string.compare_stopped)
+            connected -> null
+            else -> getString(R.string.compare_vpn_timeout)
+        }
+    }
+
+    /** Есть ли сейчас любой включённый VPN (свой или чужой) — по сетям с транспортом VPN и маршрутами. */
+    private fun anyVpnNetworkUp(): Boolean = runCatching {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return@runCatching false
+        @Suppress("DEPRECATION")
+        val networks = cm.allNetworks
+        networks.any { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@any false
+            if (!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return@any false
+            cm.getLinkProperties(network)?.routes.orEmpty().isNotEmpty()
+        }
+    }.getOrDefault(false)
+
+    private fun measureCompareLane(lane: CompareLane): RouteSample = try {
+        when (lane.kind) {
+            "warp" -> tunnelLaneSample(0)
+            "second" -> tunnelLaneSample(1)
+            else -> {
+                val result = NetworkDiagnostics.speedComparisonReport(
+                    progress = { line -> setCompareProgress(line) },
+                )
+                RouteSample(
+                    downloadKbps = result.downloadKbps,
+                    uploadKbps = result.uploadKbps,
+                    latencyMs = result.downloadTtfbMs.takeIf { it >= 0 },
+                )
+            }
+        }
+    } catch (t: Throwable) {
+        RouteSample(note = getString(R.string.compare_probe_failed, SafeMode.describe(t)))
+    }
+
+    private fun tunnelLaneSample(lane: Int): RouteSample {
+        val result = runTunnelLaneComparison(lane)
+        return RouteSample(
+            downloadKbps = result.downloadKbps,
+            uploadKbps = result.uploadKbps,
+            latencyMs = result.downloadTtfbMs.takeIf { it >= 0 },
+            note = if (result.downloadKbps == null) getString(R.string.compare_probe_empty) else "",
+        )
+    }
+
+    private fun showCompareResults(lanes: List<CompareLane>, startedAt: Long) {
+        val scores = lanes.map { lane -> RouteScore(lane.key, lane.title, lane.kind, compareLanes[lane.key].orEmpty()) }
+        val table = RouteRanking.table(scores).joinToString("\n")
+        val moment = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(startedAt))
+        val network = runCatching { NetIdentity.currentKey(applicationContext) }.getOrDefault("").ifBlank { "сеть не определена" }
+        compareLastReport = getString(R.string.compare_result_header, moment, network) + "\n\n" + table
+        speedCompareStore.edit()
+            .putString("report", compareLastReport)
+            .putBoolean("active", false)
+            .putLong("runningAt", 0L)
+            .apply()
+        compareLastReport.lineSequence().filter { it.isNotBlank() }
+            .forEach { TunnelDebug.note("Сравнение маршрутов: $it") }
+        compareLog.lineSequence().filter { it.isNotBlank() }
+            .forEach { TunnelDebug.note("Сравнение: $it") }
+        renderGuidedSpeedDiagnostic()
+        if (isFinishing || isDestroyed) return
+        val tail = if (compareCancelled) "\n\n" + getString(R.string.compare_stopped_note) else ""
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.compare_result_title)
+            .setMessage(compareLastReport + tail)
+            .setNegativeButton(R.string.compare_again) { _, _ -> openCompareLanePicker() }
+            .setNeutralButton(R.string.compare_export) { _, _ -> exportCompareReport() }
+            .setPositiveButton(R.string.compare_close, null)
+            .show()
+    }
+
+    /** Итог — текстом в «Загрузки» (и плашкой с путём); нет доступа к файлам — в буфер обмена. */
+    private fun exportCompareReport() {
+        val text = buildString {
+            appendLine("WilyScout — сравнение маршрутов")
+            appendLine(compareLastReport)
+            if (compareLog.isNotBlank()) {
+                appendLine()
+                appendLine("Подробно:")
+                append(compareLog)
+            }
+        }
+        val name = "wily-scout-routes-" +
+            java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
+        runCatching { ConfigFiles.saveTextToDownloads(this, name, text) }
+            .onSuccess { banner(getString(R.string.saved_ok, it)) }
+            .onFailure { t ->
+                TunnelDebug.error("выгрузка сравнения маршрутов: " + SafeMode.describe(t))
+                runCatching {
+                    val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Сравнение маршрутов", text))
+                }
+                banner(getString(R.string.compare_copied), error = true)
+            }
+    }
+
+    /**
+     * Замер через туннель WARP (lane 0) или второй выход (lane 1): сервис сам открывает сокет в
+     * нужном выходе, поэтому результат не зависит от правил маршрутов экрана.
+     */
     private fun runTunnelLaneComparison(lane: Int): NetworkDiagnostics.SpeedComparisonResult {
         val id = java.util.UUID.randomUUID().toString()
         TunnelLaneComparisonBridge.clear(this, id)
@@ -2802,7 +2967,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val until = System.currentTimeMillis() + 90_000L
         try {
             while (System.currentTimeMillis() < until) {
-                if (Thread.currentThread().isInterrupted) throw InterruptedException("замер отменён")
+                if (Thread.currentThread().isInterrupted || compareCancelled) throw InterruptedException("замер отменён")
                 val data = TunnelLaneComparisonBridge.read(this, id)
                 if (data != null && data.optString("requestId") == id) {
                     val linesJson = data.optJSONArray("lines") ?: org.json.JSONArray()
@@ -2829,79 +2994,30 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
-    private fun formatSpeedComparisonSummary(stages: org.json.JSONArray): String {
-        if (stages.length() == 0) return "Пока нет измеренных этапов."
-        val rows = mutableListOf("Cloudflare · один и тот же IPv4 тест: download 4 МиБ / upload 256 КиБ", "Маршрут | сеть | ↓ download | ↑ upload | TTFB")
-        for (i in 0 until stages.length()) {
-            val item = stages.optJSONObject(i) ?: continue
-            val down = item.optInt("downloadKbps", -1).takeIf { it > 0 }?.let { SpeedTest.human(it) } ?: "—"
-            val up = item.optInt("uploadKbps", -1).takeIf { it > 0 }?.let { SpeedTest.human(it) } ?: "—"
-            val ttfb = item.optInt("downloadTtfbMs", -1).takeIf { it >= 0 }?.let { "${it} мс" } ?: "—"
-            val kind = when (item.optString("kind")) {
-                "direct" -> "Чистая сеть"
-                "warp" -> "WilyScout / WARP"
-                "external" -> "Сторонний VPN"
-                "second" -> "Второй выход"
-                else -> item.optString("kind", "Маршрут")
-            }
-            rows += "${item.optString("label", kind)} [$kind] | ${item.optString("network", "—")} | $down | $up | $ttfb"
-        }
-        return rows.joinToString("\n")
-    }
-
-    private fun routeName(exit: Int): String = when (exit) {
-        AppExit.WARP -> "WARP"
-        AppExit.SECOND -> "второй выход"
-        else -> "автовыбор"
-    }
-
     private fun renderGuidedSpeedDiagnostic() {
         if (!::binding.isInitialized) return
-        val runningAt = speedCompareStore.getLong("runningAt", 0L)
-        if (runningAt > 0L && System.currentTimeMillis() - runningAt > 90_000L) {
-            speedCompareStore.edit().putLong("runningAt", 0L).apply()
-        }
-        val active = speedCompareStore.getBoolean("active", false)
-        val running = speedComparisonRunning || speedCompareStore.getLong("runningAt", 0L) > 0L
-        binding.btnGuidedSpeedDiagnostic.isEnabled = !running
+        val running = speedComparisonRunning
+        binding.btnGuidedSpeedDiagnostic.isEnabled = true
         binding.btnGuidedSpeedDiagnostic.setText(
-            when {
-                running -> R.string.speed_compare_running
-                active -> R.string.speed_compare_continue
-                else -> R.string.speed_compare_start
-            }
+            if (running) R.string.compare_stop else R.string.speed_compare_start
         )
-        val report = speedCompareStore.getString("report", "").orEmpty()
-        val stages = runCatching { org.json.JSONArray(speedCompareStore.getString("stages", "[]")) }
-            .getOrElse { org.json.JSONArray() }
-        val summary = if (stages.length() > 0) "\n\n${formatSpeedComparisonSummary(stages)}" else ""
-        val state = when {
-            active && report.isNotBlank() -> "\n\n${getString(R.string.speed_compare_saved)}"
-            active -> "\n\nСессия готова: выбери текущий маршрут и сними первый замер."
-            report.isNotBlank() -> "\n\nПоследнее сравнение сохранено в журнале."
-            else -> ""
+        val stored = speedCompareStore.getString("report", "").orEmpty()
+        val report = compareLastReport.ifBlank { stored }
+        binding.textGuidedSpeedDiagnostic.text = when {
+            running -> compareStatus.ifBlank { getString(R.string.compare_started) }
+            report.isNotBlank() -> getString(R.string.speed_compare_hint) + "\n\n" + report
+            else -> getString(R.string.speed_compare_hint)
         }
-        binding.textGuidedSpeedDiagnostic.text = getString(R.string.speed_compare_hint) + state + summary +
-            if (report.isNotBlank()) "\n\nЭтапы:\n$report" else ""
-        val hasResults = active || report.isNotBlank() || stages.length() > 0
-        binding.root.findViewWithTag<View>("btnGuidedSpeedClear")?.visibility = if (hasResults && !running) View.VISIBLE else View.GONE
+        binding.root.findViewWithTag<View>("btnGuidedSpeedClear")?.visibility =
+            if (!running && report.isNotBlank()) View.VISIBLE else View.GONE
     }
 
     private fun clearGuidedSpeedComparison() {
         speedCompareStore.edit().clear().apply()
+        compareLastReport = ""
+        compareLog.setLength(0)
         renderGuidedSpeedDiagnostic()
         toast(getString(R.string.speed_compare_cleared))
-    }
-
-    private fun finishGuidedSpeedComparison() {
-        val stages = runCatching { org.json.JSONArray(speedCompareStore.getString("stages", "[]")) }
-            .getOrElse { org.json.JSONArray() }
-        val summary = formatSpeedComparisonSummary(stages)
-        speedCompareStore.edit().putBoolean("active", false).putLong("runningAt", 0L).apply()
-        TunnelDebug.note("Сравнение скоростей завершено; этапов: ${stages.length()}")
-        summary.lineSequence().filter { it.isNotBlank() }.forEach { TunnelDebug.note("Итог сравнения: $it") }
-        renderGuidedSpeedDiagnostic()
-        banner(getString(R.string.speed_compare_finished))
     }
 
     /** Полная диагностика напрямую через текущую сеть, без собственного VPN. */
@@ -5876,15 +5992,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     }
                     // Отметили список — через туннель должны идти сайты из списков (с 1.10.31). В режиме
                     // браузера списки и так в деле — режим не трогаем (с 1.10.43, browserHoldsRoutes).
-                    var selectedBlock = lists.normalizeBlockSelection(
+                    // С 1.10.51-beta4-10 пустой выбор — это именно «никаких списков»: сняли все
+                    // галочки — значит так и надо, Russia all сама обратно не ставится.
+                    val selectedBlock = lists.normalizeBlockSelection(
                         listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
                     )
-                    if (selectedBlock.isEmpty()) {
-                        // Empty selection is interpreted as the safe default by route planning; reflect
-                        // that default visibly instead of leaving every checkbox off.
-                        listChecks[lists.ALL_BLOCKED_ID]?.isChecked = true
-                        selectedBlock = setOf(lists.ALL_BLOCKED_ID)
-                    }
                     prefs.allowBlockIds = selectedBlock
                     prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
                     applyListsConflictState(listChecks, listExitButtons, prefs.secondSources)
@@ -7770,9 +7882,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Точный понятный режим адресных правил браузера, отдельно от общего выхода приложения. */
     private fun browserRulesLabel(): String {
-        val lists = (prefs.allowBlockIds.ifEmpty {
-            dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS.toSet()
-        }).any { dev.warpscout.core.lists.AllowLists.byId.containsKey(it) }
+        val lists = prefs.allowBlockIds.any { dev.warpscout.core.lists.AllowLists.byId.containsKey(it) }
         val sites = prefs.tunnelSites.isNotBlank()
         return getString(
             when {
@@ -9517,8 +9627,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val prev = start
             start = now
             if (!embedded) onSaved?.invoke()
-            saveTunnelSheet(now, prev)
-            if (embedded) onSaved?.invoke()
+            val applied = saveTunnelSheet(now, prev)
+            if (embedded && applied) {
+                // Как у остальных кнопок приложения: «✓ Сохранено» прямо на кнопке, затем панель
+                // перечитывает настройки (сохранение могло что-то дописать само).
+                flashSaved(sheet.appsSave)
+                sheet.appsSave.postDelayed({
+                    if (uiReady()) refreshEmbeddedTunnelingPanel()
+                }, 1_800L)
+            }
         }
 
         refresh()
@@ -9598,10 +9715,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * «Сохранить» в едином окне «Туннелирование»: записать выбор, синхронизировать оба режима и применить —
      * адреса сайтов соберутся сами, при включённом туннеле он переподключится.
      */
-    private fun saveTunnelSheet(now: TunnelChoice, start: TunnelChoice) {
+    private fun saveTunnelSheet(now: TunnelChoice, start: TunnelChoice): Boolean {
         if (now == start) {
             banner(getString(R.string.apps_unchanged))
-            return
+            return false
         }
         prefs.appsMode = now.appsMode
         // Только то, что изменили в шторке: пока она была открыта, набор по умолчанию мог отметить
@@ -9668,6 +9785,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             downText = getString(R.string.tunneling_saved),
         )
         updateSimple()
+        return true
     }
 
     /**

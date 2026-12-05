@@ -140,9 +140,9 @@ class AllowListsRepo(context: Context) {
         val cache = cached()
         val parsed = cache.mapValues { it.value.parsed }
         val normalizedBlockIds = AllowLists.normalizeBlockSelection(prefs.allowBlockIds)
-        val block = normalizedBlockIds.mapNotNull { AllowLists.byId[it] }.ifEmpty {
-            AllowLists.DEFAULT_BLOCK_IDS.mapNotNull { AllowLists.byId[it] }
-        }
+        // Пустой выбор — это «никаких списков» (с 1.10.51-beta4-10): человек снял все галочки,
+        // и сборка не должна молча подставлять набор по умолчанию.
+        val block = normalizedBlockIds.mapNotNull { AllowLists.byId[it] }
         val direct = prefs.allowDirectIds.mapNotNull { AllowLists.byId[it] }
         // Вариант 2 (Minus): если Russia all стоит на 1-м выходе (WARP), а отдельные категории
         // направлены на 2-й выход — вычитаем их из Russia all, чтобы два выхода не конфликтовали.

@@ -169,6 +169,12 @@ class Prefs(private val context: Context) {
         if (sp.getInt("routesMode", 2) == 2 && sp.getStringSet("allowBlock", null).isNullOrEmpty()) {
             sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
         }
+        // Непустой сохранённый набор — значит выбор уже делали. Дальше пустой набор означает
+        // осознанное «ничего не выбрано» (с 1.10.51-beta4-10), и Russia all сам не возвращается.
+        val storedBlock = sp.getStringSet("allowBlock", null)
+        if (!sp.getBoolean("allowBlockChosen", false) && !storedBlock.isNullOrEmpty()) {
+            sp.edit().putBoolean("allowBlockChosen", true).apply()
+        }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
 
@@ -774,17 +780,25 @@ class Prefs(private val context: Context) {
     fun secondExitApps(): Set<String> =
         appExitsActive().filterValues { it == dev.warpscout.core.tunnel.AppExit.SECOND }.keys
 
+    /**
+     * Отмеченные BLOCK-списки. С 1.10.51-beta4-10 пустой выбор — это именно «ничего», а не повод
+     * снова поставить Russia all: человек снял все галочки и сохранил — значит так и надо.
+     * Флаг [allowBlockChosen] отличает «ни разу не настраивали» (тогда действует стартовый
+     * Russia all) от «настроили и оставили пусто».
+     */
     var allowBlockIds: Set<String>
         get() {
-            val raw = sp.getStringSet("allowBlock", null)?.toSet()?.takeIf { it.isNotEmpty() }
-                ?: setOf(dev.warpscout.core.lists.AllowLists.ALL_BLOCKED_ID)
-            return dev.warpscout.core.lists.AllowLists.normalizeBlockSelection(raw)
-                .ifEmpty { setOf(dev.warpscout.core.lists.AllowLists.ALL_BLOCKED_ID) }
+            val lists = dev.warpscout.core.lists.AllowLists
+            val raw = sp.getStringSet("allowBlock", null)
+                ?: return if (sp.getBoolean("allowBlockChosen", false)) emptySet() else setOf(lists.ALL_BLOCKED_ID)
+            return lists.normalizeBlockSelection(raw)
         }
         set(v) {
             val norm = dev.warpscout.core.lists.AllowLists.normalizeBlockSelection(v)
-                .ifEmpty { setOf(dev.warpscout.core.lists.AllowLists.ALL_BLOCKED_ID) }
-            sp.edit().putStringSet("allowBlock", norm).apply()
+            sp.edit()
+                .putStringSet("allowBlock", norm)
+                .putBoolean("allowBlockChosen", true)
+                .apply()
             // Список YouTube решает, добавлять ли сети Google для видео (с 1.10.33, см. youtubeTunneled).
             pushToService()
         }
@@ -1435,8 +1449,8 @@ class Prefs(private val context: Context) {
     fun youtubeTunneled(): Boolean {
         val lists = dev.warpscout.core.lists.AllowLists
         if (routesMode == 2 || runCatching { browserSitesActive() }.getOrDefault(false)) {
-            // Пустой выбор списков сборка понимает как набор по умолчанию (см. ConfigComposer.buildPlan).
-            val block = allowBlockIds.filter { lists.byId.containsKey(it) }.ifEmpty { lists.DEFAULT_BLOCK_IDS }
+            // Пустой выбор — это «списки не выбраны»: сети Google для видео тогда не добавляем.
+            val block = allowBlockIds.filter { lists.byId.containsKey(it) }
             if ("youtube" in block || lists.ALL_BLOCKED_ID in block) return true
         }
         if (appsMode == APPS_ONLY && appsSelected.any { DefaultApps.isYoutube(it) }) return true
