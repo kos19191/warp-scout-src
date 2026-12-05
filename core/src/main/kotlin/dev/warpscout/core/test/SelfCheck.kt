@@ -1246,6 +1246,34 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("AutoTuner resolveActiveProfiles: при замороженном none подставляет маски, а не none",
             activeAfterFreeze.isNotEmpty() && activeAfterFreeze.none { it.isEmpty || it.name == "none" })
 
+        // beta4-5: первичный пул чередует популярные порты, pickRefine разносит порты,
+        // маскировка побеждает none при равенстве, а mergeCoarse сохраняет живые ответы маски.
+        val first14Ports = EndpointPool.build(EndpointSpec(maxEndpoints = 120, seed = 7)).take(14).map { it.port }.toSet()
+        check("пул: первые 14 точек покрывают все популярные порты, а не один 500",
+            first14Ports.containsAll(dev.warpscout.core.net.WarpDefaults.POPULAR_PORTS),
+            first14Ports.joinToString())
+        val coarseMask = dev.warpscout.core.tune.preferredCoarseMask(dev.warpscout.core.junk.JunkLibrary.defaultPool())
+        val secondMask = dev.warpscout.core.tune.secondaryCoarseMask(dev.warpscout.core.junk.JunkLibrary.defaultPool(), coarseMask)
+        check("AutoTuner: первичная маска — chrome:*, запасная — tls-fixed",
+            coarseMask.name.startsWith("chrome:") && secondMask?.name == "tls-fixed",
+            "${coarseMask.name} / ${secondMask?.name}")
+        val epTest = Endpoint("188.114.97.5", 891)
+        val deadPlain = EndpointStats(epTest, emptyList(), Verdict.UDP_SILENT, 0, 3)
+        val aliveMasked = EndpointStats(epTest, listOf(ProbeSample(epTest, Verdict.HANDSHAKE_OK, 55.0, 0, coarseMask.name)), Verdict.HANDSHAKE_OK, 1, 1)
+        val merged = dev.warpscout.core.tune.mergeCoarse(listOf(deadPlain), listOf(aliveMasked))
+        check("AutoTuner mergeCoarse: живой ответ с маской заменяет молчание без маски",
+            merged.single().bestVerdict == Verdict.HANDSHAKE_OK)
+        val multiPortRanked = listOf(
+            EndpointStats(Endpoint("162.159.192.6", 500), emptyList(), Verdict.UDP_SILENT, 0, 1),
+            EndpointStats(Endpoint("8.6.112.2", 500), emptyList(), Verdict.UDP_SILENT, 0, 1),
+            EndpointStats(Endpoint("188.114.96.4", 500), emptyList(), Verdict.UDP_SILENT, 0, 1),
+            EndpointStats(Endpoint("8.34.146.8", 2408), emptyList(), Verdict.UDP_SILENT, 0, 1),
+            EndpointStats(Endpoint("188.114.97.5", 1701), emptyList(), Verdict.UDP_SILENT, 0, 1),
+        )
+        val refinedPorts = dev.warpscout.core.tune.PointMix.pickRefine(emptyList(), multiPortRanked, 3).map { it.endpoint.port }.toSet()
+        check("PointMix.pickRefine: разносит порты между семействами вместо 3× :500",
+            refinedPorts == setOf(500, 2408, 1701), refinedPorts.joinToString())
+
         val heldPacket = syn(43100, "8.8.8.8")
         val heldInput = object : java.io.InputStream() {
             private var sent = false
