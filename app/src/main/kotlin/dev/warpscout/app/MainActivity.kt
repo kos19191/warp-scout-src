@@ -2305,7 +2305,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val secondDefault = SecondDefaults.wants(pkg)
         val isDefaultApp = DefaultApps.familyOf(pkg, app?.label.orEmpty(), app?.system ?: false) != null
         val isDefaultBrowser = Browsers.isBrowser(this, pkg)
-        val listLinked = AppServices.serviceOf(pkg)?.lists?.any { it in prefs.allowBlockIds } == true
+        val listLinked = AppServices.serviceOf(pkg)?.lists?.any {
+            dev.warpscout.core.lists.AllowLists.isEffectivelySelected(it, prefs.allowBlockIds)
+        } == true
         if (!secondDefault && !isDefaultApp && !isDefaultBrowser && !listLinked) return
         prefs.appsListAuto = prefs.appsListAuto - pkg
         prefs.appsUnticked = if (checked) prefs.appsUnticked - pkg else prefs.appsUnticked + pkg
@@ -2333,8 +2335,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         matched.forEach { app ->
             val title = if (app.system) getString(R.string.app_row_system, app.label) else app.label
             val addressLists = buildSet {
-                if (prefs.routesMode == 2 || browserHoldsRoutes()) addAll(prefs.allowBlockIds)
-                if (prefs.secondExitOn) addAll(prefs.secondSources.intersect(prefs.allowBlockIds))
+                val lists = dev.warpscout.core.lists.AllowLists
+                if (prefs.routesMode == 2 || browserHoldsRoutes()) {
+                    addAll(prefs.allowBlockIds)
+                    if (lists.ALL_BLOCKED_ID in prefs.allowBlockIds) addAll(lists.ALL_BLOCKED_CHILDREN)
+                }
+                if (prefs.secondExitOn) addAll(lists.activeSecondSources(prefs.allowBlockIds, prefs.secondSources))
             }
             val linkedList = AppServices.serviceOf(app.pkg)?.lists?.firstOrNull { it in addressLists }
             val linkedTitle = linkedList?.let { dev.warpscout.core.lists.AllowLists.byId[it]?.title }
@@ -5679,8 +5685,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         if (appEntries.isEmpty()) return false
         val priorAuto = prefs.appsListAuto
         val activeLists = buildSet {
-            if (prefs.routesMode == 2 || browserHoldsRoutes()) addAll(prefs.allowBlockIds)
-            if (prefs.secondExitOn) addAll(prefs.secondSources.intersect(prefs.allowBlockIds))
+            val lists = dev.warpscout.core.lists.AllowLists
+            if (prefs.routesMode == 2 || browserHoldsRoutes()) {
+                addAll(prefs.allowBlockIds)
+                if (lists.ALL_BLOCKED_ID in prefs.allowBlockIds) addAll(lists.ALL_BLOCKED_CHILDREN)
+            }
+            if (prefs.secondExitOn) addAll(lists.activeSecondSources(prefs.allowBlockIds, prefs.secondSources))
         }
         val linked = LinkedHashSet<String>()
         appEntries.forEach { app ->
@@ -5760,14 +5770,68 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
 
+    /**
+     * Обновляет визуальное состояние галочек и кнопок «1-й / 2-й выход» для списков сайтов (вариант 2):
+     * - если отмечен `all-blocked` («Russia all»), дочерние категории снимаются и блокируются
+     *   (чтобы не дублировать домены на 1-м выходе), но их кнопки 1-й/2-й выход остаются активными
+     *   (Minus-режим: можно перенести, например, OpenAI/Claude на 2-й выход с автоматическим вычитанием);
+     * - если сам `all-blocked` отправлен на 2-й выход — кнопки дочерних категорий тоже блокируются
+     *   в положении «2-й», так как весь Russia all уже идёт на 2-й выход.
+     */
+    private fun applyListsConflictState(
+        checks: Map<String, MaterialCheckBox>,
+        exits: Map<String, com.google.android.material.button.MaterialButton>,
+        secondSet: Set<String>
+    ) {
+        val lists = dev.warpscout.core.lists.AllowLists
+        val allBlockedOn = checks[lists.ALL_BLOCKED_ID]?.isChecked == true
+        val allBlockedSecond = allBlockedOn && lists.ALL_BLOCKED_ID in secondSet
+        lists.visibleBySide(dev.warpscout.core.lists.ListSide.BLOCK).forEach { list ->
+            val cb = checks[list.id] ?: return@forEach
+            val exitBtn = exits[list.id]
+            val covered = allBlockedOn && lists.isCoveredByAllBlocked(list.id)
+            if (covered) {
+                cb.isChecked = false
+                cb.isEnabled = false
+                cb.alpha = 0.65f
+                val inSecond = allBlockedSecond || list.id in secondSet
+                cb.text = when {
+                    allBlockedSecond -> "${list.title} (в Russia all · 2-й)"
+                    inSecond -> "${list.title} (из Russia all → 2-й выход)"
+                    else -> "${list.title} (входит в Russia all)"
+                }
+                if (exitBtn != null) {
+                    exitBtn.isEnabled = !allBlockedSecond
+                    exitBtn.alpha = if (allBlockedSecond) 0.5f else 1f
+                    exitBtn.text = getString(if (inSecond) R.string.list_exit_second_short else R.string.list_exit_first_short)
+                    exitBtn.contentDescription = list.title + ": " +
+                        getString(if (inSecond) R.string.list_exit_second else R.string.list_exit_first)
+                }
+            } else {
+                cb.isEnabled = true
+                cb.alpha = 1f
+                cb.text = list.title
+                if (exitBtn != null) {
+                    val inSecond = list.id in secondSet
+                    exitBtn.isEnabled = true
+                    exitBtn.alpha = 1f
+                    exitBtn.text = getString(if (inSecond) R.string.list_exit_second_short else R.string.list_exit_first_short)
+                    exitBtn.contentDescription = list.title + ": " +
+                        getString(if (inSecond) R.string.list_exit_second else R.string.list_exit_first)
+                }
+            }
+        }
+    }
+
     private fun buildListsChecks() {
         binding.listsBlockBox.removeAllViews()
         binding.listsDirectBox.removeAllViews()
         listChecks.clear()
         listExitButtons.clear()
-        val wantBlock = prefs.allowBlockIds
+        val lists = dev.warpscout.core.lists.AllowLists
+        val wantBlock = lists.normalizeBlockSelection(prefs.allowBlockIds)
         val wantDirect = prefs.allowDirectIds
-        val displayLists = dev.warpscout.core.lists.AllowLists.ALL.sortedBy { if (it.id == "all-blocked") 0 else 1 }
+        val displayLists = lists.visibleAll().sortedBy { if (it.id == lists.ALL_BLOCKED_ID) 0 else 1 }
         displayLists.forEach { list ->
             val isBlock = list.side == dev.warpscout.core.lists.ListSide.BLOCK
             val want = if (isBlock) wantBlock else wantDirect
@@ -5784,17 +5848,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 isChecked = list.id in want
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
+                    // Если включили `all-blocked` — снимаем дочерние категории (вариант 2).
+                    if (list.id == lists.ALL_BLOCKED_ID && isChecked) {
+                        lists.ALL_BLOCKED_CHILDREN.forEach { listChecks[it]?.isChecked = false }
+                    }
                     // Отметили список — через туннель должны идти сайты из списков (с 1.10.31). В режиме
                     // браузера списки и так в деле — режим не трогаем (с 1.10.43, browserHoldsRoutes).
-                    var selectedBlock = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
+                    var selectedBlock = lists.normalizeBlockSelection(
+                        listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
+                    )
                     if (selectedBlock.isEmpty()) {
                         // Empty selection is interpreted as the safe default by route planning; reflect
                         // that default visibly instead of leaving every checkbox off.
-                        listChecks["all-blocked"]?.isChecked = true
-                        selectedBlock = setOf("all-blocked")
+                        listChecks[lists.ALL_BLOCKED_ID]?.isChecked = true
+                        selectedBlock = setOf(lists.ALL_BLOCKED_ID)
                     }
                     prefs.allowBlockIds = selectedBlock
                     prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
+                    applyListsConflictState(listChecks, listExitButtons, prefs.secondSources)
                     if (prefs.routesMode != 2 && !browserHoldsRoutes()) binding.spinnerRoutes.setSelection(routeSpinnerPosition(2))
                     syncListLinkedApps()
                     refreshRoutesState()
@@ -5810,10 +5881,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     val next = prefs.secondSources.toMutableSet()
                     if (rule == AppExit.SECOND) next += list.id else next -= list.id
                     prefs.secondSources = next
-                    exit.text = getString(if (rule == AppExit.SECOND) R.string.list_exit_second_short else R.string.list_exit_first_short)
-                    exit.contentDescription = (dev.warpscout.core.lists.AllowLists.byId[list.id]?.title ?: list.id) + ": " +
-                        getString(if (rule == AppExit.SECOND) R.string.list_exit_second else R.string.list_exit_first)
+                    applyListsConflictState(listChecks, listExitButtons, next)
                     syncListLinkedApps()
+                    refreshRoutesState()
                     updateSecondState()
                     markSettingsDirty(getString(R.string.dirty_second_sources))
                 }
@@ -5822,6 +5892,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             box.addView(row)
         }
+        applyListsConflictState(listChecks, listExitButtons, prefs.secondSources)
     }
 
     private fun refreshRoutesState() {
@@ -9060,8 +9131,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (sitesWereBlank && !blank) sheet.sheetSitesOn.isChecked = true
             sitesWereBlank = blank
         }
-        dev.warpscout.core.lists.AllowLists.bySide(dev.warpscout.core.lists.ListSide.BLOCK)
-            .sortedBy { if (it.id == "all-blocked") 0 else 1 }
+        val sheetLists = dev.warpscout.core.lists.AllowLists
+        val startBlockNorm = sheetLists.normalizeBlockSelection(start.block)
+        val sheetExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
+        sheetLists.visibleBySide(dev.warpscout.core.lists.ListSide.BLOCK)
+            .sortedBy { if (it.id == sheetLists.ALL_BLOCKED_ID) 0 else 1 }
             .forEach { list ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -9072,23 +9146,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             val cb = MaterialCheckBox(this).apply {
                 text = list.title
-                isChecked = list.id in start.block
+                isChecked = list.id in startBlockNorm
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            cb.setOnClickListener { if (cb.isChecked) sheet.sheetListsOn.isChecked = true }
+            cb.setOnClickListener {
+                if (list.id == sheetLists.ALL_BLOCKED_ID && cb.isChecked) {
+                    sheetLists.ALL_BLOCKED_CHILDREN.forEach { blockChecks[it]?.isChecked = false }
+                }
+                if (cb.isChecked) sheet.sheetListsOn.isChecked = true
+                applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
+            }
             blockChecks[list.id] = cb
             row.addView(cb)
             lateinit var exit: com.google.android.material.button.MaterialButton
             exit = listExitButton(list.id, list.id in listSecond) { rule ->
                 if (rule == AppExit.SECOND) listSecond += list.id else listSecond -= list.id
-                exit.text = getString(if (rule == AppExit.SECOND) R.string.list_exit_second_short else R.string.list_exit_first_short)
-                exit.contentDescription = (dev.warpscout.core.lists.AllowLists.byId[list.id]?.title ?: list.id) + ": " +
-                    getString(if (rule == AppExit.SECOND) R.string.list_exit_second else R.string.list_exit_first)
+                applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
             }
-            listExitButtons[list.id] = exit
+            sheetExitButtons[list.id] = exit
             row.addView(exit)
             sheet.sheetListsBox.addView(row)
         }
+        applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
         runCatching { sheet.sheetListsScroll.isNestedScrollingEnabled = true }
 
         dialog.setOnDismissListener {
@@ -9110,7 +9189,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 routes = routes,
                 sites = sheet.sheetSites.text?.toString().orEmpty(),
                 secondSites = sheet.sheetSecondSites.text?.toString().orEmpty(),
-                block = blockChecks.filter { it.value.isChecked }.keys.toSet(),
+                block = sheetLists.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet()),
                 exits = exits.toMap(),
                 secondLists = listSecond.toSet(),
             )

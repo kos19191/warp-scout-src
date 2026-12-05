@@ -671,10 +671,16 @@ class Prefs(private val context: Context) {
      * правил — с 1.10.33: сети Google для видео YouTube из 1.10.31 не дошли до телефона, потому что
      * маршруты пересобирались только при смене отметок.
      */
-    fun listsSignature(): String =
-        "v${dev.warpscout.core.lists.AllowListPlanner.VERSION};" +
+    fun listsSignature(): String {
+        val lists = dev.warpscout.core.lists.AllowLists
+        val minus = if (secondExitOn && lists.ALL_BLOCKED_ID in allowBlockIds && lists.ALL_BLOCKED_ID !in secondSources) {
+            lists.activeSecondSources(allowBlockIds, secondSources).sorted().joinToString(",")
+        } else ""
+        return "v${dev.warpscout.core.lists.AllowListPlanner.VERSION};" +
             (allowBlockIds.sorted() + listOf("|") + allowDirectIds.sorted()).joinToString(",") +
+            (if (minus.isNotEmpty()) ";minus=$minus" else "") +
             ";src=${allowListsBaseUrl.trimEnd('/')};${allowListsOverrides.trim()}"
+    }
 
     /** Категории allow-domains: что туннелируем и что сознательно оставляем снаружи. */
     /**
@@ -769,9 +775,16 @@ class Prefs(private val context: Context) {
         appExitsActive().filterValues { it == dev.warpscout.core.tunnel.AppExit.SECOND }.keys
 
     var allowBlockIds: Set<String>
-        get() = sp.getStringSet("allowBlock", null)?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf("all-blocked")
+        get() {
+            val raw = sp.getStringSet("allowBlock", null)?.toSet()?.takeIf { it.isNotEmpty() }
+                ?: setOf(dev.warpscout.core.lists.AllowLists.ALL_BLOCKED_ID)
+            return dev.warpscout.core.lists.AllowLists.normalizeBlockSelection(raw)
+                .ifEmpty { setOf(dev.warpscout.core.lists.AllowLists.ALL_BLOCKED_ID) }
+        }
         set(v) {
-            sp.edit().putStringSet("allowBlock", v.ifEmpty { setOf("all-blocked") }).apply()
+            val norm = dev.warpscout.core.lists.AllowLists.normalizeBlockSelection(v)
+                .ifEmpty { setOf(dev.warpscout.core.lists.AllowLists.ALL_BLOCKED_ID) }
+            sp.edit().putStringSet("allowBlock", norm).apply()
             // Список YouTube решает, добавлять ли сети Google для видео (с 1.10.33, см. youtubeTunneled).
             pushToService()
         }
@@ -1424,7 +1437,7 @@ class Prefs(private val context: Context) {
         if (routesMode == 2 || runCatching { browserSitesActive() }.getOrDefault(false)) {
             // Пустой выбор списков сборка понимает как набор по умолчанию (см. ConfigComposer.buildPlan).
             val block = allowBlockIds.filter { lists.byId.containsKey(it) }.ifEmpty { lists.DEFAULT_BLOCK_IDS }
-            if ("youtube" in block) return true
+            if ("youtube" in block || lists.ALL_BLOCKED_ID in block) return true
         }
         if (appsMode == APPS_ONLY && appsSelected.any { DefaultApps.isYoutube(it) }) return true
         if (routesMode == 3 && YOUTUBE_SITE.containsMatchIn(tunnelSites)) return true

@@ -6719,7 +6719,7 @@ class WarpVpnService : VpnService() {
             val host = failoverOrder[idx]
             if (host == current || host in cycleTried) continue
             failoverPos = idx
-            return host to swapEndpointLine(text, host)
+            return host to configForEndpoint(text, host)
         }
         return null
     }
@@ -7043,7 +7043,36 @@ class WarpVpnService : VpnService() {
         // Дозор недавно дважды не достучался до неё — начинать с неё значит потерять попытку.
         if (sentryDead(kind, remembered)) return text
         TunnelDebug.stage("на «$kind» работала $remembered — начинаю с неё, а не с $current")
-        return swapEndpointLine(text, remembered)
+        return configForEndpoint(text, remembered, kind)
+    }
+
+    /**
+     * Подставляет в конфиг [baseText] адрес [endpoint], а если для этой точки и текущей сети в
+     * [ConfigShortlist] сохранён её проверенный профиль обфускации (`junk`) — берёт его, а не
+     * оставляет шум от предыдущей (упавшей) точки. Маршруты, DNS, MTU и ключи остаются из [baseText].
+     */
+    private fun configForEndpoint(baseText: String, endpoint: String, kind: String = memoryNetKind()): String {
+        val group = if (dev.warpscout.app.NetIdentity.isMobile(kind)) ConfigShortlist.GROUP_MOBILE
+            else ConfigShortlist.GROUP_WIFI
+        val entry = runCatching {
+            ConfigShortlist.forGroup(this, group).firstOrNull { it.endpoint.trim() == endpoint && it.configText.isNotBlank() }
+                ?: ConfigShortlist.load(this).firstOrNull { it.endpoint.trim() == endpoint && it.configText.isNotBlank() }
+        }.getOrNull()
+        if (entry != null) {
+            val baseCfg = runCatching { WgConf.toWarpConfig("WARP", baseText) }.getOrNull()
+            val entryCfg = ConfigShortlist.config(entry)
+            if (baseCfg != null && entryCfg != null) {
+                val rendered = runCatching { WgConf.render(baseCfg.copy(endpoint = entryCfg.endpoint, junk = entryCfg.junk)) }.getOrNull()
+                if (!rendered.isNullOrBlank()) {
+                    if (baseCfg.junk.copy(name = "") != entryCfg.junk.copy(name = "")) {
+                        val junkNote = entry.junk.ifBlank { entryCfg.junk.name }
+                        TunnelDebug.stage("для $endpoint беру её проверенный шум ($junkNote)")
+                    }
+                    return rendered
+                }
+            }
+        }
+        return swapEndpointLine(baseText, endpoint)
     }
 
     /** Строка Endpoint из произвольного текста конфига. */

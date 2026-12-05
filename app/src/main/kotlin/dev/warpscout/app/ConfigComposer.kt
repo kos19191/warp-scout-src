@@ -139,17 +139,30 @@ class AllowListsRepo(context: Context) {
     fun buildPlan(prefs: Prefs, log: (String) -> Unit): TunnelPlanResult {
         val cache = cached()
         val parsed = cache.mapValues { it.value.parsed }
-        val block = prefs.allowBlockIds.mapNotNull { AllowLists.byId[it] }.ifEmpty {
+        val normalizedBlockIds = AllowLists.normalizeBlockSelection(prefs.allowBlockIds)
+        val block = normalizedBlockIds.mapNotNull { AllowLists.byId[it] }.ifEmpty {
             AllowLists.DEFAULT_BLOCK_IDS.mapNotNull { AllowLists.byId[it] }
         }
         val direct = prefs.allowDirectIds.mapNotNull { AllowLists.byId[it] }
+        // Вариант 2 (Minus): если Russia all стоит на 1-м выходе (WARP), а отдельные категории
+        // направлены на 2-й выход — вычитаем их из Russia all, чтобы два выхода не конфликтовали.
+        val excludeIds = if (
+            prefs.secondExitOn &&
+            AllowLists.ALL_BLOCKED_ID in normalizedBlockIds &&
+            AllowLists.ALL_BLOCKED_ID !in prefs.secondSources
+        ) {
+            AllowLists.activeSecondSources(normalizedBlockIds, prefs.secondSources)
+        } else {
+            emptySet()
+        }
         log("маршруты: ${block.size} списков «туннелируем», ${direct.size} «держим напрямую», резолвим DoH…")
         val plan = AllowListPlanner.plan(
             block = block,
             direct = direct,
             parsed = parsed,
             fullTunnel = false,
-            maxDomains = prefs.routeDomainBudget
+            maxDomains = prefs.routeDomainBudget,
+            excludeIds = excludeIds
         )
         return TunnelPlanResult(plan, block, direct, cache)
     }
@@ -171,9 +184,22 @@ class AllowListsRepo(context: Context) {
         return now - newest > maxAgeDays * 86_400_000L
     }
 
-    /** Какие списки стоит подтянуть: отмеченные пользователем + дефолт для «держать напрямую». */
-    fun wantedIds(prefs: Prefs): List<String> =
-        ((prefs.allowBlockIds + prefs.allowDirectIds + AllowLists.DEFAULT_BLOCK_IDS).toList())
+    /** Какие списки стоит подтянуть: отмеченные пользователем + автоподсети для Russia all + вычитаемые категории + DIRECT. */
+    fun wantedIds(prefs: Prefs): List<String> {
+        val normalizedBlock = AllowLists.normalizeBlockSelection(prefs.allowBlockIds)
+        val out = LinkedHashSet<String>()
+        out += normalizedBlock
+        out += prefs.allowDirectIds
+        out += AllowLists.DEFAULT_BLOCK_IDS
+        if (AllowLists.ALL_BLOCKED_ID in normalizedBlock) {
+            out += AllowLists.ALL_SUBNETS_V4_ID
+            out += AllowLists.ALL_SUBNETS_V6_ID
+            if (prefs.secondExitOn) {
+                out += AllowLists.activeSecondSources(normalizedBlock, prefs.secondSources)
+            }
+        }
+        return out.toList()
+    }
 
     fun freshness(id: String): String {
         val list = AllowLists.byId[id] ?: return "нет такого списка"

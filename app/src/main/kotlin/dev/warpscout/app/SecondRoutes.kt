@@ -53,17 +53,22 @@ object SecondRoutes {
      * Правила сборки: поменялись — адреса собираются заново при первом удобном случае, не дожидаясь
      * суток (см. [rulesChanged]). В подпись выбора они не входят: иначе экран писал бы «выбор сайтов
      * поменялся», хотя человек ничего не трогал. 1 — 1.10.35: поддомены сервисов (AllowLists.EXTRA_HOSTS);
-     * 2 — 1.10.38: Grok (grok.com, x.ai — xAI отказывает российским адресам).
+     * 2 — 1.10.38: Grok (grok.com, x.ai — xAI отказывает российским адресам);
+     * 3 — 1.10.51-beta4-8: Minus-режим при `all-blocked` + автоподсети и вычитание DIRECT.
      */
-    const val RULES = 2
+    const val RULES = 3
 
     /** Адреса собраны прежними правилами — пора собрать заново. */
     fun rulesChanged(prefs: Prefs): Boolean = prefs.secondRules != RULES
 
-    /** Списки второго выхода только среди тех, что сейчас выбраны для туннелирования. */
+    /**
+     * Списки второго выхода среди фактически активных (с поддержкой Minus-режима при `all-blocked`:
+     * если `all-blocked` на 1-м выходе, дочерние категории из `secondSources` идут во 2-й выход
+     * и вычитаются из `all-blocked`).
+     */
     private fun activeSources(prefs: Prefs): Set<String> =
         if (prefs.routesMode == 2 || runCatching { prefs.browserSitesWanted() }.getOrDefault(false)) {
-            prefs.secondSources.intersect(prefs.allowBlockIds)
+            AllowLists.activeSecondSources(prefs.allowBlockIds, prefs.secondSources)
         } else emptySet()
 
     /** Что собирали — по этой подписи видно, что выбор маршрутов поменялся и адреса пора собрать заново. */
@@ -86,12 +91,26 @@ object SecondRoutes {
     fun build(context: Context, prefs: Prefs, progress: ((Int, Int) -> Unit)? = null, log: (String) -> Unit): Result {
         val repo = AllowListsRepo(context)
         val ids = activeSources(prefs).filter { AllowLists.byId[it] != null }.sortedBy { SOURCES.indexOf(it) }
+        val fetchIds = LinkedHashSet<String>(ids)
+        if (AllowLists.ALL_BLOCKED_ID in ids) {
+            fetchIds += AllowLists.ALL_SUBNETS_V4_ID
+            fetchIds += AllowLists.ALL_SUBNETS_V6_ID
+            fetchIds += prefs.allowDirectIds
+        }
         val now = System.currentTimeMillis()
         val before = repo.cached()
-        val need = ids.filter { id -> before[id]?.let { now - it.fetchedAt > LIST_STALE_MS } ?: true }
+        val need = fetchIds.filter { id -> before[id]?.let { now - it.fetchedAt > LIST_STALE_MS } ?: true }
         if (need.isNotEmpty()) repo.refresh(need, log)
         val cache = repo.cached()
         val missing = ids.filter { cache[it] == null }
+        val directDomains = LinkedHashSet<String>()
+        val directPrefixes = LinkedHashSet<String>()
+        prefs.allowDirectIds.forEach { dId ->
+            cache[dId]?.parsed?.let { p ->
+                directDomains += p.domains
+                p.prefixes.forEach { pr -> SiteList.cidrOf(pr)?.let { directPrefixes += it } }
+            }
+        }
         // Сначала — chatgpt.com (по нему проверяется выход) и свои сайты: при обрезке по MAX_CIDRS
         // они должны остаться, а не уступить место хвосту большого списка.
         val own = SiteList.parse(prefs.secondDomains)
@@ -103,9 +122,18 @@ object SecondRoutes {
         val listPrefixes = LinkedHashSet<String>()
         ids.forEach { id ->
             cache[id]?.parsed?.let { parsed ->
-                listHosts += parsed.domains
+                parsed.domains.forEach { if (it !in directDomains) listHosts += it }
                 // Подсети из списков — через cidrOf: Android не принимает маршрут с битами узла.
-                parsed.prefixes.forEach { p -> SiteList.cidrOf(p)?.let { listPrefixes += it } }
+                parsed.prefixes.forEach { p ->
+                    SiteList.cidrOf(p)?.let { if (it !in directPrefixes) listPrefixes += it }
+                }
+            }
+            if (id == AllowLists.ALL_BLOCKED_ID) {
+                listOf(AllowLists.ALL_SUBNETS_V4_ID, AllowLists.ALL_SUBNETS_V6_ID).forEach { subId ->
+                    cache[subId]?.parsed?.prefixes?.forEach { p ->
+                        SiteList.cidrOf(p)?.let { if (it !in directPrefixes) listPrefixes += it }
+                    }
+                }
             }
         }
         listHosts.removeAll(ownHosts)
