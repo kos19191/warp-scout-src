@@ -677,11 +677,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.tunnelSites = binding.editTunnelSites.text?.toString().orEmpty()
         prefs.secondViaWarp = binding.switchSecondViaWarp.isChecked
         prefs.checkByLists = binding.checkListChecks.isChecked
-        if (listChecks.isNotEmpty()) {
-            prefs.allowBlockIds = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
-            prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
-            syncListLinkedApps(updateUi = false)
-        }
+        // Списки здесь не переписываем (1.10.51-beta4-10.3): их пишут сами галочки списков и панель
+        // «Туннели». Иначе «Сохранить» где-то ещё затирало выбор панели старым состоянием экрана —
+        // снятые списки возвращались.
+        if (listChecks.isNotEmpty()) syncListLinkedApps(updateUi = false)
         if (junkChecks.isNotEmpty()) {
             prefs.enabledJunk = junkChecks.filter { it.isChecked }.map { it.tag.toString() }.toSet()
         }
@@ -2209,6 +2208,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val found = serviceDefaults + Browsers.among(this, appEntries.map { it.pkg }).toSet()
         val first = !prefs.appsDefaultsDone
         if (first) prefs.appsDefaultsDone = true
+        // Человек уже сохранял панель «Туннели» сам — его выбор главнее набора (beta4-10.3).
+        if (prefs.tunnelPanelChosen) {
+            if (found.isNotEmpty()) prefs.defaultAppsSeen = prefs.defaultAppsSeen + found
+            return null
+        }
         // Каждое приложение набора учитываем один раз: новое — отметим, снятое руками — больше
         // никогда (1.10.51-beta4-10.2). Раньше на каждом возврате в приложение набор заново
         // отмечал всё, чего нет в списке, и снятая галочка браузера возвращалась.
@@ -2265,6 +2269,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun applySecondDefaults(shown: String?) {
         if (!uiReady() || appEntries.isEmpty()) return
         if (!runCatching { appExitsAvailable() }.getOrDefault(false)) return
+        // После явного сохранения панели «Туннели» правила больше не расставляем сами (beta4-10.3).
+        if (prefs.tunnelPanelChosen) return
         val seenBefore = prefs.secondDefaultsSeen
         val plan = SecondDefaults.plan(
             installed = appEntries.map { it.pkg },
@@ -2312,18 +2318,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         banner(if (shown.isNullOrEmpty()) text else "$shown\n$text")
     }
 
-    /** Галочку поставили или сняли руками: снятую с приложения из набора больше не возвращаем. */
+    /**
+     * Галочку поставили или сняли руками: снятую больше не вернёт ни набор по умолчанию, ни второй
+     * выход по умолчанию, ни привязка приложений к спискам (1.10.51-beta4-10.3).
+     */
     private fun noteAppTick(pkg: String, checked: Boolean) {
-        val app = appEntries.firstOrNull { it.pkg == pkg }
-        // С 1.10.44 (в бете — с 1.10.44-beta4) — и у приложений «второй выход по умолчанию» (SecondDefaults): галочку,
-        // снятую до того, как правило поставилось, правило не вернёт.
-        val secondDefault = SecondDefaults.wants(pkg)
-        val isDefaultApp = DefaultApps.familyOf(pkg, app?.label.orEmpty(), app?.system ?: false) != null
-        val isDefaultBrowser = Browsers.isBrowser(this, pkg)
-        val listLinked = AppServices.serviceOf(pkg)?.lists?.any {
-            dev.warpscout.core.lists.AllowLists.isEffectivelySelected(it, prefs.allowBlockIds)
-        } == true
-        if (!secondDefault && !isDefaultApp && !isDefaultBrowser && !listLinked) return
         prefs.appsListAuto = prefs.appsListAuto - pkg
         prefs.appsUnticked = if (checked) prefs.appsUnticked - pkg else prefs.appsUnticked + pkg
     }
@@ -2759,10 +2758,62 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    /** Ответ мастера сравнения: продолжить, пропустить маршрут или остановить сравнение. */
+    private val compareStepStop = 0
+    private val compareStepNext = 1
+    private val compareStepSkip = 2
+
+    /**
+     * Мастер сравнения по шагам (1.10.51-beta4-10.3): маршруты идут строго по одному. Чужой VPN
+     * Android не даёт включить за него, поэтому человека просят открыть приложение, включить VPN,
+     * вернуться и нажать «Далее» — и только тогда замеряется этот VPN. После замера мастер зовёт
+     * следующий маршрут, а в конце показывает итог и предлагает выгрузить.
+     */
     private fun runRouteComparison(lanes: List<CompareLane>, probes: Int) {
         val startedAt = System.currentTimeMillis()
         try {
             lanes.forEachIndexed { index, lane ->
+                if (compareCancelled) return@forEachIndexed
+                val step = index + 1
+                val external = lane.kind == "external"
+                // Чужой VPN включает человек: ждём его «Далее» и только потом замеряем. Свои
+                // маршруты (WARP, второй выход, чистая сеть) просят выключить сторонний VPN.
+                if (external || foreignVpnUp()) {
+                    setCompareProgress(getString(R.string.compare_step_wait, lane.title))
+                    val title = getString(R.string.compare_step_title, step, lanes.size, lane.title)
+                    val message = if (external) {
+                        getString(R.string.compare_step_external, lane.title)
+                    } else {
+                        getString(R.string.compare_step_own)
+                    }
+                    val answer = askCompareStep(
+                        title = title,
+                        message = message,
+                        openLabel = if (external && lane.pkg != null) getString(R.string.compare_open_app_named, lane.title) else null,
+                        open = if (external && lane.pkg != null) {
+                            { openPackage(lane.pkg) }
+                        } else null,
+                        check = {
+                            if (external) {
+                                if (anyVpnNetworkUp()) null else getString(R.string.compare_step_vpn_off)
+                            } else {
+                                if (!foreignVpnUp()) null else getString(R.string.compare_step_foreign_on)
+                            }
+                        },
+                    )
+                    when (answer) {
+                        compareStepSkip -> {
+                            compareLanes[lane.key]?.add(RouteSample(note = getString(R.string.compare_skipped)))
+                            compareLog.append("• ${lane.title}: ${getString(R.string.compare_skipped)}\n")
+                            TunnelDebug.note("Сравнение маршрутов: ${lane.title} — пропущено человеком")
+                            return@forEachIndexed
+                        }
+                        compareStepStop -> {
+                            compareCancelled = true
+                            return@forEachIndexed
+                        }
+                    }
+                }
                 if (compareCancelled) return@forEachIndexed
                 setCompareProgress(getString(R.string.compare_preparing, lane.title))
                 val problem = prepareCompareLane(lane)
@@ -2794,105 +2845,97 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
-    /** Подготовка маршрута: поднять туннель, погасить его или дождаться чужого VPN. */
-    private fun prepareCompareLane(lane: CompareLane): String? = when (lane.kind) {
-        "warp" -> ensureWarpUp()
-        "second" -> ensureSecondExitUp()
-        "direct" -> ensureCleanNetwork()
-        else -> ensureExternalVpn(lane)
-    }
+    /** Работает ли сейчас чужой VPN (наш туннель при этом может быть и не поднят). */
+    private fun foreignVpnUp(): Boolean = anyVpnNetworkUp() && !runCatching { tunnel.isUp }.getOrDefault(false)
 
-    private fun ensureWarpUp(): String? {
-        if (!tunnel.supported) return getString(R.string.compare_no_tunnel)
-        if (tunnel.isUp) return null
-        val cfg = currentConfig() ?: return getString(R.string.compare_no_config)
-        val allowed = java.util.concurrent.atomic.AtomicBoolean(false)
-        val latch = java.util.concurrent.CountDownLatch(1)
-        runOnUiThread {
-            allowed.set(runCatching { tunnel.ensurePermission(this) }.getOrDefault(false))
-            latch.countDown()
-        }
-        runCatching { latch.await(15, java.util.concurrent.TimeUnit.SECONDS) }
-        if (!allowed.get()) return getString(R.string.compare_need_permission)
-        setCompareProgress(getString(R.string.compare_raising_tunnel))
-        val ok = runCatching {
-            tunnel.startAndAwait(cfg, 15_000, System.currentTimeMillis()) { compareCancelled }
-        }.getOrDefault(false)
-        return if (ok) null else getString(R.string.compare_tunnel_failed, tunnel.lastError() ?: getString(R.string.no_answer))
-    }
-
-    private fun ensureSecondExitUp(): String? {
-        val problem = ensureWarpUp()
-        if (problem != null) return problem
-        val until = System.currentTimeMillis() + 15_000L
-        while (System.currentTimeMillis() < until && !compareCancelled) {
-            val snapshot = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
-            if (snapshot?.second == TunnelStatus.SECOND_UP) return null
-            Thread.sleep(300L)
-        }
-        return getString(R.string.compare_second_failed)
-    }
-
-    private fun ensureCleanNetwork(): String? {
-        if (tunnel.isUp || tunnel.active) {
-            runCatching { tunnel.stop() }
-            runCatching { tunnel.waitStopped(8_000) }
-        }
-        val until = System.currentTimeMillis() + 10_000L
-        while (System.currentTimeMillis() < until && !compareCancelled) {
-            if (!anyVpnNetworkUp()) return null
-            Thread.sleep(300L)
-        }
-        return if (anyVpnNetworkUp()) getString(R.string.compare_other_vpn_on) else null
-    }
-
-    /** Чужой VPN Android сам подключить не даёт: открываем приложение и ждём, пока человек включит. */
-    private fun ensureExternalVpn(lane: CompareLane): String? {
-        ensureCleanNetwork()
-        if (compareCancelled) return getString(R.string.compare_stopped)
-        val skip = java.util.concurrent.atomic.AtomicBoolean(false)
-        val pkg = lane.pkg
-        runOnUiThread {
-            if (isFinishing || isDestroyed) return@runOnUiThread
-            val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                .setTitle(getString(R.string.compare_connect_title, lane.title))
-                .setMessage(R.string.compare_connect_msg)
-                .setPositiveButton(R.string.compare_open_app) { _, _ ->
-                    val opened = runCatching {
-                        val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
-                        if (intent != null) {
-                            startActivity(intent)
-                            true
-                        } else false
-                    }.getOrDefault(false)
-                    if (!opened) openVpnSettings()
-                }
-                .setNeutralButton(R.string.compare_skip) { _, _ -> skip.set(true) }
-                .setNegativeButton(android.R.string.cancel) { _, _ -> compareCancelled = true }
-                .create()
-            compareConnectDialog = dialog
-            dialog.show()
-        }
-        compareStatus = getString(R.string.compare_wait_vpn, lane.title)
-        val until = System.currentTimeMillis() + 180_000L
-        var connected = false
-        while (System.currentTimeMillis() < until && !compareCancelled && !skip.get()) {
-            if (anyVpnNetworkUp()) {
-                connected = true
-                break
+    private fun openPackage(pkg: String?) {
+        val intent = pkg?.let { runCatching { packageManager.getLaunchIntentForPackage(it) }.getOrNull() }
+        if (intent != null) {
+            runCatching { startActivity(intent) }.onFailure {
+                banner(getString(R.string.compare_open_failed, SafeMode.describe(it)), error = true)
             }
-            Thread.sleep(400L)
+        } else {
+            openVpnSettings()
         }
+    }
+
+    /**
+     * Шаг мастера: показать окно и дождаться ответа человека. «Далее» проверяет, что нужный VPN
+     * действительно включён, «Открыть …» уводит в приложение VPN (окно остаётся ждать возврата),
+     * «Пропустить» пропускает маршрут, назад — остановить сравнение.
+     */
+    private fun askCompareStep(
+        title: String,
+        message: String,
+        openLabel: String?,
+        open: (() -> Unit)?,
+        check: (() -> String?)?,
+    ): Int {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val answer = java.util.concurrent.atomic.AtomicInteger(compareStepStop)
+        val decided = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun decide(value: Int) {
+            if (decided.compareAndSet(false, true)) {
+                answer.set(value)
+                latch.countDown()
+            }
+        }
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !::binding.isInitialized) {
+                decide(compareStepStop)
+                return@runOnUiThread
+            }
+            val builder = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton(R.string.compare_next, null)
+                .setNegativeButton(R.string.compare_skip, null)
+            if (openLabel != null && open != null) builder.setNeutralButton(openLabel, null)
+            val dialog = builder.create()
+            dialog.setOnShowListener {
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                    val problem = check?.invoke()
+                    if (problem != null) {
+                        banner(problem, error = true)
+                        dialog.setMessage(message + "\n\n" + problem)
+                        return@setOnClickListener
+                    }
+                    decide(compareStepNext)
+                    dialog.dismiss()
+                }
+                dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener {
+                    decide(compareStepSkip)
+                    dialog.dismiss()
+                }
+                if (openLabel != null && open != null) {
+                    dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+                        runCatching { open.invoke() }
+                    }
+                }
+            }
+            dialog.setOnCancelListener { decide(compareStepStop) }
+            compareConnectDialog = dialog
+            runCatching { dialog.show() }
+                .onSuccess { TunnelDebug.note("Сравнение маршрутов: шаг «$title» — ждём человека") }
+                .onFailure { t ->
+                    TunnelDebug.error("сравнение: шаг не показался — " + SafeMode.describe(t))
+                    decide(compareStepNext)
+                }
+        }
+        val answered = runCatching { latch.await(15, java.util.concurrent.TimeUnit.MINUTES) }.getOrDefault(false)
         runOnUiThread {
             compareConnectDialog?.dismiss()
             compareConnectDialog = null
         }
-        return when {
-            skip.get() -> getString(R.string.compare_skipped)
-            compareCancelled -> getString(R.string.compare_stopped)
-            connected -> null
-            else -> getString(R.string.compare_vpn_timeout)
-        }
+        if (!answered) return compareStepStop
+        return answer.get()
+    }
+
+    /** Подготовка маршрута: поднять туннель или погасить его (чужой VPN уже включил человек). */
+    private fun prepareCompareLane(lane: CompareLane): String? = when (lane.kind) {
+        "warp" -> ensureWarpUp()
+        "second" -> ensureSecondExitUp()
+        else -> ensureCleanNetwork()
     }
 
     /** Есть ли сейчас любой включённый VPN (свой или чужой) — по сетям с транспортом VPN и маршрутами. */
@@ -5894,7 +5937,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val nextScope = linked.toSet()
         val manualBase = prefs.appsSelected - priorAuto
         val manual = if (prefs.appsMode == Prefs.APPS_ONLY) manualBase + prefs.appExits.keys else manualBase
-        val nextAuto = if (prefs.appsMode == Prefs.APPS_ONLY) nextScope - manual - prefs.appsUnticked else emptySet()
+        val nextAuto = if (prefs.appsMode == Prefs.APPS_ONLY && !prefs.tunnelPanelChosen) {
+            nextScope - manual - prefs.appsUnticked
+        } else {
+            emptySet()
+        }
         val nextSelected = if (prefs.appsMode == Prefs.APPS_ONLY) manual + nextAuto else manual
         val changed = nextAuto != priorAuto || nextSelected != prefs.appsSelected || nextScope != prefs.appsListRouteScope
         if (!changed) return false
@@ -9681,15 +9728,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             )
             val prev = start
             start = now
-            if (!embedded) onSaved?.invoke()
             val applied = saveTunnelSheet(now, prev)
-            if (embedded && applied) {
-                // Как у остальных кнопок приложения: «✓ Сохранено» прямо на кнопке, затем панель
-                // перечитывает настройки (сохранение могло что-то дописать само).
+            if (applied) {
+                // Окно после сохранения не закрываем (beta4-10.3): человек видит «✓ Сохранено» и
+                // свои галочки на месте. Панель перечитывает настройки только на вкладке — там она
+                // и так живёт постоянно.
                 flashSaved(sheet.appsSave)
-                sheet.appsSave.postDelayed({
-                    if (uiReady()) refreshEmbeddedTunnelingPanel()
-                }, 1_800L)
+                if (embedded) {
+                    sheet.appsSave.postDelayed({
+                        if (uiReady()) refreshEmbeddedTunnelingPanel()
+                    }, 1_800L)
+                } else {
+                    updateSimple()
+                }
             }
         }
 
@@ -9720,7 +9771,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             embedded = false,
             initialKind = KIND_APPS,
             onCancel = { dialog.dismiss() },
-            onSaved = { dialog.dismiss() },
+            // Окно не закрываем после сохранения: «✓ Сохранено» остаётся на кнопке (beta4-10.3).
+            onSaved = null,
         )
         dialog.setContentView(sheet.root)
         runCatching { configureStandardBottomSheet(dialog) }
@@ -9776,14 +9828,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             return false
         }
         prefs.appsMode = now.appsMode
+        // С этого момента никакая автоматика не отмечает галочки сама (beta4-10.3).
+        prefs.tunnelPanelChosen = true
         // Панель — источник правды: сохраняем ровно то, что в ней отмечено (1.10.51-beta4-10.2).
         // Раньше писалось «только изменённое относительно открытия панели», и приложение, которое
         // набор по умолчанию отметил уже во время работы панели, переживало сохранение: человек
         // снимал с него галочку, а она возвращалась.
         val beforeApps = prefs.appsSelected
-        val removed = beforeApps - now.apps
+        // Снятым считаем всё, что было отмечено в панели (или в настройках) и осталось без галочки:
+        // набор по умолчанию и второй выход по умолчанию после этого его не вернут.
+        val removed = (beforeApps + start.apps) - now.apps
         val added = now.apps - beforeApps
         prefs.appsSelected = now.apps.toSet()
+        // Автоматические отметки «по спискам» больше не нужны: панель пишет выбор целиком.
+        prefs.appsListAuto = emptySet()
         removed.forEach { noteAppTick(it, checked = false) }
         added.forEach { noteAppTick(it, checked = true) }
         prefs.tunnelSites = now.sites

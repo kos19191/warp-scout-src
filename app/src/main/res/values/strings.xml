@@ -596,7 +596,15 @@
     <string name="compare_lane_direct">Без VPN — чистая сеть</string>
     <string name="compare_lane_second">Второй выход WilyScout</string>
     <string name="compare_pick_title">Что сравниваем?</string>
-    <string name="compare_pick_hint">Отметь маршруты. Сторонние VPN приложение найдёт само — их подключать будете вы, оно дождётся.</string>
+    <string name="compare_pick_hint">Отметь маршруты. Дальше приложение пойдёт по ним по одному: попросит открыть VPN, вы включите, вернётесь и нажмёте «Далее» — и только тогда пойдёт замер.</string>
+    <string name="compare_step_title">Шаг %1$d из %2$d: %3$s</string>
+    <string name="compare_step_wait">Жду человека: %1$s</string>
+    <string name="compare_step_external">Откройте %1$s и включите в нём VPN. Когда подключится — вернитесь сюда и нажмите «Далее»: замер пойдёт уже через этот VPN.</string>
+    <string name="compare_step_own">Выключите сторонний VPN и нажмите «Далее»: замер пойдёт через WilyScout.</string>
+    <string name="compare_step_vpn_off">VPN ещё не включён. Включите его и нажмите «Далее».</string>
+    <string name="compare_step_foreign_on">Сторонний VPN ещё работает. Выключите его и нажмите «Далее».</string>
+    <string name="compare_open_app_named">Открыть %1$s</string>
+    <string name="compare_open_failed">Приложение VPN не открылось: %1$s</string>
     <string name="compare_next">Дальше</string>
     <string name="compare_start">Начать сравнение</string>
     <string name="compare_probes_title">Сколько проб на маршрут?</string>
