@@ -38,14 +38,20 @@ object Shortlist {
         return result
     }
 
+    private fun verifiedOk(c: Candidate): Boolean = c.resourcesTotal > 0 && c.resourcesOk > 0
+
+    private fun verifiedFailed(c: Candidate): Boolean = c.resourcesTotal > 0 && c.resourcesOk == 0
+
     private fun rank(priority: TuningPriority): Comparator<Candidate> = when (priority) {
-        TuningPriority.LEGACY -> compareByDescending<Candidate> { it.resourcesTotal > 0 }
+        TuningPriority.LEGACY -> compareByDescending<Candidate> { verifiedOk(it) }
+            .thenByDescending { !verifiedFailed(it) }
             .thenByDescending { opened(it) }
             .thenByDescending { dev.warpscout.core.net.ExitSite.rank(it.site) }
             .thenByDescending { it.stats.dataReplies > 0 }
             .thenByDescending { dev.warpscout.core.net.SpeedTest.bucket(it.speedKbps) }
             .thenByDescending { it.score }
-        else -> compareByDescending<Candidate> { it.resourcesTotal > 0 }
+        else -> compareByDescending<Candidate> { verifiedOk(it) }
+            .thenByDescending { !verifiedFailed(it) }
             .thenComparing(verifiedOrder(priority))
     }
 

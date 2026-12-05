@@ -2,6 +2,7 @@ package dev.warpscout.desktop.storage
 
 import dev.warpscout.core.config.ConfTarget
 import dev.warpscout.core.lists.AllowLists
+import dev.warpscout.core.lists.ListSide
 import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.desktop.tunnel.ByeDpiPac
 import dev.warpscout.desktop.tunnel.ByeDpiPresets
@@ -223,8 +224,15 @@ data class DesktopSettings(
      * сайты из пресета «Россия · всё»). Как в бете 3-20, пустой выбор трактуем как
      * «все заблокированные сервисы», чтобы маршруты оставались рабочими.
      */
-    fun effectiveBlockListIds(): List<String> =
-        selectedBlockListIds.ifEmpty { AllowLists.DEFAULT_BLOCK_IDS }
+    fun effectiveBlockListIds(): List<String> {
+        val raw = selectedBlockListIds.ifEmpty { AllowLists.DEFAULT_BLOCK_IDS }
+        // 1.10.51-beta4-8: «Все заблокированные» поглощает дочерние категории, скрытые сводные
+        // подсети из пользовательского выбора убираем — иначе маршруты дублируются.
+        val clean = raw.filter { it !in AllowLists.HIDDEN_UI_IDS && AllowLists.byId[it]?.side == ListSide.BLOCK }
+            .distinct()
+        if (AllowLists.ALL_BLOCKED_ID in clean) return listOf(AllowLists.ALL_BLOCKED_ID)
+        return clean.ifEmpty { raw }
+    }
 
     fun effectiveAllowedIps(): String = when (routeMode) {
         RouteMode.ALL -> if (enableIpv6) "0.0.0.0/0, ::/0" else "0.0.0.0/0"

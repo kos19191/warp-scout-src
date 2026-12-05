@@ -222,7 +222,7 @@ class Prefs(private val context: Context) {
 
     var allowDirectIds: Set<String>
         get() = sp.getStringSet("allowDirect", null)
-            ?: dev.warpscout.core.lists.AllowLists.bySide(dev.warpscout.core.lists.ListSide.DIRECT)
+            ?: dev.warpscout.core.lists.AllowLists.visibleBySide(dev.warpscout.core.lists.ListSide.DIRECT)
                 .map { it.id }.toSet()
         set(v) = sp.edit().putStringSet("allowDirect", v).apply()
 
@@ -385,7 +385,7 @@ class Prefs(private val context: Context) {
         val store = allowListStore()
         val picked = dev.warpscout.core.lists.AllowLists.loadAll(store)
         val out = mutableListOf<dev.warpscout.core.model.ResourceCheck>()
-        for (list in dev.warpscout.core.lists.AllowLists.ALL) {
+        for (list in dev.warpscout.core.lists.AllowLists.visibleAll()) {
             val wantIds = if (list.side == dev.warpscout.core.lists.ListSide.BLOCK) allowBlockIds else allowDirectIds
             if (list.id !in wantIds) continue
             val cached = picked[list.id] ?: continue

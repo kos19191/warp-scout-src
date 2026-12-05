@@ -49,16 +49,18 @@ object AllowListPlanner {
     /**
      * Версия правил сборки (с 1.10.33). Входит в подпись собранных маршрутов (`listsSignature` в
      * приложении): правила поменялись — маршруты, собранные прежними, соберутся заново при
-     * следующем «Сохранить и применить». В 1.10.31 сети Google для видео YouTube вошли в правила,
-     * но до телефона не дошли: маршруты пересобирались только при смене отметок списков.
-     * 2 — 1.10.33 (+192.178.0.0/15).
+     * следующем «Сохранить и применить».
+     * 2 — 1.10.33 (+192.178.0.0/15); 3 — 1.10.51-beta4-8 (вычитание DIRECT/2-го выхода и автоподсети для all-blocked).
      */
-    const val VERSION = 2
+    const val VERSION = 3
 
     /**
-     * @param block  списки, которые туннелируем
-     * @param direct списки, которые должны идти мимо туннеля (в AllowedIPs их нет)
-     * @param resolver host → адреса; по умолчанию — Cloudflare DoH с фолбэком на Google
+     * @param block      списки, которые туннелируем
+     * @param direct     списки, которые должны идти мимо туннеля (в AllowedIPs их нет)
+     * @param parsed     разобранные списки из кеша
+     * @param excludeIds категории, вынесенные на другой выход (при `all-blocked` их домены и подсети
+     *                   вычитаются аналогично Minus-файлам репозитория)
+     * @param resolver   host → адреса; по умолчанию — Cloudflare DoH с фолбэком на Google
      */
     fun plan(
         block: List<AllowList>,
@@ -66,6 +68,7 @@ object AllowListPlanner {
         parsed: Map<String, AllowLists.Parsed>,
         fullTunnel: Boolean = false,
         maxDomains: Int = DEFAULT_MAX_DOMAINS,
+        excludeIds: Set<String> = emptySet(),
         resolver: ((String) -> List<String>)? = null
     ): TunnelPlan {
         if (fullTunnel) {
@@ -85,16 +88,51 @@ object AllowListPlanner {
         val perList = LinkedHashMap<String, Int>()
         var budget = maxDomains.coerceAtLeast(0)
 
+        // DIRECT-списки и категории, вынесенные на 2-й выход при `all-blocked`, вычитаются,
+        // чтобы не попадать в сводные списки и не тратить бюджет DoH.
+        val directDomains = LinkedHashSet<String>()
+        val directPrefixes = LinkedHashSet<String>()
+        for (d in direct) {
+            parsed[d.id]?.let { p ->
+                directDomains.addAll(p.domains)
+                directPrefixes.addAll(p.prefixes)
+            }
+        }
+        val minusDomains = LinkedHashSet<String>(directDomains)
+        val minusPrefixes = LinkedHashSet<String>(directPrefixes)
+        for (exId in excludeIds) {
+            parsed[exId]?.let { p ->
+                minusDomains.addAll(p.domains)
+                minusPrefixes.addAll(p.prefixes)
+            }
+        }
+
         for (list in block) {
             val p = parsed[list.id] ?: continue
             val before = include.size
+            val isAllBlocked = list.id == AllowLists.ALL_BLOCKED_ID
+            // Вычитаем DIRECT-списки и категории, вынесенные на другой выход, из любого списка:
+            // домен, который уже маршрутизируется мимо WARP, не должен попадать в WARP повторно.
+            val skipDomains = minusDomains
+            val skipPrefixes = minusPrefixes
+
             // Подсети — даром: они уже в списке, их не надо резолвить, и в бюджет доменов не входят.
-            include.addAll(p.prefixes)
+            p.prefixes.forEach { if (it !in skipPrefixes) include.add(it) }
+            if (isAllBlocked) {
+                // Автоматически подключаем сводные подсети IPv4/IPv6 для Russia all (минус DIRECT и 2-й выход).
+                parsed[AllowLists.ALL_SUBNETS_V4_ID]?.prefixes?.forEach { if (it !in skipPrefixes) include.add(it) }
+                parsed[AllowLists.ALL_SUBNETS_V6_ID]?.prefixes?.forEach { if (it !in skipPrefixes) include.add(it) }
+                if ("youtube" !in excludeIds) {
+                    AllowLists.EXTRA_PREFIXES["youtube"]?.forEach { if (it !in skipPrefixes) include.add(it) }
+                }
+            }
             // И подсети, без которых сервис из списка не работает (видео YouTube, см. EXTRA_PREFIXES).
-            AllowLists.EXTRA_PREFIXES[list.id]?.let { include.addAll(it) }
-            val room = budget.coerceAtMost(p.domains.size).coerceAtLeast(0)
+            AllowLists.EXTRA_PREFIXES[list.id]?.forEach { if (it !in skipPrefixes) include.add(it) }
+
+            val candidateDomains = if (skipDomains.isEmpty()) p.domains else p.domains.filterNot { it in skipDomains }
+            val room = budget.coerceAtMost(candidateDomains.size).coerceAtLeast(0)
             if (budget > 0 && room > 0) {
-                val picked = p.domains.take(room)
+                val picked = candidateDomains.take(room)
                 budget -= room
                 val addrs = resolveAll(picked, resolve)
                 for ((domain, ips) in addrs) {

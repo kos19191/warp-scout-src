@@ -145,7 +145,7 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
                 )
 
                 val blockLists = AllowLists.bySide(ListSide.BLOCK)
-                    .filterNot { it.id in setOf("all-blocked", "all-subnets-v4", "all-subnets-v6") }
+                    .filterNot { it.id in AllowLists.HIDDEN_UI_IDS || it.id == AllowLists.ALL_BLOCKED_ID }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     blockLists.chunked(2).forEach { rowItems ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

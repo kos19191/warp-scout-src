@@ -1484,8 +1484,8 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------ экспорт/сервер/каналы
 
-    private val BLOCK_IDS get() = dev.warpscout.core.lists.AllowLists.bySide(dev.warpscout.core.lists.ListSide.BLOCK).map { it.id }.toSet()
-    private val DIRECT_IDS get() = dev.warpscout.core.lists.AllowLists.bySide(dev.warpscout.core.lists.ListSide.DIRECT).map { it.id }.toSet()
+    private val BLOCK_IDS get() = dev.warpscout.core.lists.AllowLists.visibleBySide(dev.warpscout.core.lists.ListSide.BLOCK).map { it.id }.toSet()
+    private val DIRECT_IDS get() = dev.warpscout.core.lists.AllowLists.visibleBySide(dev.warpscout.core.lists.ListSide.DIRECT).map { it.id }.toSet()
 
     private fun exportButtonId(target: Int): Int = when (target) {
         1 -> R.id.btnTargetWg
@@ -1515,7 +1515,7 @@ class MainActivity : AppCompatActivity() {
         listChecks.clear()
         val wantBlock = prefs.allowBlockIds
         val wantDirect = prefs.allowDirectIds
-        dev.warpscout.core.lists.AllowLists.ALL.forEach { list ->
+        dev.warpscout.core.lists.AllowLists.visibleAll().forEach { list ->
             val want = if (list.side == dev.warpscout.core.lists.ListSide.BLOCK) wantBlock else wantDirect
             val box = if (list.side == dev.warpscout.core.lists.ListSide.BLOCK) binding.listsBlockBox else binding.listsDirectBox
             val cb = MaterialCheckBox(this).apply {

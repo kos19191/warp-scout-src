@@ -92,7 +92,7 @@ object AllowLists {
         AllowList("roblox", "Roblox", ListSide.BLOCK, "Categories/11-roblox.lst"),
         AllowList("openai", "OpenAI / ChatGPT", ListSide.BLOCK, "Categories/12-openai.lst"),
         AllowList("claude", "Anthropic Claude", ListSide.BLOCK, "Categories/13-claude.lst"),
-        AllowList("hodla", "Ktop/spor ( Hodla)", ListSide.BLOCK, "Categories/14-hodca.lst",
+        AllowList("hodla", "H.O.D.C.A. (Hetzner/OVH/CF/AWS)", ListSide.BLOCK, "Categories/14-hodca.lst",
             "Subnets/IPv4/14-hodca.lst", "Subnets/IPv6/14-hodca.lst"),
         AllowList("ru-ip-blocked", "Ресурсы, заблокированные для РФ-адресов", ListSide.BLOCK,
             "Categories/15-ru-ip-blocked.lst",
@@ -101,7 +101,9 @@ object AllowLists {
         AllowList("anime", "Аниме", ListSide.BLOCK, "Categories/17-anime.lst"),
         AllowList("adult", "18+", ListSide.BLOCK, "Categories/18-adult.lst"),
         AllowList("blocked", "Прочее заблокированное", ListSide.BLOCK, "Categories/19-blocked.lst"),
-        AllowList("all-blocked", "Всё заблокированное (russia-all)", ListSide.BLOCK,
+        AllowList("google", "Google (вход и аккаунт)", ListSide.BLOCK, "Categories/22-google.lst",
+            note = "вход в аккаунт и токены Google для YouTube, Gemini, Play, Meet"),
+        AllowList("all-blocked", "Все заблокированные — Russia all", ListSide.BLOCK,
             "Russia/russia-all.lst"),
 
         // --- обратная сторона: то, что через туннель портится ---
@@ -111,16 +113,64 @@ object AllowLists {
         AllowList("russia-outside", "Российские сервисы с инфраструктурой за рубежом", ListSide.DIRECT,
             "Russia/russia-outside.lst",
             note = "банки/маркетплейсы: при чужом выходе часто не работают или просят подтверждение"),
-        AllowList("zscaler", "Zscaler (только подсети)", ListSide.DIRECT, "Categories/20-zscaler.lst",
+        AllowList("zscaler", "Zscaler (только подсети)", ListSide.DIRECT, "",
             "Subnets/IPv4/20-zscaler.lst", "Subnets/IPv6/20-zscaler.lst",
             note = "домена нет — корпоративный туннель ловится только по IP"),
         AllowList("all-subnets-v4", "Все подсети списков (v4)", ListSide.BLOCK, "Subnets/IPv4/all.lst"),
         AllowList("all-subnets-v6", "Все подсети списков (v6)", ListSide.BLOCK, "Subnets/IPv6/all.lst")
     )
 
+    const val ALL_BLOCKED_ID = "all-blocked"
+    const val ALL_SUBNETS_V4_ID = "all-subnets-v4"
+    const val ALL_SUBNETS_V6_ID = "all-subnets-v6"
+
+    /** Сводные списки подсетей: в UI скрыты, подключаются автоматически вместе с [ALL_BLOCKED_ID]. */
+    val HIDDEN_UI_IDS: Set<String> = setOf(ALL_SUBNETS_V4_ID, ALL_SUBNETS_V6_ID)
+
+    /** Отдельные категории, домены которых уже включены в `Russia/russia-all.lst` ([ALL_BLOCKED_ID]). */
+    val ALL_BLOCKED_CHILDREN: Set<String> = ALL
+        .filter { it.side == ListSide.BLOCK && it.id != ALL_BLOCKED_ID && it.id !in HIDDEN_UI_IDS }
+        .map { it.id }
+        .toSet()
+
     val byId: Map<String, AllowList> = ALL.associateBy { it.id }
 
     fun bySide(side: ListSide): List<AllowList> = ALL.filter { it.side == side }
+
+    fun visibleBySide(side: ListSide): List<AllowList> = ALL.filter { it.side == side && it.id !in HIDDEN_UI_IDS }
+
+    fun visibleAll(): List<AllowList> = ALL.filterNot { it.id in HIDDEN_UI_IDS }
+
+    fun isCoveredByAllBlocked(id: String): Boolean = id in ALL_BLOCKED_CHILDREN
+
+    /**
+     * Нормализует выбор BLOCK-списков: убирает скрытые сводные подсети и, если выбран
+     * [ALL_BLOCKED_ID], исключает входящие в него отдельные категории, чтобы не было дублирования.
+     */
+    fun normalizeBlockSelection(selected: Set<String>): Set<String> {
+        val clean = selected.filter { it !in HIDDEN_UI_IDS && byId[it]?.side == ListSide.BLOCK }.toSet()
+        return if (ALL_BLOCKED_ID in clean) setOf(ALL_BLOCKED_ID) else clean
+    }
+
+    /**
+     * Какие списки фактически идут на второй выход (вариант 2 — аналог Minus-схем):
+     * - `all-blocked` выбран и сам назначен на 2-й выход → `all-blocked`;
+     * - `all-blocked` выбран и стоит на 1-м выходе (WARP) → дочерние категории из [secondSources]
+     *   (они выносятся на 2-й выход и вычитаются из `all-blocked` без конфликта);
+     * - иначе → пересечение [secondSources] и [blockSelected].
+     */
+    fun activeSecondSources(blockSelected: Set<String>, secondSources: Set<String>): Set<String> {
+        val cleanBlock = normalizeBlockSelection(blockSelected)
+        return when {
+            ALL_BLOCKED_ID in cleanBlock && ALL_BLOCKED_ID in secondSources -> setOf(ALL_BLOCKED_ID)
+            ALL_BLOCKED_ID in cleanBlock -> secondSources.intersect(ALL_BLOCKED_CHILDREN)
+            else -> secondSources.intersect(cleanBlock)
+        }
+    }
+
+    /** Покрыт ли список текущим выбором (напрямую или через `all-blocked`). */
+    fun isEffectivelySelected(id: String, blockSelected: Set<String>): Boolean =
+        id in blockSelected || (ALL_BLOCKED_ID in blockSelected && id in ALL_BLOCKED_CHILDREN)
 
     /**
      * Подсети, которых нет в самом списке, но без которых сервис из списка не работает (с 1.10.31).
@@ -308,12 +358,14 @@ object AllowLists {
         }
     }
 
-    /** Скачивание: один список → текст. Возвращает null, если сеть молчит (тогда остаёмся на кеше). */
-    fun fetch(http: (String) -> String?, list: AllowList): Map<String, String> {
+    /** Скачивание: один список → текст. Возвращает пусто, если обязательные части не скачались (остаёмся на кеше). */
+    fun fetch(http: (String) -> String?, list: AllowList, sourceUrl: (path: String) -> String = ::url): Map<String, String> {
         val out = LinkedHashMap<String, String>()
-        out["domains"] = http(url(list.domains)) ?: return emptyMap()
-        list.subnetsV4?.let { out["v4"] = http(url(it)) ?: "" }
-        list.subnetsV6?.let { out["v6"] = http(url(it)) ?: "" }
+        if (list.domains.isNotBlank()) {
+            out["domains"] = http(sourceUrl(list.domains)) ?: return emptyMap()
+        }
+        list.subnetsV4?.let { http(sourceUrl(it))?.let { body -> out["v4"] = body } }
+        list.subnetsV6?.let { http(sourceUrl(it))?.let { body -> out["v6"] = body } }
         return out
     }
 

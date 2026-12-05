@@ -1314,10 +1314,23 @@ class DesktopController(
                     _state.update { it.copy(listsBusy = false, listsStatus = msg) }
                     return@execute
                 }
-                val plan = AllowListPlanner.plan(block = block, direct = direct, parsed = parsed, fullTunnel = false)
+                // 1.10.51-beta4-8: категории, вынесенные на Второй выход, вычитаем из маршрутов WARP,
+                // чтобы их домены не дублировались в обоих туннелях.
+                val excludeIds = if (s.secondExitEnabled) {
+                    AllowLists.activeSecondSources(block.map { it.id }.toSet(), s.secondExitListIds.toSet())
+                } else {
+                    emptySet()
+                }
+                val plan = AllowListPlanner.plan(
+                    block = block,
+                    direct = direct,
+                    parsed = parsed,
+                    fullTunnel = false,
+                    excludeIds = excludeIds
+                )
                 val extras = LinkedHashSet<String>()
                 extras.addAll(SplitRoutes.prefixesOf(plan.allowedIps))
-                if ("youtube" in effectiveBlockIds) {
+                if ("youtube" in effectiveBlockIds && "youtube" !in excludeIds) {
                     extras.addAll(SecondExitCatalog.YOUTUBE_VIDEO_NETS_V4)
                 }
                 if ("telegram" in effectiveBlockIds) {

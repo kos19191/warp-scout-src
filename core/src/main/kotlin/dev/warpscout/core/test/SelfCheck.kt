@@ -442,6 +442,31 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("диагностика белых списков включена по умолчанию",
             dev.warpscout.core.tune.TuningSpec().considerWhitelist)
         expect("приоритет ABROAD ставит выше зарубежный выход", Shortlist.pick(listOf(fastRussia, slowAbroad), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host, "8.34.70.3")
+        // 1.10.51-beta4-8: точка с провалом 0/N не должна вытеснять живую непроверенную точку.
+        // У нас (03da326) такие точки вообще не считаются пригодными, поэтому в тройку не попадают.
+        val failedZero = cand("188.114.97.4", 0, null) // 0 из 6
+        val unverifiedLive = cand("8.34.70.6", 0, null).copy(resourcesOk = -1, resourcesTotal = 0)
+        check("очередь: точка с провалом 0/6 непригодна", !Shortlist.usable(failedZero))
+        expect(
+            "очередь: провал 0/6 не попадает в тройку рядом с живой точкой",
+            Shortlist.pick(listOf(failedZero, unverifiedLive), limit = 2, priority = TuningPriority.LEGACY)
+                .joinToString(",") { it.config.endpoint.host },
+            "8.34.70.6"
+        )
+        expect(
+            "очередь (ABROAD): провал 0/6 не попадает в тройку рядом с живой точкой",
+            Shortlist.pick(listOf(failedZero, unverifiedLive), limit = 2, priority = TuningPriority.ABROAD)
+                .joinToString(",") { it.config.endpoint.host },
+            "8.34.70.6"
+        )
+        val failedFirst = cand("188.114.97.5", 6, null, speed = 90_000)
+        val liveSecond = cand("8.34.70.7", 6, null, speed = 5_000)
+        expect(
+            "очередь: отказавшая 0/6 точка не идёт раньше работающей",
+            Shortlist.pick(listOf(failedFirst.copy(resourcesOk = 0), liveSecond), limit = 1, priority = TuningPriority.LEGACY)
+                .single().config.endpoint.host,
+            "8.34.70.7"
+        )
         val moreAvailable = cand("8.6.112.7", 6, null, speed = 5_000)
         val lessAvailable = cand("8.39.214.6", 3, "DME", speed = 90_000)
         expect("приоритет AVAILABILITY ставит выше точку с большим числом доступных сайтов", Shortlist.pick(listOf(lessAvailable, moreAvailable), limit = 1, priority = TuningPriority.AVAILABILITY).single().config.endpoint.host, "8.6.112.7")
@@ -2601,6 +2626,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("изнутри: пустой список — пусто", mix.forVerification(emptyList(), 4).isEmpty())
 
         check("изнутри: две сильные (7 из 8) из трёх — хватит", mix.enough(listOf(7, 6, 7), 8))
+        check("изнутри: две сильные и одна 0 из 8 — проверяю четвёртую для топ-3", !mix.enough(listOf(7, 7, 0), 8))
         check("изнутри: 6, 6, 6 из 8 (так выходит через DME) — проверяю дальше", !mix.enough(listOf(6, 6, 6), 8))
         check("изнутри: две сильные, но проверено две — проверяю третью", !mix.enough(listOf(8, 8), 8))
         check("изнутри: без сайтов правило не срабатывает", !mix.enough(listOf(0, 0, 0), 0))
@@ -3918,6 +3944,66 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             SplitRoutes.withExtra("0.0.0.0/0, ::/0", AllowLists.YOUTUBE_VIDEO_NETS),
             "0.0.0.0/0, ::/0"
         )
+
+        // 1.10.51-beta4-8: умная защита от конфликтов списков (вариант 2) + чистка каталога allow-domains.
+        check("списки: 22-google есть в каталоге", AllowLists.byId["google"]?.domains == "Categories/22-google.lst")
+        check("списки: H.O.D.C.A. названа правильно", AllowLists.byId["hodla"]?.title?.contains("H.O.D.C.A.") == true)
+        val zscaler = AllowLists.byId["zscaler"]!!
+        check("списки: zscaler без несуществующего доменного файла", zscaler.domains.isEmpty() && zscaler.subnetsV4 != null)
+        val zFetched = AllowLists.fetch({ url -> if (url.contains("20-zscaler")) "165.225.0.0/17" else null }, zscaler)
+        check("списки: zscaler скачивается по подсетям без доменов", zFetched["v4"] == "165.225.0.0/17" && "domains" !in zFetched)
+        check("списки: сводные подсети скрыты из UI",
+            AllowLists.visibleAll().none { it.id in AllowLists.HIDDEN_UI_IDS })
+        expect("списки: нормализация убирает дочерние при all-blocked",
+            AllowLists.normalizeBlockSelection(setOf("all-blocked", "youtube", "all-subnets-v4")),
+            setOf("all-blocked"))
+        expect("списки: Minus-режим 2-го выхода при all-blocked на 1-м",
+            AllowLists.activeSecondSources(setOf("all-blocked"), setOf("openai", "claude")),
+            setOf("openai", "claude"))
+        expect("списки: all-blocked на 2-м выходе перекрывает дочерние",
+            AllowLists.activeSecondSources(setOf("all-blocked"), setOf("all-blocked", "openai")),
+            setOf("all-blocked"))
+        val minusParsed = mapOf(
+            "all-blocked" to AllowLists.Parsed(listOf("youtube.com", "openai.com", "badhoster.example"), emptyList()),
+            "all-subnets-v4" to AllowLists.Parsed(emptyList(), listOf("91.108.4.0/22", "165.225.0.0/17")),
+            "openai" to AllowLists.Parsed(listOf("openai.com"), emptyList()),
+            "hosters-blocked" to AllowLists.Parsed(listOf("badhoster.example"), emptyList()),
+            "zscaler" to AllowLists.Parsed(emptyList(), listOf("165.225.0.0/17"))
+        )
+        val minusPlan = AllowListPlanner.plan(
+            block = listOf(AllowLists.byId["all-blocked"]!!),
+            direct = listOf(AllowLists.byId["hosters-blocked"]!!, AllowLists.byId["zscaler"]!!),
+            parsed = minusParsed,
+            fullTunnel = false,
+            maxDomains = 10,
+            excludeIds = setOf("openai")
+        ) { host ->
+            when (host) {
+                "youtube.com" -> listOf("142.250.1.1")
+                "openai.com" -> listOf("104.18.1.1")
+                "badhoster.example" -> listOf("198.51.100.1")
+                else -> emptyList()
+            }
+        }
+        check("маршруты: all-blocked подтягивает автоподсети и YouTube-видео",
+            "91.108.4.0/22" in minusPlan.include && "142.250.0.0/15" in minusPlan.include && "142.250.1.1/32" in minusPlan.include)
+        check("маршруты: DIRECT и 2-й выход вычтены из all-blocked",
+            "104.18.1.1/32" !in minusPlan.include && "198.51.100.1/32" !in minusPlan.include && "165.225.0.0/17" !in minusPlan.include)
+        // 1.10.62: вычитание работает и без all-blocked — обычная категория, вынесенная на 2-й выход,
+        // не должна дублироваться в маршрутах WARP (так это использует десктоп).
+        val splitPlan = AllowListPlanner.plan(
+            block = listOf(AllowLists.byId["youtube"]!!),
+            direct = emptyList(),
+            parsed = mapOf(
+                "youtube" to AllowLists.Parsed(listOf("youtube.com", "openai.com"), emptyList()),
+                "openai" to AllowLists.Parsed(listOf("openai.com"), emptyList())
+            ),
+            fullTunnel = false,
+            maxDomains = 10,
+            excludeIds = setOf("openai")
+        ) { host -> if (host == "youtube.com") listOf("142.250.1.1") else listOf("104.18.1.1") }
+        check("маршруты: категория со 2-го выхода вычтена и из обычного списка",
+            "142.250.1.1/32" in splitPlan.include && "104.18.1.1/32" !in splitPlan.include)
         expect(
             "маршруты: весь IPv4 — добавляются только IPv6-сети",
             SplitRoutes.missing("0.0.0.0/0", listOf("192.178.0.0/15", "2a00:1450::/32")),
