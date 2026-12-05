@@ -754,6 +754,15 @@ class Prefs(private val context: Context) {
         get() = sp.getStringSet("secondDefaultsSeen", emptySet()).orEmpty()
         set(v) = sp.edit().putStringSet("secondDefaultsSeen", v.toSet()).apply()
 
+    /**
+     * Приложения набора по умолчанию, которые приложение уже учло (1.10.51-beta4-10.2). Новые
+     * приложения из набора отмечаются один раз — при установке; снятую руками галочку это больше
+     * не возвращает.
+     */
+    var defaultAppsSeen: Set<String>
+        get() = sp.getStringSet("defaultAppsSeen", emptySet()).orEmpty()
+        set(v) = sp.edit().putStringSet("defaultAppsSeen", v).apply()
+
     var appsSelected: Set<String>
         get() = sp.getStringSet("appsSelected", emptySet()).orEmpty()
         set(v) {

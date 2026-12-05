@@ -2209,6 +2209,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val found = serviceDefaults + Browsers.among(this, appEntries.map { it.pkg }).toSet()
         val first = !prefs.appsDefaultsDone
         if (first) prefs.appsDefaultsDone = true
+        // Каждое приложение набора учитываем один раз: новое — отметим, снятое руками — больше
+        // никогда (1.10.51-beta4-10.2). Раньше на каждом возврате в приложение набор заново
+        // отмечал всё, чего нет в списке, и снятая галочка браузера возвращалась.
+        val seen = prefs.defaultAppsSeen
+        val unseen = found - seen
+        prefs.defaultAppsSeen = seen + found
         if (found.isEmpty()) return null
         var modeChanged = false
         if (first && prefs.appsMode == Prefs.APPS_ALL && prefs.appsSelected.isEmpty()) {
@@ -2216,7 +2222,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             modeChanged = true
         }
         if (prefs.appsMode != Prefs.APPS_ONLY) return null
-        val add = found - prefs.appsSelected - prefs.appsUnticked
+        val add = (if (first) found else unseen) - prefs.appsSelected - prefs.appsUnticked
         if (add.isEmpty() && !modeChanged) return null
         prefs.appsSelected = prefs.appsSelected + add
         runCatching { ServiceSettingsStore.syncFromPrefs(this) }
@@ -8841,6 +8847,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sites = prefs.tunnelSites,
             secondSites = prefs.secondDomains,
             block = prefs.allowBlockIds,
+            direct = prefs.allowDirectIds,
             exits = prefs.appExits,
             secondLists = prefs.secondSources,
         )
@@ -9769,23 +9776,33 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             return false
         }
         prefs.appsMode = now.appsMode
-        // Только то, что изменили в шторке: пока она была открыта, набор по умолчанию мог отметить
-        // новое приложение — его не теряем. Снятые руками приложения из набора больше не отмечаем.
-        val removed = start.apps - now.apps
-        val added = now.apps - start.apps
-        prefs.appsSelected = (prefs.appsSelected - removed) + added
+        // Панель — источник правды: сохраняем ровно то, что в ней отмечено (1.10.51-beta4-10.2).
+        // Раньше писалось «только изменённое относительно открытия панели», и приложение, которое
+        // набор по умолчанию отметил уже во время работы панели, переживало сохранение: человек
+        // снимал с него галочку, а она возвращалась.
+        val beforeApps = prefs.appsSelected
+        val removed = beforeApps - now.apps
+        val added = now.apps - beforeApps
+        prefs.appsSelected = now.apps.toSet()
         removed.forEach { noteAppTick(it, checked = false) }
         added.forEach { noteAppTick(it, checked = true) }
         prefs.tunnelSites = now.sites
         prefs.secondDomains = now.secondSites
         // Пустой выбор тоже пишем: «снял все галочки и сохранил» — это решение, а не «как было».
-        if (now.block != start.block || !prefs.blockChosen()) prefs.allowBlockIds = now.block
+        prefs.allowBlockIds = now.block
+        TunnelDebug.stage(
+            "туннелирование: приложения — " + when (now.appsMode) {
+                Prefs.APPS_ONLY -> "только выбранные (${now.apps.size})"
+                Prefs.APPS_EXCEPT -> "все, кроме выбранных (${now.apps.size})"
+                else -> "все приложения"
+            } + (if (removed.isEmpty()) "" else "; сняты: " + removed.map { labelOfPackage(it) }.take(6).joinToString(", "))
+        )
         TunnelDebug.stage(
             "туннелирование: списки — " +
                 (if (now.block.isEmpty()) "никакие (галочки сняты)" else now.block.sorted().joinToString(", ")) +
                 "; напрямую — " + (if (now.direct.isEmpty()) "ничего" else now.direct.sorted().joinToString(", "))
         )
-        if (now.direct != start.direct) prefs.allowDirectIds = now.direct
+        prefs.allowDirectIds = now.direct
         if (now.secondLists != start.secondLists) {
             val changedIds = (start.secondLists - now.secondLists) + (now.secondLists - start.secondLists)
             val merged = prefs.secondSources.toMutableSet()
