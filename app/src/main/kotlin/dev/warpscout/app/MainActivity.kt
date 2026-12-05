@@ -3543,6 +3543,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * 5 точек не поднялась» сразу после «сеть чистая», плюс падения по таймауту foreground).
      * Подключение идёт строго после того, как движок закончил.
      */
+    /**
+     * Что подбирать на первом запуске (1.10.51-beta4-10.8). На Wi-Fi — сразу и текущую сеть, и
+     * мобильную: её проверяем через SIM-карту, не уходя с Wi-Fi (см. Engine.SCAN_BOTH), чтобы к
+     * моменту, когда человек выйдет из дома, точки для мобильной уже были готовы. Раньше так делала
+     * только кнопка подключения, а «Не хочу ничего решать» на первых экранах сканировало лишь Wi-Fi —
+     * и на улице подбор приходилось запускать заново.
+     */
+    private fun firstScanMode(): Int {
+        val onWifi = ConfigShortlist.group(TuningCache.transportOf(this)) == ConfigShortlist.GROUP_WIFI
+        val both = onWifi && CellularNetwork.maybeAvailable(this)
+        if (both) TunnelDebug.stage("первый подбор: Wi-Fi и сразу мобильная сеть")
+        return if (both) Engine.SCAN_BOTH else Engine.SCAN_CURRENT
+    }
+
     private fun startScan(
         autoConnect: Boolean,
         mode: Int = Engine.SCAN_CURRENT,
@@ -6420,12 +6434,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             banner(getString(R.string.banner_no_config_scanning))
             animateShield()
-            // Первый подбор на Wi-Fi — сразу и для мобильной сети (с 1.10.31): её проверяем через
-            // SIM-карту, не уходя с Wi-Fi. Уйдёт человек из дома — точки для мобильной уже готовы.
-            val onWifi = ConfigShortlist.group(TuningCache.transportOf(this)) == ConfigShortlist.GROUP_WIFI
-            val both = onWifi && CellularNetwork.maybeAvailable(this)
-            if (both) TunnelDebug.stage("первый подбор: Wi-Fi и сразу мобильная сеть")
-            startScan(autoConnect = true, mode = if (both) Engine.SCAN_BOTH else Engine.SCAN_CURRENT)
+            startScan(autoConnect = true, mode = firstScanMode())
             return
         }
         if (!ensureVpnPermission()) return
@@ -8957,8 +8966,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // явно просит выполнить её после успешного подбора.
             prefs.protonAutoSetupDisabled = false
             // Это полноценный подбор с подключением: VPN-разрешение запрашивается до сетевых проб,
-            // затем при удачном результате автоматически настраивается Proton.
-            startScan(autoConnect = true)
+            // затем при удачном результате автоматически настраивается Proton. На Wi-Fi он сразу
+            // проверяет и мобильную сеть — так же, как кнопка подключения (beta4-10.8).
+            startScan(autoConnect = true, mode = firstScanMode())
         }
 
         override fun setupSecond() = beginAutomaticProtonSetup()
