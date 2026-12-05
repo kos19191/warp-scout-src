@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta4-2: zero-alloc TunDispatcher ring queue, fast AppExitTable, lock-free WG TX/RX snap.
-        versionCode = 153
-        versionName = "1.10.51-beta4-2"
+        // Beta4-3: screen-off probe gating, fast failover/rekey, Facebook probe fix, PM cache & pollfd reuse.
+        versionCode = 154
+        versionName = "1.10.51-beta4-3"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

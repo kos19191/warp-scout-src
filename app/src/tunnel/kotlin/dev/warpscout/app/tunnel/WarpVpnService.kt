@@ -593,6 +593,10 @@ class WarpVpnService : VpnService() {
     /** Какие точки уже пробовали в этом цикле — для честной строки «не ответила ни одна из N». */
     private val cycleTried = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
+    /** В этом цикле уже переключались на запасной профиль шума (до полного подбора). */
+    @Volatile
+    private var cycleSwitchedNoise = false
+
     /** Приёмник «экран включён»: когда туннель лежит и ждёт паузы, это повод попробовать сразу. */
     private var screenReceiver: android.content.BroadcastReceiver? = null
 
@@ -979,6 +983,7 @@ class WarpVpnService : VpnService() {
         slowRetries = 0
         cycleSilent.clear()
         cycleTried.clear()
+        cycleSwitchedNoise = false
         // Номер на момент команды: если до запуска потока успели нажать «Отключить», подниматься
         // нельзя — иначе «Отключить», нажатое сразу после «Подключить», не срабатывало бы.
         val bootEpoch = epoch.get()
@@ -1308,7 +1313,7 @@ class WarpVpnService : VpnService() {
         // Ожидание данных в tun — poll() по его дескриптору вместо паузы 20 мс между пустыми
         // чтениями (см. DataPlane.tunReady и waitTunReadable).
         val tunFd = pfd.fileDescriptor
-        val tunWait: (Long) -> Boolean = { ms -> waitTunReadable(tunFd, ms) }
+        val tunWait: (Long) -> Boolean = tunWaiter(tunFd)
         val rawOut = tcpGuard.Out(FileOutputStream(pfd.fileDescriptor))
         // Обход DPI в туннеле (с 1.10.49-beta3): YouTube, X и (с beta4) Discord напрямую с приёмом, если
         // «Проверить DPI» на этой сети нашла, что приём помогает, или человек выбрал стратегию сам. Ему нужен диспетчер tun — и без второго выхода (с одним
@@ -1391,7 +1396,7 @@ class WarpVpnService : VpnService() {
                     .getOrNull()
             }
             this.dispatcher = splitter
-            Thread(splitter, "warpscout-tun-split").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
+            Thread(splitter, "warpscout-tun-split").apply { isDaemon = true; priority = Thread.NORM_PRIORITY + 2; start() }
         } else if (exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
             // Честно: «Второй выход» выбран, а второго выхода в этой сессии нет (решил человек 23.11:
             // такие приложения идут через WARP, а не остаются без интернета).
@@ -1948,7 +1953,7 @@ class WarpVpnService : VpnService() {
             channel = connected,
             tunInput = rawIn,
             tunOutput = rawOut,
-            tunReady = { ms -> waitTunReadable(tunFd, ms) },
+            tunReady = tunWaiter(tunFd),
             onTunnelUp = {
                 if (myEpoch == epoch.get() && !destroyed) {
                     TunnelState.up = true
@@ -2708,6 +2713,32 @@ class WarpVpnService : VpnService() {
         return if (chosen.size == 1) chosen.first() else AppExit.AUTO
     }
 
+    private data class CachedAppInfo(val uid: Int, val label: String, val at: Long)
+
+    /** Кэш UID и названий приложений (TTL 10 мин): убирает 0,4–1,0 с IPC к PackageManager на каждом переподключении. */
+    private val appInfoCache = java.util.concurrent.ConcurrentHashMap<String, CachedAppInfo>()
+    private val APP_INFO_CACHE_TTL_MS = 10 * 60_000L
+
+    private fun resolveAppInfo(pkg: String): CachedAppInfo? {
+        val now = System.currentTimeMillis()
+        val cached = appInfoCache[pkg]
+        if (cached != null && now - cached.at in 0 until APP_INFO_CACHE_TTL_MS) {
+            return if (cached.uid >= 0) cached else null
+        }
+        val info = runCatching {
+            @Suppress("DEPRECATION")
+            packageManager.getApplicationInfo(pkg, 0)
+        }.getOrNull()
+        if (info == null) {
+            appInfoCache[pkg] = CachedAppInfo(-1, pkg, now)
+            return null
+        }
+        val label = runCatching { packageManager.getApplicationLabel(info).toString() }.getOrDefault(pkg)
+        val entry = CachedAppInfo(info.uid, label, now)
+        appInfoCache[pkg] = entry
+        return entry
+    }
+
     /**
      * Таблица выхода по приложениям на эту сессию (см. AppExitTable): пакеты → uid установленных
      * приложений. Android 10+ сообщает владельца через ConnectivityManager.getConnectionOwnerUid;
@@ -2740,27 +2771,21 @@ class WarpVpnService : VpnService() {
         val missing = ArrayList<String>()
         val addressScopedUids = LinkedHashSet<Int>()
         addressScopedPackages.forEach { pkg ->
-            val info = runCatching {
-                @Suppress("DEPRECATION")
-                packageManager.getApplicationInfo(pkg, 0)
-            }.getOrNull() ?: return@forEach
+            val info = resolveAppInfo(pkg) ?: return@forEach
             addressScopedUids += info.uid
-            names.putIfAbsent(info.uid, runCatching { packageManager.getApplicationLabel(info).toString() }.getOrDefault(pkg))
+            names.putIfAbsent(info.uid, info.label)
         }
         // «Только второй выход» (с 1.10.44-beta1): TikTok с выходом «Второй выход» при упавшем втором
         // выходе не уходит в WARP — см. AppServices.strictSecond.
         val strict = HashSet<Int>()
         rules.forEach { (pkg, rule) ->
-            val info = runCatching {
-                @Suppress("DEPRECATION")
-                packageManager.getApplicationInfo(pkg, 0)
-            }.getOrNull()
+            val info = resolveAppInfo(pkg)
             if (info == null) {
                 missing += pkg
                 return@forEach
             }
             byUid[info.uid] = AppExit.stronger(byUid[info.uid] ?: AppExit.AUTO, rule)
-            names[info.uid] = runCatching { packageManager.getApplicationLabel(info).toString() }.getOrDefault(pkg)
+            names[info.uid] = info.label
             if (rule == AppExit.SECOND && dev.warpscout.core.lists.AppServices.strictSecond(pkg)) strict += info.uid
         }
         if (byUid.isEmpty() && !auto && addressScopedUids.isEmpty() && !restrictAddressRouting) {
@@ -2844,12 +2869,8 @@ class WarpVpnService : VpnService() {
             if (pkg in manual) continue
             val service = AppServices.serviceOf(pkg) ?: continue
             if (!AppAuto.covers(service.title)) continue
-            val info = runCatching {
-                @Suppress("DEPRECATION")
-                packageManager.getApplicationInfo(pkg, 0)
-            }.getOrNull() ?: continue
-            val name = runCatching { packageManager.getApplicationLabel(info).toString() }.getOrDefault(pkg)
-            out.getOrPut(service.title) { LinkedHashMap() }[info.uid] = name
+            val info = resolveAppInfo(pkg) ?: continue
+            out.getOrPut(service.title) { LinkedHashMap() }[info.uid] = info.label
         }
         return out
     }
@@ -2928,6 +2949,9 @@ class WarpVpnService : VpnService() {
             }
             return
         }
+        // При выключенном экране не будим модем и второй выход ради фоновых HTTPS-проб:
+        // свежий замер запустится, когда экран включится.
+        if (!isScreenOn()) return
         if (!appAutoBusy.compareAndSet(false, true)) return
         Thread({
             try {
@@ -2967,6 +2991,8 @@ class WarpVpnService : VpnService() {
                     if (myEpoch != epoch.get() || stopped.get() || destroyed) break
                     if (!serviceSettings().appAuto) break
                     if (!linkAlive(myEpoch) || TunnelState.linkWeb != TunnelStatus.LINK_OK) continue
+                    // Ночью с погашенным экраном не гоняем фоновые проверки медиа и сайтов каждые 5 мин.
+                    if (!isScreenOn()) continue
                     if (serviceSettings().tgSecond && tgFixed == AppExit.AUTO && tgMediaDue(appAutoLastSite)) {
                         startLinkCheck(myEpoch, "автопроверка медиа Telegram", 0L, reconnectOnFail = false)
                     } else {
@@ -3068,6 +3094,14 @@ class WarpVpnService : VpnService() {
             if (!linkAlive(myEpoch) || dispatcher !== d) return
             var second = probeVia(d, probe, 1, routes)
             if (!linkAlive(myEpoch) || dispatcher !== d) return
+            // После долгого простоя первый TLS-запрос через второй выход может попасть на холодный
+            // rekey второго выхода и получить SSLHandshakeException connection closed — даём один повтор.
+            if (!second.ok && !second.unknown && TunnelState.second == TunnelStatus.SECOND_UP) {
+                runCatching { Thread.sleep(600L) }
+                if (!linkAlive(myEpoch) || dispatcher !== d) return
+                second = probeVia(d, probe, 1, routes)
+                if (!linkAlive(myEpoch) || dispatcher !== d) return
+            }
             // Второй выход упал посреди замера — пакеты шли через WARP, замер не про него.
             if (TunnelState.second != TunnelStatus.SECOND_UP) {
                 second = second.copy(unknown = true, note = "второй выход упал во время замера")
@@ -3185,6 +3219,7 @@ class WarpVpnService : VpnService() {
      * экране — нет: Telegram сейчас никто не смотрит, а трафик и радио это стоит.
      */
     private fun tgMediaDue(site: String): Boolean {
+        if (!isScreenOn()) return false
         // Пробы короткие (64 КБ) и нужны для failover, поэтому выполняем их и на медленной сети.
         val now = System.currentTimeMillis()
         if (tgMediaCheckedAt <= 0L) return true
@@ -4718,19 +4753,26 @@ class WarpVpnService : VpnService() {
     // ------------------------------------------------------------ ожидание данных в tun
 
     /**
-     * Ждать, пока в tun появятся данные: poll() по дескриптору, без пробуждений по таймеру.
-     * true — можно читать. Закрытие tun будит ожидание, а предел [ms] страхует, если не разбудит.
+     * Создаёт переиспользуемый poll-ожидатель для одного дескриптора tun (один читающий поток):
+     * StructPollfd и массив из одного элемента выделяются один раз на сессию, а не на каждое пустое чтение.
      */
-    private fun waitTunReadable(tunFd: java.io.FileDescriptor, ms: Long): Boolean = try {
-        val pollFd = android.system.StructPollfd()
-        pollFd.fd = tunFd
-        pollFd.events = android.system.OsConstants.POLLIN.toShort()
-        android.system.Os.poll(arrayOf(pollFd), ms.coerceIn(1L, 60_000L).toInt()) > 0 &&
-            (pollFd.revents.toInt() and android.system.OsConstants.POLLIN) != 0
-    } catch (e: android.system.ErrnoException) {
-        false
-    } catch (e: Exception) {
-        false
+    private fun tunWaiter(tunFd: java.io.FileDescriptor): (Long) -> Boolean {
+        val pollFd = android.system.StructPollfd().apply {
+            fd = tunFd
+            events = android.system.OsConstants.POLLIN.toShort()
+        }
+        val pollArr = arrayOf(pollFd)
+        return { ms ->
+            try {
+                pollFd.revents = 0
+                android.system.Os.poll(pollArr, ms.coerceIn(1L, 60_000L).toInt()) > 0 &&
+                    (pollFd.revents.toInt() and android.system.OsConstants.POLLIN) != 0
+            } catch (e: android.system.ErrnoException) {
+                false
+            } catch (e: Exception) {
+                false
+            }
+        }
     }
 
     /**
@@ -5522,6 +5564,17 @@ class WarpVpnService : VpnService() {
         if (!destroyed && wanted && TunnelState.up && kickSecondRetry()) {
             TunnelDebug.stage("экран включён — второй выход пробую сразу, не дожидаясь паузы")
         }
+        // Туннель работает и просрочились фоновые пробы, отложенные на время выключенного экрана:
+        // запускаем проверку при пробуждении экрана.
+        if (!destroyed && wanted && TunnelState.up && TunnelState.linkWeb == TunnelStatus.LINK_OK) {
+            val myEpoch = epoch.get()
+            val settings = serviceSettings()
+            if (settings.tgSecond && tgFixed == AppExit.AUTO && tgMediaDue(appAutoLastSite)) {
+                startLinkCheck(myEpoch, "автопроверка медиа Telegram", 0L, reconnectOnFail = false)
+            } else if (settings.appAuto) {
+                runCatching { appAutoAfterLink(myEpoch, appAutoLastSite) }
+            }
+        }
         if (destroyed || !wanted || TunnelState.up) return
         // Только когда туннель лежит и ждёт: идущий подъём или переподъём не трогаем.
         val phase = TunnelState.phase
@@ -5691,7 +5744,16 @@ class WarpVpnService : VpnService() {
             // Текст конфига только на одну строку — Endpoint: та, что работала на такой сети.
             // Посреди перебора к ней не возвращаемся: её уже пробовали в этом цикле. Раньше каждая
             // смена точки здесь откатывалась назад — «перехожу на B», а поднимался снова мёртвый A.
-            val startText = if (rotationsSinceUp == 0 || netMoved) preferredStartText(text) else text
+            // А если переподнимаем на той же сети из-за смерти сессии (rekey не прошёл), не тратим
+            // первую попытку на только что умершую точку — сразу переходим на следующую.
+            val startText = if (rotationsSinceUp == 0 && !netMoved && isSessionDead(why)) {
+                val skipped = moveToNextPoint(why)
+                if (skipped != null) lastConfigText ?: text else preferredStartText(text)
+            } else if (rotationsSinceUp == 0 || netMoved) {
+                preferredStartText(text)
+            } else {
+                text
+            }
             if (startText != text) lastConfigText = startText
             // Пока ждали сеть (до трёх секунд), попытку могли сменить: «Отключить», новая смена
             // сети, ручное «Подключить». Тогда подниматься нельзя: два подъёма подряд оставляли два
@@ -5736,7 +5798,7 @@ class WarpVpnService : VpnService() {
             } else {
                 // Три раза стучались в одну точку и не достучались (или она молчит, закрыта или не
                 // пропускает данные) — берём следующую из очереди последнего подключения.
-                val next = moveToNextPoint(reason)
+                val next = moveToNextPoint(reason) ?: switchCycleNoise()
                 if (next != null) {
                     runCatching { Thread.sleep(120) }
                     if (!stopped.get() && epoch.get() == attemptEpoch && wanted && !destroyed) {
@@ -5823,6 +5885,7 @@ class WarpVpnService : VpnService() {
         val allSilent = tried > 1 && silent >= tried
         cycleSilent.clear()
         cycleTried.clear()
+        cycleSwitchedNoise = false
         rotationsSinceUp = 0
         failoverOrder = emptyList()
         failoverPos = -1
@@ -6023,13 +6086,23 @@ class WarpVpnService : VpnService() {
         val pool = (known + EndpointPool.build(EndpointSpec(maxEndpoints = if (seekAbroad) 160 else 96, seed = started)))
             .distinct()
             .filter { it.family == AddrFamily.IPV4 }
-        val coarse = prober.scan(pool, cfg.account, peer, junk = null, isCancelled = { !live() })
+        val warp = isWarpPeer(cfg)
+        val net = memoryNetKind()
+        val profiles = rescueProfiles(cfg)
+        // Если на этой сети чистый WireGuard уже замерзал или работала маска, не тратим ~8 с на
+        // грубый обход «без шума» (который даёт 0 из 101) — сразу проверяем пул с первой маской.
+        val badNoise = if (warp) runCatching { NoiseMemory.frozen(this, net) }.getOrDefault(emptySet()) else emptySet()
+        val preferredNoise = if (warp) runCatching { NoiseMemory.preferred(this, net) }.getOrNull() else null
+        val useMaskCoarse = warp && ("none" in badNoise || (!preferredNoise.isNullOrBlank() && preferredNoise != "none"))
+        val coarseJunk = if (useMaskCoarse) profiles.firstOrNull { !it.isEmpty } else null
+        val coarseLabel = coarseJunk?.let { "шум ${JunkLibrary.nameOf(it)}" } ?: "без шума"
+        val coarse = prober.scan(pool, cfg.account, peer, junk = coarseJunk, isCancelled = { !live() })
         if (!live()) return emptyList()
         val alive = coarse
             .filter { it.bestVerdict == Verdict.HANDSHAKE_OK || it.bestVerdict == Verdict.COOKIE_REPLY }
             .sortedBy { it.minRtt ?: Double.MAX_VALUE }
-        TunnelDebug.stage("подбор сервиса: на рукопожатие без шума ответили ${alive.size} из ${pool.size} точек")
-        // Без шума не ответил никто — сеть режет голый WireGuard: подробно смотрим точки пула с шумом.
+        TunnelDebug.stage("подбор сервиса: на рукопожатие ($coarseLabel) ответили ${alive.size} из ${pool.size} точек")
+        // Не ответил никто — подробно смотрим точки пула со всеми профилями шума.
         val ranked = if (alive.isNotEmpty()) alive.map { it.endpoint } else pool
         // Поиск выхода за рубежом (с 1.10.34): сначала по одной точке из каждой подсети — у одной
         // подсети одна площадка, и десять быстрых адресов из одной подсети дали бы десять Москв.
@@ -6038,10 +6111,7 @@ class WarpVpnService : VpnService() {
         } else {
             ranked.take(RESCUE_REFINE)
         }
-        val profiles = rescueProfiles(cfg)
         TunnelDebug.stage("подбор сервиса: шум по порядку — " + profiles.joinToString { JunkLibrary.nameOf(it) })
-        val warp = isWarpPeer(cfg)
-        val net = memoryNetKind()
         val found = ArrayList<RescuePoint>()
         // Подсети, о которых уже известно «выход в России», — поиск выхода за рубежом их пропускает.
         val russianNets = HashSet<String>()
@@ -6195,6 +6265,7 @@ class WarpVpnService : VpnService() {
         failoverPos = -1
         cycleSilent.clear()
         cycleTried.clear()
+        cycleSwitchedNoise = false
         // Не «с нуля»: иначе переподъём начал бы с точки, запомненной для этой сети, а она — из
         // очереди, которая только что не работала.
         rotationsSinceUp = 1
@@ -6443,6 +6514,7 @@ class WarpVpnService : VpnService() {
             copy
         }
         cycleTried.clear()
+        cycleSwitchedNoise = false
         // Поднялась точка, которая в этом же цикле молчала, — значит, молчала не она, а сеть
         // (с 1.10.42; то же правило, что у дозора). Журнал 24.11, 09:45:55–09:46:09: четыре точки
         // подряд не ответили, а через полминуты первая из них подняла туннель за 118 мс. Все четыре
@@ -6521,6 +6593,45 @@ class WarpVpnService : VpnService() {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
 
+    /** Сессия умерла на текущей точке (rekey не прошёл / тишина), а не сеть переключилась. */
+    private fun isSessionDead(why: String): Boolean =
+        why.startsWith("сессия не пересогласовывается") ||
+            why.contains("молчит") ||
+            why.contains("перестал отвечать")
+
+    /**
+     * Все точки в цикле промолчали с текущим шумом — до запуска долгого полного подбора один раз
+     * пробуем запасной профиль шума (например, tls-fixed вместо chrome:apteka.ru) на первых двух точках.
+     */
+    private fun switchCycleNoise(): String? {
+        if (cycleSwitchedNoise || cycleSilent.size < 2) return null
+        val text = lastConfigText ?: return null
+        val cfg = runCatching { WgConf.toWarpConfig("failover", text) }.getOrNull() ?: return null
+        if (!isWarpPeer(cfg)) return null
+        val alt = rescueProfiles(cfg).firstOrNull { !it.isEmpty && !sameJunk(it, cfg.junk) } ?: return null
+        val top = failoverOrder.take(2).ifEmpty { listOfNotNull(currentEndpointLine()) }
+        val firstLine = top.firstOrNull() ?: return null
+        val firstEp = parseEndpoint(firstLine) ?: return null
+        val rendered = runCatching { WgConf.render(cfg.copy(endpoint = firstEp, junk = alt)) }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        cycleSwitchedNoise = true
+        lastConfigText = rendered
+        failoverOrder = top
+        failoverPos = 0
+        cycleTried.clear()
+        rotationsSinceUp = 1
+        netRestartAttempts = 0
+        forceFastRetry = true
+        val noiseName = JunkLibrary.nameOf(alt)
+        TunnelDebug.stage(
+            "все точки промолчали с текущим шумом — до полного подбора пробую шум $noiseName на $firstLine"
+        )
+        TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_RECONNECTING
+        TunnelState.status = "пробую $firstLine ($noiseName)"
+        postNotification(TunnelState.status)
+        return firstLine
+    }
+
     /**
      * Следующая точка из очереди последнего подключения: (адрес, готовый текст конфига).
      *
@@ -6544,7 +6655,7 @@ class WarpVpnService : VpnService() {
         for (step in 1..failoverOrder.size) {
             val idx = (from + step).mod(failoverOrder.size)
             val host = failoverOrder[idx]
-            if (host == current) continue
+            if (host == current || host in cycleTried) continue
             failoverPos = idx
             return host to swapEndpointLine(text, host)
         }
@@ -6695,9 +6806,10 @@ class WarpVpnService : VpnService() {
         var errorPasses = 0
         Thread.sleep(SENTRY_FIRST_MS)
         while (alive()) {
-            // Только при живом туннеле и настоящей сети: во время переподъёма пробы бессмысленны.
+            // Только при живом туннеле, настоящей сети и включённом экране: ночью с погашенным
+            // экраном дозор не будит модем ради проверки соседних точек.
             // На медленной связи (с 1.10.40) не ходит: пробы под нагрузкой метили бы живые точки молчащими.
-            if (TunnelState.up && hasUsableNetwork() && !slowRadio()) {
+            if (TunnelState.up && hasUsableNetwork() && !slowRadio() && isScreenOn()) {
                 errorPasses = if (sentryPass(cfg, peerPublic, myEpoch) == SENTRY_ERRORS) errorPasses + 1 else 0
                 if (errorPasses >= 3) {
                     sentryOff = true

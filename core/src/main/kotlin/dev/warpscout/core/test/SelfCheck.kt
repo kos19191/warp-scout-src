@@ -1005,11 +1005,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         }
         val local: (String) -> List<String> = { listOf("127.0.0.1") }
         val page = ByteArray(64 * 1024) { 'a'.code.toByte() }
-        val server = HttpLoopback { path, _, out ->
+        val server = HttpLoopback { path, reqHeaders, out ->
             when (path) {
                 "/page" -> {
-                    out.write("HTTP/1.1 200 OK\r\nContent-Length: ${page.size}\r\n\r\n".toByteArray())
-                    out.write(page)
+                    val badEnc = reqHeaders["accept-encoding"]?.contains("identity", ignoreCase = true) == true
+                    if (badEnc) {
+                        out.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                    } else {
+                        out.write("HTTP/1.1 200 OK\r\nContent-Length: ${page.size}\r\n\r\n".toByteArray())
+                        out.write(page)
+                    }
                 }
                 "/go" -> out.write("HTTP/1.1 302 Found\r\nLocation: /page\r\nContent-Length: 0\r\n\r\n".toByteArray())
                 "/deny" -> out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".toByteArray())
@@ -1181,10 +1186,22 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         fastAuto.setAuto(mapOf(insta to e.SECOND))
         val nonSynFast = syn(41002, "157.240.1.175").also { it[33] = 0x10 }
         val v6Fast = tcpSyn6("2606:4700:110::2", "2a03:2880::1")
+        check(
+            "автовыбор: проба Facebook использует robots.txt (без HTTP 400 от Proxygen)",
+            a.probeFor("Facebook")?.url == "https://www.facebook.com/robots.txt"
+        )
         check("AppExitTable: non-SYN TCP и IPv6 в авто-режиме не дёргают owner()",
             fastAuto.decide(nonSynFast, nonSynFast.size, 0) == 0 &&
                 fastAuto.decide(v6Fast, v6Fast.size, 0) == 0 &&
                 autoAsked == 0)
+
+        var rstAsked = 0
+        val rstManual = dev.warpscout.core.tunnel.AppExitTable(
+            mapOf(insta to e.SECOND), owner = { _, _, _ -> rstAsked++; insta }
+        )
+        val rstPkt = syn(41099, "157.240.1.176").also { it[33] = 0x04 }
+        check("AppExitTable: неизвестный TCP RST не дёргает owner()",
+            rstManual.decide(rstPkt, rstPkt.size, 0) == 0 && rstAsked == 0)
 
         val heldPacket = syn(43100, "8.8.8.8")
         val heldInput = object : java.io.InputStream() {

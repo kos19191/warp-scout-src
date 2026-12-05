@@ -289,10 +289,16 @@ class DataPlane(
     private var suspectReported: Boolean = false
 
     /** Сколько раз подряд не удалось пересогласовать сессию (rekey). */
+    @Volatile
     private var rekeyFailures = 0
 
     /** Про «rekey не проходит, а данные идут» уже написали — до следующего удачного rekey молчим. */
+    @Volatile
     private var slowRekeySaid = false
+
+    /** Про просроченную сессию (> rejectAfterMs) уже предупредили. */
+    @Volatile
+    private var warnedExpiry = false
 
     /**
      * Будильник таймера (с 1.10.40). Таймер спит до ближайшего события, в тишине — до минуты. Если
@@ -442,7 +448,7 @@ class DataPlane(
             } catch (e: InterruptedException) {
                 stopped = true   // штатная остановка
             }
-        }, "ws-tun-in").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
+        }, "ws-tun-in").apply { isDaemon = true; priority = Thread.NORM_PRIORITY + 2; start() }
 
         if (!negotiate(initial = true)) {
             log("handshake не прошёл — туннель не поднят")
@@ -461,7 +467,7 @@ class DataPlane(
                 stopped = true   // штатная остановка, а не сбой
             }
         }, "ws-tun-timer").apply { isDaemon = true; start() }
-        val sender = Thread({ tunToUdp() }, "ws-tun-out").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
+        val sender = Thread({ tunToUdp() }, "ws-tun-out").apply { isDaemon = true; priority = Thread.NORM_PRIORITY + 2; start() }
 
         reader.join()
         sender.join(1000)
@@ -756,24 +762,70 @@ class DataPlane(
      * Вызывается из двух мест: таймера (плановый rekey) и отправителя (первый пакет после простоя).
      * Замок нужен потому, что handshake — это обмен по общему `handshakeInbox`: два одновременных
      * вызывающих съели бы ответы друг друга. Повтор чаще, чем раз в `rekeyRetryMs`, не начинаем —
-     * иначе при молчащем сервере отправитель вставал бы на полный таймаут на каждом пакете.
+     * иначе при молчащем сервере отправитель и таймер запускали бы по 5–6 циклов подряд вместо двух.
      */
     private fun rekey(force: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
-        if (!force && now - lastRekeyAttemptAt < settings.rekeyRetryMs) return false
+        if (!force && lastRekeyAttemptAt > 0L && now - lastRekeyAttemptAt < settings.rekeyRetryMs) return false
         // Какая сессия была, когда решили пересогласовать. Таймер и отправитель могут решить это
         // одновременно: один делает handshake, второй ждёт замка — и раньше, дождавшись, делал
         // второй handshake подряд (Диагностика-8: 03:28:27 и 07:18:22, два rekey с разницей
         // 0,12 с). Если сессию за это время уже сменили, она свежая, и второй handshake не нужен.
         val sessionAtCall = sessionStartedAt
-        return synchronized(rekeyLock) {
+        var fatalReason: String? = null
+        val ok = synchronized(rekeyLock) {
             if (stopped) return@synchronized false
             if (sessionStartedAt != sessionAtCall) return@synchronized true
             val again = System.currentTimeMillis()
-            if (!force && again - lastRekeyAttemptAt < settings.rekeyRetryMs) return@synchronized false
+            if (!force && lastRekeyAttemptAt > 0L && again - lastRekeyAttemptAt < settings.rekeyRetryMs) {
+                return@synchronized false
+            }
+            val age = if (sessionStartedAt == 0L) 0L else again - sessionStartedAt
+            if (age >= settings.rejectAfterMs && !warnedExpiry) {
+                warnedExpiry = true
+                log("сессия старше ${settings.rejectAfterMs / 1000} с — сервер её уже мог выбросить, пересогласовываю")
+            }
             lastRekeyAttemptAt = again
-            negotiate(initial = false)
+            val succeeded = negotiate(initial = false)
+            // Отмечаем конец попытки: на медленной связи сам handshake длится дольше rekeyRetryMs,
+            // и иначе следующий цикл стартовал бы без паузы.
+            val after = System.currentTimeMillis()
+            lastRekeyAttemptAt = after
+            if (succeeded) {
+                warnedExpiry = false
+                rekeyFailures = 0
+                slowRekeySaid = false
+            } else if (!stopped) {
+                lastRekeyFailure = failureReason ?: "rekey не удался"
+                rekeyFailures += 1
+                log("rekey не удался: ${lastRekeyFailure}")
+                // Два провала пересогласования подряд (независимо от того, кто его вызвал — таймер
+                // или отправитель) — сессия мертва, хотя туннель числится поднятым.
+                // Но не тогда, когда сервер, пока мы ждали ответа на rekey, слал данные по нынешней
+                // сессии, а она ещё не просрочена (с 1.10.40): путь жив, просто ответ идёт дольше окна.
+                if (rekeyFailures >= 2) {
+                    val alive = lastRxAt >= again
+                    val sessionAge = if (sessionStartedAt == 0L) 0L else after - sessionStartedAt
+                    if (alive && sessionAge < settings.rejectAfterMs) {
+                        if (!slowRekeySaid) {
+                            slowRekeySaid = true
+                            log(
+                                "rekey не проходит ($rekeyFailures раза подряд), но данные по нынешней сессии идут — " +
+                                    "сеть медленная, туннель не рву: пробую ещё, пока сессии нет ${settings.rejectAfterMs / 1000} с"
+                            )
+                        }
+                    } else {
+                        rekeyFailures = 0
+                        val reason = "сессия не пересогласовывается: $lastRekeyFailure"
+                        log(reason)
+                        fatalReason = reason
+                    }
+                }
+            }
+            succeeded
         }
+        fatalReason?.let { onFatal?.invoke(it) }
+        return ok
     }
 
     /**
@@ -781,8 +833,6 @@ class DataPlane(
      * секунд и не должно останавливать пересылку.
      */
     private fun timerLoop() {
-        var lastAttemptAt = 0L
-        var warnedExpiry = false
         while (!stopped) {
             // Раньше здесь было Thread.sleep(200): поток просыпался пять раз в секунду всё время,
             // пока поднят туннель, — только чтобы посмотреть на часы. Теперь спим ровно до
@@ -804,10 +854,14 @@ class DataPlane(
             // пересогласовываем: радио за это время успевает уснуть, а модем — не просыпается.
             val idleFor = if (lastUserTrafficAt == 0L) Long.MAX_VALUE else now - lastUserTrafficAt
             val idleAndQuiet = idleFor >= settings.rekeyAfterMs
-            val nextRekeyAt = if (age >= settings.rekeyAfterMs) now else {
+            val lastAttemptAt = lastRekeyAttemptAt
+            val nextRekeyAt = if (age >= settings.rekeyAfterMs) {
+                if (lastAttemptAt == 0L || now - lastAttemptAt >= settings.rekeyRetryMs) now
+                else lastAttemptAt + settings.rekeyRetryMs
+            } else {
                 val wait = settings.rekeyAfterMs - age
                 if (lastAttemptAt == 0L || now - lastAttemptAt >= settings.rekeyRetryMs) now + wait
-                else lastAttemptAt + settings.rekeyRetryMs
+                else maxOf(now + wait, lastAttemptAt + settings.rekeyRetryMs)
             }
             // Спим до ближайшего события. Верхняя граница — минута, чтобы смена настроек и
             // остановка туннеля замечались быстро, нижняя — чтобы не крутиться вхолостую.
@@ -835,48 +889,8 @@ class DataPlane(
                 continue
             }
 
-            if (age >= settings.rekeyAfterMs && now - lastAttemptAt >= settings.rekeyRetryMs) {
-                lastAttemptAt = now
-                if (age >= settings.rejectAfterMs && !warnedExpiry) {
-                    warnedExpiry = true
-                    log("сессия старше ${settings.rejectAfterMs / 1000} с — сервер её уже мог выбросить, пересогласовываю")
-                }
-                if (!rekey(force = true)) {
-                    lastRekeyFailure = failureReason ?: "rekey не удался"
-                    rekeyFailures += 1
-                    log("rekey не удался: ${lastRekeyFailure}")
-                    // Два провала пересогласования подряд — сессия мертва, хотя туннель числится
-                    // поднятым. Именно так выглядит «подключено, но ничего не открывается».
-                    //
-                    // Но не тогда, когда сервер, пока мы ждали ответа на rekey, слал данные по нынешней
-                    // сессии, а она ещё не просрочена (с 1.10.40): путь жив, просто ответ идёт дольше
-                    // окна — так бывает на H/H+ под нагрузкой. Раньше такой туннель рвали (журнал 23.11,
-                    // 15:13 и 15:50), а переподъём на медленной сети стоил секунды и обрыв всех
-                    // соединений. Просроченную сессию сервер уже не примет — тогда рвём, как раньше.
-                    if (rekeyFailures >= 2) {
-                        val after = System.currentTimeMillis()
-                        val alive = lastRxAt >= now
-                        val sessionAge = if (sessionStartedAt == 0L) 0L else after - sessionStartedAt
-                        if (alive && sessionAge < settings.rejectAfterMs) {
-                            if (!slowRekeySaid) {
-                                slowRekeySaid = true
-                                log(
-                                    "rekey не проходит ($rekeyFailures раза подряд), но данные по нынешней сессии идут — " +
-                                        "сеть медленная, туннель не рву: пробую ещё, пока сессии нет ${settings.rejectAfterMs / 1000} с"
-                                )
-                            }
-                        } else {
-                            rekeyFailures = 0
-                            val reason = "сессия не пересогласовывается: $lastRekeyFailure"
-                            log(reason)
-                            onFatal?.invoke(reason)
-                        }
-                    }
-                } else {
-                    warnedExpiry = false
-                    rekeyFailures = 0
-                    slowRekeySaid = false
-                }
+            if (age >= settings.rekeyAfterMs && (lastAttemptAt == 0L || now - lastAttemptAt >= settings.rekeyRetryMs)) {
+                rekey(force = false)
                 continue
             }
 
@@ -889,7 +903,7 @@ class DataPlane(
             // например, rekey только что провалился и до повтора ещё несколько секунд. Без этой
             // паузы цикл крутится без сна и держит процессор занятым всё окно повтора — а это
             // ровно те моменты, когда сессия восстанавливается после сбоя.
-            val untilRetry = (lastAttemptAt + settings.rekeyRetryMs) - System.currentTimeMillis()
+            val untilRetry = (lastRekeyAttemptAt + settings.rekeyRetryMs) - System.currentTimeMillis()
             if (untilRetry > 0) runCatching { Thread.sleep(untilRetry.coerceAtMost(1_000L)) }
         }
     }

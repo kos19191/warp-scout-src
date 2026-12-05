@@ -55,7 +55,7 @@ object AppAuto {
     val PROBES: List<Probe> = listOf(
         Probe("YouTube", "https://www.youtube.com/"),
         Probe("Instagram", "https://www.instagram.com/"),
-        Probe("Facebook", "https://www.facebook.com/"),
+        Probe("Facebook", "https://www.facebook.com/robots.txt"),
         Probe("WhatsApp", "https://web.whatsapp.com/"),
         Probe("X", "https://x.com/"),
         Probe("Discord", "https://discord.com/api/v9/gateway"),
@@ -220,7 +220,7 @@ object AppAuto {
             "Host: ${t.hostHeader}\r\n" +
             "User-Agent: Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36\r\n" +
             "Accept: text/html,application/json,*/*\r\n" +
-            "Accept-Encoding: identity\r\n" +
+            "Accept-Language: en-US,en;q=0.9\r\n" +
             "Connection: close\r\n\r\n"
 
     private fun brief(e: Exception): String = (e.javaClass.simpleName + " " + e.message.orEmpty()).trim().take(70)

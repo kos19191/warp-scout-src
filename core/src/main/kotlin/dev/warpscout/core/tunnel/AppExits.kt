@@ -348,6 +348,11 @@ class AppExitTable(
                     ((p[18].toInt() and 0xFF) shl 8) or (p[19].toInt() and 0xFF)
                 scratchV4.set(proto, srcIp, sport, dstIp, dport)
                 v4Flows[scratchV4] ?: run {
+                    // Одиночный TCP RST для неизвестного (уже закрытого) соединения: владелец
+                    // в ядре обычно уже отсутствует, и менять выход для сброса бессмысленно.
+                    if (proto == FlowKey.TCP && len >= ihl + 14 && (p[ihl + 13].toInt() and 0x04) != 0) {
+                        return base
+                    }
                     // Без ручных правил и без ограничения по адресу (только автовыбор) новые
                     // уже-идущие TCP-потоки (без SYN) и потоки во время linger гарантированно AUTO:
                     // не тратим 2–5 мс на Binder-запрос getConnectionOwnerUid.
