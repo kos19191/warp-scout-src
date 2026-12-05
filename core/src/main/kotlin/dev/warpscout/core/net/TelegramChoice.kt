@@ -77,6 +77,55 @@ object TelegramChoice {
         (warpVerdict == TelegramMedia.FAIL || warpVerdict == TelegramMedia.STALL) &&
             (secondVerdict == TelegramMedia.OK || secondVerdict == TelegramMedia.SLOW)
 
+    /** Порог «сильно тормозит» (Кбит/с): при такой скорости фото и видео в Telegram практически стоят. */
+    const val SEVERE_SLOW_KBPS = 500
+
+    /** Есть смысл сравнить WARP со вторым выходом: отказ, зависание или тяжёлое торможение/рывки. */
+    fun shouldCompare(verdict: Int, kbps: Int, maxGapMs: Long): Boolean =
+        verdict == TelegramMedia.FAIL ||
+            verdict == TelegramMedia.STALL ||
+            (verdict == TelegramMedia.SLOW && ((kbps in 0 until SEVERE_SLOW_KBPS) || maxGapMs >= TelegramMedia.JERK_MS))
+
+    /**
+     * Автоматический переход на второй выход с учётом скорости и пауз (с 1.10.51-beta4-4):
+     *  • WARP не ответил или встал ([TelegramMedia.FAIL]/[TelegramMedia.STALL]) → достаточно, чтобы второй выход загружал данные;
+     *  • WARP сильно тормозит (< [SEVERE_SLOW_KBPS] Кбит/с или рывки >= [TelegramMedia.JERK_MS] мс) →
+     *    переключаем, только если второй выход заметно лучше ([secondHelps]).
+     */
+    fun shouldFailover(
+        warpVerdict: Int,
+        warpKbps: Int,
+        warpMaxGapMs: Long,
+        secondVerdict: Int,
+        secondKbps: Int,
+    ): Boolean {
+        if (shouldFailover(warpVerdict, secondVerdict)) return true
+        if (warpVerdict != TelegramMedia.SLOW) return false
+        val severe = (warpKbps in 0 until SEVERE_SLOW_KBPS) || warpMaxGapMs >= TelegramMedia.JERK_MS
+        return severe && secondHelps(warpVerdict, warpKbps, secondVerdict, secondKbps)
+    }
+
+    /**
+     * Возвращать ли Telegram со второго выхода обратно на WARP без пинг-понга (с 1.10.51-beta4-4):
+     *  • WARP снова OK — возвращаем;
+     *  • WARP не отвечает или встаёт — остаёмся на втором выходе;
+     *  • второй выход стал хуже WARP ([secondWorse]) — возвращаем;
+     *  • WARP медленный, но [shouldFailover] против текущего второго выхода уже не выполняется — возвращаем.
+     */
+    fun shouldReturnToWarp(
+        warpVerdict: Int,
+        warpKbps: Int,
+        warpMaxGapMs: Long,
+        secondVerdict: Int,
+        secondKbps: Int,
+    ): Boolean {
+        if (warpVerdict == TelegramMedia.OK) return true
+        if (warpVerdict == TelegramMedia.FAIL || warpVerdict == TelegramMedia.STALL) return false
+        if (secondWorse(warpVerdict, warpKbps, secondVerdict, secondKbps)) return true
+        return warpVerdict == TelegramMedia.SLOW &&
+            !shouldFailover(warpVerdict, warpKbps, warpMaxGapMs, secondVerdict, secondKbps)
+    }
+
     /** Через Москву плохо — есть смысл проверить второй выход. */
     fun poor(verdict: Int): Boolean =
         verdict == TelegramMedia.SLOW || verdict == TelegramMedia.STALL || verdict == TelegramMedia.FAIL

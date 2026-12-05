@@ -197,6 +197,30 @@ data class JunkProfile(
     val note: String = ""
 ) {
     val isEmpty: Boolean get() = i1.isEmpty() && i2.isEmpty()
+
+    /**
+     * Канонический ключ параметров шума без имени профиля (с 1.10.51-beta4-4): импортированный
+     * конфиг («imported») и встроенный профиль («chrome:apteka.ru») с одинаковыми I1/I2 и AWG
+     * для handshake и DPI идентичны и не должны занимать два слота в переборе точек.
+     */
+    fun wireSignature(): String {
+        if (isEmpty && awg.jc == 0 && awg.s1 == 0 && awg.s2 == 0 && awg.s3 == 0 && awg.s4 == 0 &&
+            awg.h1 == 1 && awg.h2 == 2 && awg.h3 == 3 && awg.h4 == 4 && awg.extra.isEmpty()
+        ) return "none"
+        return buildString {
+            append(JunkChunk.renderAll(i1))
+            append('|')
+            append(JunkChunk.renderAll(i2))
+            append('|')
+            append(awg.jc).append(',').append(awg.jmin).append(',').append(awg.jmax).append(',')
+            append(awg.s1).append(',').append(awg.s2).append(',').append(awg.s3).append(',').append(awg.s4).append(',')
+            append(awg.h1).append(',').append(awg.h2).append(',').append(awg.h3).append(',').append(awg.h4)
+            if (awg.extra.isNotEmpty()) {
+                append('|')
+                append(awg.extra.joinToString(";") { "${it.first}=${it.second}" })
+            }
+        }
+    }
 }
 
 enum class JunkKind { NONE, TLS, QUIC, SIP, HTTP, CUSTOM }

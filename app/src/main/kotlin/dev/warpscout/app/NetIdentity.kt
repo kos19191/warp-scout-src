@@ -144,6 +144,35 @@ object NetIdentity {
     }
 
     /**
+     * Поколение текущей активной (не VPN) мобильной сети: «5G», «LTE», «H+», «3G», …; пусто — Wi-Fi
+     * или система не сказала. Используется интерфейсом, чтобы на H+/3G давать сервису дождаться
+     * рукопожатия (с 1.10.51-beta4-4).
+     */
+    fun currentRadio(context: Context): String = runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching ""
+        val active = cm.activeNetwork
+        val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+        if (active != null && activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            return@runCatching if (kindOf(activeCaps) == MOBILE) radioOf(context, active) else ""
+        }
+        @Suppress("DEPRECATION")
+        val candidates = cm.allNetworks.mapNotNull { n ->
+            val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            val rank = when (kindOf(caps)) {
+                WIFI -> 0
+                ETHERNET -> 1
+                MOBILE -> 2
+                else -> 3
+            }
+            Triple(n, caps, rank)
+        }.sortedBy { it.third }
+        val best = candidates.firstOrNull() ?: return@runCatching ""
+        if (kindOf(best.second) == MOBILE) radioOf(context, best.first) else ""
+    }.getOrDefault("")
+
+    /**
      * Медленная мобильная связь — H+ и всё, что старше. На ней задержка под нагрузкой доходит до
      * секунд, а полоса — до единиц мегабит (журнал 23.11: пинг 1157 мс, замер 310 Кбит/с).
      */

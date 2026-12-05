@@ -1203,6 +1203,49 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("AppExitTable: неизвестный TCP RST не дёргает owner()",
             rstManual.decide(rstPkt, rstPkt.size, 0) == 0 && rstAsked == 0)
 
+        // beta4-4: Telegram auto-failover при restrictAddressRouting = true, severe SLOW failover,
+        // wireSignature дедупликация и resolveActiveProfiles без воскрешения замерзающего none.
+        val tgUid = 10250
+        val scopedAuto = dev.warpscout.core.tunnel.AppExitTable(
+            emptyMap(),
+            owner = { _, local, _ -> if (local.port == 44100 || local.port == 44101) tgUid else -1 },
+            addressScopedUids = setOf(browserUid),
+            restrictAddressRouting = true,
+        )
+        scopedAuto.setAuto(mapOf(tgUid to e.SECOND))
+        val tgNewSyn = syn(44100, "149.154.167.99")
+        val tgOldAck = syn(44101, "149.154.167.99").also { it[33] = 0x10 }
+        check("Telegram auto + restrictAddressRouting: новый SYN идёт во второй выход, старый ACK остаётся в WARP",
+            scopedAuto.decide(tgNewSyn, tgNewSyn.size, 1) == 1 &&
+                scopedAuto.decide(tgOldAck, tgOldAck.size, 1) == 0)
+
+        val tc = dev.warpscout.core.net.TelegramChoice
+        val tm = dev.warpscout.core.net.TelegramMedia
+        check("Telegram severe SLOW: 126 Кбит/с сравнивается и переключается при OK на втором выходе",
+            tc.shouldCompare(tm.SLOW, 126, 200L) &&
+                tc.shouldFailover(tm.SLOW, 126, 200L, tm.OK, 2400) &&
+                !tc.shouldReturnToWarp(tm.SLOW, 126, 200L, tm.OK, 2400))
+        check("Telegram mild SLOW: 700 Кбит/с без рывков не дёргает переключение; при OK на WARP возвращается",
+            !tc.shouldCompare(tm.SLOW, 700, 200L) &&
+                !tc.shouldFailover(tm.SLOW, 700, 200L, tm.OK, 2400) &&
+                tc.shouldReturnToWarp(tm.OK, 2000, 100L, tm.OK, 2500))
+        check("Telegram SLOW с рывками (>= 1200 мс): сравнивается и переключается при OK на втором выходе",
+            tc.shouldCompare(tm.SLOW, 800, 1500L) &&
+                tc.shouldFailover(tm.SLOW, 800, 1500L, tm.OK, 2400))
+
+        val chrome = dev.warpscout.core.junk.JunkLibrary.chrome()
+        val importedSame = chrome.copy(name = "imported")
+        check("JunkProfile.wireSignature: imported и chrome:apteka.ru с теми же I1/AWG дают один ключ",
+            chrome.wireSignature() == importedSame.wireSignature() &&
+                dev.warpscout.core.junk.JunkLibrary.none().wireSignature() == "none")
+
+        val activeAfterFreeze = dev.warpscout.core.tune.resolveActiveProfiles(
+            listOf(dev.warpscout.core.junk.JunkLibrary.none()),
+            setOf("none")
+        )
+        check("AutoTuner resolveActiveProfiles: при замороженном none подставляет маски, а не none",
+            activeAfterFreeze.isNotEmpty() && activeAfterFreeze.none { it.isEmpty || it.name == "none" })
+
         val heldPacket = syn(43100, "8.8.8.8")
         val heldInput = object : java.io.InputStream() {
             private var sent = false

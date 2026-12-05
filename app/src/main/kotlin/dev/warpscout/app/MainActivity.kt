@@ -6056,7 +6056,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     }
                 }
                 TunnelDebug.stage("точка $n/${candidates.size}: ${cfg.endpoint.render()}, шум ${cfg.junk.name}")
-                val ok = runCatching { tunnel.startAndAwait(cfg, 5000, connectMark) { stopRequested() } }.getOrDefault(false)
+                // На H+/3G/2G сервис ждёт рукопожатия до 5,4 с — не обрубаем попытку интерфейсом
+                // раньше (с 1.10.51-beta4-4); если сервис сдастся раньше, startAndAwait выйдет сам.
+                val awaitMs = if (NetIdentity.isSlowRadio(NetIdentity.currentRadio(this))) 7_500 else 5_000
+                val ok = runCatching { tunnel.startAndAwait(cfg, awaitMs, connectMark) { stopRequested() } }.getOrDefault(false)
                 if (stopRequested(fresh = true)) break
                 if (ok) {
                     if (tunnel.status.contains("MASQUE", ignoreCase = true) ||
@@ -6409,22 +6412,36 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun tunnelCandidates(base: WarpConfig, preferred: WarpConfig? = null): List<WarpConfig> {
         val out = mutableListOf<WarpConfig>()
         val seen = HashSet<String>()
-        fun add(cfg: WarpConfig?) {
+        val netKey = runCatching { NetIdentity.currentKey(this) }.getOrDefault("")
+        val frozenHere = if (netKey.isBlank()) emptySet() else NoiseMemory.frozen(this, netKey)
+        val replacementMask: dev.warpscout.core.model.JunkProfile? = if (frozenHere.isEmpty()) null else runCatching {
+            val available = prefs.availableJunkProfiles
+            val prefName = NoiseMemory.preferred(this, netKey)
+            prefName?.takeIf { it !in frozenHere }?.let { name -> available.firstOrNull { it.name == name } }
+                ?: available.firstOrNull { !it.isEmpty && it.name !in frozenHere }
+                ?: JunkLibrary.chrome().takeIf { it.name !in frozenHere }
+        }.getOrNull()
+        fun add(cfg: WarpConfig?, allowFrozen: Boolean = false) {
             if (cfg == null || out.size >= MAX_ENDPOINT_TRIES) return
-            val key = pointKey(cfg)
-            if (seen.add(key)) out += cfg
+            // Если сервис всё равно заменит замерзающий шум на рабочий профиль из NoiseMemory,
+            // подменяем его ДО дедупликации (с 1.10.51-beta4-4): иначе один и тот же адрес с
+            // «imported», «chrome:apteka.ru» и «none» занимает три слота из шести.
+            val frozen = !allowFrozen && (cfg.junk.name in frozenHere || (cfg.junk.isEmpty && "none" in frozenHere))
+            val eff = if (frozen && replacementMask != null) cfg.copy(junk = replacementMask) else cfg
+            val key = pointKey(eff)
+            if (seen.add(key)) out += eff
         }
         fun addAll(list: List<WarpConfig?>) = list.forEach { add(it) }
 
         // 0) Выбор человека: нажатая строка топ-3. Она идёт первой и не сдвигается никакой
         //    статистикой — если человек показал пальцем, спорить не о чем.
-        add(preferred)
+        add(preferred, allowFrozen = true)
 
         // 0.5) Точка, которая уже работала на такой же сети. Адреса Cloudflare не универсальны:
         //    адрес, живой на домашнем Wi-Fi, может закрывать порт на мобильной сети. В журнале с
         //    улицы это стоило лишней попытки и секунд тишины при каждом переключении.
         runCatching {
-            val remembered = EndpointMemory.goodFor(this, NetIdentity.currentKey(this).ifBlank { netKindNow() })
+            val remembered = EndpointMemory.goodFor(this, netKey.ifBlank { netKindNow() })
             if (!remembered.isNullOrBlank()) {
                 val ep = WgConf.parseEndpoint(
                     if (remembered.contains(':')) remembered else "$remembered:2408"
@@ -6461,8 +6478,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val (host, port) = dials[(start + i) % dials.size]
             add(runCatching { base.copy(endpoint = dev.warpscout.core.model.Endpoint(host, port)) }.getOrNull())
         }
-        // 5) «чистые» варианты: на сетях с DPI отказ чаще всего даёт именно мусор
-        add(runCatching { base.copy(junk = JunkLibrary.none(), mtu = 1280) }.getOrNull())
+        // 5) «чистые» варианты: на сетях с DPI отказ чаще всего даёт именно мусор —
+        //    но если «none» на этой сети сам замерзает, не тратим на него слот.
+        if ("none" !in frozenHere) {
+            add(runCatching { base.copy(junk = JunkLibrary.none(), mtu = 1280) }.getOrNull())
+        }
         add(runCatching { base.copy(enableIpv6Address = false, mtu = 1280) }.getOrNull())
 
         // Точки, которые только что не поднялись, — в конец. Порядок остальных не меняем.
@@ -6489,14 +6509,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     /**
-     * Ключ точки: адрес, порт и профиль шума.
+     * Ключ точки: адрес, порт и фактические параметры шума (без имени профиля).
      *
-     * MTU сюда намеренно не входит. В журнале было видно, как перебор дважды подряд шёл на один и
-     * тот же адрес с одним и тем же шумом — конфиги отличались только MTU (1280 против 1420), и
-     * второй заход стоил ещё пяти секунд ожидания. Для handshake это одна и та же точка.
+     * MTU сюда намеренно не входит. Также «imported» и «chrome:apteka.ru» с одинаковыми I1/I2/AWG
+     * дают один ключ (с 1.10.51-beta4-4) — для handshake это одна и та же точка.
      */
     private fun pointKey(cfg: WarpConfig): String =
-        cfg.endpoint.render() + "|" + cfg.junk.name
+        cfg.endpoint.render() + "|" + cfg.junk.wireSignature()
 
     private fun endpointOf(text: String): dev.warpscout.core.model.Endpoint? {
         val t = text.trim()

@@ -144,28 +144,38 @@ object TelegramMedia {
     /**
      * TLS поверх обычного сокета (через туннель, если процесс в нём): соединяемся именно с адресом
      * IPv4, имя передаём в SNI и сверяем с сертификатом (цепочку проверяет системное хранилище).
+     * Если задан [beforeConnect], сокет привязывается к эфемерному локальному порту ДО connect()
+     * — сервис закрепляет по нему соединение замера за нужным выходом через TunDispatcher.pin,
+     * минуя addressScopedRouting и общие таблицы маршрутов (с 1.10.51-beta4-4).
      */
-    val TLS: Connector = Connector { ip, host, port, timeoutMs ->
-        val raw = Socket()
-        try {
-            raw.connect(InetSocketAddress(InetAddress.getByName(ip), port), timeoutMs)
-            raw.soTimeout = timeoutMs
-            val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, port, true) as SSLSocket
-            val params = ssl.sslParameters
-            params.serverNames = listOf(SNIHostName(host))
-            params.endpointIdentificationAlgorithm = "HTTPS"
-            ssl.sslParameters = params
-            ssl.startHandshake()
-            if (!certMatches(ssl.session, host)) {
-                runCatching { ssl.close() }
-                throw SSLPeerUnverifiedException("сертификат не для $host")
+    fun tlsConnector(beforeConnect: ((localPort: Int, ip: String, port: Int) -> Unit)? = null): Connector =
+        Connector { ip, host, port, timeoutMs ->
+            val raw = Socket()
+            try {
+                if (beforeConnect != null) {
+                    raw.bind(InetSocketAddress(0))
+                    beforeConnect(raw.localPort, ip, port)
+                }
+                raw.connect(InetSocketAddress(InetAddress.getByName(ip), port), timeoutMs)
+                raw.soTimeout = timeoutMs
+                val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, port, true) as SSLSocket
+                val params = ssl.sslParameters
+                params.serverNames = listOf(SNIHostName(host))
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                ssl.sslParameters = params
+                ssl.startHandshake()
+                if (!certMatches(ssl.session, host)) {
+                    runCatching { ssl.close() }
+                    throw SSLPeerUnverifiedException("сертификат не для $host")
+                }
+                ssl
+            } catch (e: Exception) {
+                runCatching { raw.close() }
+                throw e
             }
-            ssl
-        } catch (e: Exception) {
-            runCatching { raw.close() }
-            throw e
         }
-    }
+
+    val TLS: Connector = tlsConnector(null)
 
     /** Имя [host] есть в сертификате сервера (subjectAltName; «*.» — ровно один уровень). */
     fun certMatches(session: SSLSession, host: String): Boolean {

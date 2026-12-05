@@ -234,6 +234,27 @@ class Engine(private val context: Context) {
         if (frozenHere.isNotEmpty()) {
             sink.log("на этой сети замерзает шум: ${frozenHere.joinToString(", ")} — подбор его пропустит")
         }
+        val excludedJunk = withProxy.excludeJunk + frozenHere
+        // Если в настройках был отмечен только замерзающий шум (например, один «none»), не даём
+        // подбору вернуться к нему: подставляем известный рабочий профиль сети и базовые маски (с 1.10.51-beta4-4).
+        val effectiveJunkProfiles = if (withProxy.junkProfiles.any { it.name !in excludedJunk }) {
+            withProxy.junkProfiles
+        } else {
+            val available = runCatching { prefs.availableJunkProfiles }.getOrDefault(emptyList())
+            val preferredName = if (netKey.isBlank()) null else NoiseMemory.preferred(context, netKey)
+            val preferredProfile = preferredName?.takeIf { it !in excludedJunk }?.let { name ->
+                available.firstOrNull { it.name == name }
+            }
+            val masks = (listOfNotNull(preferredProfile) + available.filter { !it.isEmpty && it.name !in excludedJunk })
+                .distinctBy { it.name }
+                .take(4)
+            if (masks.isNotEmpty()) {
+                sink.log("выбранный шум замерзает на этой сети — для подбора беру маски: ${masks.joinToString(", ") { it.name }}")
+                masks
+            } else {
+                withProxy.junkProfiles
+            }
+        }
         // Выход на этой сети в прошлый раз был в России (с 1.10.34, см. SiteMemory): быстрый старт с
         // московскими точками не принимаем — раз в сутки на сеть подбор смотрит весь пул, ищет выход
         // за рубежом. Журнал 23.11: через Москву медиа Telegram грузилось «через раз и рывками».
@@ -246,8 +267,9 @@ class Engine(private val context: Context) {
             )
         }
         val withCache = withProxy.copy(
-            cachedStart = TuningCache.cachedStart(context, withProxy.junkProfiles),
-            excludeJunk = withProxy.excludeJunk + frozenHere,
+            junkProfiles = effectiveJunkProfiles,
+            cachedStart = TuningCache.cachedStart(context, effectiveJunkProfiles),
+            excludeJunk = excludedJunk,
             seekAbroad = seekAbroad
         )
         val result = try {

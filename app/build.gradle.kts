@@ -12,8 +12,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Beta4-3: screen-off probe gating, fast failover/rekey, Facebook probe fix, PM cache & pollfd reuse.
-        versionCode = 154
-        versionName = "1.10.51-beta4-3"
+        versionCode = 155
+        versionName = "1.10.51-beta4-4"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

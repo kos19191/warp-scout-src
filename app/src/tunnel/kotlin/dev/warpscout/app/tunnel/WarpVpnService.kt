@@ -1220,7 +1220,7 @@ class WarpVpnService : VpnService() {
         val multiExit = (primaryProton || secondCfg != null) && !router.isEmpty
         tgViaSecond = multiExit && tgWanted
         TunnelState.tgSecond = tgViaSecond
-        probeHosts.clear()
+        appAutoUidRules = emptyMap()
         siteSaid = ""
         tgFarSaid = false
         // Говорим и про выключенный второй выход: иначе «две цепочки рукопожатий в журнале»
@@ -1659,7 +1659,10 @@ class WarpVpnService : VpnService() {
                                 if (rounds > 0) {
                                     TunnelDebug.stage("второй выход снова работает: $label (с $rounds-го повтора) — его сайты и приложения снова идут через него")
                                 }
-                                if (myEpoch == epoch.get()) TunnelState.second = TunnelStatus.SECOND_UP
+                                if (myEpoch == epoch.get()) {
+                                    TunnelState.second = TunnelStatus.SECOND_UP
+                                    runCatching { syncAppAutoRules() }
+                                }
                             }
                             line.contains("не прошёл") || line.contains("невозможен") ->
                                 // С 1.10.26 метка времени в инициации — стандартная TAI64N. Свой сервер
@@ -1793,6 +1796,7 @@ class WarpVpnService : VpnService() {
                         // ждём, очередь на паузе: сайты второго выхода идут через WARP, «только второй выход» ждёт.
                         lane2.paused = true
                         TunnelState.second = TunnelStatus.SECOND_FAILED
+                        runCatching { syncAppAutoRules() }
                         if (ProtonFree.isProton(serviceSettings().secondConf) && !protonDownNotified) {
                             protonDownNotified = true
                             postProtonDownNotice()
@@ -1828,7 +1832,10 @@ class WarpVpnService : VpnService() {
                 }
                 // Очередь закрываем: диспетчер увидит это и вернёт подсети в основной туннель.
                 runCatching { lane2.close() }
-                if (alive()) TunnelState.second = TunnelStatus.SECOND_FAILED
+                if (alive()) {
+                    TunnelState.second = TunnelStatus.SECOND_FAILED
+                    runCatching { syncAppAutoRules() }
+                }
                 TunnelDebug.stage("второй выход остановлен: прошло $totalUp вверх / $totalDown вниз")
             }.apply { isDaemon = true; name = "warpscout-vpn-2" }
             val ownsSecond = synchronized(life) {
@@ -2875,14 +2882,53 @@ class WarpVpnService : VpnService() {
         return out
     }
 
+    /** Автоправила сервисов из AppAuto (без Telegram — он объединяется в [syncAppAutoRules]). */
+    @Volatile
+    private var appAutoUidRules: Map<Int, Int> = emptyMap()
+
+    /** UID установленных клиентов Telegram в текущей области туннелирования (с 1.10.51-beta4-4). */
+    private fun telegramUids(): Set<Int> {
+        val settings = serviceSettings()
+        val pkgs: Collection<String> = when (settings.appsMode) {
+            ServiceSettings.APPS_ONLY -> settings.appsSelected.filter { AppServices.serviceOf(it)?.title == "Telegram" }
+            else -> AppServices.SERVICES.firstOrNull { it.title == "Telegram" }?.packages.orEmpty()
+        }
+        val uids = LinkedHashSet<Int>()
+        for (pkg in pkgs) {
+            if (settings.appsMode == ServiceSettings.APPS_EXCEPT && pkg in settings.appsSelected) continue
+            val info = resolveAppInfo(pkg) ?: continue
+            uids += info.uid
+        }
+        return uids
+    }
+
+    /**
+     * Обновить объединённые автоправила таблицы этой сессии: решения AppAuto + аварийный переход
+     * Telegram ([tgViaSecond]). Без этого при `restrictAddressRouting = true` пакеты Telegram на
+     * адреса второго выхода заворачивались обратно в WARP (с 1.10.51-beta4-4).
+     */
+    private fun syncAppAutoRules(table: AppExitTable? = dispatcher?.appExits) {
+        val t = table ?: return
+        val secondUp = secondDispatcher != null && TunnelState.second == TunnelStatus.SECOND_UP
+        if (!secondUp) {
+            t.setAuto(emptyMap())
+            return
+        }
+        val merged = HashMap<Int, Int>(appAutoUidRules)
+        if (tgViaSecond && tgFixed == AppExit.AUTO) {
+            telegramUids().forEach { uid -> merged[uid] = AppExit.SECOND }
+        }
+        t.setAuto(merged)
+    }
+
     /** Решения → автоправила таблицы этой сессии: uid приложений сервиса → «Второй выход». */
     private fun applyAppAuto(targets: Map<String, Map<Int, String>>, choice: Map<String, Int>) {
-        val table = dispatcher?.appExits ?: return
         val rules = HashMap<Int, Int>()
         choice.forEach { (service, exit) ->
             if (exit == AppExit.SECOND) targets[service]?.keys?.forEach { uid -> rules[uid] = AppExit.SECOND }
         }
-        table.setAuto(rules)
+        appAutoUidRules = rules
+        syncAppAutoRules(dispatcher?.appExits)
     }
 
     /** Итог для экрана — в файл: экран живёт в другом процессе. null — стереть. */
@@ -2918,8 +2964,9 @@ class WarpVpnService : VpnService() {
         }
         val table = d?.appExits
         if (!settings.appAuto) {
-            if (table != null && table.autoRules().isNotEmpty()) {
-                table.setAuto(emptyMap())
+            if (table != null && appAutoUidRules.isNotEmpty()) {
+                appAutoUidRules = emptyMap()
+                syncAppAutoRules(table)
                 TunnelDebug.stage("автовыбор выхода выключен — приложения снова идут как «Само»; идущие соединения доживают прежним путём")
             }
             if (appAutoAt > 0L || appAutoChoice.isNotEmpty()) {
@@ -2930,10 +2977,11 @@ class WarpVpnService : VpnService() {
             return
         }
         ensureAppAutoTimer(myEpoch)
-        if (TunnelState.second != TunnelStatus.SECOND_UP && table != null && table.autoRules().isNotEmpty()) {
+        if (TunnelState.second != TunnelStatus.SECOND_UP && table != null && (appAutoUidRules.isNotEmpty() || table.autoRules().isNotEmpty())) {
             // Второй выход лёг — новые соединения сразу через WARP (иначе ждали бы следующего замера),
             // а когда поднимется — замер заново.
-            table.setAuto(emptyMap())
+            appAutoUidRules = emptyMap()
+            syncAppAutoRules(table)
             appAutoAt = 0L
             appAutoChoice = emptyMap()
             saveAppAutoStatus(null)
@@ -2944,7 +2992,7 @@ class WarpVpnService : VpnService() {
             System.currentTimeMillis() - appAutoAt in 0 until AppAuto.GAP_MS
         if (fresh) {
             // Новая сессия (переподключение) — таблица новая и пустая: решение ставим сразу.
-            if (table != null && table.autoRules().isEmpty() && appAutoChoice.values.any { it == AppExit.SECOND }) {
+            if (table != null && appAutoUidRules.isEmpty() && appAutoChoice.values.any { it == AppExit.SECOND }) {
                 applyAppAuto(appAutoTargets(settings), appAutoChoice)
             }
             return
@@ -3074,7 +3122,8 @@ class WarpVpnService : VpnService() {
         }
         val targets = appAutoTargets(settings)
         if (targets.isEmpty()) {
-            table.setAuto(emptyMap())
+            appAutoUidRules = emptyMap()
+            syncAppAutoRules(table)
             finish(
                 AppAuto.Status(
                     now, site, label, emptyList(),
@@ -3147,16 +3196,6 @@ class WarpVpnService : VpnService() {
     private val TG_RECHECK_MS = 3 * 60_000L
     private val TG_RECHECK_MAX = 2
 
-    /**
-     * Замер другим путём идёт сейчас: адреса замера — через второй выход ([probeViaSecond]) или мимо
-     * него, через WARP. Остальной Telegram остаётся, где был: живые соединения при замере не
-     * переезжают на другой выход (у него другой адрес отправителя — они бы оборвались).
-     */
-    private val probeHosts = java.util.concurrent.CopyOnWriteArraySet<String>()
-
-    @Volatile
-    private var probeViaSecond = false
-
     /** Таблицу второго выхода меняют несколько потоков (замер, ответ, обновление адресов) — по очереди. */
     private val routerLock = Any()
 
@@ -3176,17 +3215,8 @@ class WarpVpnService : VpnService() {
         return (base + tg).distinct()
     }
 
-    /** Таблица второго выхода сейчас: адреса из настроек, Telegram (если переключён) и адреса идущего замера. */
-    private fun telegramRouter(): ExitRouter {
-        val cidrs = secondExitCidrs(tgViaSecond)
-        val hosts = probeHosts.toList()
-        val list = when {
-            hosts.isEmpty() -> cidrs
-            probeViaSecond -> (cidrs + hosts.map { "$it/32" }).distinct()
-            else -> SplitRoutes.excludeHosts(cidrs, hosts)
-        }
-        return ExitRouter.of(list)
-    }
+    /** Таблица второго выхода сейчас: адреса из настроек и Telegram (если переключён). */
+    private fun telegramRouter(): ExitRouter = ExitRouter.of(secondExitCidrs(tgViaSecond))
 
     /**
      * Переключить Telegram на второй выход или вернуть через WARP — на лету, как при обновлении
@@ -3200,6 +3230,7 @@ class WarpVpnService : VpnService() {
             tgViaSecond = want
             splitter.router = telegramRouter()
         }
+        runCatching { syncAppAutoRules(splitter.appExits) }
         TunnelState.tgSecond = want
         TunnelDebug.stage(line)
         return true
@@ -3262,8 +3293,8 @@ class WarpVpnService : VpnService() {
         if (!linkAlive(myEpoch)) return
         TunnelState.setTgMedia(System.currentTimeMillis(), r.verdict, r.kbps)
         reportTelegramMedia(r, if (tgViaSecond) " (Telegram переключён на второй выход, но он сейчас не поднят)" else "", site)
-        // Через Москву плохо — сравним со вторым выходом (с 1.10.36).
-        if (!tgViaSecond && (r.verdict == TelegramMedia.FAIL || r.verdict == TelegramMedia.STALL)) {
+        // Через WARP отказ, зависание или тяжёлое торможение (< 500 Кбит/с / рывки) — сравниваем со вторым выходом.
+        if (!tgViaSecond && TelegramChoice.shouldCompare(r.verdict, r.kbps, r.maxGapMs)) {
             runCatching { compareWithSecond(myEpoch, site, r) }
                 .onFailure { TunnelDebug.stage("Telegram: сравнить со вторым выходом не вышло (${it.javaClass.simpleName})") }
         }
@@ -3275,13 +3306,13 @@ class WarpVpnService : VpnService() {
             (if (r.note.isNotBlank()) " — ${r.note}" else "")
         when (r.verdict) {
             TelegramMedia.OK -> TunnelDebug.ok(line)
-            TelegramMedia.SLOW, TelegramMedia.STALL -> TunnelDebug.error(line, tgMediaHint(site))
+            TelegramMedia.SLOW, TelegramMedia.STALL -> TunnelDebug.error(line, tgMediaHint(site, r))
             // «Не грузится» при Telegram, закреплённом за WARP с выходом через Россию (с 1.10.44-beta1), —
             // тоже ошибка с подсказкой: само приложение Telegram оттуда не уведёт. И через площадку за
             // рубежом (с 1.10.50-beta1; журнал 26.11 — Франкфурт): раньше это была обычная строка.
             TelegramMedia.FAIL ->
                 if ((tgFixed == AppExit.WARP && ExitSite.isRussian(site)) || (!tgViaSecond && ExitSite.isAbroad(site))) {
-                    TunnelDebug.error(line, tgMediaHint(site))
+                    TunnelDebug.error(line, tgMediaHint(site, r))
                 } else {
                     TunnelDebug.stage(line)
                 }
@@ -3410,8 +3441,9 @@ class WarpVpnService : VpnService() {
     }
 
     /**
-     * Telegram идёт через второй выход: проверяем оба пути. Как только медиа снова доступно через
-     * WARP, возвращаем новые соединения на обычный маршрут; живые соединения не переносим.
+     * Telegram идёт через второй выход: проверяем оба пути. Возвращаем новые соединения на WARP,
+     * когда медиа через WARP снова в порядке или второй выход больше не даёт выигрыша (без пинг-понга);
+     * живые соединения не переносим.
      */
     private fun checkBothWays(myEpoch: Int, site: String) {
         val label = secondLabel()
@@ -3424,7 +3456,7 @@ class WarpVpnService : VpnService() {
         if (!linkAlive(myEpoch) || !tgViaSecond) return
         val city = ExitSite.cityAcc(site).ifBlank { "WARP" }
         reportCompare(warp, city)
-        if (warp.verdict != TelegramMedia.FAIL && warp.verdict != TelegramMedia.STALL) {
+        if (TelegramChoice.shouldReturnToWarp(warp.verdict, warp.kbps, warp.maxGapMs, second.verdict, second.kbps)) {
             val moved = setTelegramViaSecond(
                 false,
                 "Telegram: медиа снова открывается через WARP ($city) — возвращаю на штатный выход; живые соединения не переезжают"
@@ -3434,9 +3466,10 @@ class WarpVpnService : VpnService() {
     }
 
     /**
-     * Если медиа не загрузилось/зависло через WARP, проверяем тот же ресурс через второй выход.
-     * Переключаем новые соединения только если альтернативный путь ответил; одно лишь различие
-     * скорости не вызывает переход. Возвращаемся на WARP после восстановления медиа через него.
+     * Если медиа не загрузилось, зависло или сильно тормозит (< 500 Кбит/с / рывки) через WARP,
+     * проверяем тот же ресурс через второй выход (закреплённым соединением через TunDispatcher.pin).
+     * Переключаем новые соединения, когда второй выход реально помогает; возвращаемся на WARP после
+     * восстановления медиа через него.
      */
     private fun compareWithSecond(myEpoch: Int, site: String, moscow: TelegramMedia.Fetch) {
         if (tgFixed != AppExit.AUTO) return
@@ -3446,22 +3479,30 @@ class WarpVpnService : VpnService() {
         val second = probeTelegram(viaSecond = true)
         if (!linkAlive(myEpoch) || tgViaSecond) return
         reportCompare(second, label)
-        val warpLost = moscow.verdict == TelegramMedia.FAIL || moscow.verdict == TelegramMedia.STALL
         val secondWorks = second.verdict == TelegramMedia.OK || second.verdict == TelegramMedia.SLOW
-        if (!TelegramChoice.shouldFailover(moscow.verdict, second.verdict)) {
+        if (!TelegramChoice.shouldFailover(moscow.verdict, moscow.kbps, moscow.maxGapMs, second.verdict, second.kbps)) {
             if (!secondWorks) {
                 scheduleTelegramRecheck("Telegram: через WARP ${TelegramChoice.short(moscow.verdict, moscow.kbps)}, " +
                     "через $label ${TelegramChoice.short(second.verdict, second.kbps)} — второй выход пока не подтвердил работу")
             } else {
                 tgRecheckCount = 0
-                TunnelDebug.stage("Telegram: через WARP медиа ещё отвечает — оставляю штатный маршрут")
+                TunnelDebug.stage(
+                    "Telegram: через WARP ${TelegramChoice.short(moscow.verdict, moscow.kbps)}, " +
+                        "через $label ${TelegramChoice.short(second.verdict, second.kbps)} — второй выход не лучше, оставляю штатный маршрут"
+                )
             }
             return
         }
         tgRecheckCount = 0
+        val reason = if (moscow.verdict == TelegramMedia.SLOW) {
+            "медиа через WARP сильно тормозит (${TelegramChoice.short(moscow.verdict, moscow.kbps)}), " +
+                "второй выход быстрее ($label: ${TelegramChoice.short(second.verdict, second.kbps)})"
+        } else {
+            "медиа через WARP не отвечает, второй выход загрузил данные ($label)"
+        }
         val moved = setTelegramViaSecond(
             true,
-            "Telegram: медиа через WARP не отвечает, второй выход загрузил данные ($label) — автоматически переключаю новые соединения"
+            "Telegram: $reason — автоматически переключаю новые соединения"
         )
         if (moved) TunnelState.setTgMedia(System.currentTimeMillis(), second.verdict, second.kbps)
     }
@@ -3677,7 +3718,7 @@ class WarpVpnService : VpnService() {
     }
 
     /** Подсказка об автоматическом failover Telegram; фиксированный выбор остаётся ручным. */
-    private fun tgMediaHint(site: String): String {
+    private fun tgMediaHint(site: String, r: TelegramMedia.Fetch? = null): String {
         if (tgFixed == AppExit.WARP) {
             return "Telegram закреплён за WARP в «Маршрутах» — автоматический переход включается выбором «Само»"
         }
@@ -3688,20 +3729,51 @@ class WarpVpnService : VpnService() {
         if (tgViaSecond && TunnelState.second == TunnelStatus.SECOND_UP) {
             return "Сейчас Telegram через второй выход; проверяю WARP через $city и верну новые соединения, когда медиа снова заработает"
         }
-        if (secondConfig() == null) return "Telegram через WARP ($city) не загружает медиа; настройте второй выход для автоматического перехода"
-        if (TunnelState.second != TunnelStatus.SECOND_UP) return "Telegram через WARP ($city) не загружает медиа; второй выход ещё не поднят"
-        return "Telegram через WARP ($city) не загружает медиа — проверяю второй выход и автоматически переключу новые соединения, если он отвечает"
+        if (r != null && !TelegramChoice.shouldCompare(r.verdict, r.kbps, r.maxGapMs)) {
+            return "Telegram через WARP ($city) медленнее обычного, но выше порога переключения (${TelegramChoice.SEVERE_SLOW_KBPS} Кбит/с) — оставляю на WARP"
+        }
+        if (secondConfig() == null) return "Telegram через WARP ($city) плохо загружает медиа; настройте второй выход для автоматического перехода"
+        if (TunnelState.second != TunnelStatus.SECOND_UP) return "Telegram через WARP ($city) плохо загружает медиа; второй выход ещё не поднят"
+        return "Telegram через WARP ($city) плохо загружает медиа — проверяю второй выход и автоматически переключу новые соединения, если он быстрее"
     }
 
     /**
-     * Загрузка начала APK Telegram с telegram.org через туннель (см. TelegramMedia.fetch): по IPv4,
-     * как ходит сам Telegram, с проверкой, что сервер — в сетях Telegram. Сокет обычный, без protect:
-     * идёт через туннель, а подсети Telegram — через второй выход, если они сейчас там.
+     * Загрузка начала APK Telegram с telegram.org через конкретный выход [lane] (0 — WARP, 1 — второй
+     * выход): каждый TCP-сокет закрепляется через [TunDispatcher.pin] до connect(), поэтому проба
+     * гарантированно идёт нужным путём и не зависит от `restrictAddressRouting` (с 1.10.51-beta4-4).
      */
-    private fun runTelegramMedia(maxBytes: Int = TG_AUTO_PROBE_BYTES): TelegramMedia.Fetch = TelegramMedia.fetch(
-        resolve = { host -> java.net.InetAddress.getAllByName(host).mapNotNull { it.hostAddress } },
-        maxBytes = maxBytes
-    )
+    private fun runTelegramMediaPinned(lane: Int, maxBytes: Int): TelegramMedia.Fetch {
+        val d = dispatcher
+        if (d == null || secondDispatcher == null) {
+            return TelegramMedia.fetch(
+                resolve = { host -> java.net.InetAddress.getAllByName(host).mapNotNull { it.hostAddress } },
+                maxBytes = maxBytes
+            )
+        }
+        val pinned = ArrayList<Triple<Int, String, Int>>()
+        try {
+            return TelegramMedia.fetch(
+                resolve = { host -> java.net.InetAddress.getAllByName(host).mapNotNull { it.hostAddress } },
+                connector = TelegramMedia.tlsConnector { localPort, ip, port ->
+                    d.pin(localPort, ip, port, lane)
+                    pinned += Triple(localPort, ip, port)
+                },
+                maxBytes = maxBytes
+            )
+        } finally {
+            pinned.forEach { (localPort, ip, port) -> d.unpin(localPort, ip, port) }
+        }
+    }
+
+    /**
+     * Загрузка начала APK Telegram с telegram.org через текущий активный путь Telegram (WARP или
+     * второй выход, если Telegram сейчас переключён туда).
+     */
+    private fun runTelegramMedia(maxBytes: Int = TG_AUTO_PROBE_BYTES): TelegramMedia.Fetch =
+        runTelegramMediaPinned(
+            lane = if (tgViaSecond && secondDispatcher != null && TunnelState.second == TunnelStatus.SECOND_UP) 1 else 0,
+            maxBytes = maxBytes
+        )
 
     /** Cloudflare trace напрямую по выбранной физической сети: показывает, использует ли WARP сам роутер. */
     private fun cloudflareTraceOnNetwork(network: android.net.Network): dev.warpscout.core.net.CfTrace? = runCatching {
@@ -3760,39 +3832,16 @@ class WarpVpnService : VpnService() {
     )
 
     /**
-     * Та же загрузка, но другим путём (с 1.10.36): [viaSecond] — через второй выход, иначе — через
-     * WARP. Адрес, к которому идёт загрузка, на время замера ставится в таблицу второго выхода
-     * отдельно (/32 или вырезом из подсетей Telegram); остальной Telegram остаётся, где был. Без
-     * второго выхода в этой сессии или если Telegram и так идёт этим путём — обычная загрузка.
+     * Та же загрузка через конкретный выход: [viaSecond] — через второй выход (lane 1), иначе — через
+     * WARP (lane 0). Идёт закреплённым сокетом ([runTelegramMediaPinned]), не трогая общие маршруты
+     * и обходя `restrictAddressRouting` (с 1.10.51-beta4-4).
      */
     private fun probeTelegram(
         viaSecond: Boolean,
         maxBytes: Int = TG_AUTO_PROBE_BYTES
     ): TelegramMedia.Fetch {
-        if (secondDispatcher == null || viaSecond == tgViaSecond) return runTelegramMedia(maxBytes)
-        try {
-            return TelegramMedia.fetch(resolve = { host ->
-                val all = java.net.InetAddress.getAllByName(host).mapNotNull { it.hostAddress }
-                // Тот же адрес, что выберет сама загрузка: первый IPv4 в сетях Telegram.
-                val ip = all.map { it.trim() }.firstOrNull { TelegramMedia.isTelegramIp(it) }
-                if (ip == null) {
-                    all
-                } else {
-                    synchronized(routerLock) {
-                        probeViaSecond = viaSecond
-                        if (probeHosts.add(ip)) dispatcher?.router = telegramRouter()
-                    }
-                    listOf(ip)
-                }
-            }, maxBytes = maxBytes)
-        } finally {
-            synchronized(routerLock) {
-                if (probeHosts.isNotEmpty()) {
-                    probeHosts.clear()
-                    dispatcher?.router = telegramRouter()
-                }
-            }
-        }
+        if (secondDispatcher == null) return runTelegramMedia(maxBytes)
+        return runTelegramMediaPinned(lane = if (viaSecond) 1 else 0, maxBytes = maxBytes)
     }
 
     /** GET с коротким телом (trace — пара сотен байт). Без кешей и перенаправлений. */
@@ -5281,6 +5330,7 @@ class WarpVpnService : VpnService() {
             tgViaSecond = false
             TunnelState.tgSecond = false
         }
+        appAutoUidRules = emptyMap()
         runCatching { p2?.stop() }
         runCatching { s2?.close() }
         if (p2 != null || w2 != null) {
