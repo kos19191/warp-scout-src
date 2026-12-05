@@ -1947,6 +1947,40 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             d.plan(listOf(" $grok ", grok), emptyMap(), only, emptySet(), emptySet(), emptySet()).added == listOf(grok))
     }
 
+    /** 1.10.51-beta4-10: медиана замеров и порядок маршрутов в «Сравнении маршрутов». */
+    private fun routeRankingChecks() {
+        val r = dev.warpscout.core.net.RouteRanking
+        val fast = dev.warpscout.core.net.RouteScore(
+            "warp", "WARP", "warp",
+            listOf(
+                dev.warpscout.core.net.RouteSample(40_000, 8_000, 40),
+                dev.warpscout.core.net.RouteSample(20_000, 6_000, 60),
+                dev.warpscout.core.net.RouteSample(90_000, 9_000, 30),
+            )
+        )
+        val slow = dev.warpscout.core.net.RouteScore(
+            "app:proton", "Proton VPN", "external",
+            listOf(
+                dev.warpscout.core.net.RouteSample(5_000, 1_000, 120),
+                dev.warpscout.core.net.RouteSample(7_000, 1_400, 110),
+            )
+        )
+        val broken = dev.warpscout.core.net.RouteScore(
+            "second", "Второй выход", "second",
+            listOf(dev.warpscout.core.net.RouteSample(note = "не поднят"))
+        )
+        expect("сравнение: медиана из трёх проб — средняя по порядку", fast.downloadKbps, 40_000)
+        expect("сравнение: медиана из двух проб — середина между ними", slow.downloadKbps, 6_000)
+        check("сравнение: маршрут без замеров не получает скорость", broken.downloadKbps == null)
+        val ranked = r.rank(listOf(broken, slow, fast))
+        expect("сравнение: быстрый маршрут первый", ranked.first().key, "warp")
+        expect("сравнение: без замеров — последний", ranked.last().key, "second")
+        expect("сравнение: скорость в человеческом виде", r.speed(40_000), "40.0 Мбит/с")
+        expect("сравнение: пустая скорость — прочерк", r.speed(null), "—")
+        check("сравнение: таблица называет победителя", r.table(listOf(fast, slow)).any { it.contains("Быстрее всех: WARP") })
+        check("сравнение: у маршрута с ошибкой видно причину", r.table(listOf(broken)).any { it.contains("не поднят") })
+    }
+
     /**
      * 1.10.44-beta6: начальные экраны после новой установки (25.11: «которые мы отметили уже должны быть
      * отмечены и там выбрать можно, сохранить или пропустить»). Отмечено то, что приложение отметило бы
@@ -5803,39 +5837,5 @@ private fun java.io.InputStream.drainUntilHeaders(limit: Int = 16 * 1024) {
         read++
         tail = (tail + b.toChar()).takeLast(4)
         if (tail.endsWith("\r\n\r\n")) return
-    }
-
-    /** 1.10.51-beta4-10: медиана замеров и порядок маршрутов в «Сравнении маршрутов». */
-    private fun routeRankingChecks() {
-        val r = dev.warpscout.core.net.RouteRanking
-        val fast = dev.warpscout.core.net.RouteScore(
-            "warp", "WARP", "warp",
-            listOf(
-                dev.warpscout.core.net.RouteSample(40_000, 8_000, 40),
-                dev.warpscout.core.net.RouteSample(20_000, 6_000, 60),
-                dev.warpscout.core.net.RouteSample(90_000, 9_000, 30),
-            )
-        )
-        val slow = dev.warpscout.core.net.RouteScore(
-            "app:proton", "Proton VPN", "external",
-            listOf(
-                dev.warpscout.core.net.RouteSample(5_000, 1_000, 120),
-                dev.warpscout.core.net.RouteSample(7_000, 1_400, 110),
-            )
-        )
-        val broken = dev.warpscout.core.net.RouteScore(
-            "second", "Второй выход", "second",
-            listOf(dev.warpscout.core.net.RouteSample(note = "не поднят"))
-        )
-        expect("сравнение: медиана из трёх проб — средняя по порядку", fast.downloadKbps, 40_000)
-        expect("сравнение: медиана из двух проб — середина между ними", slow.downloadKbps, 6_000)
-        check("сравнение: маршрут без замеров не получает скорость", broken.downloadKbps == null)
-        val ranked = r.rank(listOf(broken, slow, fast))
-        expect("сравнение: быстрый маршрут первый", ranked.first().key, "warp")
-        expect("сравнение: без замеров — последний", ranked.last().key, "second")
-        expect("сравнение: скорость в человеческом виде", r.speed(40_000), "40.0 Мбит/с")
-        expect("сравнение: пустая скорость — прочерк", r.speed(null), "—")
-        check("сравнение: таблица называет победителя", r.table(listOf(fast, slow)).any { it.contains("Быстрее всех: WARP") })
-        check("сравнение: у маршрута с ошибкой видно причину", r.table(listOf(broken)).any { it.contains("не поднят") })
     }
 }
