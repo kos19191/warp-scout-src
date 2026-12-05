@@ -654,6 +654,9 @@
     <string name="compare_no_vpn_apps">Сторонних VPN-приложений на телефоне не нашлось — доступны WARP и чистая сеть.</string>
 
     <string name="compare_close">Закрыть</string>
+    <string name="compare_export_saved">Итог сохранён: %1$s</string>
+    <string name="compare_export_saved_copied">Итог сохранён: %1$s (и скопирован в буфер обмена)</string>
+    <string name="compare_export_failed">Не удалось сохранить файл — итог скопирован в буфер обмена</string>
     <string name="compare_copied">Не удалось сохранить файл — итог скопирован в буфер обмена</string>
     <string name="compare_no_lanes">Не нашёл, что сравнивать: нет туннеля и VPN-приложений</string>
     <string name="compare_nothing_picked">Ничего не отмечено — сравнение не началось</string>

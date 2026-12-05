@@ -2806,7 +2806,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                         } else null,
                         check = {
                             if (external) {
-                                if (anyVpnNetworkUp()) null else getString(R.string.compare_step_vpn_off)
+                                // Свой туннель — не «включённый VPN»: пока он работает, чужой
+                                // включить нельзя (Android держит один VPN), и замер ушёл бы не туда.
+                                val foreignOn = anyVpnNetworkUp() && !runCatching { tunnel.isUp }.getOrDefault(false)
+                                if (foreignOn) null else getString(R.string.compare_step_vpn_off)
                             } else {
                                 if (!foreignVpnUp()) null else getString(R.string.compare_step_foreign_on)
                             }
@@ -2990,7 +2993,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun prepareCompareLane(lane: CompareLane): String? = when (lane.kind) {
         "warp" -> ensureWarpUp()
         "second" -> ensureSecondExitUp()
-        else -> ensureCleanNetwork()
+        "direct" -> ensureCleanNetwork()
+        // Сторонний VPN: свой туннель гасим, но «чистой сети» не требуем — наоборот, нужен
+        // включённый VPN. До 1.10.51-beta4-10.6 здесь стоял ensureCleanNetwork(), и замер любого
+        // чужого VPN падал с «какой-то VPN всё ещё включён» — хотя это и был тот самый VPN.
+        else -> {
+            ensureOurTunnelDown()
+            // После остановки своего туннеля VPN мог не остаться вовсе: тогда мерить нечего —
+            // иначе «скорость AmneziaVPN» оказалась бы скоростью чистой сети.
+            if (anyVpnNetworkUp()) null else getString(R.string.compare_step_vpn_off)
+        }
+    }
+
+    /** Погасить наш туннель, не трогая VPN человека: замер пойдёт через него. */
+    private fun ensureOurTunnelDown() {
+        if (tunnel.isUp || tunnel.active) {
+            runCatching { tunnel.stop() }
+            runCatching { tunnel.waitStopped(8_000) }
+        }
     }
 
     /** Есть ли сейчас любой включённый VPN (свой или чужой) — по сетям с транспортом VPN и маршрутами. */
@@ -3074,15 +3094,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         val name = "wily-scout-routes-" +
             java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
+        // Итог всегда ещё и в буфер обмена: если «Загрузки» недоступны (или файл не нашёлся),
+        // человек всё равно уходит с результатом.
+        val copied = runCatching { ConfigFiles.copyToClipboard(this, text) }.isSuccess
         runCatching { ConfigFiles.saveTextToDownloads(this, name, text) }
-            .onSuccess { banner(getString(R.string.saved_ok, it)) }
+            .onSuccess { path ->
+                TunnelDebug.ok("сравнение маршрутов: итог выгружен — $path")
+                // Плашка живёт на первой вкладке, а сравнение запускают из «Журнала»/«Туннелей»:
+                // сообщение должно быть там, где человек смотрит.
+                toast(getString(if (copied) R.string.compare_export_saved_copied else R.string.compare_export_saved, path))
+                banner(getString(R.string.compare_export_saved, path))
+            }
             .onFailure { t ->
                 TunnelDebug.error("выгрузка сравнения маршрутов: " + SafeMode.describe(t))
-                runCatching {
-                    val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Сравнение маршрутов", text))
-                }
-                banner(getString(R.string.compare_copied), error = true)
+                toast(getString(if (copied) R.string.compare_copied else R.string.compare_export_failed))
+                banner(getString(if (copied) R.string.compare_copied else R.string.compare_export_failed), error = true)
             }
     }
 
