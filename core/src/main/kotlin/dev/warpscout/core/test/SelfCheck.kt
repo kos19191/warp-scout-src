@@ -1274,6 +1274,19 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("PointMix.pickRefine: разносит порты между семействами вместо 3× :500",
             refinedPorts == setOf(500, 2408, 1701), refinedPorts.joinToString())
 
+        // beta4-6: если в фазе 1 чистый WireGuard дал 0 живых, а в настройках остался один none,
+        // фаза 2 подставляет сработавшую маску и базовые маски, а не возвращается к мёртвому none.
+        val phase2Substituted = dev.warpscout.core.tune.resolvePhase2Profiles(
+            baseActiveProfiles = listOf(dev.warpscout.core.junk.JunkLibrary.none()),
+            plainDeadInCoarse = true,
+            coarseWinningMask = coarseMask,
+        )
+        check("AutoTuner resolvePhase2Profiles: при одном none и мёртвом чистом WG подставляет маски, начиная с фазы 1",
+            phase2Substituted.isNotEmpty() &&
+                phase2Substituted.first().name == coarseMask.name &&
+                phase2Substituted.none { it.isEmpty },
+            phase2Substituted.joinToString { it.name })
+
         val heldPacket = syn(43100, "8.8.8.8")
         val heldInput = object : java.io.InputStream() {
             private var sent = false

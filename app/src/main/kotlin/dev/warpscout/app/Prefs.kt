@@ -99,6 +99,15 @@ class Prefs(private val context: Context) {
             }
             edit.apply()
         }
+        // 1.10.51-beta4-6: ранее fillFromPrefs() → updatePoolSummary() → persistUi() вызывался до
+        // buildJunkChecks(), из-за чего при каждом запуске сохранялся пустой набор «junk» и подбор
+        // откатывался к одному «none». Если в настройках лежит пустой набор — возвращаем умолчание.
+        if (!sp.getBoolean("junkEmptyStartupBugMigrated", false)) {
+            val edit = sp.edit().putBoolean("junkEmptyStartupBugMigrated", true)
+            val stored = sp.getStringSet("junk", null)
+            if (stored != null && stored.isEmpty()) edit.remove("junk")
+            edit.apply()
+        }
         // Beta3-8: стартуем с режима «только сайты из списков» и единственного большого списка
         // Russia all. Список уже поставляется источником allow-domains — встроенную копию не создаём.
         if (freshInstall) applyFirstInstallRouteDefaults()

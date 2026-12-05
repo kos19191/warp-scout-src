@@ -562,7 +562,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.btnTunnel.isEnabled = tunnel.supported
         if (!tunnel.supported) binding.btnTunnel.setText(R.string.tunnel_unavailable)
 
+        suppressPoolListener = true
         binding.poolGroup.check(poolButtonId(prefs.poolMode))
+        suppressPoolListener = false
         binding.checkAutoApply.isEnabled = tunnel.supported
         binding.checkAutoApply.isChecked = prefs.autoApply && tunnel.supported
         binding.checkAutoApply.text = getString(
@@ -623,7 +625,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.appsModeSpinner.setSelection(appsModePosition(prefs.appsMode), false)
         binding.checkListChecks.isChecked = prefs.checkByLists
         binding.textTargetNote.text = prefs.confTargetEnum().note
-        updatePoolSummary()
+        updatePoolSummary(persist = false)
         showLastRun()
         binding.textNetwork.text = CleanNetwork.statusLine(this)
     }
@@ -666,10 +668,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.tunnelSites = binding.editTunnelSites.text?.toString().orEmpty()
         prefs.secondViaWarp = binding.switchSecondViaWarp.isChecked
         prefs.checkByLists = binding.checkListChecks.isChecked
-        prefs.allowBlockIds = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
-        prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
-        syncListLinkedApps(updateUi = false)
-        prefs.enabledJunk = junkChecks.filter { it.isChecked }.map { it.tag.toString() }.toSet()
+        if (listChecks.isNotEmpty()) {
+            prefs.allowBlockIds = listChecks.filter { it.value.isChecked && it.key in BLOCK_IDS }.map { it.key }.toSet()
+            prefs.allowDirectIds = listChecks.filter { it.value.isChecked && it.key in DIRECT_IDS }.map { it.key }.toSet()
+            syncListLinkedApps(updateUi = false)
+        }
+        if (junkChecks.isNotEmpty()) {
+            prefs.enabledJunk = junkChecks.filter { it.isChecked }.map { it.tag.toString() }.toSet()
+        }
     }
 
     // ------------------------------------------------ DNS по имени и проверка ChatGPT
@@ -5099,8 +5105,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     /** Явная строчка «что именно я выбрал» — сколько сетей, портов и точек реально пойдёт в скан. */
-    private fun updatePoolSummary() {
-        persistUi()
+    private fun updatePoolSummary(persist: Boolean = true) {
+        if (persist) persistUi()
         val spec = prefs.endpointSpec()
         val explicit = prefs.hostsText.isNotBlank()
         val count = runCatching { dev.warpscout.core.net.EndpointPool.build(spec).size }.getOrDefault(0)

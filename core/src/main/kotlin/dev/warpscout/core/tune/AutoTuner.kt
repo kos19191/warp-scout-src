@@ -411,6 +411,7 @@ class AutoTuner(
     val baseActiveProfiles = resolveActiveProfiles(spec.junkProfiles, spec.excludeJunk)
     val wgAliveVerdicts = setOf(Verdict.HANDSHAKE_OK, Verdict.COOKIE_REPLY)
     var plainDeadInCoarse = false
+    var coarseWinningMask: JunkProfile? = null
     val coarse = if (whitelistMode) {
         progress.log("первичный TLS-скан (MASQUE TCP 443)")
         endpoints.map { ep ->
@@ -456,6 +457,7 @@ class AutoTuner(
             }
             var merged = mergeCoarse(plainCoarse, maskedCoarse)
             var mergedAlive = merged.count { it.bestVerdict in wgAliveVerdicts }
+            if (mergedAlive > plainAlive) coarseWinningMask = primaryMask
             if (mergedAlive < 2 && !progress.isCancelled()) {
                 val secondMask = secondaryCoarseMask(baseActiveProfiles, primaryMask)
                 if (secondMask != null) {
@@ -466,8 +468,10 @@ class AutoTuner(
                     val secondCoarse = wgProber.scan(sampleEndpoints, account, peerPublic, junk = secondMask, isCancelled = { progress.isCancelled() }) { d, t, _ ->
                         if (d % 15 == 0 || d == t) progress.progress(d, t, "первичный UDP-скан (${secondMask.name})")
                     }
+                    val beforeSecond = mergedAlive
                     merged = mergeCoarse(merged, secondCoarse)
                     mergedAlive = merged.count { it.bestVerdict in wgAliveVerdicts }
+                    if (mergedAlive > beforeSecond && coarseWinningMask == null) coarseWinningMask = secondMask
                 }
             }
             plainDeadInCoarse = (plainAlive == 0 && mergedAlive > 0)
@@ -513,11 +517,7 @@ class AutoTuner(
     // --- фаза 2: подробно, по профилям шума ---------------------------------------
     // В режиме белых списков AWG handshake недоступен (UDP режется на L3) — фаза 2
     // пропускается: за TLS_OK уже ответила фаза 1, шум не нужен.
-    val activeProfiles = if (plainDeadInCoarse) {
-        baseActiveProfiles.filter { !it.isEmpty }.ifEmpty { baseActiveProfiles }
-    } else {
-        baseActiveProfiles
-    }
+    val activeProfiles = resolvePhase2Profiles(baseActiveProfiles, plainDeadInCoarse, coarseWinningMask, spec.excludeJunk)
     val perProfile = LinkedHashMap<Endpoint, MutableMap<String, EndpointStats>>()
     val siteByHost = HashMap<String, String>()
     if (whitelistMode) {
@@ -527,7 +527,8 @@ class AutoTuner(
         }
     } else {
         if (plainDeadInCoarse && baseActiveProfiles.any { it.isEmpty }) {
-            val line = "Чистый WireGuard (none) в первичном скане не ответил — фазу 2 проверяю с масками"
+            val line = "Чистый WireGuard (none) в первичном скане не ответил — фазу 2 проверяю с масками: " +
+                activeProfiles.joinToString(", ") { it.name }
             notes += line
             progress.log(line)
         }
@@ -978,6 +979,29 @@ fun resolveActiveProfiles(
     val masks = fallback.filter { !it.isEmpty && it.name !in excluded }.take(4)
     if (masks.isNotEmpty()) return masks
     return requested
+}
+
+/**
+ * Профили для фазы 2 после первичного скана (с 1.10.51-beta4-6).
+ * Если чистый WireGuard (none) в первичном скане дал 0 живых, а маска нашла точки, убираем none;
+ * если в [baseActiveProfiles] кроме none вообще ничего не было — подставляем рабочую маску из фазы 1
+ * и базовый набор из [fallback], чтобы фаза 2 не возвращалась к мёртвому none.
+ */
+fun resolvePhase2Profiles(
+    baseActiveProfiles: List<JunkProfile>,
+    plainDeadInCoarse: Boolean,
+    coarseWinningMask: JunkProfile?,
+    excluded: Set<String> = emptySet(),
+    fallback: List<JunkProfile> = JunkLibrary.serviceOrder(),
+): List<JunkProfile> {
+    if (!plainDeadInCoarse) return baseActiveProfiles
+    val nonEmpty = baseActiveProfiles.filter { !it.isEmpty }
+    if (nonEmpty.isNotEmpty()) return nonEmpty
+    val substituted = buildList {
+        if (coarseWinningMask != null && !coarseWinningMask.isEmpty) add(coarseWinningMask)
+        addAll(fallback.filter { !it.isEmpty && it.name !in excluded })
+    }.distinctBy { it.name }.take(4)
+    return substituted.ifEmpty { baseActiveProfiles }
 }
 
 /** Приоритет профиля шума при равенстве баллов и выборе маски для первичного скана (меньше — выше). */
