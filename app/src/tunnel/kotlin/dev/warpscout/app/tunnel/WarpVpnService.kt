@@ -6306,7 +6306,7 @@ class WarpVpnService : VpnService() {
             if (automaticBackup != null) {
                 val p = Prefs(this)
                 if (p.updateAutomaticBackup(group, automaticBackup)) {
-                    runCatching { ServiceSettingsStore.syncFromPrefs(this) }
+                    dev.warpscout.app.status.ServiceSettingsStore.syncFromPrefs(this)
                     val where = if (group == ConfigShortlist.GROUP_MOBILE) "мобильной сети" else "Wi-Fi"
                     TunnelDebug.stage("резервная точка по умолчанию для $where: $automaticBackup")
                 }
