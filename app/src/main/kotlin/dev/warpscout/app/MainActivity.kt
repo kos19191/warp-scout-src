@@ -342,6 +342,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             setupApps()
             buildListsChecks()
+            runCatching { refreshEmbeddedTunnelingPanel() }.onFailure { t ->
+                TunnelDebug.error("вкладка «Туннелирование»: " + SafeMode.describe(t))
+            }
             refreshRoutesState()
             updateEndpointNote()
             renderShortlist()
@@ -1192,6 +1195,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     appsListFold?.closeAll()
                     listsAccordion?.closeAll()
                     sitesAccordion?.closeAll()
+                    refreshEmbeddedTunnelingPanel()
                 }
                 TAB_BYPASS -> {
                     bypassGroups?.closeAll()
@@ -3250,6 +3254,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         autoConnect: Boolean,
         mode: Int = Engine.SCAN_CURRENT,
         requestVpnPermission: Boolean = true,
+        ignoreForeignVpn: Boolean = false,
     ) {
         if (connecting) {
             banner(getString(R.string.scan_busy_connecting))
@@ -3264,10 +3269,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Работает VPN другого приложения — подбор не запускаем (с 1.10.45, см. ForeignVpn): замеры
         // шли бы через чужой туннель, а проверка изнутри молча отключила бы его. Выключить чужой VPN
         // может только человек — говорим ему. Смотрим до остановки своего туннеля: свой — не чужой.
-        val foreignVpn = ForeignVpn.find(this, ownUp = tunnel.supported && (tunnel.isUp || tunnel.active))
-        if (foreignVpn != null) {
-            warnForeignVpn(foreignVpn)
-            return
+        if (!ignoreForeignVpn) {
+            val foreignVpn = ForeignVpn.find(
+                this,
+                ownUp = tunnel.supported && (tunnel.isUp || tunnel.active),
+                ownClosing = tunnel.supported && tunnel.recentlyClosing
+            )
+            if (foreignVpn != null) {
+                warnForeignVpn(foreignVpn) {
+                    startScan(autoConnect, mode, requestVpnPermission, ignoreForeignVpn = true)
+                }
+                return
+            }
         }
         // Разрешение запрашиваем до отключения текущего туннеля и до запуска сетевых проб.
         // После ответа Android автоматически продолжаем именно тот поиск, который попросил человек.
@@ -3338,16 +3351,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * Подбор не запущен: работает VPN другого приложения (с 1.10.45). Говорим, что делать, и даём
      * дорогу в настройки VPN Android — там его можно отключить и снять «Постоянную VPN».
      */
-    private fun warnForeignVpn(iface: String) {
+    private fun warnForeignVpn(iface: String, onForceStart: (() -> Unit)? = null) {
         TunnelDebug.stage("подбор не запущен: работает другой VPN ($iface) — попросил его выключить")
         banner(getString(R.string.foreign_vpn_banner), error = true)
         if (isFinishing || isDestroyed) return
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+        val dlg = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle(R.string.foreign_vpn_title)
             .setMessage(getString(R.string.foreign_vpn_msg, iface))
             .setPositiveButton(R.string.foreign_vpn_settings) { _, _ -> openVpnSettings() }
             .setNegativeButton(R.string.foreign_vpn_ok, null)
-            .show()
+        if (onForceStart != null) {
+            dlg.setNeutralButton(R.string.foreign_vpn_force) { _, _ ->
+                TunnelDebug.stage("подбор запущен принудительно несмотря на интерфейс $iface")
+                onForceStart()
+            }
+        }
+        dlg.show()
     }
 
     /** Системные настройки VPN; нет такого экрана — общие настройки сетей. */
@@ -5748,20 +5767,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private val listExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
 
     /** Небольшой выбор выхода у списка; это маршрут по доменам, а не отдельная запись приложения. */
-    private fun listExitButton(id: String, second: Boolean, onPick: (Int) -> Unit) =
+    private fun listExitButton(id: String, isSecond: () -> Boolean, onPick: (Int) -> Unit) =
         com.google.android.material.button.MaterialButton(this).apply {
-            text = getString(if (second) R.string.list_exit_second_short else R.string.list_exit_first_short)
+            val initSecond = isSecond()
+            text = getString(if (initSecond) R.string.list_exit_second_short else R.string.list_exit_first_short)
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
             minWidth = (68 * resources.displayMetrics.density).toInt()
             minHeight = (40 * resources.displayMetrics.density).toInt()
             val listTitle = dev.warpscout.core.lists.AllowLists.byId[id]?.title ?: id
-            contentDescription = "$listTitle: " + getString(if (second) R.string.list_exit_second else R.string.list_exit_first)
+            contentDescription = "$listTitle: " + getString(if (initSecond) R.string.list_exit_second else R.string.list_exit_first)
             setOnClickListener { anchor ->
+                val curSecond = isSecond()
                 val popup = androidx.appcompat.widget.PopupMenu(this@MainActivity, anchor)
                 popup.menu.add(0, AppExit.WARP, 0, getString(R.string.list_exit_first))
                 popup.menu.add(0, AppExit.SECOND, 1, getString(R.string.list_exit_second))
                 popup.menu.setGroupCheckable(0, true, true)
-                popup.menu.findItem(if (second) AppExit.SECOND else AppExit.WARP)?.isChecked = true
+                popup.menu.findItem(if (curSecond) AppExit.SECOND else AppExit.WARP)?.isChecked = true
                 popup.setOnMenuItemClickListener { item ->
                     onPick(item.itemId)
                     true
@@ -5877,7 +5898,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             row.addView(cb)
             if (isBlock) {
                 lateinit var exit: com.google.android.material.button.MaterialButton
-                exit = listExitButton(list.id, list.id in prefs.secondSources) { rule ->
+                exit = listExitButton(list.id, { list.id in prefs.secondSources }) { rule ->
                     val next = prefs.secondSources.toMutableSet()
                     if (rule == AppExit.SECOND) next += list.id else next -= list.id
                     prefs.secondSources = next
@@ -5934,8 +5955,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             return
         }
         runCatching { persistUi() }
-        val block = prefs.allowBlockIds.ifEmpty { dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS.toSet() }
-        val ids = (block + prefs.allowDirectIds + DIRECT_IDS + prefs.appNetsLists()).distinct()
+        val ids = (lists.wantedIds(prefs) + DIRECT_IDS + prefs.appNetsLists()).distinct()
         listsRefreshing = true
         binding.btnRefreshLists.isEnabled = false
         binding.textRoutesState.setText(R.string.state_working)
@@ -5987,6 +6007,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     }.onFailure { toast(getString(R.string.lists_failed, it.message ?: it.javaClass.simpleName)) }
                     refreshRoutesState()
                     updateTunnelSummary()
+                    runCatching { sheetAutoRefresh?.invoke() }
+                    if (selectedTab == TAB_ROUTES) refreshEmbeddedTunnelingPanel()
                 }.onFailure { t -> TunnelDebug.error("обновить списки: " + SafeMode.describe(t)) }
             }
         }.apply { isDaemon = true; name = "warpscout-lists" }.start()
@@ -8873,39 +8895,270 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    private var embeddedTunnelKind: Int = KIND_APPS
+
     /**
-     * Шторка «Туннелирование» (с 1.10.31; была «Приложения»): сверху — приложения, сайты или
-     * списки. Приложения: все / только выбранные / все, кроме выбранных, — список с иконками и
-     * поиском. Сайты: свои домены, адреса и подсети. Списки: категории галочками. До «Сохранить»
-     * ничего не меняется; сохранение собирает адреса и при включённом туннеле переподключает его —
-     * список приложений и маршруты задаются при подъёме туннеля.
+     * Живое обновление открытой шторки «Туннелирование»: после «Обновить списки» свежие подсети и
+     * домены должны появиться в «Сайтах» сразу, не закрывая окно. Ставится шторкой, снимается при
+     * её закрытии.
      */
-    private fun showAppsSheetUnsafe() {
-        appRowExitStatusViews.clear()
-        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
-        val sheet = dev.warpscout.app.databinding.SheetAppsBinding.inflate(layoutInflater)
-        val start = TunnelChoice(
+    private var sheetAutoRefresh: (() -> Unit)? = null
+
+    /**
+     * Обновляет встроенную панель «Туннелирование» во вкладке расширенного режима — использует
+     * тот же самый макет (`SheetAppsBinding`) и контроллер [bindTunnelingPanel], что и шторка
+     * упрощённого экрана.
+     */
+    private fun refreshEmbeddedTunnelingPanel() {
+        if (!uiReady()) return
+        val host = binding.root.findViewWithTag<android.widget.FrameLayout>("embeddedTunnelingHost") ?: return
+        runCatching {
+            host.removeAllViews()
+            val sheet = dev.warpscout.app.databinding.SheetAppsBinding.inflate(layoutInflater, host, false)
+            host.addView(sheet.root)
+            bindTunnelingPanel(
+                sheet = sheet,
+                embedded = true,
+                initialKind = embeddedTunnelKind,
+                onKindChanged = { embeddedTunnelKind = it },
+                onCancel = null,
+                onSaved = { refreshEmbeddedTunnelingPanel() }
+            )
+        }.onFailure { t ->
+            TunnelDebug.error("встроенное «Туннелирование»: " + SafeMode.describe(t))
+        }
+    }
+
+    /**
+     * Строит живой текст «Подтянуто из приложений и списков» для 1-го (WARP) и 2-го выхода:
+     * если выбрано, например, приложение Telegram или список YouTube, их подсети и ключевые домены
+     * сразу видны в разделе «Сайты» (с фильтрацией по поисковому запросу [query]).
+     */
+    private fun buildAutoRoutesPreview(
+        mode: Int,
+        allApps: List<AppEntry>,
+        selectedApps: Set<String>,
+        exits: Map<String, Int>,
+        listsActive: Boolean,
+        blockSelected: Set<String>,
+        directSelected: Set<String>,
+        secondLists: Set<String>,
+        cached: Map<String, dev.warpscout.core.lists.AllowLists.Cached>,
+        query: String,
+    ): Pair<String, String> {
+        val allow = dev.warpscout.core.lists.AllowLists
+        val q = query.trim().lowercase()
+
+        data class AutoBucket(val label: String, val items: LinkedHashSet<String> = LinkedHashSet(), var uncached: Boolean = false)
+
+        val firstBuckets = LinkedHashMap<String, AutoBucket>()
+        val secondBuckets = LinkedHashMap<String, AutoBucket>()
+
+        // Разбор выбранного списка дорогой (текст до тысяч строк), а ниже он нужен многократно —
+        // на каждый список разбираем один раз за вызов.
+        val parsedCache = HashMap<String, dev.warpscout.core.lists.AllowLists.Parsed?>()
+        fun cat(id: String): dev.warpscout.core.lists.AllowLists.Parsed? {
+            if (parsedCache.containsKey(id)) return parsedCache[id]
+            val p = runCatching { cached[id]?.parsed }.getOrNull()
+            parsedCache[id] = p
+            return p
+        }
+
+        fun collectDirectExclusions(): Pair<Set<String>, Set<String>> {
+            val doms = LinkedHashSet<String>()
+            val nets = LinkedHashSet<String>()
+            directSelected.forEach { dId ->
+                cat(dId)?.let { p ->
+                    doms += p.domains
+                    nets += p.prefixes
+                }
+            }
+            return doms to nets
+        }
+
+        val (directDomains, directPrefixes) = collectDirectExclusions()
+
+        fun addItemsForList(
+            target: LinkedHashMap<String, AutoBucket>,
+            key: String,
+            label: String,
+            listId: String,
+            excludeDomains: Set<String> = directDomains,
+            excludePrefixes: Set<String> = directPrefixes,
+            minusIds: Set<String> = emptySet(),
+        ) {
+            val bucket = target.getOrPut(key) { AutoBucket(label) }
+            val p = cat(listId)
+            if (listId == allow.ALL_BLOCKED_ID) {
+                val minusDom = LinkedHashSet<String>(excludeDomains)
+                val minusPre = LinkedHashSet<String>(excludePrefixes)
+                minusIds.forEach { mId ->
+                    cat(mId)?.let { mp ->
+                        minusDom += mp.domains
+                        minusPre += mp.prefixes
+                    }
+                }
+                cat(allow.ALL_SUBNETS_V4_ID)?.prefixes?.forEach { if (it !in minusPre) bucket.items += it }
+                cat(allow.ALL_SUBNETS_V6_ID)?.prefixes?.forEach { if (it !in minusPre) bucket.items += it }
+                if ("youtube" !in minusIds) {
+                    allow.EXTRA_PREFIXES["youtube"]?.forEach { if (it !in minusPre) bucket.items += it }
+                }
+                p?.domains?.forEach { if (it !in minusDom) bucket.items += it }
+                if (p == null && cached[allow.ALL_SUBNETS_V4_ID] == null) bucket.uncached = true
+            } else {
+                p?.prefixes?.forEach { if (it !in excludePrefixes) bucket.items += it }
+                allow.EXTRA_PREFIXES[listId]?.forEach { if (it !in excludePrefixes) bucket.items += it }
+                allow.EXTRA_HOSTS[listId]?.forEach { if (it !in excludeDomains) bucket.items += it }
+                p?.domains?.forEach { if (it !in excludeDomains) bucket.items += it }
+                if (p == null && allow.EXTRA_PREFIXES[listId].isNullOrEmpty() && allow.EXTRA_HOSTS[listId].isNullOrEmpty()) {
+                    bucket.uncached = true
+                }
+            }
+        }
+
+        // 1) Подсети и домены от выбранных приложений (Telegram, YouTube, Discord, Meta, ChatGPT и др.)
+        val activeApps: Set<String> = when (mode) {
+            Prefs.APPS_ONLY -> selectedApps + exits.keys
+            Prefs.APPS_EXCEPT -> allApps.map { it.pkg }.filterNot { it in selectedApps }.toSet() + exits.keys
+            else -> exits.keys
+        }
+        activeApps.forEach { pkg ->
+            val svc = dev.warpscout.core.lists.AppServices.serviceOf(pkg) ?: return@forEach
+            val isSecond = (exits[pkg] == AppExit.SECOND)
+            val target = if (isSecond) secondBuckets else firstBuckets
+            val key = "app:${svc.title}"
+            val label = "${svc.title} (приложение)"
+            if (svc.lists.isEmpty()) {
+                if (svc.title == "Grok") {
+                    val b = target.getOrPut(key) { AutoBucket(label) }
+                    b.items += "grok.com"
+                    b.items += "x.ai"
+                }
+            } else {
+                svc.lists.forEach { listId ->
+                    addItemsForList(target, key, label, listId)
+                }
+            }
+        }
+
+        // 2) Подсети и домены от активных списков категорий (с учётом Minus-режима 2-го выхода)
+        if (listsActive) {
+            val normBlock = allow.normalizeBlockSelection(blockSelected)
+            val activeSecond = allow.activeSecondSources(normBlock, secondLists)
+            val activeFirst = if (allow.ALL_BLOCKED_ID in normBlock && allow.ALL_BLOCKED_ID !in secondLists) {
+                setOf(allow.ALL_BLOCKED_ID)
+            } else {
+                normBlock - activeSecond
+            }
+            activeFirst.forEach { id ->
+                val title = allow.byId[id]?.title ?: id
+                val minus = if (id == allow.ALL_BLOCKED_ID) activeSecond else emptySet()
+                addItemsForList(firstBuckets, "list:$id", "$title (список)", id, minusIds = minus)
+            }
+            activeSecond.forEach { id ->
+                val title = allow.byId[id]?.title ?: id
+                addItemsForList(secondBuckets, "list:$id", "$title (список)", id)
+            }
+        }
+
+        fun render(buckets: LinkedHashMap<String, AutoBucket>): String {
+            if (buckets.isEmpty()) return getString(R.string.sites_auto_empty)
+            val lines = ArrayList<String>()
+            buckets.values.forEach { b ->
+                val labelMatch = q.isNotEmpty() && b.label.lowercase().contains(q)
+                val filtered = if (q.isEmpty() || labelMatch) {
+                    b.items.toList()
+                } else {
+                    b.items.filter { it.lowercase().contains(q) }
+                }
+                if (q.isNotEmpty() && !labelMatch && filtered.isEmpty()) return@forEach
+                val prefixes = filtered.filter { '/' in it }
+                val domains = filtered.filter { '/' !in it }
+                val previewLimit = if (q.isEmpty()) 12 else 40
+                val summary = when {
+                    filtered.isEmpty() && b.uncached -> "подсети загрузятся по «Обновить списки»"
+                    filtered.isEmpty() -> "список пуст"
+                    else -> {
+                        val parts = ArrayList<String>()
+                        if (prefixes.isNotEmpty()) parts += "подсетей: ${prefixes.size}"
+                        if (domains.isNotEmpty()) parts += "доменов: ${domains.size}"
+                        val shown = (prefixes + domains).take(previewLimit).joinToString(", ")
+                        val tail = if (filtered.size > previewLimit) " … (+${filtered.size - previewLimit})" else ""
+                        "${parts.joinToString(", ")}\n  $shown$tail"
+                    }
+                }
+                lines += "• ${b.label}: $summary"
+            }
+            return if (lines.isEmpty()) getString(R.string.sites_auto_no_match) else lines.joinToString("\n")
+        }
+
+        return render(firstBuckets) to render(secondBuckets)
+    }
+
+    /**
+     * Единый контроллер окна «Туннелирование» для упрощённого (шторка) и расширенного (вкладка)
+     * режимов: 3 кнопки сверху (Приложения / Сайты / Списки), прокрутка внутри окна, поиск во всех
+     * трёх разделах, живые автоподсети в «Сайтах» и честная индикация 1-го/2-го выхода.
+     */
+    private fun bindTunnelingPanel(
+        sheet: dev.warpscout.app.databinding.SheetAppsBinding,
+        embedded: Boolean,
+        initialKind: Int = KIND_APPS,
+        onKindChanged: ((Int) -> Unit)? = null,
+        onCancel: (() -> Unit)? = null,
+        onSaved: (() -> Unit)? = null,
+    ): (Boolean) -> Unit {
+        if (!embedded) appRowExitStatusViews.clear()
+        val allow = dev.warpscout.core.lists.AllowLists
+        var start = TunnelChoice(
             appsMode = prefs.appsMode,
             apps = prefs.appsSelected,
             routes = prefs.routesMode,
             sites = prefs.tunnelSites,
             secondSites = prefs.secondDomains,
-            block = prefs.allowBlockIds,
+            block = allow.normalizeBlockSelection(prefs.allowBlockIds),
+            direct = prefs.allowDirectIds,
             exits = prefs.appExits,
             secondLists = prefs.secondSources,
         )
         var mode = start.appsMode
         val selected = start.apps.toMutableSet()
-        // Выход приложений (с 1.10.39): кнопка в строке, когда есть второй выход и Android 10+.
         val exits = start.exits.toMutableMap()
         val listSecond = start.secondLists.toMutableSet()
         val blockChecks = LinkedHashMap<String, MaterialCheckBox>()
-        val listExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
+        val directChecks = LinkedHashMap<String, MaterialCheckBox>()
+        val sheetExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
+        val listRows = LinkedHashMap<String, Pair<dev.warpscout.core.lists.AllowList, View>>()
         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
+        var cachedLists = lists.cached()
         var keyboardCompact = false
-        var imeWasOpen = false
+
+        if (embedded) {
+            sheet.sheetTitle.visibility = View.GONE
+            sheet.sheetHint.visibility = View.GONE
+            sheet.appsCancel.visibility = View.GONE
+            sheet.appsSave.setText(R.string.btn_save_apply)
+            sheet.root.setPadding(0, 0, 0, (8 * resources.displayMetrics.density).toInt())
+            // Вкладка — это прокручиваемая страница: высота у неё не задана, и layout_weight
+            // (он нужен шторке, чтобы кнопки оставались внизу) здесь схлопнул бы списки в ноль.
+            // Список и прокрутки держат свою высоту в dp — им убираем только вес.
+            fun dropWeight(v: View, wrapHeight: Boolean) {
+                val lp = v.layoutParams as? LinearLayout.LayoutParams ?: return
+                lp.weight = 0f
+                if (wrapHeight) lp.height = LinearLayout.LayoutParams.WRAP_CONTENT
+                v.layoutParams = lp
+            }
+            dropWeight(sheet.sheetPanelApps, true)
+            dropWeight(sheet.sheetPanelSites, true)
+            dropWeight(sheet.sheetPanelLists, true)
+            dropWeight(sheet.appsListBox, true)
+            dropWeight(sheet.appsList, false)
+            dropWeight(sheet.sheetSitesScroll, false)
+            dropWeight(sheet.sheetListsScroll, false)
+        }
+
         fun setKeyboardCompact(compact: Boolean) {
-            if (keyboardCompact == compact) return
+            if (embedded || keyboardCompact == compact) return
             keyboardCompact = compact
             val visibility = if (compact) View.GONE else View.VISIBLE
             sheet.sheetTitle.visibility = visibility
@@ -8914,18 +9167,50 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.appsModeSpinner.visibility = visibility
             sheet.appsExitHint.visibility = if (exitsOn && !compact) View.VISIBLE else View.GONE
         }
-        // Выбор выхода в строке; задаётся ниже, когда готов список (строки ссылаются на него раньше).
+
+        fun enableInnerScroll(v: View) {
+            runCatching { v.isNestedScrollingEnabled = true }
+            v.setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN,
+                    android.view.MotionEvent.ACTION_MOVE -> view.parent?.requestDisallowInterceptTouchEvent(true)
+                    android.view.MotionEvent.ACTION_UP,
+                    android.view.MotionEvent.ACTION_CANCEL -> view.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                false
+            }
+        }
+
         var pickExit: (String, Int) -> Unit = { _, _ -> }
         var apps: List<AppEntry> = appEntries
         val icons = HashMap<String, android.graphics.drawable.Drawable?>()
         var visibleApps: List<AppEntry> = emptyList()
 
+        fun refreshAutoSites() {
+            val curBlock = allow.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet())
+            val curDirect = directChecks.filter { it.value.isChecked }.keys.toSet()
+            val (firstTxt, secondTxt) = buildAutoRoutesPreview(
+                mode = mode,
+                allApps = apps,
+                selectedApps = selected,
+                exits = exits,
+                listsActive = sheet.sheetListsOn.isChecked || browserHoldsRoutes(),
+                blockSelected = curBlock,
+                directSelected = curDirect,
+                secondLists = listSecond,
+                cached = cachedLists,
+                query = sheet.sheetSitesSearch.text?.toString().orEmpty(),
+            )
+            sheet.sheetAutoFirstText.text = firstTxt
+            sheet.sheetAutoSecondText.text = secondTxt
+        }
+
         fun visibleList(): List<AppEntry> {
             val q = sheet.appsSearch.text?.toString()?.trim()?.lowercase().orEmpty()
-            // Отмеченные — наверху: их ищут, чтобы снять, и они не должны теряться в сотне строк. В
-            // «Все приложения» отметок нет — наверху те, у кого свой выход (с 1.10.39).
+            val showSystem = sheet.appsSystemCheck.isChecked
             return apps.filter { app ->
-                q.isEmpty() || app.label.lowercase().contains(q) || app.pkg.lowercase().contains(q)
+                val allowedSystem = showSystem || !app.system || app.pkg in selected || app.pkg in exits
+                allowedSystem && (q.isEmpty() || app.label.lowercase().contains(q) || app.pkg.lowercase().contains(q))
             }.sortedWith(
                 compareByDescending<AppEntry> {
                     if (mode == Prefs.APPS_ALL) it.pkg in exits else it.pkg in selected || it.pkg in exits
@@ -8944,9 +9229,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     dev.warpscout.app.databinding.ItemAppRowBinding.inflate(layoutInflater, parent, false)
                 }
                 val app = visibleApps[position]
-                row.appLabel.text = app.label
-                // Спутник (с 1.10.37): с Gemini в туннель идёт приложение Google — говорим об этом
-                // прямо в строке, пока выбирают (только в режиме «только выбранные»).
+                row.appLabel.text = if (app.system) getString(R.string.app_row_system, app.label) else app.label
                 val joined = if (mode == Prefs.APPS_ONLY) {
                     dev.warpscout.core.lists.AppServices.serviceOf(app.pkg)?.companions.orEmpty()
                         .filter { it.pkg != app.pkg }.joinToString(", ") { it.title }
@@ -8956,7 +9239,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 row.appPackage.text = if (joined.isEmpty()) app.pkg else getString(R.string.apps_row_companion, app.pkg, joined)
                 row.appAutoStatus.visibility = View.GONE
                 row.appCheck.isChecked = app.pkg in selected
-                // В «Все приложения» отмечать нечего — строка только для выхода (с 1.10.39).
                 row.appCheck.visibility = if (mode == Prefs.APPS_ALL) View.GONE else View.VISIBLE
                 val rule = exits[app.pkg] ?: AppExit.AUTO
                 if (exitsOn && mode != Prefs.APPS_ALL && app.pkg in selected && rule == AppExit.AUTO) {
@@ -8978,7 +9260,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 } else {
                     row.appExit.setOnClickListener(null)
                 }
-                // Иконку читаем, только когда строка видна, и запоминаем: их сотни, а видно десяток.
                 val icon = icons.getOrPut(app.pkg) {
                     runCatching { packageManager.getApplicationIcon(app.pkg) }.getOrNull()
                 }
@@ -8994,7 +9275,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         fun refresh() {
-            // С 1.10.39 список нужен и в «Все приложения», когда есть второй выход: там выбирают выход.
             val needsList = mode != Prefs.APPS_ALL || exitsOn
             sheet.appsListBox.visibility = if (needsList) View.VISIBLE else View.GONE
             sheet.appsExitHint.visibility = if (exitsOn && !keyboardCompact) View.VISIBLE else View.GONE
@@ -9002,10 +9282,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             appRowExitStatusViews.clear()
             adapter.notifyDataSetChanged()
             sheet.appsCount.text = countText()
+            refreshAutoSites()
         }
 
-        // Выбрали выход в строке: «Само» — убрать правило; «WARP» или «Второй выход» — приложение
-        // идёт через туннель (отмечается само в «только выбранные», снимается из исключений).
         pickExit = { pkg, rule ->
             val browserBulk = Browsers.isBrowser(this, pkg) && sheet.sheetListsOn.isChecked && rule != AppExit.AUTO
             if (rule == AppExit.AUTO || browserBulk) {
@@ -9018,12 +9297,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     val selectedLists = blockChecks.filterValues { it.isChecked }.keys
                     selectedLists.forEach { id ->
                         if (rule == AppExit.SECOND) listSecond += id else listSecond -= id
-                        listExitButtons[id]?.let { button ->
-                            button.text = getString(if (rule == AppExit.SECOND) R.string.list_exit_second_short else R.string.list_exit_first_short)
-                            button.contentDescription = (dev.warpscout.core.lists.AllowLists.byId[id]?.title ?: id) + ": " +
-                                getString(if (rule == AppExit.SECOND) R.string.list_exit_second else R.string.list_exit_first)
-                        }
                     }
+                    applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
                 }
                 when (mode) {
                     Prefs.APPS_ONLY -> selected.add(pkg)
@@ -9033,15 +9308,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             sheet.appsCount.text = countText()
             adapter.notifyDataSetChanged()
+            refreshAutoSites()
         }
 
         sheet.appsList.adapter = adapter
-        // Список прокручивается внутри шторки, а не тянет её вниз.
-        runCatching { sheet.appsList.isNestedScrollingEnabled = true }
+        enableInnerScroll(sheet.appsList)
         sheet.appsList.setOnItemClickListener { _, view, position, _ ->
             val app = visibleApps.getOrNull(position) ?: return@setOnItemClickListener
             if (mode == Prefs.APPS_ALL) {
-                // Отметок в этом режиме нет — строка открывает выбор выхода (с 1.10.39).
                 if (exitsOn) {
                     val anchor = view.findViewById<View>(R.id.appExit) ?: view
                     showExitMenu(anchor, app.pkg, exits[app.pkg] ?: AppExit.AUTO) { picked -> pickExit(app.pkg, picked) }
@@ -9049,11 +9323,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 return@setOnItemClickListener
             }
             if (!selected.add(app.pkg)) selected.remove(app.pkg)
-            // Сняли с туннеля («только выбранные») или исключили («все, кроме») — выход снова «Само».
             val out = (mode == Prefs.APPS_ONLY && app.pkg !in selected) || (mode == Prefs.APPS_EXCEPT && app.pkg in selected)
             if (out) exits.remove(app.pkg)
             sheet.appsCount.text = countText()
             adapter.notifyDataSetChanged()
+            refreshAutoSites()
         }
         sheet.appsModeSpinner.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -9063,7 +9337,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         sheet.appsModeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 mode = appsModeForPosition(position)
-                // Со своим выходом — через туннель в любом режиме (с 1.10.39); сохранится по «Сохранить».
                 if (exitsOn && exits.isNotEmpty() && mode != Prefs.APPS_ALL) {
                     val aligned = alignWithExits(mode, selected, exits.keys)
                     selected.clear()
@@ -9075,38 +9348,42 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
         sheet.appsSearch.doAfterTextChanged { refresh() }
-        sheet.appsSearch.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus) {
-                // Освобождаем место под результатами: поиск становится первым видимым полем,
-                // а не уезжает за клавиатуру вслед за длинным описанием и переключателями.
-                setKeyboardCompact(true)
-                sheet.root.postDelayed({
-                    val visible = android.graphics.Rect()
-                    sheet.root.getWindowVisibleDisplayFrame(visible)
-                    val keyboardOpen = resources.displayMetrics.heightPixels - visible.bottom >
-                        (160 * resources.displayMetrics.density).toInt()
-                    if (!keyboardOpen) setKeyboardCompact(false)
-                }, 500L)
-            } else {
-                setKeyboardCompact(false)
+        sheet.appsSystemCheck.setOnCheckedChangeListener { _, _ -> refresh() }
+        if (!embedded) {
+            sheet.appsSearch.setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) {
+                    setKeyboardCompact(true)
+                    sheet.root.postDelayed({
+                        val visible = android.graphics.Rect()
+                        sheet.root.getWindowVisibleDisplayFrame(visible)
+                        val keyboardOpen = resources.displayMetrics.heightPixels - visible.bottom >
+                            (160 * resources.displayMetrics.density).toInt()
+                        if (!keyboardOpen) setKeyboardCompact(false)
+                    }, 500L)
+                } else {
+                    setKeyboardCompact(false)
+                }
             }
         }
 
-        // Что настраиваем: приложения, сайты или списки. Открываем там, что сейчас действует.
         fun showKind(kind: Int) {
             sheet.sheetPanelApps.visibility = if (kind == KIND_APPS) View.VISIBLE else View.GONE
             sheet.sheetPanelSites.visibility = if (kind == KIND_SITES) View.VISIBLE else View.GONE
             sheet.sheetPanelLists.visibility = if (kind == KIND_LISTS) View.VISIBLE else View.GONE
+            if (kind == KIND_SITES) {
+                cachedLists = lists.cached()
+                refreshAutoSites()
+            }
+            onKindChanged?.invoke(kind)
         }
-        val startKind = KIND_APPS
         sheet.sheetKindGroup.check(
-            when (startKind) {
+            when (initialKind) {
                 KIND_SITES -> R.id.sheetKindSites
                 KIND_LISTS -> R.id.sheetKindLists
                 else -> R.id.sheetKindApps
             }
         )
-        showKind(startKind)
+        showKind(initialKind)
         sheet.sheetKindGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
             showKind(
@@ -9118,68 +9395,110 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             )
         }
 
-        // Сайты и списки можно включить вместе: в режиме браузера их адреса объединяются,
-        // а вне браузерного режима приоритет у выбранных списков.
+        // «Сайты»: ручные поля + живые автоподсети с поиском и прокруткой.
         sheet.sheetSites.setText(start.sites)
         sheet.sheetSecondSites.setText(start.secondSites)
         sheet.sheetSitesOn.isChecked = start.routes == 3 || (start.routes == 2 && start.sites.isNotBlank())
         sheet.sheetListsOn.isChecked = start.routes == 2
-        // Вписали первый сайт — значит, хотят именно их: переключатель включается сам.
         var sitesWereBlank = start.sites.isBlank()
         sheet.sheetSites.doAfterTextChanged { text ->
             val blank = text?.toString().isNullOrBlank()
             if (sitesWereBlank && !blank) sheet.sheetSitesOn.isChecked = true
             sitesWereBlank = blank
         }
-        val sheetLists = dev.warpscout.core.lists.AllowLists
-        val startBlockNorm = sheetLists.normalizeBlockSelection(start.block)
-        val sheetExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
-        sheetLists.visibleBySide(dev.warpscout.core.lists.ListSide.BLOCK)
-            .sortedBy { if (it.id == sheetLists.ALL_BLOCKED_ID) 0 else 1 }
+        sheet.sheetSitesSearch.doAfterTextChanged { refreshAutoSites() }
+        sheet.sheetListsOn.setOnCheckedChangeListener { _, _ -> refreshAutoSites() }
+        enableInnerScroll(sheet.sheetSitesScroll)
+
+        // «Списки»: видимые BLOCK + DIRECT, поиск, вариант 2 (защита от конфликтов) + живая индикация выхода.
+        val startBlockNorm = allow.normalizeBlockSelection(start.block)
+        allow.visibleBySide(dev.warpscout.core.lists.ListSide.BLOCK)
+            .sortedBy { if (it.id == allow.ALL_BLOCKED_ID) 0 else 1 }
             .forEach { list ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                val cb = MaterialCheckBox(this).apply {
+                    text = list.title
+                    isChecked = list.id in startBlockNorm
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                cb.setOnClickListener {
+                    if (list.id == allow.ALL_BLOCKED_ID && cb.isChecked) {
+                        allow.ALL_BLOCKED_CHILDREN.forEach { blockChecks[it]?.isChecked = false }
+                    }
+                    if (cb.isChecked) sheet.sheetListsOn.isChecked = true
+                    applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
+                    refreshAutoSites()
+                }
+                blockChecks[list.id] = cb
+                row.addView(cb)
+                val exit = listExitButton(list.id, { list.id in listSecond }) { rule ->
+                    if (rule == AppExit.SECOND) listSecond += list.id else listSecond -= list.id
+                    applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
+                    refreshAutoSites()
+                }
+                sheetExitButtons[list.id] = exit
+                row.addView(exit)
+                sheet.sheetListsBox.addView(row)
+                listRows[list.id] = list to row
+            }
+
+        val directHeader = TextView(this).apply {
+            text = getString(R.string.lists_direct_header)
+            setPadding(0, (12 * resources.displayMetrics.density).toInt(), 0, (4 * resources.displayMetrics.density).toInt())
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall)
+        }
+        sheet.sheetListsBox.addView(directHeader)
+        allow.visibleBySide(dev.warpscout.core.lists.ListSide.DIRECT).forEach { list ->
+            val cb = MaterialCheckBox(this).apply {
+                text = list.title
+                isChecked = list.id in start.direct
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                 )
+                setOnClickListener { refreshAutoSites() }
             }
-            val cb = MaterialCheckBox(this).apply {
-                text = list.title
-                isChecked = list.id in startBlockNorm
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            cb.setOnClickListener {
-                if (list.id == sheetLists.ALL_BLOCKED_ID && cb.isChecked) {
-                    sheetLists.ALL_BLOCKED_CHILDREN.forEach { blockChecks[it]?.isChecked = false }
-                }
-                if (cb.isChecked) sheet.sheetListsOn.isChecked = true
-                applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
-            }
-            blockChecks[list.id] = cb
-            row.addView(cb)
-            lateinit var exit: com.google.android.material.button.MaterialButton
-            exit = listExitButton(list.id, list.id in listSecond) { rule ->
-                if (rule == AppExit.SECOND) listSecond += list.id else listSecond -= list.id
-                applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
-            }
-            sheetExitButtons[list.id] = exit
-            row.addView(exit)
-            sheet.sheetListsBox.addView(row)
+            directChecks[list.id] = cb
+            sheet.sheetListsBox.addView(cb)
+            listRows[list.id] = list to cb
         }
-        applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
-        runCatching { sheet.sheetListsScroll.isNestedScrollingEnabled = true }
 
-        dialog.setOnDismissListener {
-            appRowExitStatusViews.clear()
-            refreshAppExitStatusViews()
+        applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
+        enableInnerScroll(sheet.sheetListsScroll)
+
+        sheet.sheetListsSearch.doAfterTextChanged { qEditable ->
+            val q = qEditable?.toString()?.trim()?.lowercase().orEmpty()
+            var anyDirect = false
+            listRows.values.forEach { (list, rowView) ->
+                val matches = q.isEmpty() ||
+                    list.title.lowercase().contains(q) ||
+                    list.id.lowercase().contains(q) ||
+                    list.note.lowercase().contains(q)
+                rowView.visibility = if (matches) View.VISIBLE else View.GONE
+                if (matches && list.side == dev.warpscout.core.lists.ListSide.DIRECT) anyDirect = true
+            }
+            directHeader.visibility = if (q.isEmpty() || anyDirect) View.VISIBLE else View.GONE
         }
-        sheet.appsCancel.setOnClickListener { dialog.dismiss() }
+
+        sheet.sheetRefreshListsBtn.setOnClickListener { refreshLists() }
+        // Список скачался, пока окно открыто, — подсети и домены в «Сайтах» показываем свежими.
+        if (!embedded) {
+            sheetAutoRefresh = {
+                cachedLists = lists.cached()
+                refreshAutoSites()
+            }
+        }
+
+        sheet.appsCancel.setOnClickListener { onCancel?.invoke() }
         sheet.appsSave.setOnClickListener {
             val routes = when {
                 sheet.sheetListsOn.isChecked -> 2
                 sheet.sheetSitesOn.isChecked -> 3
-                // Выключили «только сайты/списки» — снова все сайты; «кроме российских» не трогаем.
                 start.routes == 2 || start.routes == 3 -> 0
                 else -> start.routes
             }
@@ -9189,15 +9508,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 routes = routes,
                 sites = sheet.sheetSites.text?.toString().orEmpty(),
                 secondSites = sheet.sheetSecondSites.text?.toString().orEmpty(),
-                block = sheetLists.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet()),
+                block = allow.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet()),
+                direct = directChecks.filter { it.value.isChecked }.keys.toSet(),
                 exits = exits.toMap(),
                 secondLists = listSecond.toSet(),
             )
-            dialog.dismiss()
-            saveTunnelSheet(now, start)
+            val prev = start
+            start = now
+            if (!embedded) onSaved?.invoke()
+            saveTunnelSheet(now, prev)
+            if (embedded) onSaved?.invoke()
         }
+
         refresh()
-        // Список приложений мог ещё не прочитаться (его читаем в фоне при открытии экрана).
         if (apps.isEmpty()) {
             Thread({
                 val loaded = loadAppsSync()
@@ -9209,16 +9532,36 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 }
             }, "warpscout-apps-sheet").apply { isDaemon = true }.start()
         }
+        return ::setKeyboardCompact
+    }
+
+    /**
+     * Шторка «Туннелирование» упрощённого экрана — использует единый компонент [bindTunnelingPanel].
+     */
+    private fun showAppsSheetUnsafe() {
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
+        val sheet = dev.warpscout.app.databinding.SheetAppsBinding.inflate(layoutInflater)
+        var imeWasOpen = false
+        val setKeyboardCompact = bindTunnelingPanel(
+            sheet = sheet,
+            embedded = false,
+            initialKind = KIND_APPS,
+            onCancel = { dialog.dismiss() },
+            onSaved = { dialog.dismiss() },
+        )
         dialog.setContentView(sheet.root)
-        // Обе шторки раскрываются целиком и используют одинаковый drag → collapsed → hide, чтобы
-        // «Туннелирование» не смахивалось легче, чем «Резервные выходы».
         runCatching { configureStandardBottomSheet(dialog) }
             .onFailure { t -> TunnelDebug.error("шторка «Туннелирование»: не раскрылась целиком — " + SafeMode.describe(t)) }
-        dialog.setOnDismissListener { updateSimple() }
+        dialog.setOnDismissListener {
+            sheetAutoRefresh = null
+            appRowExitStatusViews.clear()
+            refreshAppExitStatusViews()
+            updateSimple()
+            refreshEmbeddedTunnelingPanel()
+        }
         val adjustForKeyboard = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         dialog.window?.setSoftInputMode(adjustForKeyboard)
         dialog.show()
-        // У BottomSheetDialog своё окно: явно просим его уменьшить доступную область над IME.
         dialog.window?.setSoftInputMode(adjustForKeyboard)
         sheet.root.viewTreeObserver.addOnGlobalLayoutListener {
             val visible = android.graphics.Rect()
@@ -9235,7 +9578,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
-    /** Выбор в шторке «Туннелирование»: приложения + режим маршрутов + свои сайты + списки + выход приложений. */
+    /** Выбор в окне «Туннелирование»: приложения + режим маршрутов + свои сайты + списки + выход приложений. */
     private data class TunnelChoice(
         val appsMode: Int,
         val apps: Set<String>,
@@ -9243,6 +9586,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val sites: String,
         val secondSites: String = "",
         val block: Set<String>,
+        val direct: Set<String> = emptySet(),
         /** Выход приложений (с 1.10.39): пакет → «Всегда WARP» или «Второй выход». */
         val exits: Map<String, Int> = emptyMap(),
         /** Списки, назначенные второму выходу; остальные идут через первый (WARP). */
@@ -9250,7 +9594,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     )
 
     /**
-     * «Сохранить» в шторке: записать выбор, показать то же на вкладке «Туннелирование» и применить —
+     * «Сохранить» в едином окне «Туннелирование»: записать выбор, синхронизировать оба режима и применить —
      * адреса сайтов соберутся сами, при включённом туннеле он переподключится.
      */
     private fun saveTunnelSheet(now: TunnelChoice, start: TunnelChoice) {
@@ -9269,6 +9613,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.tunnelSites = now.sites
         prefs.secondDomains = now.secondSites
         if (now.block != start.block) prefs.allowBlockIds = now.block
+        if (now.direct != start.direct) prefs.allowDirectIds = now.direct
         if (now.secondLists != start.secondLists) {
             val changedIds = (start.secondLists - now.secondLists) + (now.secondLists - start.secondLists)
             val merged = prefs.secondSources.toMutableSet()

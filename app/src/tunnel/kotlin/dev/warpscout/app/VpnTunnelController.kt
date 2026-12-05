@@ -23,6 +23,12 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     override val supported: Boolean get() = true
     override val isUp: Boolean get() = TunnelState.up
     override val active: Boolean get() = TunnelState.up || TunnelState.wanted
+    override val recentlyClosing: Boolean
+        get() {
+            if (TunnelState.busy) return true
+            val at = TunnelState.stoppedByUserAt
+            return at > 0L && (System.currentTimeMillis() - at) in 0L..25_000L
+        }
     override val status: String get() = TunnelState.status
 
     override fun ensurePermission(activity: Activity): Boolean {

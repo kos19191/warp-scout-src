@@ -11,9 +11,9 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta4-8: Wi-Fi shortlist/failover junk preservation & ranking + smart non-conflicting allow-lists (Variant 2).
-        versionCode = 159
-        versionName = "1.10.51-beta4-8"
+        // Beta4-9: ForeignVpn false-positive fix, unified Tunneling UI (simple+advanced), live auto-pulled subnets, exit indicator fix.
+        versionCode = 160
+        versionName = "1.10.51-beta4-9"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же

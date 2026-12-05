@@ -125,11 +125,17 @@
                     android:maxLines="1" />
             </com.google.android.material.textfield.TextInputLayout>
 
+            <com.google.android.material.checkbox.MaterialCheckBox
+                android:id="@+id/appsSystemCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/apps_show_system" />
+
             <TextView
                 android:id="@+id/appsCount"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:paddingTop="6dp"
+                android:paddingTop="4dp"
                 android:paddingBottom="2dp"
                 android:textAppearance="?attr/textAppearanceBodySmall"
                 android:textColor="?attr/colorOnSurfaceVariant" />
@@ -139,7 +145,7 @@
             <ListView
                 android:id="@+id/appsList"
                 android:layout_width="match_parent"
-                android:layout_height="320dp"
+                android:layout_height="340dp"
                 android:layout_weight="1"
                 android:divider="@android:color/transparent"
                 android:dividerHeight="0dp"
@@ -148,11 +154,12 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- «Сайты»: свои домены, адреса и подсети — по одному в строке. -->
+    <!-- «Сайты»: свои домены/подсети + автоподтянутые подсети из выбранных приложений и списков, с поиском и прокруткой. -->
     <LinearLayout
         android:id="@+id/sheetPanelSites"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_weight="1"
         android:orientation="vertical"
         android:visibility="gone">
 
@@ -162,64 +169,134 @@
             android:layout_height="wrap_content"
             android:text="@string/sheet_sites_switch" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingTop="4dp"
-            android:text="@string/sites_hint"
-            android:textAppearance="?attr/textAppearanceBodySmall"
-            android:textColor="?attr/colorOnSurfaceVariant" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingTop="4dp"
-            android:text="@string/sites_first_exit_label"
-            android:textAppearance="?attr/textAppearanceTitleSmall" />
-
         <com.google.android.material.textfield.TextInputLayout
             style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:hint="@string/hint_tunnel_sites">
+            android:hint="@string/sites_search_hint">
 
             <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/sheetSites"
+                android:id="@+id/sheetSitesSearch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="top"
-                android:inputType="textMultiLine|textNoSuggestions"
-                android:maxLines="5"
-                android:minLines="2" />
+                android:imeOptions="actionSearch"
+                android:inputType="text"
+                android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
 
-        <TextView
+        <ScrollView
+            android:id="@+id/sheetSitesScroll"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingTop="8dp"
-            android:text="@string/sites_second_exit_label"
-            android:textAppearance="?attr/textAppearanceTitleSmall" />
+            android:layout_height="340dp"
+            android:layout_weight="1"
+            android:layout_marginTop="6dp">
 
-        <com.google.android.material.textfield.TextInputLayout
-            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:hint="@string/hint_second_domains">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/sheetSecondSites"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="top"
-                android:inputType="textMultiLine|textNoSuggestions"
-                android:maxLines="5"
-                android:minLines="2" />
-        </com.google.android.material.textfield.TextInputLayout>
+                android:orientation="vertical"
+                android:paddingBottom="8dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/sites_hint"
+                    android:textAppearance="?attr/textAppearanceBodySmall"
+                    android:textColor="?attr/colorOnSurfaceVariant" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="6dp"
+                    android:text="@string/sites_first_exit_label"
+                    android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="@string/hint_tunnel_sites">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/sheetSites"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="top"
+                        android:inputType="textMultiLine|textNoSuggestions"
+                        android:maxLines="5"
+                        android:minLines="2" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <TextView
+                    android:id="@+id/sheetAutoFirstTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="8dp"
+                    android:text="@string/sites_auto_first_title"
+                    android:textAppearance="?attr/textAppearanceLabelLarge"
+                    android:textColor="?attr/colorOnSurfaceVariant" />
+
+                <TextView
+                    android:id="@+id/sheetAutoFirstText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="?attr/colorSurfaceVariant"
+                    android:fontFamily="monospace"
+                    android:padding="8dp"
+                    android:textAppearance="?attr/textAppearanceBodySmall"
+                    android:textIsSelectable="true" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="12dp"
+                    android:text="@string/sites_second_exit_label"
+                    android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="@string/hint_second_domains">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/sheetSecondSites"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="top"
+                        android:inputType="textMultiLine|textNoSuggestions"
+                        android:maxLines="5"
+                        android:minLines="2" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <TextView
+                    android:id="@+id/sheetAutoSecondTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="8dp"
+                    android:text="@string/sites_auto_second_title"
+                    android:textAppearance="?attr/textAppearanceLabelLarge"
+                    android:textColor="?attr/colorOnSurfaceVariant" />
+
+                <TextView
+                    android:id="@+id/sheetAutoSecondText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="?attr/colorSurfaceVariant"
+                    android:fontFamily="monospace"
+                    android:padding="8dp"
+                    android:textAppearance="?attr/textAppearanceBodySmall"
+                    android:textIsSelectable="true" />
+            </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 
-    <!-- «Списки»: категории сайтов галочками (строит код). -->
+    <!-- «Списки»: категории сайтов галочками с поиском, прокруткой и обновлением. -->
     <LinearLayout
         android:id="@+id/sheetPanelLists"
         android:layout_width="match_parent"
@@ -233,6 +310,22 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="@string/sheet_lists_switch" />
+
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:hint="@string/lists_search_hint">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/sheetListsSearch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:imeOptions="actionSearch"
+                android:inputType="text"
+                android:maxLines="1" />
+        </com.google.android.material.textfield.TextInputLayout>
 
         <!-- Высота задана, как у списка приложений: прокручиваются галочки, а не шторка. -->
         <ScrollView
@@ -248,6 +341,14 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
         </ScrollView>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/sheetRefreshListsBtn"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/btn_refresh_lists" />
     </LinearLayout>
 
     <LinearLayout

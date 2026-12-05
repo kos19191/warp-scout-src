@@ -7,7 +7,7 @@
     <string name="tab_start">Главная</string>
     <string name="tab_scan">Подбор</string>
     <string name="tab_config">Настройки</string>
-    <string name="tab_apps">Маршруты</string>
+    <string name="tab_apps">Туннелирование</string>
     <string name="tab_bypass">Обход</string>
     <string name="section_apps">Какие приложения идут через туннель</string>
     <string name="apps_note">Выберите режим, найдите приложения и задайте им маршрут. Изменения применятся при следующем подключении.</string>
@@ -1037,7 +1037,16 @@
     <string name="foreign_vpn_msg">Сейчас работает VPN другого приложения (интерфейс %1$s). Подбор при нём не запускаю: замеры шли бы через чужой туннель, а не через твою сеть, и точка подобралась бы неправильная. Выключить чужой VPN WilyScout сам не может — так устроен Android.\n\nВыключи его в его приложении или в настройках VPN и запусти подбор снова. Если у того приложения включена «Постоянная VPN», сними её там же.</string>
     <string name="foreign_vpn_settings">Настройки VPN</string>
     <string name="foreign_vpn_ok">Понятно</string>
+    <string name="foreign_vpn_force">Всё равно запустить</string>
     <string name="foreign_vpn_banner">Подбор не запущен: работает другой VPN — выключи его и повтори</string>
+    <!-- 1.10.51-beta4-9: единое окно «Туннелирование» (поиск везде + автоподсети из приложений и списков) -->
+    <string name="sites_search_hint">Поиск по сайтам и подсетям…</string>
+    <string name="lists_search_hint">Поиск по спискам…</string>
+    <string name="sites_auto_first_title">Подтянуто из приложений и списков (1-й выход)</string>
+    <string name="sites_auto_second_title">Подтянуто из приложений и списков (2-й выход)</string>
+    <string name="sites_auto_empty">Пока нечего подтягивать — отметь приложения (Telegram, YouTube, Discord…) или списки.</string>
+    <string name="sites_auto_no_match">По запросу ничего не найдено.</string>
+    <string name="lists_direct_header">Держать напрямую (мимо туннеля)</string>
     <!-- Proton кнопкой при выключенном туннеле (с 1.10.45) -->
     <string name="proton_need_tunnel_title">Сначала включи туннель</string>
     <string name="proton_need_tunnel_msg">Proton из России закрыт, поэтому ключ WilyScout получает через свой туннель, а он сейчас выключен: без него запрос, скорее всего, не дойдёт (так выглядит ошибка «Unable to resolve host vpn-api.proton.me»).\n\n«Включить туннель» — включу его и сам открою выбор способа, как только туннель заработает. Нужен режим «весь трафик» или «всё, кроме российских сетей».</string>

@@ -684,6 +684,20 @@
                     style="@style/SectionHeader"
                     android:text="@string/section_tunneling" />
 
+                <!-- Единое окно «Туннелирование» (то же самое, что в упрощённом режиме: 3 кнопки, поиск, прокрутка). -->
+                <FrameLayout
+                    android:tag="embeddedTunnelingHost"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" />
+
+                <LinearLayout
+                    android:tag="legacyRoutesSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
                 <com.google.android.material.button.MaterialButtonToggleGroup
                     android:id="@+id/tunnelKindGroup"
                     android:layout_width="match_parent"
@@ -1118,10 +1132,11 @@
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
+                </LinearLayout>
 
                 <View style="@style/SettingsGroupDivider" />
 
-                <!-- 4. Второй выход и назначение его приложениям — часть «Маршрутов». -->
+                <!-- 4. Второй выход и назначение его приложениям — часть «Туннелирования». -->
                 <LinearLayout
                     android:id="@+id/bypassSecondHead"
                     style="@style/SettingsGroupHead">
