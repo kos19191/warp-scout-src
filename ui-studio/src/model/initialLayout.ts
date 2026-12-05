@@ -1516,6 +1516,20 @@ export const INITIAL_LAYOUT: AppLayout = {
               stringKey: 'speed_compare_hint',
             },
             {
+              id: 'btn_guided_compare_result',
+              kind: 'button',
+              variant: 'tonal',
+              title: 'Итог сравнения',
+              stringKey: 'compare_result_button',
+            },
+            {
+              id: 'btn_guided_compare_export',
+              kind: 'button',
+              variant: 'text',
+              title: 'Выгрузить',
+              stringKey: 'compare_export',
+            },
+            {
               id: 'btn_tunnel_refresh',
               kind: 'button',
               variant: 'text',

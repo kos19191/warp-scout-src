@@ -2960,6 +2960,35 @@
                             android:textIsSelectable="true" />
                     </androidx.core.widget.NestedScrollView>
 
+                    <!-- Итог и выгрузка сравнения маршрутов (1.10.51-beta4-10.1): остаются на экране
+                         и после завершения, чтобы результат можно было открыть и отправить. Id не нужен —
+                         кнопки находятся по tag, чтобы не превысить предел ViewBinding. -->
+                    <LinearLayout
+                        android:tag="guidedCompareActions"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnGuidedCompareResult"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/compare_result_button" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnGuidedCompareExport"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/compare_export" />
+                    </LinearLayout>
+
                     <com.google.android.material.button.MaterialButton
                         android:tag="btnGuidedSpeedClear"
                         style="@style/Widget.Material3.Button.TextButton"

@@ -2661,17 +2661,43 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             banner(getString(R.string.compare_no_lanes), error = true)
             return
         }
-        val labels = lanes.map { it.title }.toTypedArray()
+        // Свой список галочек: в стандартном диалоге подпись `setMessage` перекрывает список
+        // вариантов, и человек видел пустое окно без маршрутов (beta4-10.1).
+        val density = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * density).toInt(), (4 * density).toInt(), (20 * density).toInt(), 0)
+        }
+        box.addView(TextView(this).apply {
+            setText(R.string.compare_pick_hint)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+            setPadding(0, 0, 0, (6 * density).toInt())
+        })
         // По умолчанию — WARP и чистая сеть; сторонние VPN отмечает человек.
-        val checked = BooleanArray(lanes.size) { lanes[it].kind == "warp" || lanes[it].kind == "direct" }
-        if (checked.none { it }) checked[0] = true
+        val boxes = ArrayList<MaterialCheckBox>()
+        lanes.forEach { lane ->
+            val check = MaterialCheckBox(this).apply {
+                text = lane.title
+                isChecked = lane.kind == "warp" || lane.kind == "direct"
+            }
+            boxes += check
+            box.addView(check)
+        }
+        if (vpnAppsOnDevice().isEmpty()) {
+            box.addView(TextView(this).apply {
+                setText(R.string.compare_no_vpn_apps)
+                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+                setPadding(0, (6 * density).toInt(), 0, 0)
+            })
+        }
+        if (boxes.none { it.isChecked } && boxes.isNotEmpty()) boxes.first().isChecked = true
+        val scroll = NestedScrollView(this).apply { addView(box) }
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle(R.string.compare_pick_title)
-            .setMessage(R.string.compare_pick_hint)
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setView(scroll)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.compare_next) { _, _ ->
-                val picked = lanes.filterIndexed { index, _ -> checked[index] }
+                val picked = lanes.filterIndexed { index, _ -> boxes[index].isChecked }
                 if (picked.isEmpty()) {
                     banner(getString(R.string.compare_nothing_picked), error = true)
                     return@setPositiveButton
@@ -3008,8 +3034,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             report.isNotBlank() -> getString(R.string.speed_compare_hint) + "\n\n" + report
             else -> getString(R.string.speed_compare_hint)
         }
+        val hasReport = !running && report.isNotBlank()
         binding.root.findViewWithTag<View>("btnGuidedSpeedClear")?.visibility =
-            if (!running && report.isNotBlank()) View.VISIBLE else View.GONE
+            if (hasReport) View.VISIBLE else View.GONE
+        binding.root.findViewWithTag<View>("guidedCompareActions")?.visibility =
+            if (hasReport) View.VISIBLE else View.GONE
+    }
+
+    /** «Итог сравнения»: последняя таблица маршрутов, даже если окно уже закрывали. */
+    private fun showLastCompareResult() {
+        val report = compareLastReport.ifBlank { speedCompareStore.getString("report", "").orEmpty() }
+        if (report.isBlank()) {
+            toast(getString(R.string.compare_no_results))
+            openCompareLanePicker()
+            return
+        }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.compare_result_title)
+            .setMessage(report)
+            .setNegativeButton(R.string.compare_again) { _, _ -> openCompareLanePicker() }
+            .setNeutralButton(R.string.compare_export) { _, _ -> exportCompareReport() }
+            .setPositiveButton(R.string.compare_close, null)
+            .show()
     }
 
     private fun clearGuidedSpeedComparison() {
@@ -3926,6 +3972,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.btnTunnelRefresh.setOnClickListener { updateTunnelDiagnostics() }
         binding.btnGuidedSpeedDiagnostic.setOnClickListener { handleGuidedSpeedDiagnostic() }
         binding.root.findViewWithTag<View>("btnGuidedSpeedClear")?.setOnClickListener { clearGuidedSpeedComparison() }
+        binding.root.findViewWithTag<View>("btnGuidedCompareResult")?.setOnClickListener { showLastCompareResult() }
+        binding.root.findViewWithTag<View>("btnGuidedCompareExport")?.setOnClickListener { exportCompareReport() }
         binding.btnSpeedTest.setOnClickListener {
             if (!tunnel.isUp) {
                 banner(getString(R.string.speed_test_need_tunnel), error = true)
@@ -9730,7 +9778,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         added.forEach { noteAppTick(it, checked = true) }
         prefs.tunnelSites = now.sites
         prefs.secondDomains = now.secondSites
-        if (now.block != start.block) prefs.allowBlockIds = now.block
+        // Пустой выбор тоже пишем: «снял все галочки и сохранил» — это решение, а не «как было».
+        if (now.block != start.block || !prefs.blockChosen()) prefs.allowBlockIds = now.block
+        TunnelDebug.stage(
+            "туннелирование: списки — " +
+                (if (now.block.isEmpty()) "никакие (галочки сняты)" else now.block.sorted().joinToString(", ")) +
+                "; напрямую — " + (if (now.direct.isEmpty()) "ничего" else now.direct.sorted().joinToString(", "))
+        )
         if (now.direct != start.direct) prefs.allowDirectIds = now.direct
         if (now.secondLists != start.secondLists) {
             val changedIds = (start.secondLists - now.secondLists) + (now.secondLists - start.secondLists)

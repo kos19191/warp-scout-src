@@ -166,8 +166,12 @@ class Prefs(private val context: Context) {
         // mean "no lists". Russia All is now the explicit default. Do this on every startup rather
         // than behind a one-shot migration marker (which may have been set while another route mode
         // was active, before the user later switched to list routing).
-        if (sp.getInt("routesMode", 2) == 2 && sp.getStringSet("allowBlock", null).isNullOrEmpty()) {
-            sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
+        // Но только если выбор ещё ни разу не делали: пустой набор после «Сохранить» — это
+        // осознанное «никаких списков», и Russia all тогда не возвращается (beta4-10.1).
+        if (!sp.getBoolean("allowBlockChosen", false) &&
+            sp.getInt("routesMode", 2) == 2 && sp.getStringSet("allowBlock", null).isNullOrEmpty()
+        ) {
+            sp.edit().putStringSet("allowBlock", setOf("all-blocked")).putBoolean("allowBlockChosen", true).apply()
         }
         // Непустой сохранённый набор — значит выбор уже делали. Дальше пустой набор означает
         // осознанное «ничего не выбрано» (с 1.10.51-beta4-10), и Russia all сам не возвращается.
@@ -802,6 +806,9 @@ class Prefs(private val context: Context) {
             // Список YouTube решает, добавлять ли сети Google для видео (с 1.10.33, см. youtubeTunneled).
             pushToService()
         }
+
+    /** Делал ли человек выбор списков хоть раз (после этого пустой набор — это «ничего»). */
+    fun blockChosen(): Boolean = sp.getBoolean("allowBlockChosen", false)
 
     var allowDirectIds: Set<String>
         get() = sp.getStringSet("allowDirect", null)

@@ -632,6 +632,10 @@
     <string name="compare_stopped_note">Сравнение остановлено: показано то, что уже успели замерить.</string>
     <string name="compare_again">Ещё раз</string>
     <string name="compare_export">Выгрузить</string>
+    <string name="compare_result_button">Итог сравнения</string>
+    <string name="compare_no_results">Сравнение ещё не запускали — отметьте маршруты и нажмите «Сравнить маршруты»</string>
+    <string name="compare_no_vpn_apps">Сторонних VPN-приложений на телефоне не нашлось — доступны WARP и чистая сеть.</string>
+
     <string name="compare_close">Закрыть</string>
     <string name="compare_copied">Не удалось сохранить файл — итог скопирован в буфер обмена</string>
     <string name="compare_no_lanes">Не нашёл, что сравнивать: нет туннеля и VPN-приложений</string>
