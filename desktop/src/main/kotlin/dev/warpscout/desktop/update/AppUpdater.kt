@@ -348,6 +348,9 @@ object AppUpdater {
         return "0.0.0"
     }
 
+    /** Имя файла с прошлыми контрольными суммами: нужен, когда GitHub CDN недоступен. */
+    private const val SUMS_CACHE_FILE = "SHA256SUMS.cached.txt"
+
     fun parseSha256Sums(content: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         for (line in content.lineSequence()) {
@@ -404,7 +407,13 @@ object AppUpdater {
         var verified = false
         val sumsAsset = release.checksumsAsset
         if (sumsAsset != null) {
-            val sumsText = httpGetText(sumsAsset.downloadUrl, timeoutMs = 15_000)
+            // Суммы берём ещё и из файла, скачанного в прошлый раз: если сейчас GitHub CDN
+            // недоступен и текст не пришёл, сверка не должна молча отключаться (1.10.61).
+            val cachedSums = File(destDir, SUMS_CACHE_FILE)
+            val freshSums = httpGetText(sumsAsset.downloadUrl, timeoutMs = 15_000)
+            if (freshSums != null) runCatching { cachedSums.writeText(freshSums, Charsets.UTF_8) }
+            val sumsText = freshSums
+                ?: runCatching { cachedSums.takeIf { it.exists() }?.readText(Charsets.UTF_8) }.getOrNull()
             if (sumsText != null) {
                 val expected = parseSha256Sums(sumsText)[asset.name]
                 if (expected != null) {
@@ -700,6 +709,22 @@ object AppUpdater {
         }
     }.getOrNull()
 
+    /**
+     * Проверка, что файл скачан целиком. null — всё в порядке.
+     *
+     * Раньше признаком успеха было «скачали хотя бы килобайт»: оборванное на 60 из 110 МБ
+     * соединение считалось удачной загрузкой, а SHA-256 не сверялась, если не удавалось получить
+     * SHA256SUMS.txt (на части сетей CDN GitHub недоступен). Дальше Windows Installer открывал
+     * обрезанный MSI и сообщал «The cabinet file Data.cab is corrupt» — виноватым выглядел
+     * установщик, хотя файл был недокачан (1.10.61).
+     */
+    internal fun checkDownloadedSize(downloaded: Long, expectedTotal: Long): String? = when {
+        downloaded < 1024L -> "Загруженный файл слишком мал ($downloaded Б)"
+        expectedTotal > 0L && downloaded < expectedTotal ->
+            "загрузка оборвалась: получено $downloaded из $expectedTotal Б"
+        else -> null
+    }
+
     private fun downloadFileWithRedirects(
         url: String,
         targetFile: File,
@@ -731,8 +756,9 @@ object AppUpdater {
                         }
                     }
                 }
-                if (downloaded < 1024L) {
-                    "Загруженный файл слишком мал ($downloaded Б)"
+                val sizeError = checkDownloadedSize(downloaded, total)
+                if (sizeError != null) {
+                    sizeError
                 } else {
                     onProgress(downloaded, total.coerceAtLeast(downloaded))
                     null

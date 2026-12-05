@@ -173,6 +173,20 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun `truncated download is reported instead of installed`() {
+        // Полный файл — успех.
+        assertNull(AppUpdater.checkDownloadedSize(110_939_294L, 110_939_294L))
+        // Оборвалось на середине — именно это давало «Data.cab is corrupt».
+        val cut = AppUpdater.checkDownloadedSize(60_000_000L, 110_939_294L)
+        assertNotNull(cut)
+        assertTrue(cut!!.contains("оборвалась"))
+        // Неизвестный полный размер (сервер не прислал Content-Length) — доверяем.
+        assertNull(AppUpdater.checkDownloadedSize(110_939_294L, 0L))
+        // Мусор вместо файла.
+        assertNotNull(AppUpdater.checkDownloadedSize(512L, 0L))
+    }
+
+    @Test
     fun `picks newest asset when rolling release contains multiple versions`() {
         val json = """
             [
