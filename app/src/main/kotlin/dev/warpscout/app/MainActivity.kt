@@ -5989,6 +5989,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun syncListLinkedApps(updateUi: Boolean = true): Boolean {
         if (appEntries.isEmpty()) return false
+        // После явного сохранения панели «Туннели» состав приложений не переписываем вовсе
+        // (1.10.51-beta4-10.5). Здесь собирался manual = «выбранные + приложения с выходом», и
+        // приложение, у которого стоял выход («Второй выход» / «Всегда WARP»), снова получало
+        // галочку: человек снимал её, выходил из панели, возвращался — и она стояла. Панель —
+        // источник правды: что сохранили, то и остаётся, пока человек сам не поменяет.
+        if (prefs.tunnelPanelChosen) {
+            if (prefs.appsListAuto.isNotEmpty()) prefs.appsListAuto = emptySet()
+            return false
+        }
         val priorAuto = prefs.appsListAuto
         val activeLists = buildSet {
             val lists = dev.warpscout.core.lists.AllowLists
@@ -9408,6 +9417,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             secondLists = prefs.secondSources,
         )
         var mode = start.appsMode
+        // Видно в журнале, с чем открылась панель: если «галочка вернулась», по этой строке сразу
+        // понятно, лежит ли она в настройках или её рисует интерфейс.
+        TunnelDebug.stage(
+            "туннелирование: панель открыта — " + when (start.appsMode) {
+                Prefs.APPS_ONLY -> "только выбранные (${start.apps.size})"
+                Prefs.APPS_EXCEPT -> "все, кроме выбранных (${start.apps.size})"
+                else -> "все приложения"
+            } + "; списков ${start.block.size}, напрямую ${start.direct.size}"
+        )
         val selected = start.apps.toMutableSet()
         val exits = start.exits.toMutableMap()
         val listSecond = start.secondLists.toMutableSet()
@@ -9934,6 +9952,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 "; напрямую — " + (if (now.direct.isEmpty()) "ничего" else now.direct.sorted().joinToString(", "))
         )
         prefs.allowDirectIds = now.direct
+        // Читаем обратно то, что легло в настройки: если «галочка возвращается», эта строка сразу
+        // показывает, лежит ли она в настройках или её рисует уже интерфейс.
+        TunnelDebug.stage(
+            "туннелирование: записано — приложений ${prefs.appsSelected.size}, " +
+                "списков ${prefs.allowBlockIds.size}, напрямую ${prefs.allowDirectIds.size}"
+        )
         if (now.secondLists != start.secondLists) {
             val changedIds = (start.secondLists - now.secondLists) + (now.secondLists - start.secondLists)
             val merged = prefs.secondSources.toMutableSet()
