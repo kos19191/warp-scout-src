@@ -189,7 +189,12 @@ class MasqueH2Channel(
         }
         val pinnedIp = InetAddress.getByName(endpoint.host)
         return OkHttpClient.Builder()
-            .protocols(listOf(Protocol.HTTP_2))
+            // OkHttp требует, чтобы в списке был HTTP/1.1 (или h2_prior_knowledge): с одним только
+            // HTTP_2 конструктор бросает IllegalArgumentException «protocols must contain
+            // h2_prior_knowledge or http/1.1: [h2]» ещё до соединения. Именно это и было в журнале
+            // 06.12 на всех восьми адресах Cloudflare — резерв MASQUE не работал вообще (beta4-10.10).
+            // ALPN всё равно выберет h2: Cloudflare MASQUE без HTTP/2 не отвечает.
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .socketFactory(rawSocketFactory)
             .sslSocketFactory(SniOverridingSocketFactory(sslContext.socketFactory), pinningTrust)
             // TLS peer identity is the pinned Cloudflare key, while SNI/HTTP authority intentionally differ.

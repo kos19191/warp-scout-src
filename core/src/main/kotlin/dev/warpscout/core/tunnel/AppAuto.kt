@@ -49,14 +49,27 @@ object AppAuto {
      * отказывает по стране выхода, а сам адрес отвечает всем (trace Cloudflare): тогда «работает» —
      * это страна в ответе не из списка.
      */
-    data class Probe(val service: String, val url: String, val blockedCountries: Set<String> = emptySet())
+    data class Probe(
+        val service: String,
+        val url: String,
+        val blockedCountries: Set<String> = emptySet(),
+        /**
+         * Запасной адрес того же сервиса (с 1.10.51-beta4-10.10). Нужен там, где основной адрес
+         * отвечает отказом на любой не-браузерный запрос: web.whatsapp.com отдаёт HTTP 400 даже
+         * через рабочий выход, и по нему нельзя судить о работе WhatsApp.
+         */
+        val altUrl: String? = null,
+    )
 
     /** Названия — как в AppServices: по ним сервис находит приложения. */
     val PROBES: List<Probe> = listOf(
         Probe("YouTube", "https://www.youtube.com/"),
         Probe("Instagram", "https://www.instagram.com/"),
         Probe("Facebook", "https://www.facebook.com/robots.txt"),
-        Probe("WhatsApp", "https://web.whatsapp.com/"),
+        // HTTP 400 от web.whatsapp.com — это ответ самого WhatsApp на «не тот» запрос (журнал 06.12:
+        // «WhatsApp ✗ HTTP 400» через оба выхода). Тогда смотрим сайт whatsapp.com: он отвечает
+        // как обычный сайт, и по нему видно, доходит ли до сервиса вообще.
+        Probe("WhatsApp", "https://web.whatsapp.com/", altUrl = "https://www.whatsapp.com/"),
         Probe("X", "https://x.com/"),
         Probe("Discord", "https://discord.com/api/v9/gateway"),
         Probe("ChatGPT", "https://chatgpt.com/cdn-cgi/trace", SmartDnsCheck.UNSUPPORTED),
@@ -155,6 +168,24 @@ object AppAuto {
         maxMs: Long = PROBE_MAX_MS,
         readTimeoutMs: Int = READ_MS,
         now: () -> Long = System::currentTimeMillis,
+    ): Measure {
+        val first = fetchOnce(probe, resolve, inTunnel, opener, maxBytes, maxMs, readTimeoutMs, now)
+        val alt = probe.altUrl ?: return first
+        if (first.ok || first.unknown || !first.note.startsWith("HTTP 4")) return first
+        // Основной адрес отказал кодом 4xx — это ответ сервиса, а не сети. Проверяем запасной.
+        val second = fetchOnce(probe.copy(url = alt, altUrl = null), resolve, inTunnel, opener, maxBytes, maxMs, readTimeoutMs, now)
+        return if (second.ok) second.copy(note = second.note + " (по $alt; основной адрес ответил «${first.note}»)") else second
+    }
+
+    private fun fetchOnce(
+        probe: Probe,
+        resolve: (String) -> List<String>,
+        inTunnel: (String) -> Boolean,
+        opener: Opener,
+        maxBytes: Int,
+        maxMs: Long,
+        readTimeoutMs: Int,
+        now: () -> Long,
     ): Measure {
         val started = now()
         fun took(): Long = (now() - started).coerceAtLeast(0L)

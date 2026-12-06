@@ -3752,10 +3752,15 @@ class WarpVpnService : VpnService() {
      * выход): каждый TCP-сокет закрепляется через [TunDispatcher.pin] до connect(), поэтому проба
      * гарантированно идёт нужным путём и не зависит от `restrictAddressRouting` (с 1.10.51-beta4-4).
      */
-    private fun runTelegramMediaPinned(lane: Int, maxBytes: Int): TelegramMedia.Fetch {
+    private fun runTelegramMediaPinned(
+        lane: Int,
+        maxBytes: Int,
+        url: String = TelegramMedia.preferredUrl() ?: TelegramMedia.PROBE_URL
+    ): TelegramMedia.Fetch {
         val d = dispatcher
         if (d == null || secondDispatcher == null) {
             return TelegramMedia.fetch(
+                url = url,
                 resolve = { host -> java.net.InetAddress.getAllByName(host).mapNotNull { it.hostAddress } },
                 maxBytes = maxBytes
             )
@@ -3763,6 +3768,7 @@ class WarpVpnService : VpnService() {
         val pinned = ArrayList<Triple<Int, String, Int>>()
         try {
             return TelegramMedia.fetch(
+                url = url,
                 resolve = { host -> java.net.InetAddress.getAllByName(host).mapNotNull { it.hostAddress } },
                 connector = TelegramMedia.tlsConnector { localPort, ip, port ->
                     d.pin(localPort, ip, port, lane)
@@ -3779,11 +3785,18 @@ class WarpVpnService : VpnService() {
      * Загрузка начала APK Telegram с telegram.org через текущий активный путь Telegram (WARP или
      * второй выход, если Telegram сейчас переключён туда).
      */
-    private fun runTelegramMedia(maxBytes: Int = TG_AUTO_PROBE_BYTES): TelegramMedia.Fetch =
-        runTelegramMediaPinned(
-            lane = if (tgViaSecond && secondDispatcher != null && TunnelState.second == TunnelStatus.SECOND_UP) 1 else 0,
-            maxBytes = maxBytes
-        )
+    private fun runTelegramMedia(maxBytes: Int = TG_AUTO_PROBE_BYTES): TelegramMedia.Fetch {
+        val lane = if (tgViaSecond && secondDispatcher != null && TunnelState.second == TunnelStatus.SECOND_UP) 1 else 0
+        // Сначала адрес, который в прошлый раз отдал байты (обычно cdn4.telesco.pe): telegram.org
+        // из России часто не открывается вовсе, и проверка «медиа не проходит» была про сайт, а не
+        // про медиа (журнал 06.12). Не вышло — проверяем обычный адрес.
+        val cached = TelegramMedia.preferredUrl()
+        if (cached != null) {
+            val quick = runTelegramMediaPinned(lane = lane, maxBytes = maxBytes, url = cached)
+            if (quick.verdict != TelegramMedia.FAIL) return quick
+        }
+        return runTelegramMediaPinned(lane = lane, maxBytes = maxBytes, url = TelegramMedia.PROBE_URL)
+    }
 
     /** Cloudflare trace напрямую по выбранной физической сети: показывает, использует ли WARP сам роутер. */
     private fun cloudflareTraceOnNetwork(network: android.net.Network): dev.warpscout.core.net.CfTrace? = runCatching {

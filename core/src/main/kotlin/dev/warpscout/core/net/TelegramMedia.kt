@@ -119,6 +119,18 @@ object TelegramMedia {
     /** Сколько перенаправлений проходим. */
     const val MAX_HOPS = 5
 
+    /**
+     * Адрес, с которого в прошлый раз реально пошли байты (после перенаправлений, обычно
+     * cdn4.telesco.pe). С 1.10.51-beta4-10.10 проверяем сначала его: telegram.org из России часто
+     * просто не открывается (журнал 06.12: SocketTimeoutException и SSLHandshakeException на всех
+     * выходах), а медиа при этом идёт. Если адрес устарел, проба честно вернёт отказ, и сервис
+     * проверит обычный PROBE_URL.
+     */
+    @Volatile
+    private var lastGoodUrl: String? = null
+
+    fun preferredUrl(): String? = lastGoodUrl?.takeIf { it.isNotBlank() }
+
     /** Сколько ждём соединения (TCP и TLS). */
     const val CONNECT_MS = 5_000
 
@@ -264,7 +276,9 @@ object TelegramMedia {
                 }
                 if (head.code !in 200..299) return Fetch(FAIL, -1, 0L, 0L, ip, "HTTP ${head.code} от ${target.host}")
                 val expected = head.headers["content-length"]?.trim()?.toLongOrNull()?.takeIf { it > 0L }
-                return readBody(input, expected, maxBytes.toLong(), maxMs, now, ip, target.host)
+                val done = readBody(input, expected, maxBytes.toLong(), maxMs, now, ip, target.host)
+                if (done.verdict != FAIL) lastGoodUrl = current
+                return done
             } finally {
                 runCatching { socket.close() }
             }

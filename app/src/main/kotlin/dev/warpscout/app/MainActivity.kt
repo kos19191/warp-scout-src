@@ -325,6 +325,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     Schedule.disable(this)
                 }
             }.onFailure { TunnelDebug.error("расписание фонового подбора не настроено: ${SafeMode.describe(it)}") }
+            // Один раз обновляем «мусорные» параметры на новый совет генератора (beta4-10.10):
+            // выбор человека не трогаем, см. Prefs.migrateJunkDefaults.
+            runCatching { prefs.migrateJunkDefaults() }
             // Подключаемся к состоянию туннеля из его процесса (идемпотентно, см. TunnelStatusBus).
             TunnelStatusBus.install(this)
             setupNav(savedInstanceState?.getInt(STATE_TAB) ?: 0)

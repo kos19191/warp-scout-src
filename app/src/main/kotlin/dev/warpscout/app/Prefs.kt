@@ -608,17 +608,34 @@ class Prefs(private val context: Context) {
      * WARP перестаёт работать: после очередной волны блокировок совет — 16/40/70 или 6/10/50 вместо
      * прежних 4/40/70. Раньше числа были зашиты в профилях шума, и поменять их было нечем.
      */
+    // С 1.10.51-beta4-10.10 по умолчанию — набор из нового совета генератора (6 / 10 / 50):
+    // прежние 4 / 40 / 70 отдаёт старый warp-generation, и на сетях, где провайдер их выучил,
+    // туннель режется. Набор можно сменить в настройках, выбор человека миграция не трогает.
     var junkJc: Int
-        get() = sp.getInt("junkJc", 4).coerceIn(0, 128)
+        get() = sp.getInt("junkJc", 6).coerceIn(0, 128)
         set(v) = sp.edit().putInt("junkJc", v.coerceIn(0, 128)).apply()
 
     var junkJmin: Int
-        get() = sp.getInt("junkJmin", 40).coerceIn(0, 1280)
+        get() = sp.getInt("junkJmin", 10).coerceIn(0, 1280)
         set(v) = sp.edit().putInt("junkJmin", v.coerceIn(0, 1280)).apply()
 
     var junkJmax: Int
-        get() = sp.getInt("junkJmax", 70).coerceIn(0, 1280)
+        get() = sp.getInt("junkJmax", 50).coerceIn(0, 1280)
         set(v) = sp.edit().putInt("junkJmax", v.coerceIn(0, 1280)).apply()
+
+    /**
+     * Один раз переводим «мусор» со старых 4 / 40 / 70 на новый набор 6 / 10 / 50 (beta4-10.10).
+     * Кто выбирал числа руками (в том числе 16 / 40 / 70), остаётся как есть.
+     */
+    fun migrateJunkDefaults() {
+        if (sp.getBoolean("junkDefaults110", false)) return
+        sp.edit().putBoolean("junkDefaults110", true).apply()
+        // junkSet() всегда возвращает «custom» (свои числа), поэтому сравниваем сами числа.
+        val std = dev.warpscout.core.junk.AwgJunk.STANDARD
+        if (junkJc != std.jc || junkJmin != std.jmin || junkJmax != std.jmax) return
+        applyJunkSet(dev.warpscout.core.junk.AwgJunk.LIGHT)
+        TunnelDebug.stage("мусор: 4 / 40 / 70 → 6 / 10 / 50 (новый совет генератора; сменить — «Настройки → Мусор»)")
+    }
 
     /** Текущий набор «мусорных» параметров AWG. */
     fun junkSet(): dev.warpscout.core.junk.AwgJunk.Set3 = dev.warpscout.core.junk.AwgJunk.of(junkJc, junkJmin, junkJmax)
