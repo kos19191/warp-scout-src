@@ -68,7 +68,6 @@ fun ScanScreen(state: DesktopUiState, controller: DesktopController) {
                             Text(
                                 when (mode) {
                                     DesktopPoolMode.DEFAULT -> "Пул"
-                                    DesktopPoolMode.MASQUE -> "MASQUE"
                                     DesktopPoolMode.FULL -> "Полный"
                                     DesktopPoolMode.CUSTOM -> "Свой"
                                 },

@@ -60,7 +60,6 @@ enum class TunnelBackendMode(val title: String, val subtitle: String) {
 
 enum class DesktopPoolMode(val title: String) {
     DEFAULT("Пул генератора"),
-    MASQUE("Только MASQUE (443/8443)"),
     FULL("Полный перебор"),
     CUSTOM("Свой список")
 }
@@ -189,11 +188,6 @@ data class DesktopSettings(
     val byeDpiBypassTunnel: Boolean = true,
     val byeDpiPacDomains: String = ByeDpiPac.DEFAULT_DOMAINS_TEXT,
     val byeDpiNetworkProfiles: Map<String, NetworkDpiProfile> = emptyMap(),
-
-    // MASQUE (Cloudflare CONNECT-IP поверх HTTP/2): обход провайдеров, где UDP закрыт
-    // «белым списком». Регистрация устройства — только по кнопке, профиль хранится локально.
-    val masqueEnabled: Boolean = false,
-    val masqueProfileJson: String = "",
 
     // Первый запуск: окно быстрого старта (1.10.56)
     val welcomeShown: Boolean = false,

@@ -508,8 +508,6 @@ private fun DesktopQuickStatusCard(
     // действует выбранный пресет или нет.
     WarpCard {
         val routeLine = when {
-            state.settings.masqueEnabled && state.settings.masqueProfileJson.isNotBlank() &&
-                state.tunnel.isUp -> "MASQUE · весь трафик через HTTPS/443"
             state.tunnel.isUp && state.settings.routeMode == RouteMode.PRESET ->
                 "Обход РФ · российские адреса напрямую, остальное — в туннель"
             state.tunnel.isUp && state.settings.routeMode == RouteMode.ALL -> "Весь трафик в туннеле"

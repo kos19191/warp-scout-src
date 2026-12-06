@@ -147,10 +147,6 @@ data class DesktopUiState(
     val protonNeedsTwoFactor: Boolean = false,
     val protonStatus: String = "",
 
-    // MASQUE (1.10.56): регистрация устройства и профиль для CONNECT-IP.
-    val masqueBusy: Boolean = false,
-    val masqueStatus: String = "",
-    val masqueProfileText: String = "",
 
     // Диагностика сети (1.10.56): обычный интернет отдельно от признаков белого списка.
     val diagBusy: Boolean = false,
@@ -661,50 +657,6 @@ class DesktopController(
     }
 
     /**
-     * Регистрирует устройство MASQUE в Cloudflare и сохраняет профиль локально.
-     *
-     * Зачем по кнопке, а не автоматически: регистрация создаёт новое устройство на стороне
-     * Cloudflare и невозможна без исходящего запроса. Пользователь должен видеть, что именно
-     * происходит, — иначе «подключение» молча зависнет на сети без доступа.
-     */
-    fun enrollMasque() {
-        if (_state.value.masqueBusy) return
-        _state.update { it.copy(masqueBusy = true, masqueStatus = "Регистрирую устройство…") }
-        worker.execute {
-            try {
-                val enrollment = dev.warpscout.core.masque.MasqueEnrollment()
-                val profile = enrollment.enroll { line ->
-                    appendLog("[MASQUE] $line")
-                    _state.update { it.copy(masqueStatus = line) }
-                }
-                val json = profile.toJson()
-                updateSettings { it.copy(masqueProfileJson = json, masqueEnabled = true) }
-                _state.update {
-                    it.copy(
-                        masqueBusy = false,
-                        masqueStatus = "Готово: ${profile.clientIpv4} · ${profile.endpointHost}",
-                        masqueProfileText = json
-                    )
-                }
-                appendLog("MASQUE: устройство зарегистрировано, адрес ${profile.clientIpv4}", LogLevel.OK)
-                showBanner("MASQUE готов: профиль сохранён, режим включён")
-            } catch (e: Exception) {
-                val msg = e.message ?: e.javaClass.simpleName
-                _state.update { it.copy(masqueBusy = false, masqueStatus = "Ошибка: $msg") }
-                appendLog("MASQUE: регистрация не удалась: $msg", LogLevel.WARN)
-                showBanner("MASQUE: регистрация не удалась — $msg", isError = true)
-            }
-        }
-    }
-
-    /** Сбрасывает профиль MASQUE (например, если Cloudflare отозвал устройство). */
-    fun resetMasqueProfile() {
-        updateSettings { it.copy(masqueEnabled = false, masqueProfileJson = "") }
-        _state.update { it.copy(masqueStatus = "Профиль удалён", masqueProfileText = "") }
-        appendLog("MASQUE: профиль удалён, режим выключен", LogLevel.WARN)
-    }
-
-    /**
      * Диагностика сети: обычный интернет (baseline) отдельно от признаков белого списка.
      * Результат кладём в состояние, чтобы панель показала стадии, а не только «ок/не ок».
      */
@@ -844,23 +796,11 @@ class DesktopController(
                     // (2 маршрута в ОС, RU — напрямую через физическую карту). На Linux — маршруты ОС.
                     val useDirectRu = s.settings.routeMode == dev.warpscout.desktop.storage.RouteMode.PRESET &&
                         WindowsAutostart.isWindows()
-                    // MASQUE (1.10.56): если профиль зарегистрирован и включён, первичный выход идёт
-                    // через CONNECT-IP поверх 443. WireGuard-конфиг остаётся на случай отключения.
-                    val masqueProfile = if (s.settings.masqueEnabled) s.settings.masqueProfileJson else ""
-                    if (masqueProfile.isNotBlank()) {
-                        appendLog("Режим MASQUE: подключаюсь через Cloudflare CONNECT-IP (HTTPS/443)")
-                    }
                     val ok = nativeTunnel.connect(
                         appliedPrimary, fallbacks, secondExit,
-                        useDirectRu = useDirectRu,
-                        masqueProfileJson = masqueProfile
+                        useDirectRu = useDirectRu
                     )
-                    if (ok && masqueProfile.isNotBlank()) {
-                        // В MASQUE нет WireGuard-конфига: оставляем прежний activeConfText, чтобы
-                        // после выключения режима можно было сразу вернуться на прежнюю точку.
-                        _state.update { it.copy(activeConfText = it.activeConfText ?: confText) }
-                        onTrayNotify("WilyScout подключён", "Точка: ${nativeTunnel.snapshot.activeEndpoint}")
-                    } else if (ok) {
+                    if (ok) {
                         val effectiveCfg = nativeTunnel.activeConfig ?: parsed
                         val compactConf = WgConf.render(
                             effectiveCfg.copy(
@@ -2303,13 +2243,6 @@ class DesktopController(
                 subnets = WarpDefaults.AWG_SUBNETS,
                 hostnames = WarpDefaults.AWG_HOSTNAMES,
                 ports = ports.ifEmpty { WarpDefaults.AWG_PORTS },
-                mode = PoolMode.STRATIFIED,
-                maxEndpoints = s.endpointCount
-            )
-            DesktopPoolMode.MASQUE -> EndpointSpec(
-                subnets = WarpDefaults.MASQUE_SUBNETS + WarpDefaults.AWG_SUBNETS.take(2),
-                hostnames = WarpDefaults.AWG_HOSTNAMES,
-                ports = ports.ifEmpty { WarpDefaults.MASQUE_PORTS },
                 mode = PoolMode.STRATIFIED,
                 maxEndpoints = s.endpointCount
             )

@@ -49,7 +49,7 @@ fun WelcomeDialog(controller: DesktopController, onDismiss: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuickPoint(Icons.Rounded.Bolt, "Быстрый старт", "Подбор точки и подключение одной кнопкой на главной.")
                     QuickPoint(Icons.Rounded.Public, "Россия · всё", "Российские адреса напрямую, остальное — через туннель.")
-                    QuickPoint(Icons.Rounded.Tune, "Если провайдер режет VPN", "В настройках есть режим MASQUE через HTTPS/443 и диагностика сети.")
+                    QuickPoint(Icons.Rounded.Tune, "Если провайдер режет VPN", "В настройках есть диагностика сети и профили шума — видно, что именно блокирует.")
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

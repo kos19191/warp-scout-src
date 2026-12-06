@@ -8,7 +8,7 @@ plugins {
     id("org.jetbrains.compose")
 }
 
-val appVersion = "1.10.65"
+val appVersion = "1.10.66"
 val releaseChannel = "preview"
 val githubRepo = "kos19191/warp-scout-src"
 
