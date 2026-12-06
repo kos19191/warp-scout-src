@@ -97,6 +97,7 @@ class MasqueH2Channel(
     @Volatile private var setupStage: String = ""
 
     private fun stageText(): String = when (setupStage) {
+        // В OkHttp connectEnd приходит уже после TLS, поэтому «TCP соединён» ставит secureConnectStart.
         "tcp" -> "TCP соединён, TLS не ответил"
         "tls" -> "TLS прошёл, Cloudflare не ответил на CONNECT-IP"
         "connectip" -> "CONNECT-IP получен"
@@ -243,6 +244,7 @@ class MasqueH2Channel(
             // Журнал по шагам: видно, где именно застревает соединение (TCP / TLS / ответ CONNECT).
             .eventListener(object : EventListener() {
                 override fun connectStart(call: Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy) {
+                    setupStage = ""
                     log("MASQUE: TCP → ${inetSocketAddress.hostString}:${inetSocketAddress.port}")
                 }
 
@@ -268,7 +270,9 @@ class MasqueH2Channel(
                 }
 
                 override fun secureConnectStart(call: Call) {
-                    log("MASQUE: TLS рукопожатие…")
+                    // Сюда попадаем только после успешного TCP: дальше ждём ответа на ClientHello.
+                    setupStage = "tcp"
+                    log("MASQUE: TCP соединён, TLS рукопожатие…")
                 }
 
                 override fun secureConnectEnd(call: Call, handshake: Handshake?) {

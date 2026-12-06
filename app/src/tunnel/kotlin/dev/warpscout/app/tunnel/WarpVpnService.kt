@@ -1926,7 +1926,11 @@ class WarpVpnService : VpnService() {
             }
         // Три адреса вместо восьми: каждый шаг установки теперь ограничен 8 секундами (см.
         // MasqueH2Channel), и восемь попыток означали бы больше минуты ожидания впустую.
-        }.distinct().take(3)
+        }.distinct().take(2)
+        // Проба TLS (beta4-10.14): журнал 17:01 показал, что TCP до Cloudflare проходит, а дальше
+        // 8 секунд тишины — и было непонятно, сеть режет рукопожатие по SNI или ломается наш клиент.
+        // Две короткие пробы по 5 с отвечают на это до основных попыток.
+        runCatching { diagnosticsTlsProbe(endpoints.firstOrNull()?.host ?: cfg.endpoint.host) }
         var channel: MasqueH2Channel? = null
         var lastError = "no MASQUE endpoint responded"
         for (endpoint in endpoints) {
@@ -5014,6 +5018,57 @@ class WarpVpnService : VpnService() {
             throw java.io.IOException("protect() отказал")
         }
         return socket
+    }
+
+    /**
+     * Проба TLS до адреса MASQUE (beta4-10.14). Сертификат в пробе не проверяется — важен сам факт
+     * ответа Cloudflare на ClientHello с конкретным SNI: так видно, режет ли сеть рукопожатие по SNI
+     * (`consumer-masque.cloudflareclient.com`) или дело в нашем клиенте.
+     */
+    private fun diagnosticsTlsProbe(host: String) {
+        val snis = listOf("consumer-masque.cloudflareclient.com", "cloudflare.com")
+        for (sni in snis) {
+            val started = android.os.SystemClock.elapsedRealtime()
+            val result = runCatching { tlsHandshakeProbe(host, sni) }
+            val ms = android.os.SystemClock.elapsedRealtime() - started
+            val text = result.fold(
+                onSuccess = { proto -> "OK, $proto" },
+                onFailure = { e ->
+                    val tail = e.message?.let { ": " + it.take(60) }.orEmpty()
+                    "нет рукопожатия — ${e.javaClass.simpleName}$tail"
+                }
+            )
+            TunnelDebug.stage("MASQUE-проверка TLS $host:443 · SNI $sni — $text ($ms мс)")
+        }
+    }
+
+    private fun tlsHandshakeProbe(host: String, sni: String): String {
+        val raw = protectedTcp()
+        try {
+            raw.connect(InetSocketAddress(host, 443), 5_000)
+            // Рукопожатие тоже ограничено: иначе молчащая сеть держит пробу бесконечно.
+            raw.soTimeout = 5_000
+            val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
+            ctx.init(null, arrayOf(trustAllForProbe), java.security.SecureRandom())
+            val ssl = ctx.socketFactory.createSocket(raw, sni, 443, true) as javax.net.ssl.SSLSocket
+            ssl.sslParameters = ssl.sslParameters.apply {
+                serverNames = listOf(javax.net.ssl.SNIHostName(sni))
+                applicationProtocols = arrayOf("h2", "http/1.1")
+            }
+            ssl.startHandshake()
+            val proto = ssl.session.protocol
+            runCatching { ssl.close() }
+            return proto
+        } finally {
+            runCatching { raw.close() }
+        }
+    }
+
+    /** Доверяет любому сертификату: используется только диагностической пробой выше. */
+    private val trustAllForProbe = object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>, authType: String) = Unit
+        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>, authType: String) = Unit
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
     }
 
     /** Отдельный защищённый сокет для второго выхода: свой protect() обязателен, иначе петля. */
