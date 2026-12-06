@@ -382,6 +382,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             applyUiMode()
             shown = this
+            // Отметка «экран достроен» (beta4-10.22): если процесс умирает без исключения, по журналу
+            // видно, что запуск дошёл до конца и дело не в построении интерфейса.
+            TunnelDebug.stage("экран: интерфейс построен, версия " + BuildConfig.VERSION_NAME)
             // Загрузка обновления живёт дольше экрана (с 1.10.40, см. UpdateFlow): ход и итог — этому экрану.
             UpdateFlow.ui = this
             // Подбор мог идти, пока экран создавался заново: показываем его и даём остановить.
@@ -413,6 +416,39 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         } catch (t: Throwable) {
             SafeMode.show(this, t, "запуск интерфейса")
         }
+    }
+
+    /**
+     * Защита от «нажал — и приложение закрылось» (beta4-10.22).
+     *
+     * Ошибка внутри обработчика нажатия раньше уходила наверх и убивала процесс: человек видел, что
+     * приложение просто закрылось, а причина не попадала никуда, потому что падение случилось уже
+     * после отрисовки. Теперь причина пишется в журнал падений и в журнал туннеля, а экран остаётся
+     * на месте — сломанным может быть один обработчик, но не всё приложение.
+     * Клавиши (в том числе «назад») — так же: сбой в обработчике не должен выглядеть как вылет.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+        try {
+            super.dispatchTouchEvent(ev)
+        } catch (t: Throwable) {
+            noteHandlerFailure("касание", t)
+            true
+        }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        try {
+            super.dispatchKeyEvent(event)
+        } catch (t: Throwable) {
+            noteHandlerFailure("клавиша", t)
+            true
+        }
+
+    private fun noteHandlerFailure(what: String, t: Throwable) {
+        val head = t.javaClass.name + (t.message?.let { ": " + it.take(160) } ?: "")
+        val stack = runCatching { android.util.Log.getStackTraceString(t).take(1200) }.getOrDefault("")
+        runCatching { CrashLog.note(this, "сбой обработчика ($what): $head\n$stack") }
+        runCatching { TunnelDebug.error("сбой обработчика ($what): $head") }
+        runCatching { sink().log("✗ сбой обработчика ($what): $head") }
     }
 
     override fun onNewIntent(intent: Intent) {

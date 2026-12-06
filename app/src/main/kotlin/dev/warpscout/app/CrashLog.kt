@@ -40,9 +40,24 @@ object CrashLog {
                 .putLong("runStartedAt", System.currentTimeMillis()).apply()
         }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
+        // Главный поток падает штатно (иначе интерфейс остался бы в неопределённом состоянии).
+        // Ошибка в фоновом потоке — другое дело: она убивает процесс целиком, а вместе с ним туннель
+        // и экран, из-за чего это выглядит как «приложение закрылось само» (beta4-10.22). Поэтому
+        // такой поток просто останавливается: причина уходит в crashes.txt, в журнал и в плашку
+        // следующего запуска, а человек продолжает работать.
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { write(app, thread, error) }
-            previous?.uncaughtException(thread, error)
+            val onMain = thread === android.os.Looper.getMainLooper()?.thread
+            if (onMain) {
+                previous?.uncaughtException(thread, error)
+            } else {
+                runCatching {
+                    TunnelDebug.error(
+                        "ошибка в фоновом потоке «${thread.name}» — поток остановлен, приложение работает",
+                        describe(error)
+                    )
+                }
+            }
         }
     }
 
@@ -122,6 +137,10 @@ object CrashLog {
         runCatching { File(context.filesDir, FILE).delete() }
         runCatching { context.getSharedPreferences("crashes", Context.MODE_PRIVATE).edit().clear().apply() }
     }
+
+    /** Короткое описание ошибки: класс и текст, без стека. */
+    fun describe(error: Throwable): String =
+        error.javaClass.name + (error.message?.let { ": " + it.take(190) } ?: "")
 
     private fun stamp(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
