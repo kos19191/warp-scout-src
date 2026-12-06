@@ -127,6 +127,131 @@ object CrashLog {
         return text
     }
 
+    /**
+     * Отметки запуска интерфейса — для случая, когда исключения **не было** (beta4-10.23).
+     *
+     * Самый неприятный вариант жалобы «приложение закрылось» — когда причина не исключение, а система:
+     * энергосбережение Vivo, нехватка памяти, «остановить приложение». Тогда в `crashes.txt` пусто, и
+     * человеку нечего прислать. Поэтому интерфейс оставляет отметку «работаю» и снимает её при
+     * обычном закрытии: если следующего запуска отметка есть, а закрытия не было и падения тоже — значит
+     * процесс оборвался снаружи, и об этом можно честно сказать и показать журнал.
+     */
+    fun markUiRunAlive(context: Context) {
+        val sp = runCatching {
+            context.getSharedPreferences("crashes", Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
+        runCatching {
+            sp.edit().putLong("uiRunStartedAt", System.currentTimeMillis()).putBoolean("uiRunClosed", false).apply()
+        }
+    }
+
+    fun markUiRunClosed(context: Context) {
+        val sp = runCatching {
+            context.getSharedPreferences("crashes", Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
+        runCatching { sp.edit().putBoolean("uiRunClosed", true).apply() }
+    }
+
+    /**
+     * Прошлый запуск оборвался без исключения. Возвращает текст для отчёта и **сразу снимает отметку**:
+     * один и тот же случай не должен встречать человека при каждом открытии.
+     */
+    fun silentShutdown(context: Context): String? {
+        val sp = runCatching {
+            context.getSharedPreferences("crashes", Context.MODE_PRIVATE)
+        }.getOrNull() ?: return null
+        val started = sp.getLong("uiRunStartedAt", 0L)
+        if (started <= 0L) return null
+        if (sp.getBoolean("uiRunClosed", true)) return null
+        // Обычное падение важнее: о нём расскажем стеком, здесь же нужен только «тихий» случай.
+        if (sp.getLong("lastAt", 0L) >= started) return null
+        val lived = (System.currentTimeMillis() - started) / 1000
+        runCatching { sp.edit().putLong("uiRunStartedAt", 0L).putBoolean("uiRunClosed", true).apply() }
+        // Долгий запуск мог закончиться и штатным вытеснением из памяти — про такое не сообщаем.
+        if (lived > 15 * 60) return null
+        val tail = runCatching { TunnelDebug.dump() }.getOrDefault("").lines()
+            .filter { it.isNotBlank() }.takeLast(40).joinToString("\n")
+        return buildString {
+            appendLine("WilyScout: прошлый запуск оборвался без ошибки в коде")
+            appendLine("версия: ${BuildConfig.VERSION_NAME} (код ${BuildConfig.VERSION_CODE})")
+            appendLine(
+                "устройство: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL +
+                    ", Android " + android.os.Build.VERSION.RELEASE +
+                    " (API " + android.os.Build.VERSION.SDK_INT + ")"
+            )
+            appendLine("запуск: " + stamp(started) + ", прожил " + lived + " с, штатного закрытия не было")
+            appendLine()
+            appendLine(
+                "Исключения в коде нет: приложение не падало, его закрыли снаружи — обычно так делает " +
+                    "энергосбережение производителя, нехватка памяти или кнопка «остановить». " +
+                    "Ниже — последние строки журнала на момент обрыва."
+            )
+            appendLine()
+            if (tail.isNotBlank()) append(tail)
+        }
+    }
+
+    /**
+     * Отчёт об аварии для человека и для отправки: версия и устройство, причина со стеком и последние
+     * строки журнала. Собирается целиком здесь, потому что показывать его можно и до построения
+     * интерфейса (аварийный экран), и на главном экране — формат должен быть один (beta4-10.23).
+     *
+     * Журнал обрезан: в мессенджер уходит текст, а не файл, и первое сообщение не должно быть
+     * простынёй на сотни строк. Самое важное — причина и шаги перед ней.
+     */
+    fun fullReport(context: Context): String? {
+        val last = lastCrash(context) ?: return null
+        val sp = runCatching {
+            context.getSharedPreferences("crashes", Context.MODE_PRIVATE)
+        }.getOrNull()
+        val at = sp?.getLong("lastAt", 0L) ?: 0L
+        val age = sp?.getLong("lastAgeMs", -1L) ?: -1L
+        val tail = runCatching { TunnelDebug.dump() }.getOrDefault("").lines()
+            .filter { it.isNotBlank() }
+            .takeLast(40)
+            .joinToString("\n")
+        return buildString {
+            appendLine("WilyScout: аварийное завершение")
+            appendLine("версия: ${BuildConfig.VERSION_NAME} (код ${BuildConfig.VERSION_CODE})")
+            appendLine(
+                "устройство: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL +
+                    ", Android " + android.os.Build.VERSION.RELEASE +
+                    " (API " + android.os.Build.VERSION.SDK_INT + ")"
+            )
+            if (at > 0L) {
+                append("когда: ").append(stamp(at))
+                if (age >= 0L) append(", запуск прожил ").append(age / 1000).append(" с")
+                appendLine()
+            }
+            appendLine()
+            appendLine(last.trim())
+            if (tail.isNotBlank()) {
+                appendLine()
+                appendLine("— журнал, последние строки —")
+                append(tail)
+            }
+        }
+    }
+
+    /**
+     * Показывали ли уже отчёт об этом падении автоматически (beta4-10.23). Один и тот же отчёт не
+     * должен открываться при каждом запуске: показали один раз — дальше он доступен по плашке.
+     */
+    fun autoShownFor(context: Context): Boolean {
+        val sp = runCatching {
+            context.getSharedPreferences("crashes", Context.MODE_PRIVATE)
+        }.getOrNull() ?: return true
+        val at = sp.getLong("lastAt", 0L)
+        return at > 0L && sp.getLong("autoShownFor", 0L) == at
+    }
+
+    fun markAutoShown(context: Context) {
+        val sp = runCatching {
+            context.getSharedPreferences("crashes", Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
+        runCatching { sp.edit().putLong("autoShownFor", sp.getLong("lastAt", 0L)).apply() }
+    }
+
     /** Отчёт целиком — попадает в «Скопировать журнал», чтобы не гадать по скриншоту. */
     fun report(context: Context): String {
         val saved = runCatching { File(context.filesDir, FILE).readText() }.getOrDefault("")
@@ -142,8 +267,10 @@ object CrashLog {
     fun describe(error: Throwable): String =
         error.javaClass.name + (error.message?.let { ": " + it.take(190) } ?: "")
 
-    private fun stamp(): String =
-        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+    private fun stamp(): String = stamp(System.currentTimeMillis())
+
+    private fun stamp(millis: Long): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(millis))
 
     /**
      * Записать в тот же файл событие, которое не является падением (например, отказ startForeground).

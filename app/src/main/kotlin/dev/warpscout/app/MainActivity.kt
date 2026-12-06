@@ -281,6 +281,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         super.onCreate(savedInstanceState)
         // Первым делом: если приложение падало, это должно попасть в журнал, а не исчезнуть.
         CrashLog.install(this)
+        // Отметка «этот запуск идёт»: если процесс оборвётся без исключения, следующий запуск об этом
+        // скажет и покажет журнал (beta4-10.23, см. CrashLog.silentShutdown).
+        runCatching { CrashLog.markUiRunAlive(this) }
         // Журнал общий с процессом туннеля: строки обоих процессов сходятся в одном файле.
         TunnelDebug.attach(this)
         // Настройки сервиса — отдельным снимком: SharedPreferences между процессами расходятся.
@@ -357,12 +360,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             renderShortlist()
             renderAvailability()
             askNotificationPermission()
-            CrashLog.lastCrash(this)?.let { crash ->
-                banner(getString(R.string.banner_last_crash), error = true)
-                TunnelDebug.error("прошлый запуск завершился падением", crash.lineSequence().first().take(160))
-                sink().log("✗ прошлый запуск завершился падением: " + crash.lineSequence().first().take(160))
-                sink().log("   подробности: Journal → «Скопировать журнал» (раздел «Падения»)")
-            }
+            showCrashReportIfAny()
             binding.textStatus.setText(R.string.status_idle)
             // Номер сборки рядом с версией: мелкие доправки пересобирают ту же версию поверх, и
             // только так видно, какая именно сборка стоит. С 1.10.27 туннель есть в обеих сборках —
@@ -474,6 +472,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     override fun onDestroy() {
+        // Штатное закрытие снимает отметку «работаю»: иначе следующий запуск сообщал бы об обрыве
+        // там, где человек просто вышел или повернул экран (beta4-10.23).
+        if (isFinishing) runCatching { CrashLog.markUiRunClosed(this) }
         welcome?.dismiss()
         welcome = null
         runCatching { routeScreen?.dismiss() }
@@ -6754,13 +6755,54 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     /** Сообщение внизу первой вкладки вместо всплывающей плашки. Ошибки висят до следующего действия. */
-    private fun banner(text: String, error: Boolean = false) {
+    /**
+     * Отчёт об аварийном завершении прямо на главном экране (beta4-10.23).
+     *
+     * Открывается сам при первом запуске после падения — человеку не нужно искать журнал, которого
+     * он может не открыть, если приложение вылетает снова. Дальше отчёт остаётся доступным с красной
+     * плашки: она не исчезает сама и открывает тот же отчёт по нажатию.
+     */
+    private fun showCrashReportIfAny() {
+        // Сначала — падение с исключением (есть стек). Если его не было, но прошлый запуск оборвался
+        // без штатного закрытия, рассказываем и об этом: именно этот случай человек описывает как
+        // «закрылось, а в журнале ничего» (beta4-10.23).
+        val crashed = runCatching { CrashLog.fullReport(this) }.getOrNull()
+        val report = crashed ?: runCatching { CrashLog.silentShutdown(this) }.getOrNull() ?: return
+        val firstLine = report.lineSequence().drop(4).firstOrNull { it.isNotBlank() }.orEmpty()
+        TunnelDebug.error("прошлый запуск завершился падением", firstLine.take(160))
+        runCatching { sink().log("✗ прошлый запуск завершился падением: " + firstLine.take(160)) }
+        banner(getString(R.string.banner_crash_open), error = true) {
+            runCatching { CrashUi.show(this, report) }.onFailure { t ->
+                TunnelDebug.error("отчёт об аварии не открылся: " + SafeMode.describe(t))
+            }
+        }
+        // Авто-показ: новое падение — один раз на падение (отметка autoShownFor), «тихий» обрыв —
+        // один раз сам по себе (silentShutdown снимает свою отметку при чтении). Дальше отчёт
+        // доступен с плашки.
+        val auto = if (crashed == null) true
+        else runCatching { !CrashLog.autoShownFor(this) }.getOrDefault(false)
+        if (!auto) return
+        runCatching { CrashLog.markAutoShown(this) }
+        // Небольшая задержка: экран должен успеть дорисоваться, иначе диалог откроется на пустом окне.
+        tunnelHandler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            runCatching { CrashUi.show(this, report) }.onFailure { t ->
+                TunnelDebug.error("отчёт об аварии не открылся: " + SafeMode.describe(t))
+            }
+        }, 500L)
+    }
+
+    private fun banner(text: String, error: Boolean = false, onClick: (() -> Unit)? = null) {
         if (!::binding.isInitialized) return
         binding.textBanner.text = text
         binding.textBanner.setTextColor(
             androidx.core.content.ContextCompat.getColor(this, if (error) R.color.state_error else R.color.state_ok)
         )
         binding.cardBanner.visibility = View.VISIBLE
+        // Плашка с действием (отчёт об аварии) не гаснет и открывает отчёт по нажатию; у остальных
+        // сообщений действия нет — иначе человек ткнул бы в «ничего» (beta4-10.23).
+        binding.cardBanner.isClickable = onClick != null
+        binding.cardBanner.setOnClickListener(onClick?.let { action -> View.OnClickListener { action() } })
         // То же сообщение — строкой над плитками упрощённого экрана: панель вкладки «Главная» там
         // не видна, а «точка не отвечает — оставил текущую» человек должен прочитать.
         runCatching {
@@ -6770,6 +6812,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 androidx.core.content.ContextCompat.getColor(this, if (error) R.color.state_error else R.color.state_ok)
             )
             m.visibility = View.VISIBLE
+            // На упрощённом экране та же плашка: отчёт об аварии должен открываться и оттуда —
+            // именно с него приложение чаще всего и запускают (beta4-10.23).
+            m.isClickable = onClick != null
+            m.setOnClickListener(onClick?.let { action -> View.OnClickListener { action() } })
         }
         bannerShownAt = System.currentTimeMillis()
         bannerIsError = error
