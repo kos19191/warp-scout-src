@@ -12,6 +12,8 @@ import dev.warpscout.core.lists.AllowListPlanner
 import dev.warpscout.core.lists.AllowLists
 import dev.warpscout.core.lists.FileListStore
 import dev.warpscout.core.lists.ListSide
+import dev.warpscout.core.junk.AwgJunk
+import dev.warpscout.core.junk.withJunkSet
 import dev.warpscout.core.model.JunkProfile
 import dev.warpscout.core.model.ResourceResult
 import dev.warpscout.core.model.WarpConfig
@@ -2277,7 +2279,15 @@ class DesktopController(
         // (2 маршрута), RU делит форвардер внутри приложения — не считаем 21 000 зарубежных CIDR.
         val useDirectRu = s.routeMode == dev.warpscout.desktop.storage.RouteMode.PRESET &&
             s.backendMode == TunnelBackendMode.BUILTIN_WINTUN && WindowsAutostart.isWindows()
+        // Свои Jc/Jmin/Jmax применяем только к профилям из нашей библиотеки: у чужого конфига
+        // (Proton, свой сервер) числа подобраны под него и трогать их нельзя.
+        val junk = if (JunkLibrary.byName(cfg.junk.name) != null) {
+            cfg.junk.withJunkSet(AwgJunk.of(s.awgJc, s.awgJmin, s.awgJmax))
+        } else {
+            cfg.junk
+        }
         return cfg.copy(
+            junk = junk,
             dns = s.effectiveDns(),
             mtu = s.mtu,
             persistentKeepalive = s.keepalive.takeIf { it > 0 },
@@ -2338,6 +2348,10 @@ class DesktopController(
             val alive = built.filter { it.name !in s.deadJunkProfiles }
             if (alive.isNotEmpty()) built
             else (built + JunkLibrary.chrome()).distinctBy { it.name }
+        }.map { profile ->
+            // «Мусорные» параметры AWG из настроек: 16/40/70 или 6/10/50 вместо 4/40/70 от
+            // warp-generation. Профиль «без шума» (Jc = 0) остаётся чистым WireGuard.
+            profile.withJunkSet(AwgJunk.of(s.awgJc, s.awgJmin, s.awgJmax))
         }
 
         val cachedStart = if (skipCache) null else s.lastTuneEndpoint.takeIf { it.isNotBlank() }?.let { epStr ->

@@ -17,6 +17,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.warpscout.core.dpi.DpiOutcome
+import dev.warpscout.core.junk.AwgJunk
 import dev.warpscout.core.net.DnsVerdict
 import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.desktop.engine.DesktopController
@@ -146,6 +147,65 @@ fun ScanScreen(state: DesktopUiState, controller: DesktopController) {
                     onClick = { controller.updateSettings { it.copy(includeSipJunk = !it.includeSipJunk) } },
                     label = { Text("SIP", style = MaterialTheme.typography.labelSmall) }
                 )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            Text("Мусорные параметры AWG: Jc / Jmin / Jmax", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Их меняют, когда WARP перестаёт работать. После декабрьской волны блокировок рабочими " +
+                    "стали 16 / 40 / 70 и 6 / 10 / 50 вместо прежних 4 / 40 / 70 от warp-generation. " +
+                    "Применяется к профилям нашей библиотеки и попадает в экспорт конфига.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val activeJunkSet = AwgJunk.matching(s.awgJc, s.awgJmin, s.awgJmax)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                AwgJunk.all.forEach { set ->
+                    FilterChip(
+                        selected = activeJunkSet?.id == set.id,
+                        onClick = {
+                            controller.updateSettings { it.copy(awgJc = set.jc, awgJmin = set.jmin, awgJmax = set.jmax) }
+                        },
+                        label = { Text(set.line(), style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+                Text(
+                    text = if (activeJunkSet == null) "свои: ${s.awgJc} / ${s.awgJmin} / ${s.awgJmax}" else "набор ${activeJunkSet.line()}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (activeJunkSet == null) warp.accentOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    Triple("Jc", s.awgJc, { v: Int -> controller.updateSettings { it.copy(awgJc = v.coerceIn(0, 128)) } }),
+                    Triple("Jmin", s.awgJmin, { v: Int -> controller.updateSettings { it.copy(awgJmin = v.coerceIn(0, 1280)) } }),
+                    Triple("Jmax", s.awgJmax, { v: Int -> controller.updateSettings { it.copy(awgJmax = v.coerceIn(0, 1280)) } })
+                ).forEach { (label, value, setter) ->
+                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(4.dp))
+                        OutlinedTextField(
+                            value = value.toString(),
+                            onValueChange = { text ->
+                                val digits = text.filter { it.isDigit() }.take(4)
+                                setter(digits.toIntOrNull() ?: 0)
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))

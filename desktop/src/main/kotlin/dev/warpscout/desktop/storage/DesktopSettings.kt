@@ -141,6 +141,14 @@ data class DesktopSettings(
     val sniCount: Int = 3,
     val includeNoneJunk: Boolean = true,
     val includeTlsJunk: Boolean = true,
+    /**
+     * «Мусорные» параметры AWG (Jc/Jmin/Jmax). Прежние 4/40/70 отдаёт warp-generation, но после
+     * декабрьской волны блокировок рабочими стали 16/40/70 и 6/10/50 — их надо уметь выставить
+     * (1.10.51-beta4-10.4, на ПК — 1.10.65).
+     */
+    val awgJc: Int = 4,
+    val awgJmin: Int = 40,
+    val awgJmax: Int = 70,
     val includeQuicJunk: Boolean = true,
     val includeSipJunk: Boolean = true,
     val checkResources: Boolean = true,
