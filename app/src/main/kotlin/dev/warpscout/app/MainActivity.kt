@@ -3685,6 +3685,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         connectWithFallback(cfg)
     }
 
+    /**
+     * Быстрое первое включение: подняться на уже известной точке, не запуская подбор.
+     *
+     * Возвращает true, если попытка начата — тогда экран получает обычный ход подключения, а запасные
+     * точки, выход и дозор продолжают обновляться в фоне (это уже делает сервис). Если известной
+     * точки нет, всё остаётся как было: подбор с проверкой обеих сетей.
+     */
+    private fun quickConnectKnownPoint(): Boolean {
+        if (connecting || engine.running) return false
+        if (!tunnel.supported || tunnel.isUp || tunnel.active) return false
+        val cfg = currentConfig() ?: return false
+        if (!ensureVpnPermission()) return false
+        TunnelDebug.stage(
+            "быстрое включение: подключаюсь к известной точке ${cfg.endpoint.render()} без подбора — " +
+                "полный подбор остаётся кнопкой, фон (дозор, запасные точки, выход) обновляется сам"
+        )
+        connectWithFallback(cfg)
+        return true
+    }
+
     /** Разрешение Android — отдельный этап подключения, а не отказ без объяснения. */
     private fun ensureVpnPermission(): Boolean {
         if (tunnel.ensurePermission(this)) return true
@@ -7904,6 +7924,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     )
 
     /** Точный понятный режим адресных правил браузера, отдельно от общего выхода приложения. */
+    /** Какие адресные правила у браузера — подпись под названием в списке приложений. */
     private fun browserRulesLabel(): String {
         val lists = prefs.allowBlockIds.any { dev.warpscout.core.lists.AllowLists.byId.containsKey(it) }
         val sites = prefs.tunnelSites.isNotBlank()
@@ -7917,11 +7938,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
     }
 
-    /** Для браузера «Само» показывает выбранный режим списков/сайтов, а не неоднозначное «Само». */
-    private fun exitLabelFor(pkg: String, rule: Int): String =
-        if (rule == AppExit.AUTO && Browsers.isBrowser(this, pkg) && runCatching { prefs.browserSitesWanted() }.getOrDefault(false)) {
-            browserRulesLabel()
-        } else exitLabel(rule)
+    /**
+     * Подпись выхода в строке приложения — ровно «Само», «WARP» или «Второй выход»
+     * (1.10.51-beta4-10.16). Раньше у браузера вместо «Само» стояло «По спискам и сайтам»:
+     * человек видел в строке не тот набор вариантов, что в меню.
+     */
+    private fun exitLabelFor(pkg: String, rule: Int): String = exitLabel(rule)
 
     /** «Aurora Store — второй выход, Telegram — WARP». */
     private fun exitsSummary(rules: Map<String, Int>): String = rules.entries
@@ -7958,13 +7980,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
         val menu = popup.menu
         // Номера пунктов — правило + 1: пункт с номером 0 у меню значит «без номера».
-        val telegram = AppServices.serviceOf(pkg)?.title == "Telegram"
-        val autoLabel = when {
-            telegram -> getString(R.string.app_exit_menu_auto_tg)
-            Browsers.isBrowser(this, pkg) && runCatching { prefs.browserSitesWanted() }.getOrDefault(false) -> browserRulesLabel()
-            else -> getString(R.string.app_exit_menu_auto)
-        }
-        menu.add(0, AppExit.AUTO + 1, 0, autoLabel)
+        // Пункты — ровно три и коротко (1.10.51-beta4-10.16): «Само», «WARP», «Второй выход».
+        // Пояснения к ним больше не пишем: в строке приложения и в меню видно одно и то же слово.
+        menu.add(0, AppExit.AUTO + 1, 0, getString(R.string.app_exit_menu_auto))
         menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
         menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
         menu.setGroupCheckable(0, true, true)
@@ -8805,9 +8823,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // «Не хочу ничего решать» отключает автонастройку на будущее, но быстрый сценарий
             // явно просит выполнить её после успешного подбора.
             prefs.protonAutoSetupDisabled = false
-            // Это полноценный подбор с подключением: VPN-разрешение запрашивается до сетевых проб,
-            // затем при удачном результате автоматически настраивается Proton. На Wi-Fi он сразу
-            // проверяет и мобильную сеть — так же, как кнопка подключения (beta4-10.8).
+            // Сначала — быстрое включение (1.10.51-beta4-10.16). Если точка уже известна (сохранённый
+            // конфиг, прошлый подбор, ручной импорт), подключаемся к ней сразу: обычный подъём
+            // занимает доли секунды, а не полторы минуты, пока перебирается весь пул. Не подтвердится —
+            // подключение само уйдёт в подбор (см. «известные точки не работают» в connectWithFallback).
+            if (quickConnectKnownPoint()) return
+            // Точки ещё нет — только что установили: тут подбор обязателен. Он сразу проверяет и
+            // мобильную сеть, как и кнопка подключения (beta4-10.8).
             startScan(autoConnect = true, mode = firstScanMode())
         }
 

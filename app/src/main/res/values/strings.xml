@@ -524,7 +524,7 @@
     <string name="feat_freeze">Менять точку, если загрузка встаёт</string>
     <string name="feat_dns">DNS через туннель при раздельных маршрутах</string>
     <string name="feat_abroad">Искать выход за рубежом, если выход в России (на зарядке, экран выключен, раз в сутки)</string>
-    <string name="tunnel_priority_legacy">Как в 1.10.50 — доступность, выход, затем скорость</string>
+    <string name="tunnel_priority_legacy">Стандартный — доступность, выход, затем скорость</string>
     <string name="tunnel_priority_speed">Скорость — пинг и скорость загрузки</string>
     <string name="tunnel_priority_availability">Доступность — больше сайтов и сервисов открывается</string>
     <string name="tunnel_priority_abroad">Зарубежный выход</string>
@@ -775,10 +775,10 @@
     <string name="lists_source_note">Списки загружаются из allow-domains на GitHub и кешируются на телефоне. «Обновить списки» скачивает свежие данные и пересобирает маршруты; устаревший кеш также обновляется при подборе.</string>
     <string name="sites_hint">Что должно идти через туннель: домен (chatgpt.com), ссылка, адрес (1.2.3.4) или подсеть (10.0.0.0/8) — по одному в строке. Домены превращаются в адреса через DoH; поддомены с другими адресами пишите отдельно.</string>
     <string name="hint_tunnel_sites">Сайты, адреса, подсети</string>
-    <string name="sites_first_exit_label">Первый выход (WARP)</string>
+    <string name="sites_first_exit_label">WARP</string>
     <string name="sites_second_exit_label">Второй выход</string>
     <string name="sites_second_exit_note">Сайты из этого поля и списки, назначенные второму выходу, идут через второй канал. Для подключения и обновления адресов настройте второй выход в «Маршрутах» → «Второй выход».</string>
-    <string name="list_exit_first">Первый выход (WARP)</string>
+    <string name="list_exit_first">WARP</string>
     <string name="list_exit_second">Второй выход</string>
     <string name="list_exit_first_short">WARP</string>
     <string name="list_exit_second_short">2-й выход</string>
@@ -985,10 +985,10 @@
     <string name="app_exit_auto">Само</string>
     <string name="app_exit_warp">WARP</string>
     <string name="app_exit_second">Второй выход</string>
-    <string name="app_exit_menu_auto">Само — штатные маршруты; аварийный переход на второй выход при сбое</string>
-    <string name="app_exit_menu_auto_tg">Само — WARP основной; при отказе медиа автоматически второй выход</string>
-    <string name="app_exit_menu_warp">Всегда WARP — второй выход для приложения выключен</string>
-    <string name="app_exit_menu_second">Второй выход — приложение целиком</string>
+    <string name="app_exit_menu_auto">Само</string>
+    <string name="app_exit_menu_auto_tg">Само</string>
+    <string name="app_exit_menu_warp">WARP</string>
+    <string name="app_exit_menu_second">Второй выход</string>
     <string name="app_exit_hint">«Само»: WARP с автопереходом на второй выход при сбое.</string>
     <string name="app_exit_row_partial">%1$s · ⚠ не весь трафик попадёт в туннель</string>
     <string name="app_exit_partial_toast">Важно: в режиме «%1$s» второй выход для «%2$s» может охватить только адреса из маршрута; неизвестные адреса в этом режиме могут идти мимо туннеля. Выберите «Только выбранные приложения» — там приложение автоматически полностью попадёт в туннель.</string>
