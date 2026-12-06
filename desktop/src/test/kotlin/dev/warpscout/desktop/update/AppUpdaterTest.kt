@@ -173,6 +173,26 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun `duplicate installs are detected and named`() {
+        val a = AppUpdater.InstalledProduct("WilyScout", "{AAA}", "1.10.60", "C:\\Program Files\\WilyScout")
+        val b = AppUpdater.InstalledProduct("WilyScout", "{BBB}", "1.10.64", "D:\\Apps\\WilyScout")
+        assertTrue(AppUpdater.isOurProductName("WilyScout"))
+        assertTrue(AppUpdater.isOurProductName("warpscout"))
+        assertFalse(AppUpdater.isOurProductName("WilyScout Helper"))
+
+        // Одна копия — молчим.
+        assertNull(AppUpdater.duplicateInstallWarning(listOf(b), File("D:/Apps/WilyScout")))
+        // Две разные папки — предупреждаем и называем чужой путь.
+        val warn = AppUpdater.duplicateInstallWarning(listOf(a, b), File("D:/Apps/WilyScout"))
+        assertNotNull(warn)
+        assertTrue(warn!!.contains("C:\\Program Files\\WilyScout") || warn.contains("C:/Program Files/WilyScout"), warn)
+        assertFalse(warn.contains("D:\\Apps\\WilyScout"), "Своя папка не должна попадать в список лишних: $warn")
+        // Две записи в одной и той же папке (переустановка поверх) — это не «две копии».
+        val sameDir = a.copy(productCode = "{CCC}", version = "1.10.62", installLocation = "D:\\Apps\\WilyScout")
+        assertNull(AppUpdater.duplicateInstallWarning(listOf(sameDir, b), File("D:/Apps/WilyScout")))
+    }
+
+    @Test
     fun `release cache keeps update panel meaningful when GitHub is unreachable`(@TempDir dir: File) {
         val json = """
             [

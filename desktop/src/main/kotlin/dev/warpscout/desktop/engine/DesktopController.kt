@@ -306,6 +306,7 @@ class DesktopController(
             showBanner(prevErr, isError = true)
         }
         refreshEngineAndPrivileges()
+        warnAboutDuplicateInstalls()
         rescheduleBackgroundTune(loaded)
         startNetworkWatcher()
 
@@ -319,6 +320,29 @@ class DesktopController(
         } else if (loaded.autoConnectOnStart && activeConf != null) {
             appendLog("Автоподключение при запуске включено — поднимаю туннель…")
             connectActive()
+        }
+    }
+
+    /**
+     * Если в системе осталось несколько установленных копий (обновление встало рядом со старой),
+     * честно об этом говорим: иначе выглядит так, будто приложение «поставилось начисто»,
+     * а запускается при этом старая версия (1.10.64).
+     */
+    private fun warnAboutDuplicateInstalls() {
+        if (!AppUpdater.isWindowsHost()) return
+        auxWorker.execute {
+            runCatching {
+                val copies = AppUpdater.installedProducts()
+                if (copies.size < 2) return@runCatching
+                copies.forEach {
+                    appendLog("Установленная копия: ${it.name} ${it.version} — ${it.installLocation ?: "путь неизвестен"}")
+                }
+                val warn = AppUpdater.duplicateInstallWarning(copies, AppUpdater.currentExeFile()?.parentFile)
+                if (warn != null) {
+                    appendLog(warn, LogLevel.WARN)
+                    showBanner(warn, isError = true)
+                }
+            }
         }
     }
 

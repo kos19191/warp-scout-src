@@ -121,6 +121,9 @@ object AppUpdater {
     internal const val ROLLING_BUILD_MARGIN_MS = 5 * 60_000L
     private const val USER_AGENT = "WarpScout-Desktop-Updater"
 
+    /** Хост Windows? Нужно вызывающему коду, чтобы не трогать реестр на других ОС. */
+    fun isWindowsHost(): Boolean = WindowsAutostart.isWindows()
+
     fun releasesPageUrl(repo: String = BuildInfo.current.githubRepo): String =
         "https://github.com/$repo/releases"
 
@@ -140,15 +143,29 @@ object AppUpdater {
         return InstallKind.PORTABLE
     }
 
-    private fun isRegisteredMsiInstall(appDir: File): Boolean {
-        if (!WindowsAutostart.isWindows()) return false
-        val targetNorm = runCatching { appDir.canonicalPath }.getOrDefault(appDir.absolutePath)
-            .replace('/', '\\').trimEnd('\\').lowercase()
+    /** Установленная копия, найденная в списке «Программы и компоненты». */
+    data class InstalledProduct(
+        val name: String,
+        val productCode: String,
+        val version: String,
+        val installLocation: String?
+    )
+
+    /**
+     * Все установленные копии WilyScout/WarpScout из реестра Windows.
+     *
+     * Нужно, чтобы отличить «обновилось поверх» от «встало рядом со старой»: при сломанной
+     * цепочке MSI-обновлений в системе остаются две записи и две папки, и приложение выглядит
+     * как поставленное начисто (1.10.64).
+     */
+    fun installedProducts(): List<InstalledProduct> {
+        if (!WindowsAutostart.isWindows()) return emptyList()
         val roots = listOf(
             WinReg.HKEY_LOCAL_MACHINE to "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
             WinReg.HKEY_LOCAL_MACHINE to "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
             WinReg.HKEY_CURRENT_USER to "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
         )
+        val out = LinkedHashMap<String, InstalledProduct>()
         for ((hkey, basePath) in roots) {
             val keys = runCatching { Advapi32Util.registryGetKeys(hkey, basePath) }.getOrNull() ?: continue
             for (k in keys) {
@@ -158,16 +175,54 @@ object AppUpdater {
                         Advapi32Util.registryGetStringValue(hkey, full, "DisplayName")
                     else null
                 }.getOrNull() ?: continue
-                if (!name.equals("WilyScout", ignoreCase = true) && !name.equals("WarpScout", ignoreCase = true)) continue
+                if (!isOurProductName(name)) continue
+                val version = runCatching {
+                    if (Advapi32Util.registryValueExists(hkey, full, "DisplayVersion"))
+                        Advapi32Util.registryGetStringValue(hkey, full, "DisplayVersion")
+                    else null
+                }.getOrNull().orEmpty()
                 val loc = runCatching {
                     if (Advapi32Util.registryValueExists(hkey, full, "InstallLocation"))
                         Advapi32Util.registryGetStringValue(hkey, full, "InstallLocation")
                     else null
-                }.getOrNull()?.replace('/', '\\')?.trimEnd('\\')?.lowercase()
-                if (!loc.isNullOrBlank() && loc == targetNorm) return true
+                }.getOrNull()?.trimEnd('\\')?.takeIf { it.isNotBlank() }
+                out[k] = InstalledProduct(name, k, version, loc)
             }
         }
-        return false
+        return out.values.toList()
+    }
+
+    internal fun isOurProductName(name: String): Boolean =
+        name.equals("WilyScout", ignoreCase = true) || name.equals("WarpScout", ignoreCase = true)
+
+    /**
+     * Предупреждение, если в системе осталось несколько копий: обновление встало рядом со старой,
+     * и запускаться может любая из них.
+     */
+    internal fun duplicateInstallWarning(products: List<InstalledProduct>, currentExeDir: File?): String? {
+        if (products.size < 2) return null
+        // .path, а не .absolutePath: путь из jpackage уже абсолютный, а тесты и чужие ФС
+        // не должны подмешивать рабочий каталог процесса.
+        val currentNorm = currentExeDir?.path?.replace('/', '\\')?.trimEnd('\\')?.lowercase()
+        val others = products.filter { p ->
+            val loc = p.installLocation?.replace('/', '\\')?.trimEnd('\\')?.lowercase()
+            currentNorm == null || loc == null || loc != currentNorm
+        }
+        if (others.isEmpty()) return null
+        val paths = others.mapNotNull { it.installLocation }.distinct().take(3)
+        val where = if (paths.isEmpty()) "" else ": " + paths.joinToString("; ")
+        return "Найдено несколько установленных копий WilyScout (${products.size}). " +
+            "Удалите лишние в «Программы и компоненты», иначе может запускаться старая версия$where"
+    }
+
+    private fun isRegisteredMsiInstall(appDir: File): Boolean {
+        if (!WindowsAutostart.isWindows()) return false
+        val targetNorm = runCatching { appDir.canonicalPath }.getOrDefault(appDir.absolutePath)
+            .replace('/', '\\').trimEnd('\\').lowercase()
+        return installedProducts().any { p ->
+            val loc = p.installLocation?.replace('/', '\\')?.trimEnd('\\')?.lowercase()
+            !loc.isNullOrBlank() && loc == targetNorm
+        }
     }
 
     fun currentExeFile(): File? =
@@ -534,6 +589,24 @@ object AppUpdater {
             appendLine("}")
             appendLine("Write-Log '=== WilyScout self-update start ==='")
             appendLine("Write-Log 'Mode: ${if (isMsi) "MSI" else "PORTABLE"} | WaitPid: $currentPid | File: ${psQuote(downloadedFile.absolutePath)}'")
+            // Папка текущей установки нужна и в MSI-ветке (установка поверх), и в finally (перезапуск).
+            // Раньше в MSI-ветке переменная не объявлялась, и finally падал на Join-Path $appDir —
+            // программа после обновления не перезапускалась вовсе (1.10.64).
+            appendLine("\$appDir = '$appDirEsc'")
+            appendLine("function Get-InstalledCopies {")
+            appendLine("  @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',")
+            appendLine("    'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',")
+            appendLine("    'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall') | ForEach-Object {")
+            appendLine("    if (Test-Path \$_) {")
+            appendLine("      Get-ChildItem \$_ -ErrorAction SilentlyContinue | ForEach-Object {")
+            appendLine("        \$props = Get-ItemProperty \$_.PSPath -ErrorAction SilentlyContinue")
+            appendLine("        if (\$props.DisplayName -eq 'WilyScout' -or \$props.DisplayName -eq 'WarpScout') {")
+            appendLine("          [pscustomobject]@{ Code = \$_.PSChildName; Version = \$props.DisplayVersion; Location = \$props.InstallLocation }")
+            appendLine("        }")
+            appendLine("      }")
+            appendLine("    }")
+            appendLine("  }")
+            appendLine("}")
             appendLine("try {")
             if (currentPid > 0L) {
                 appendLine("  for (\$i = 0; \$i -lt 120; \$i++) {")
@@ -557,6 +630,8 @@ object AppUpdater {
                 appendLine("  \$msiPath = '$msiEsc'")
                 appendLine("  \$msiLog = '$msiLogEsc'")
                 appendLine("  if (-not (Test-Path -LiteralPath \$msiPath)) { throw \"Файл обновления не найден: \$msiPath\" }")
+                appendLine("  \$before = @(Get-InstalledCopies)")
+                appendLine("  foreach (\$c in \$before) { Write-Log \"До установки: \$(\$c.Code) v\$(\$c.Version) в \$(\$c.Location)\" }")
                 appendLine("  function Invoke-Msi([string]\$extra) {")
                 appendLine("    if ([string]::IsNullOrWhiteSpace(\$extra)) {")
                 appendLine("      \$argStr = \"/i `\"\$msiPath`\" /qb! /norestart /l*v `\"\$msiLog`\"\"")
@@ -569,14 +644,22 @@ object AppUpdater {
                 appendLine("    return \$p.ExitCode")
                 appendLine("  }")
                 appendLine("  \$rc = -1")
+                // Обновление должно лечь в ту же папку, где лежит запущенная копия: иначе установщик
+                // выбирает путь по умолчанию и рядом появляется вторая копия приложения (1.10.64).
+                appendLine("  \$installDir = '$appDirEsc'")
+                appendLine("  \$dirProps = if ([string]::IsNullOrWhiteSpace(\$installDir)) { '' } else { \"INSTALLDIR=`\"\$installDir`\" APPLICATIONFOLDER=`\"\$installDir`\"\" }")
                 appendLine("  for (\$attempt = 1; \$attempt -le 3; \$attempt++) {")
                 if (sameVersion) {
-                    appendLine("    \$rc = Invoke-Msi 'REINSTALL=ALL REINSTALLMODE=vomus'")
+                    appendLine("    \$rc = Invoke-Msi (\"\$dirProps REINSTALL=ALL REINSTALLMODE=vomus\")")
                     appendLine("    if (\$rc -ne 0 -and \$rc -ne 3010 -and \$rc -ne 1618) {")
                     appendLine("      \$rc = Invoke-Msi ''")
                     appendLine("    }")
                 } else {
-                    appendLine("    \$rc = Invoke-Msi ''")
+                    appendLine("    \$rc = Invoke-Msi \$dirProps")
+                    appendLine("    if (\$rc -ne 0 -and \$rc -ne 3010 -and \$rc -ne 1618) {")
+                    appendLine("      Write-Log \"Установка в текущую папку не удалась (код \$rc), пробую путь по умолчанию\"")
+                    appendLine("      \$rc = Invoke-Msi ''")
+                    appendLine("    }")
                     appendLine("    if (\$rc -eq 1638) {")
                     appendLine("      \$rc = Invoke-Msi 'REINSTALL=ALL REINSTALLMODE=vomus'")
                     appendLine("    }")
@@ -596,11 +679,24 @@ object AppUpdater {
                 appendLine("  } else {")
                 appendLine("    Write-Log 'MSI update completed successfully'")
                 appendLine("  }")
+                appendLine("  \$after = @(Get-InstalledCopies)")
+                appendLine("  foreach (\$c in \$after) { Write-Log \"После установки: \$(\$c.Code) v\$(\$c.Version) в \$(\$c.Location)\" }")
+                appendLine("  if (\$after.Count -gt 1) {")
+                appendLine("    \$newest = \$after | Sort-Object { try { [version](\$_.Version) } catch { [version]'0.0.0' } } -Descending | Select-Object -First 1")
+                appendLine("    Write-Log \"В системе \$(\$after.Count) копий — оставляю \$(\$newest.Code) v\$(\$newest.Version)\"")
+                appendLine("    foreach (\$c in \$after) {")
+                appendLine("      if (\$c.Code -eq \$newest.Code) { continue }")
+                appendLine("      Write-Log \"Удаляю лишнюю копию \$(\$c.Code) v\$(\$c.Version)\"")
+                appendLine("      try {")
+                appendLine("        \$del = Start-Process -FilePath 'msiexec.exe' -ArgumentList \"/x \$(\$c.Code) /qn /norestart\" -Wait -PassThru")
+                appendLine("        Write-Log \"msiexec /x \$(\$c.Code) код \$(\$del.ExitCode)\"")
+                appendLine("      } catch { Write-Log \"Не удалось удалить \$(\$c.Code): \$(\$_.Exception.Message)\" }")
+                appendLine("    }")
+                appendLine("  }")
             } else {
                 val zipEsc = psQuote(downloadedFile.absolutePath)
                 val stageEsc = psQuote(File(updatesDir, "stage").absolutePath)
                 appendLine("  \$zipPath = '$zipEsc'")
-                appendLine("  \$appDir = '$appDirEsc'")
                 appendLine("  \$stageDir = '$stageEsc'")
                 appendLine("  if (-not (Test-Path -LiteralPath \$zipPath)) { throw \"Архив обновления не найден: \$zipPath\" }")
                 appendLine("  if (Test-Path -LiteralPath \$stageDir) { Remove-Item -LiteralPath \$stageDir -Recurse -Force }")
@@ -637,7 +733,9 @@ object AppUpdater {
             appendLine("  Set-Content -Path \$errFile -Value \$msg -Encoding UTF8 -ErrorAction SilentlyContinue")
             appendLine("} finally {")
             if (launchAfter) {
-                appendLine("  \$candidates = @('C:\\Program Files\\WilyScout\\WilyScout.exe', (Join-Path \$appDir 'WilyScout.exe'), '$defaultExeEsc', 'C:\\Program Files\\WarpScout\\WarpScout.exe')")
+                appendLine("  \$newestCopy = @(Get-InstalledCopies) | Sort-Object { try { [version](\$_.Version) } catch { [version]'0.0.0' } } -Descending | Select-Object -First 1")
+                appendLine("  \$regExe = if (\$newestCopy -and \$newestCopy.Location) { Join-Path \$newestCopy.Location 'WilyScout.exe' } else { \$null }")
+                appendLine("  \$candidates = @(\$regExe, (Join-Path \$appDir 'WilyScout.exe'), 'C:\\Program Files\\WilyScout\\WilyScout.exe', '$defaultExeEsc', 'C:\\Program Files\\WarpScout\\WarpScout.exe')")
                 appendLine("  \$launchExe = \$candidates | Where-Object { \$_ -and (Test-Path -LiteralPath \$_) } | Select-Object -First 1")
                 appendLine("  if (\$launchExe) {")
                 appendLine("    \$workDir = Split-Path -Parent \$launchExe")
