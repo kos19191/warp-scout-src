@@ -9676,9 +9676,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // «Сайты»: ручные поля + живые автоподсети с поиском и прокруткой.
         sheet.sheetSites.setText(start.sites)
         sheet.sheetSecondSites.setText(start.secondSites)
-        // По умолчанию включено (1.10.51-beta4-10.17): эти сайты и должны идти через туннель, а
-        // режим «весь трафик приложения целиком» для браузера — как раз то, чего человек не просил.
-        sheet.sheetSitesOn.isChecked = true
+        // По умолчанию включено (1.10.51-beta4-10.17), но не вопреки явному выбору «весь трафик
+        // приложения»: routes == 1 — это ровно он, и перебивать его нельзя (beta4-10.21).
+        sheet.sheetSitesOn.isChecked = start.routes != 1
         sheet.sheetListsOn.isChecked = start.routes == 2
         var sitesWereBlank = start.sites.isBlank()
         sheet.sheetSites.doAfterTextChanged { text ->

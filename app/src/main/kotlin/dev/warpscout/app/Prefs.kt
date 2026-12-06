@@ -1644,8 +1644,10 @@ class Prefs(private val context: Context) {
         // только Proton — свой конфиг приходилось держать вторым выходом, и включить его как основной
         // было нечем.
         val primaryConfText = if (primaryOwn) secondOwnConf else secondProtonConf
+        // Парсинг в try: снимок собирается на каждом обновлении статуса, а toWarpConfig на битом
+        // тексте может бросить — тогда падал бы весь процесс вместе с туннелем (beta4-10.21).
         val primaryProtonNow = primaryProton && when {
-            primaryOwn -> WgConf.toWarpConfig("свой", primaryConfText) != null
+            primaryOwn -> runCatching { WgConf.toWarpConfig("свой", primaryConfText) != null }.getOrDefault(false)
             else -> ProtonFree.isProton(primaryConfText)
         }
         val effectiveSecondConf = if (primaryProtonNow) primaryConfText else secondConf
