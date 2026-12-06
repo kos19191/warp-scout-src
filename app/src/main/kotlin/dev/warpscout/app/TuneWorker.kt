@@ -15,6 +15,18 @@ class TuneWorker(appContext: Context, params: WorkerParameters) : Worker(appCont
     override fun doWork(): Result {
         val context = applicationContext
         val prefs = Prefs(context)
+        // Туннель последним выключил сам человек — в фоне не работаем вообще (1.10.51-beta4-10.9).
+        // Журнал 06.12: «выключил приложение руками, а подбор всё равно идёт»: раньше здесь подбор
+        // всё равно запускался (только без авто-применения), и это выглядело как работа в фоне после
+        // выключения. Расписание остаётся зарегистрированным, но пока туннель выключен вручную —
+        // ни подбора, ни проб: только строка в журнале.
+        val userOff = runCatching {
+            dev.warpscout.app.status.TunnelStatusBus.read(context)?.stoppedByUser == true
+        }.getOrDefault(false)
+        if (userOff) {
+            TunnelDebug.stage("фоновый подбор пропущен: туннель выключен вручную — в фоне ничего не делаю")
+            return Result.success()
+        }
         // Подбор поднимает и гасит настоящий VpnService (проверка ресурсов «из-под туннеля»).
         // Если туннель сейчас работает, это означало бы «сам себя выключил»: именно так выглядело
         // «нажал галочку каждый час — и соединение отвалилось». Не мешаем и заходим позже.
@@ -48,11 +60,6 @@ class TuneWorker(appContext: Context, params: WorkerParameters) : Worker(appCont
             notify(context, context.getString(R.string.tune_delayed))
             return Result.retry()
         }
-        // Туннель последним выключил сам человек — фоновый подбор его не включает (даже с галочкой
-        // «авто-применение»): «выключил руками» значит «не включай сам».
-        val userOff = runCatching {
-            dev.warpscout.app.status.TunnelStatusBus.read(context)?.stoppedByUser == true
-        }.getOrDefault(false)
         val manual = prefs.manualConf.takeIf { it.isNotBlank() }
             ?.let { runCatching { dev.warpscout.core.config.WgConf.toWarpConfig("импорт", it) }.getOrNull() }
         val sink = object : ProgressSink {
@@ -88,7 +95,7 @@ class TuneWorker(appContext: Context, params: WorkerParameters) : Worker(appCont
             }
         }
         val result = Engine(context).runBlocking(
-            prefs.tuningSpec(), manual, sink, 15 * 60_000L, allowAutoApply = !userOff
+            prefs.tuningSpec(), manual, sink, 15 * 60_000L, allowAutoApply = true
         ) ?: return Result.retry()
         val best = result.best
         // Бекап и после фонового подбора: настройки меняются и без участия человека.

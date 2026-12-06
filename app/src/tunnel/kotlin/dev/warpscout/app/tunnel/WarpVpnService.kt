@@ -3891,7 +3891,23 @@ class WarpVpnService : VpnService() {
 
     private fun wifiDiagnosticAllowed(): Boolean =
         dev.warpscout.app.BuildConfig.BETA && !quietSession &&
-            dev.warpscout.app.NetIdentity.kindPart(memoryNetKind()) == dev.warpscout.app.NetIdentity.WIFI
+            dev.warpscout.app.NetIdentity.kindPart(memoryNetKind()) == dev.warpscout.app.NetIdentity.WIFI &&
+            batteryAllowsDiagnostic()
+
+    /**
+     * Тихая ночная диагностика — только когда телефон не на последнем издыхании (с 1.10.51-beta4-10.9).
+     * Журнал 06.12: за ночь она просыпалась 12 раз, каждый раз 45 с держала процессор и качала 3×128 КБ
+     * (в том числе пробу мимо туннеля) — на 6% заряда это заметно, а пользы при 10% батареи никакой.
+     */
+    private fun batteryAllowsDiagnostic(): Boolean {
+        val bm = getSystemService(android.content.Context.BATTERY_SERVICE) as? android.os.BatteryManager
+            ?: return true
+        if (runCatching { bm.isCharging }.getOrDefault(false)) return true
+        val level = runCatching {
+            bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        }.getOrDefault(-1)
+        return level < 0 || level >= 25
+    }
 
     private fun wifiDiagnosticPendingIntent(): android.app.PendingIntent? = runCatching {
         android.app.PendingIntent.getService(
@@ -7424,11 +7440,13 @@ class WarpVpnService : VpnService() {
         /** Пометка проверки связи «ответ пришёл, но не через WARP» — по ней узнаём «трафик мимо туннеля». */
         private const val BYPASS_WARP_NOTE = "ответ пришёл мимо WARP"
 
-        /** Ночная диагностика: первые 10 минут после подъёма, затем раз в полчаса. */
+        /** Ночная диагностика: первые 10 минут после подъёма, затем раз в час (с 1.10.51-beta4-10.9). */
         private const val WIFI_DIAGNOSTIC_FIRST_MS = 10 * 60_000L
-        private const val WIFI_DIAGNOSTIC_INTERVAL_MS = 30 * 60_000L
+        // С 1.10.51-beta4-10.9 — раз в час вместо получаса и вдвое меньшей пробой: ночью это была
+        // самая дорогая фоновая работа (три пробы, одна из них мимо туннеля, и 45 с wake lock).
+        private const val WIFI_DIAGNOSTIC_INTERVAL_MS = 60 * 60_000L
         private const val WIFI_DIAGNOSTIC_WAKE_MS = 45_000L
-        private const val WIFI_DIAGNOSTIC_BYTES = 128 * 1024
+        private const val WIFI_DIAGNOSTIC_BYTES = 64 * 1024
         private const val WIFI_DIAGNOSTIC_REQUEST = 4203
 
         /** «Трафик мимо туннеля» переподнимаем не чаще раза в 15 минут (с 1.10.44-beta1). */

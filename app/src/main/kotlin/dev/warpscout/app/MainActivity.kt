@@ -802,7 +802,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val liveStatus = status?.takeIf { now - it.at in 0..(2 * dev.warpscout.core.tunnel.AppAuto.GAP_MS) }
         val tunnelState = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
         (appExitStatusViews.entries + appRowExitStatusViews.entries).forEach { (pkg, view) ->
-            if (!prefs.secondExitOn || (prefs.appExits[pkg] ?: AppExit.AUTO) != AppExit.AUTO) {
+            if (!prefs.secondExitOn || effectiveExitRule(pkg) != AppExit.AUTO) {
                 view.visibility = View.GONE
                 return@forEach
             }
@@ -2385,10 +2385,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             row.appCheck.isChecked = app.pkg in selected
             appChecks[app.pkg] = row.appCheck
             row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
-            val rule = exits[app.pkg] ?: AppExit.AUTO
+            val rule = effectiveExitRule(app.pkg, exits)
             row.appExit.text = exitLabelFor(app.pkg, rule)
             row.appExit.setOnClickListener { anchor ->
-                showExitMenu(anchor, app.pkg, prefs.appExits[app.pkg] ?: AppExit.AUTO) { picked ->
+                showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg)) { picked ->
                     pickExitAdvanced(app.pkg, picked)
                 }
             }
@@ -2408,9 +2408,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 noteAppTick(app.pkg, checked)
                 val out = (prefs.appsMode == Prefs.APPS_ONLY && !checked) ||
                     (prefs.appsMode == Prefs.APPS_EXCEPT && checked)
-                if (out && app.pkg in prefs.appExits) {
-                    prefs.appExits = prefs.appExits - app.pkg
-                    appExitButtons[app.pkg]?.text = exitLabelFor(app.pkg, AppExit.AUTO)
+                if (out && effectiveExitRule(app.pkg) != AppExit.AUTO) {
+                    // Telegram — один сервис: снимаем правило у всех его клиентов, иначе оно вернётся
+                    // на видимую строку через соседний пакет (журнал 06.12).
+                    val drop = if (AppServices.serviceOf(app.pkg)?.title == "Telegram") telegramPackages() else listOf(app.pkg)
+                    prefs.appExits = prefs.appExits - drop.toSet()
+                    drop.forEach { p -> appExitButtons[p]?.text = exitLabelFor(p, AppExit.AUTO) }
                 }
                 saveAppsSelection()
                 if (exitsOn && checked && prefs.appsMode != Prefs.APPS_ALL) {
@@ -2424,7 +2427,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             row.appCheck.setOnClickListener { saveCheck(row.appCheck.isChecked) }
             row.root.setOnClickListener {
                 if (prefs.appsMode == Prefs.APPS_ALL) {
-                    if (exitsOn) showExitMenu(row.appExit, app.pkg, prefs.appExits[app.pkg] ?: AppExit.AUTO) { picked ->
+                    if (exitsOn) showExitMenu(row.appExit, app.pkg, effectiveExitRule(app.pkg)) { picked ->
                         pickExitAdvanced(app.pkg, picked)
                     }
                 } else row.appCheck.performClick()
@@ -8199,7 +8202,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val button = layoutInflater.inflate(R.layout.item_exit_button, row, false) as com.google.android.material.button.MaterialButton
         button.text = exitLabelFor(pkg, rule)
         button.setOnClickListener { v ->
-            showExitMenu(v, pkg, prefs.appExits[pkg] ?: AppExit.AUTO) { picked -> pickExitAdvanced(pkg, picked) }
+            showExitMenu(v, pkg, effectiveExitRule(pkg)) { picked -> pickExitAdvanced(pkg, picked) }
         }
         appExitButtons[pkg] = button
         val exitColumn = LinearLayout(this).apply {
@@ -8223,13 +8226,44 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * Выход выбран на вкладке «Туннелирование»: сразу в настройки (как отметки там же), применяется
      * по «Сохранить и применить». «WARP» или «Второй выход» — приложение идёт через туннель.
      */
+    /**
+     * Все установленные клиенты Telegram (включая спутники вроде Telegram Web): у сервиса Telegram
+     * правило одно на всех — так его читает WarpVpnService.telegramFixed.
+     */
+    private fun telegramPackages(): List<String> {
+        val base = appEntries.map { it.pkg }.filter { AppServices.serviceOf(it)?.title == "Telegram" }
+        val all = (base + base.flatMap { p -> AppServices.serviceOf(p)?.companions.orEmpty().map { it.pkg } }).distinct()
+        return all.filter { p -> runCatching { packageManager.getApplicationInfo(p, 0) }.isSuccess }
+    }
+
+    /**
+     * Действующее правило выхода для строки приложения. Для Telegram — общее по всем клиентам:
+     * сервис один и правило у него одно. Журнал 06.12: у одного клиента Telegram стояло «Всегда
+     * WARP» (так писала автоматика прошлых версий), а строка другого показывала «Само» — человек был
+     * уверен, что Telegram идёт сам, и удивлялся, что автопереход на второй выход не срабатывает.
+     */
+    private fun effectiveExitRule(pkg: String, rules: Map<String, Int> = prefs.appExits): Int {
+        if (AppServices.serviceOf(pkg)?.title == "Telegram") {
+            val chosen = rules.filterKeys { AppServices.serviceOf(it)?.title == "Telegram" }.values.toSet()
+            if (chosen.size == 1) return chosen.first()
+        }
+        return rules[pkg] ?: AppExit.AUTO
+    }
+
     private fun pickExitAdvanced(pkg: String, rule: Int) {
         val browserBulk = Browsers.isBrowser(this, pkg) && routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition) == 2 && rule != AppExit.AUTO
         val rules = prefs.appExits.toMutableMap()
         // Для браузера в режиме «по спискам» выбор выхода — массовое действие над списками,
         // а не ручное правило приложения: браузер остаётся в режиме «по спискам» и уважает
         // последующие индивидуальные выходы у списков.
-        if (rule == AppExit.AUTO || browserBulk) rules.remove(pkg) else rules[pkg] = rule
+        // Telegram — один сервис и одно правило: выбор на любой его строке применяем ко всем клиентам,
+        // иначе «Само» на видимой строке и «Всегда WARP» на скрытом клиенте живут вместе (журнал 06.12).
+        val targets = if (!browserBulk && AppServices.serviceOf(pkg)?.title == "Telegram") {
+            telegramPackages().ifEmpty { listOf(pkg) }
+        } else listOf(pkg)
+        targets.forEach { target ->
+            if (rule == AppExit.AUTO || browserBulk) rules.remove(target) else rules[target] = rule
+        }
         prefs.appExits = rules
         if (rule != AppExit.AUTO) {
             if (browserBulk) {
@@ -8265,6 +8299,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         val displayRule = if (browserBulk) AppExit.AUTO else rule
         appExitButtons[pkg]?.text = exitLabelFor(pkg, displayRule)
+        if (!browserBulk && targets.size > 1) {
+            targets.filter { it != pkg }.forEach { other -> appExitButtons[other]?.text = exitLabelFor(other, displayRule) }
+            TunnelDebug.stage("выход приложения: Telegram — правило одно на всех клиентов (${targets.size}): ${exitLabel(rule)}")
+        }
         TunnelDebug.stage(
             if (browserBulk) "выходы списков: ${labelOfPackage(pkg)} → " + exitLabel(rule) + " для выбранных списков"
             else "выход приложения: ${labelOfPackage(pkg)} — ${exitLabelFor(pkg, displayRule)}"
@@ -9580,7 +9618,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 row.appAutoStatus.visibility = View.GONE
                 row.appCheck.isChecked = app.pkg in selected
                 row.appCheck.visibility = if (mode == Prefs.APPS_ALL) View.GONE else View.VISIBLE
-                val rule = exits[app.pkg] ?: AppExit.AUTO
+                val rule = effectiveExitRule(app.pkg, exits)
                 if (exitsOn && mode != Prefs.APPS_ALL && app.pkg in selected && rule == AppExit.AUTO) {
                     appRowExitStatusViews[app.pkg] = row.appAutoStatus
                     refreshAppExitStatusViews()
@@ -9592,7 +9630,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 if (exitsOn) {
                     row.appExit.text = exitLabelFor(app.pkg, rule)
                     row.appExit.setOnClickListener { v ->
-                        showExitMenu(v, app.pkg, exits[app.pkg] ?: AppExit.AUTO) { picked -> pickExit(app.pkg, picked) }
+                        showExitMenu(v, app.pkg, effectiveExitRule(app.pkg, exits)) { picked -> pickExit(app.pkg, picked) }
                     }
                     if (exitPartialFor(rule, mode)) {
                         row.appPackage.text = getString(R.string.app_exit_row_partial, row.appPackage.text)
@@ -9627,10 +9665,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         pickExit = { pkg, rule ->
             val browserBulk = Browsers.isBrowser(this, pkg) && sheet.sheetListsOn.isChecked && rule != AppExit.AUTO
-            if (rule == AppExit.AUTO || browserBulk) {
-                exits.remove(pkg)
-            } else {
-                exits[pkg] = rule
+            // Telegram — один сервис и одно правило: выбор на любой его строке пишем всем клиентам.
+            val tgTargets = if (!browserBulk && AppServices.serviceOf(pkg)?.title == "Telegram") {
+                telegramPackages().ifEmpty { listOf(pkg) }
+            } else listOf(pkg)
+            tgTargets.forEach { target ->
+                if (rule == AppExit.AUTO || browserBulk) exits.remove(target) else exits[target] = rule
             }
             if (rule != AppExit.AUTO) {
                 if (browserBulk) {
@@ -9658,13 +9698,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (mode == Prefs.APPS_ALL) {
                 if (exitsOn) {
                     val anchor = view.findViewById<View>(R.id.appExit) ?: view
-                    showExitMenu(anchor, app.pkg, exits[app.pkg] ?: AppExit.AUTO) { picked -> pickExit(app.pkg, picked) }
+                    showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg, exits)) { picked -> pickExit(app.pkg, picked) }
                 }
                 return@setOnItemClickListener
             }
             if (!selected.add(app.pkg)) selected.remove(app.pkg)
             val out = (mode == Prefs.APPS_ONLY && app.pkg !in selected) || (mode == Prefs.APPS_EXCEPT && app.pkg in selected)
-            if (out) exits.remove(app.pkg)
+            if (out) {
+                val drop = if (AppServices.serviceOf(app.pkg)?.title == "Telegram") telegramPackages() else listOf(app.pkg)
+                drop.forEach { p -> exits.remove(p) }
+            }
             sheet.appsCount.text = countText()
             adapter.notifyDataSetChanged()
             refreshAutoSites()
