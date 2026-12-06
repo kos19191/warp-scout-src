@@ -419,22 +419,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     /**
-     * Защита от «нажал — и приложение закрылось» (beta4-10.22).
-     *
-     * Ошибка внутри обработчика нажатия раньше уходила наверх и убивала процесс: человек видел, что
-     * приложение просто закрылось, а причина не попадала никуда, потому что падение случилось уже
-     * после отрисовки. Теперь причина пишется в журнал падений и в журнал туннеля, а экран остаётся
-     * на месте — сломанным может быть один обработчик, но не всё приложение.
-     * Клавиши (в том числе «назад») — так же: сбой в обработчике не должен выглядеть как вылет.
+     * Защита от «нажал — и приложение закрылось» (beta4-10.22), часть про клавиши: «назад» и всё
+     * остальное. Сбой в обработчике клавиши не должен выглядеть как вылет — причина уходит в журнал
+     * ([noteHandlerFailure]), экран остаётся на месте. Для касаний та же защита внутри
+     * [dispatchTouchEvent] ниже: там уже есть обработка свайпов, и второй такой функции быть не может.
      */
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
-        try {
-            super.dispatchTouchEvent(ev)
-        } catch (t: Throwable) {
-            noteHandlerFailure("касание", t)
-            true
-        }
-
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
         try {
             super.dispatchKeyEvent(event)
@@ -1243,7 +1232,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 MotionEvent.ACTION_CANCEL -> swipeTracking = false
             }
         }
-        return super.dispatchTouchEvent(ev)
+        // Ошибка в обработчике нажатия раньше уходила наверх и убивала процесс: человек видел, что
+        // приложение просто закрылось, а причина никуда не попадала (beta4-10.22). Теперь она
+        // пишется в журнал, а экран остаётся на месте: сломанным может быть один обработчик.
+        return try {
+            super.dispatchTouchEvent(ev)
+        } catch (t: Throwable) {
+            noteHandlerFailure("касание", t)
+            true
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
