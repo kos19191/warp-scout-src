@@ -890,13 +890,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     // на всех адресах. Транспорт MasqueH2Channel оставлен в коде, но путей, ведущих в него, больше нет.
 
 
-    /** Из пункта «Не работает?»: повторить подбор, не трогая настройки человека. */
-    private fun enableWhitelistAndRescan() {
-        showPage(TAB_START)
-        banner(getString(R.string.troubleshoot_whitelist_wait))
-        startScan(autoConnect = true)
-    }
-
     /**
      * Переключатели автоматики. Сервис читает их из своего снимка при каждом решении, поэтому
      * действуют сразу; «DNS через туннель» — при следующем подъёме (это маршруты туннеля).
@@ -1312,7 +1305,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             AboutGuide.TroubleshootAction.CHECK_AVAILABILITY,
             AboutGuide.TroubleshootAction.RECONNECT_CURRENT,
             AboutGuide.TroubleshootAction.RESCAN_FOR_STABILITY,
-            AboutGuide.TroubleshootAction.WHITELIST_AND_RESCAN,
         )
         if (prefs.primaryProton && needsWarpRoute) {
             openTroubleshootSecondExit()
@@ -1367,7 +1359,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 startScan(autoConnect = true)
             }
             AboutGuide.TroubleshootAction.OPEN_SECOND_EXIT -> openTroubleshootSecondExit()
-            AboutGuide.TroubleshootAction.WHITELIST_AND_RESCAN -> enableWhitelistAndRescan()
         }
     }
 
@@ -10656,6 +10647,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.root.findViewWithTag<LinearLayout>("endpointsAccordionHead") to R.drawable.ic_server,
             binding.checksAccordionHead to R.drawable.ic_byp_avail,
             binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
+            binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
             binding.root.findViewWithTag<LinearLayout>("routeAppsHead") to R.drawable.ic_cards,
             binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
             binding.listsAccordionHead to R.drawable.ic_nav_routes,

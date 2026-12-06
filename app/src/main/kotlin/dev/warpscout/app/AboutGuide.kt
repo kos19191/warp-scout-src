@@ -21,7 +21,6 @@ object AboutGuide {
         CHECK_DPI,
         RESCAN_FOR_STABILITY,
         OPEN_SECOND_EXIT,
-        WHITELIST_AND_RESCAN,
     }
 
     private data class TroubleshootingCase(
@@ -193,7 +192,6 @@ object AboutGuide {
             TroubleshootingCase(R.string.troubleshoot_site_title, R.string.troubleshoot_site_details, R.string.troubleshoot_dpi_action, TroubleshootAction.CHECK_DPI),
             TroubleshootingCase(R.string.troubleshoot_slow_title, R.string.troubleshoot_slow_details, R.string.troubleshoot_stability_action, TroubleshootAction.RESCAN_FOR_STABILITY),
             TroubleshootingCase(R.string.troubleshoot_second_title, R.string.troubleshoot_second_details, R.string.troubleshoot_second_action, TroubleshootAction.OPEN_SECOND_EXIT),
-            TroubleshootingCase(R.string.troubleshoot_whitelist_title, R.string.troubleshoot_whitelist_details, R.string.troubleshoot_whitelist_action, TroubleshootAction.WHITELIST_AND_RESCAN),
         )
         com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
             .setTitle(R.string.troubleshoot_title)
