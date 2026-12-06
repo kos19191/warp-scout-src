@@ -2065,7 +2065,7 @@ class WarpVpnService : VpnService() {
 
     private fun scheduleMasqueFallback(cfg: WarpConfig, startId: Int, myEpoch: Int): Boolean {
         if (!MASQUE_FALLBACK_E2E_VALIDATED) {
-            TunnelDebug.stage("MASQUE fallback disabled: Cloudflare auth, CONNECT-IP handshake and bidirectional IP traffic are not yet validated")
+            TunnelDebug.stage("резерв MASQUE отключён: сеть режет TLS до Cloudflare — работаю обычным путём")
             return false
         }
         val settings = serviceSettings()
@@ -7408,7 +7408,11 @@ class WarpVpnService : VpnService() {
     companion object {
         // User requested a real-device MASQUE fallback trial. This enables attempts but does not itself
         // imply that CONNECT-IP or bidirectional traffic has already passed end-to-end validation.
-        private const val MASQUE_FALLBACK_E2E_VALIDATED = true
+        // Резерв MASQUE окончательно выключен (1.10.51-beta4-10.15). Причина из журнала 06.12:
+        // TCP до Cloudflare встаёт за 78 мс, а TLS-рукопожатие с SNI consumer-masque.cloudflareclient.com
+        // сеть вырезает на всех адресах 162.159.198.x — канал не поднимается ни разу за сессию.
+        // Транспорт оставлен в коде: если Cloudflare переедет на другое имя/адрес, его можно вернуть.
+        private const val MASQUE_FALLBACK_E2E_VALIDATED = false
         internal const val MASQUE_MARKER = "# WarpScout-Transport: MASQUE-H2"
         private const val MASQUE_FIRST_TRAFFIC_TIMEOUT_MS = 20_000L
         private const val MASQUE_RETRY_COOLDOWN_MS = 5 * 60 * 1000L

@@ -885,83 +885,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return runCatching { "\n" + dev.warpscout.core.tunnel.AppAuto.byPointText(report, appAutoStatus()) }.getOrDefault("")
     }
 
-    /** Enabling whitelist mode authorizes a background Cloudflare registration. */
-    private val masqueProvisioningLock = Any()
-    private var masqueProvisioningRunning = false
-    private val masqueProvisioningCallbacks = mutableListOf<(Boolean) -> Unit>()
+    // MASQUE убран из приложения (1.10.51-beta4-10.15): сеть режет TLS до Cloudflare по SNI
+    // consumer-masque.cloudflareclient.com — журнал 06.12, 17:01: TCP встаёт за 78 мс, дальше тишина
+    // на всех адресах. Транспорт MasqueH2Channel оставлен в коде, но путей, ведущих в него, больше нет.
 
-    private fun ensureMasqueProfile(onComplete: (Boolean) -> Unit = {}) {
-        val vault = KeyVault(this)
-        fun hasValidProfile(): Boolean {
-            val raw = vault.masqueAccountStore().load() ?: return false
-            val account = KeySource.parseAccount(raw, "local Cloudflare vault") ?: return false
-            return MasqueKeySource.validMasqueKeys(account)
-        }
-        if (runCatching { hasValidProfile() }.getOrDefault(false)) {
-            onComplete(true)
-            return
-        }
-        val startWorker = synchronized(masqueProvisioningLock) {
-            masqueProvisioningCallbacks += onComplete
-            if (masqueProvisioningRunning) false else {
-                masqueProvisioningRunning = true
-                true
-            }
-        }
-        if (!startWorker) return
-        Thread({
-            val result = runCatching {
-                vault.ensureEncryptionAvailable()
-                val profile = MasqueAccountProvisioner(applicationContext).registerAndEnroll { stage ->
-                    TunnelDebug.stage(
-                        when (stage) {
-                            "register" -> "MASQUE registration: Cloudflare POST /reg"
-                            "enroll" -> "MASQUE registration: Cloudflare PATCH /reg (MASQUE enrollment)"
-                            else -> "MASQUE registration: $stage"
-                        }
-                    )
-                }
-                val account = KeySource.parseAccount(profile, "Cloudflare official registration")
-                    ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
-                if (!MasqueKeySource.validMasqueKeys(account)) {
-                    throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
-                }
-                vault.masqueAccountStore().save(profile)
-            }
-            result.onSuccess {
-                TunnelDebug.stage("Cloudflare MASQUE device registered; credentials encrypted in Android Keystore")
-            }.onFailure { error ->
-                TunnelDebug.error("Cloudflare MASQUE registration failed", error.message?.take(140) ?: error.javaClass.simpleName)
-            }
-            runOnUiThread {
-                val callbacks = synchronized(masqueProvisioningLock) {
-                    masqueProvisioningRunning = false
-                    masqueProvisioningCallbacks.toList().also { masqueProvisioningCallbacks.clear() }
-                }
-                callbacks.forEach { callback -> runCatching { callback(result.isSuccess) } }
-            }
-        }, "warpscout-masque-register").apply { isDaemon = true; start() }
-    }
 
-    private fun setupMasqueProvisioning(): (Boolean) -> Unit = { enabled ->
-        if (enabled) ensureMasqueProfile()
-    }
-
-    /** Из пункта «Не работает?»: получить ключ, затем повторить подбор с включённой проверкой. */
+    /** Из пункта «Не работает?»: повторить подбор, не трогая настройки человека. */
     private fun enableWhitelistAndRescan() {
-        prefs.considerWhitelist = true
-        if (!binding.switchConsiderWhitelist.isChecked) binding.switchConsiderWhitelist.isChecked = true
         showPage(TAB_START)
         banner(getString(R.string.troubleshoot_whitelist_wait))
-        // Переключатель мог уже запустить регистрацию; общий helper дождётся того же результата.
-        ensureMasqueProfile { ready ->
-            if (isFinishing || isDestroyed) return@ensureMasqueProfile
-            if (!ready) {
-                banner(getString(R.string.troubleshoot_whitelist_failed), error = true)
-                return@ensureMasqueProfile
-            }
-            startScan(autoConnect = true)
-        }
+        startScan(autoConnect = true)
     }
 
     /**
@@ -1006,20 +939,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 set(isChecked)
                 TunnelDebug.stage("настройка «$name»: ${if (isChecked) "включена" else "выключена"}")
             }
-        }
-        binding.switchConsiderWhitelist.isChecked = prefs.considerWhitelist
-        val ensureMasqueProfile = setupMasqueProvisioning()
-        binding.switchConsiderWhitelist.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked == prefs.considerWhitelist) return@setOnCheckedChangeListener
-            prefs.considerWhitelist = isChecked
-            TunnelDebug.stage("настройка «${getString(R.string.consider_whitelist_title)}»: ${if (isChecked) "включена" else "выключена"}")
-            ensureMasqueProfile(isChecked)
-        }
-        // Временная проверка MASQUE (beta4-10.12): «Всегда подключаться по TCP». Стоит сразу после
-        // «Учитывать MASQUE TCP», id не тратим — бюджет 253 исчерпан, ищем по тегу.
-        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("alwaysTcp")?.let { view ->
-            view.isChecked = prefs.alwaysTcp
-            bind(view, getString(R.string.always_tcp_title), { prefs.alwaysTcp }, { prefs.alwaysTcp = it })
         }
         val autoStartAfterStop = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("autoStartAfterManualStop")
             ?: error("autoStartAfterManualStop switch missing from expanded settings")
@@ -3749,11 +3668,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // До подбора туннель работал — возвращаем его при любом исходе: ошибка, отмена,
             // «живых точек нет». Раньше в этих случаях человек оставался без туннеля.
             tunnelWasUp && !tunnel.isUp -> runCatching { restoreTunnelAfterScan(found, target) }
-            connect && error == null && result != null &&
-                prefs.considerWhitelist && !prefs.primaryProton && tunnel.supported -> {
-                TunnelDebug.stage("UDP-подбор не нашёл рабочих точек при включённых белых списках — пробую резерв Cloudflare MASQUE H2/TCP")
-                connectMasqueFallback()
-            }
             connect && error == null && result != null -> banner(getString(R.string.scan_no_point))
         }
         // Первый успешный подбор автоматически настраивает безаккаунтный Proton только после
@@ -3769,80 +3683,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val cfg = currentConfig() ?: return noConfig()
         if (!ensureVpnPermission()) return
         connectWithFallback(cfg)
-    }
-
-    /**
-     * Прямой подъём резервного Cloudflare MASQUE H2/TCP после того, как UDP-подбор не нашёл
-     * рабочих точек при включённом переключателе белых списков.
-     */
-    private fun connectMasqueFallback() {
-        if (connecting || engine.running) return
-        if (!ensureVpnPermission()) return
-        runCatching { ServiceSettingsStore.syncFromPrefs(this) }
-        val allowedIps = runCatching { prefs.allowedIpsForTunnel() }.getOrDefault("0.0.0.0/0, ::/0")
-        val dns = runCatching { prefs.dnsServers() }.getOrDefault(emptyList())
-        val mtu = prefs.mtu
-        val connectMark = System.currentTimeMillis()
-        connecting = true
-        connectCancel = false
-        connectActivityText = "Пробую резерв Cloudflare MASQUE H2/TCP…"
-        updateSimple()
-        binding.btnTunnel.isEnabled = true
-        binding.btnTunnel.setText(R.string.btn_connect_cancel)
-        val statusBefore: CharSequence = binding.textStatus.text
-        binding.textStatus.text = "Подключаюсь по Cloudflare MASQUE H2/TCP…"
-        startTunnelPolling()
-        Thread({
-            if (tunnel.isUp || tunnel.active) {
-                runCatching { tunnel.stop() }
-                runCatching { tunnel.waitStopped(3000) }
-            }
-            fun stopRequested(): Boolean {
-                if (connectCancel) return true
-                val at = runCatching { TunnelStatusBus.read(this@MainActivity)?.stoppedByUserAt }.getOrNull() ?: 0L
-                return at >= connectMark
-            }
-            val ok = runCatching {
-                tunnel.startMasqueAndAwait(
-                    allowedIps = allowedIps,
-                    dns = dns,
-                    mtu = mtu,
-                    waitMs = 18_000,
-                    requestedAt = connectMark,
-                    isCancelled = { stopRequested() },
-                )
-            }.getOrDefault(false)
-            val cancelled = stopRequested()
-            if (cancelled && connectCancel) runCatching { tunnel.stopByUser() }
-            runOnUiThread {
-                connecting = false
-                connectCancel = false
-                connectActivityText = ""
-                if (!::binding.isInitialized) return@runOnUiThread
-                binding.btnTunnel.isEnabled = true
-                binding.textStatus.text = statusBefore
-                if (screenResumed) startTunnelPolling() else stopTunnelPolling()
-                updateTunnelButton()
-                updateTunnelDiagnostics()
-                when {
-                    cancelled -> {
-                        binding.btnTunnel.setText(R.string.btn_tunnel_on)
-                        banner(getString(R.string.banner_connect_cancelled))
-                    }
-                    ok -> {
-                        tunnelStartedAtLocal = System.currentTimeMillis()
-                        exitRegion = ""
-                        updateEndpointNote()
-                        banner("Туннель работает через Cloudflare MASQUE H2/TCP")
-                        probeExitRegion()
-                    }
-                    else -> {
-                        val why = tunnel.lastError()?.take(140) ?: getString(R.string.scan_no_point)
-                        banner("UDP и резерв MASQUE H2/TCP не подключились: $why", error = true)
-                    }
-                }
-            }
-        }, "warpscout-connect-masque").apply { isDaemon = true; start() }
     }
 
     /** Разрешение Android — отдельный этап подключения, а не отказ без объяснения. */
@@ -6466,14 +6306,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun connectWithFallback(base: WarpConfig, preferred: WarpConfig? = null) {
-        // «Всегда подключаться по TCP» (beta4-10.12, временная проверка MASQUE): UDP-точки не трогаем,
-        // сразу резерв Cloudflare H2/TCP. Так видно, поднимается ли канал вообще, без ожидания, пока
-        // все UDP-точки промолчат. Галочку уберём после проверки.
-        if (prefs.alwaysTcp) {
-            TunnelDebug.stage("включено «Всегда подключаться по TCP» — пробую только MASQUE H2/TCP, UDP-точки пропускаю")
-            connectMasqueFallback()
-            return
-        }
         if (connecting) {
             // Молча игнорировать нельзя: со стороны это выглядит как «кнопка не работает».
             banner(getString(R.string.tunnel_connecting_busy))
@@ -6535,13 +6367,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 return manualStop
             }
             var winner: WarpConfig? = null
-            var masqueUp = false
             val failures = StringBuilder()
             var preferredWhy = ""
             // Внимание: здесь НЕЛЬЗЯ проверять cancelled — это флаг отмены скана. Он остаётся true
             // после любого нажатия «Стоп» и раньше тихо обрывал подключение на первой же итерации.
             for ((i, cfg) in candidates.withIndex()) {
-                if (winner != null || masqueUp) break
+                if (winner != null) break
                 // Выключили во время перебора — следующую точку не стартуем. Раньше перебор шёл
                 // дальше, а новый старт снимал отметку «выключил сам»: туннель включался вопреки
                 // человеку, выключившему его плиткой или из уведомления.
@@ -6565,13 +6396,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 val ok = runCatching { tunnel.startAndAwait(cfg, awaitMs, connectMark) { stopRequested() } }.getOrDefault(false)
                 if (stopRequested(fresh = true)) break
                 if (ok) {
-                    if (tunnel.status.contains("MASQUE", ignoreCase = true) ||
-                        TunnelDebug.endpoint.contains("MASQUE", ignoreCase = true)
-                    ) {
-                        masqueUp = true
-                    } else {
-                        winner = cfg
-                    }
+                    winner = cfg
                     break
                 }
                 val why = tunnel.lastError() ?: getString(R.string.no_answer)
@@ -6583,38 +6408,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 // асинхронный, и без ожидания следующий старт упирался в «уже поднимается».
                 runCatching { tunnel.stop() }
                 runCatching { tunnel.waitStopped(2500) }
-            }
-            if (winner == null && !masqueUp && !stopRequested(fresh = true) &&
-                prefs.considerWhitelist && !prefs.primaryProton && tunnel.supported
-            ) {
-                runOnUiThread {
-                    if (!::binding.isInitialized) return@runOnUiThread
-                    connectActivityText = "UDP не ответил — пробую резерв MASQUE H2/TCP…"
-                    updateSimple()
-                    binding.textStatus.text = "Подключаюсь по Cloudflare MASQUE H2/TCP…"
-                }
-                TunnelDebug.stage("все UDP-точки не ответили при включённых белых списках — запускаю резерв Cloudflare MASQUE H2/TCP")
-                val allowedIps = runCatching { prefs.allowedIpsForTunnel() }.getOrDefault("0.0.0.0/0, ::/0")
-                val dns = runCatching { prefs.dnsServers() }.getOrDefault(emptyList())
-                val okMasque = runCatching {
-                    tunnel.startMasqueAndAwait(
-                        allowedIps = allowedIps,
-                        dns = dns,
-                        mtu = prefs.mtu,
-                        waitMs = 18_000,
-                        requestedAt = connectMark,
-                        isCancelled = { stopRequested() },
-                    )
-                }.getOrDefault(false)
-                if (okMasque && !stopRequested(fresh = true)) {
-                    masqueUp = true
-                } else if (!stopRequested(fresh = true)) {
-                    val why = tunnel.lastError() ?: "MASQUE H2/TCP не подключился"
-                    if (failures.isNotEmpty()) failures.append("; ")
-                    failures.append("MASQUE H2/TCP — $why")
-                    runCatching { tunnel.stop() }
-                    runCatching { tunnel.waitStopped(2500) }
-                }
             }
             val cancelled = stopRequested(fresh = true)
             if (cancelled) {
@@ -6631,7 +6424,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 }
             }
             val used = if (cancelled) null else winner
-            val connectedMasque = !cancelled && masqueUp
             runOnUiThread {
                 connecting = false
                 connectCancel = false
@@ -6649,13 +6441,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     binding.btnTunnel.setText(R.string.btn_tunnel_on)
                     renderShortlist()
                     banner(getString(R.string.banner_connect_cancelled))
-                } else if (connectedMasque) {
-                    tunnelStartedAtLocal = System.currentTimeMillis()
-                    exitRegion = ""
-                    renderShortlist()
-                    updateEndpointNote()
-                    banner("Туннель работает через Cloudflare MASQUE H2/TCP")
-                    probeExitRegion()
                 } else if (used != null) {
                     prefs.endpointCursor = 0
                     prefs.lastConfigText = runCatching { WgConf.render(used) }.getOrDefault("")
