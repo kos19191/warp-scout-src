@@ -333,32 +333,40 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             runCatching { prefs.migrateJunkDefaults() }
             // Подключаемся к состоянию туннеля из его процесса (идемпотентно, см. TunnelStatusBus).
             TunnelStatusBus.install(this)
-            setupNav(savedInstanceState?.getInt(STATE_TAB) ?: 0)
-            setupSettingsGroups()
-            setupBypassGroups()
-            setupAppsListFold()
-            setupRouteSections()
-            fillFromPrefs()
+            // Каждый шаг — с замером (beta4-10.24): если запуск где-то стоит секундами, это видно
+            // в журнале по шагам, а не только по «экран построен».
+            step("навигация") { setupNav(savedInstanceState?.getInt(STATE_TAB) ?: 0) }
+            step("разделы настроек") { setupSettingsGroups() }
+            step("разделы обхода") { setupBypassGroups() }
+            step("список приложений: свёртка") { setupAppsListFold() }
+            step("разделы вкладки «Туннели»") { setupRouteSections() }
+            step("настройки в поля") { fillFromPrefs() }
             if ((prefs.secondExitOn || prefs.primaryProton) && protonKeyLine() != null) {
                 runCatching { ProtonExpiryNotice.ensureScheduled(this, prefs.protonKeyExpires, prefs.protonKeyPublic) }
                     .onFailure { TunnelDebug.stage("Proton: напоминание о сроке не запланировано (${it.javaClass.simpleName})") }
             }
-            buildJunkChecks()
-            buildResourceList()
-            setupButtons()
-            renderGuidedSpeedDiagnostic()
+            step("мусорные параметры") { buildJunkChecks() }
+            step("список ресурсов") { buildResourceList() }
+            step("кнопки") { setupButtons() }
+            step("диагностика скорости") { renderGuidedSpeedDiagnostic() }
             runCatching { setupFeatureSwitches() }.onFailure { t ->
                 TunnelDebug.error("переключатели автоматики: " + SafeMode.describe(t))
             }
-            setupApps()
-            buildListsChecks()
-            runCatching { refreshEmbeddedTunnelingPanel() }.onFailure { t ->
-                TunnelDebug.error("вкладка «Туннелирование»: " + SafeMode.describe(t))
+            step("приложения") { setupApps() }
+            step("списки сайтов") { buildListsChecks() }
+            // Тяжёлое — следующим кадром (beta4-10.24): разметка уже на экране, а между шагами
+            // главный поток успевает принять нажатия. Раньше всё это шло одной непрерывной очередью,
+            // и на телефоне с 900+ маршрутами запуск мог выглядеть как «открылось и закрылось» —
+            // система убивает приложение, которое не отвечает на нажатия несколько секунд.
+            postStep("панель «Туннели»") {
+                runCatching { refreshEmbeddedTunnelingPanel() }.onFailure { t ->
+                    TunnelDebug.error("вкладка «Туннелирование»: " + SafeMode.describe(t))
+                }
             }
-            refreshRoutesState()
-            updateEndpointNote()
-            renderShortlist()
-            renderAvailability()
+            postStep("маршруты") { refreshRoutesState() }
+            postStep("подпись точки") { updateEndpointNote() }
+            postStep("список точек") { renderShortlist() }
+            postStep("доступность") { renderAvailability() }
             askNotificationPermission()
             showCrashReportIfAny()
             binding.textStatus.setText(R.string.status_idle)
@@ -474,7 +482,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     override fun onDestroy() {
         // Штатное закрытие снимает отметку «работаю»: иначе следующий запуск сообщал бы об обрыве
         // там, где человек просто вышел или повернул экран (beta4-10.23).
-        if (isFinishing) runCatching { CrashLog.markUiRunClosed(this) }
+        if (isFinishing) {
+            runCatching { CrashLog.markUiRunClosed(this) }
+            runCatching { TunnelDebug.stage("экран: закрыт штатно (не обрыв)") }
+        }
         welcome?.dismiss()
         welcome = null
         runCatching { routeScreen?.dismiss() }
@@ -496,6 +507,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     override fun onPause() {
         screenResumed = false
+        runCatching { LifeBeat.stop() }
+        runCatching { TunnelDebug.stage("экран: ушёл с экрана (в фон или под шторку)") }
         // Свои сайты для «Доступности» — сохраняем и без кнопки «Сохранить»: набрал список и ушёл
         // из приложения — список не должен пропасть (с 1.10.30).
         // Во время сброса по умолчанию (с 1.10.32) экран пересоздаётся: старые поля не должны
@@ -516,6 +529,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     override fun onResume() {
         super.onResume()
         screenResumed = true
+        // Пульс интерфейса: последние секунды жизни перед внешним закрытием (beta4-10.24).
+        runCatching { LifeBeat.start(this) }
+        // Хронология «был на экране / ушёл в фон» — по ней в отчёте видно, закрыли приложение на
+        // глазах или в фоне (beta4-10.24).
+        runCatching { TunnelDebug.stage("экран: на виду") }
         if (!uiReady()) return
         // Опрос нужен всегда, пока экран открыт: сервис сам переподнимает туннель после смены
         // сети, и кнопка должна это показывать. В фоне опрос выключен (см. onPause).
@@ -6762,6 +6780,38 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * он может не открыть, если приложение вылетает снова. Дальше отчёт остаётся доступным с красной
      * плашки: она не исчезает сама и открывает тот же отчёт по нажатию.
      */
+    /**
+     * Шаг построения экрана с замером времени в журнале (beta4-10.24).
+     *
+     * Нужен из-за жалобы «закрывается при нажатии»: если экран строится несколькими секундами
+     * подряд, система считает приложение зависшим и закрывает его. Тогда в журнале должно быть
+     * видно, какой именно шаг столько занял, — иначе остаётся только гадать.
+     */
+    private fun step(name: String, block: () -> Unit) {
+        val started = System.currentTimeMillis()
+        LifeBeat.step = name
+        try {
+            block()
+        } catch (t: Throwable) {
+            TunnelDebug.error("шаг «$name» не удался: " + SafeMode.describe(t))
+        } finally {
+            val ms = System.currentTimeMillis() - started
+            LifeBeat.step = ""
+            if (ms >= 60) TunnelDebug.stage("экран: шаг «$name» — $ms мс")
+        }
+    }
+
+    /**
+     * Шаг, отложенный на следующий кадр (beta4-10.24): главный поток между шагами успевает
+     * обработать нажатия, поэтому длинный запуск больше не выглядит как зависание.
+     */
+    private fun postStep(name: String, block: () -> Unit) {
+        tunnelHandler.post {
+            if (isFinishing || isDestroyed) return@post
+            step(name, block)
+        }
+    }
+
     private fun showCrashReportIfAny() {
         // Сначала — падение с исключением (есть стек). Если его не было, но прошлый запуск оборвался
         // без штатного закрытия, рассказываем и об этом: именно этот случай человек описывает как

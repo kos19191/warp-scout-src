@@ -170,7 +170,7 @@ object CrashLog {
         // Долгий запуск мог закончиться и штатным вытеснением из памяти — про такое не сообщаем.
         if (lived > 15 * 60) return null
         val tail = runCatching { TunnelDebug.dump() }.getOrDefault("").lines()
-            .filter { it.isNotBlank() }.takeLast(40).joinToString("\n")
+            .filter { it.isNotBlank() }.takeLast(60).joinToString("\n")
         return buildString {
             appendLine("WilyScout: прошлый запуск оборвался без ошибки в коде")
             appendLine("версия: ${BuildConfig.VERSION_NAME} (код ${BuildConfig.VERSION_CODE})")
@@ -208,7 +208,7 @@ object CrashLog {
         val age = sp?.getLong("lastAgeMs", -1L) ?: -1L
         val tail = runCatching { TunnelDebug.dump() }.getOrDefault("").lines()
             .filter { it.isNotBlank() }
-            .takeLast(40)
+            .takeLast(60)
             .joinToString("\n")
         return buildString {
             appendLine("WilyScout: аварийное завершение")
