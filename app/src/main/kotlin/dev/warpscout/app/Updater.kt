@@ -144,7 +144,12 @@ object Updater {
             error("бета: GitHub API сейчас не отвечает (без входа — 60 запросов в час на адрес), попробуй позже")
         }
         val items = (parseJson(body) as? JsonVal.Arr)?.items.orEmpty().mapNotNull { it as? JsonVal.Obj }
-        val json = items.firstOrNull { o -> o.str("tag_name").orEmpty().contains("-beta") && o.bool("draft") != true }
+        // С 1.10.51-beta4-10.11 берём не «первую в списке», а самую новую по номеру: список GitHub
+        // отсортирован по дате создания, и пересборка старой беты (или публикация черновика из
+        // прошлой недели) могла «перебить» свежую версию — приложение считало себя последним.
+        val json = items
+            .filter { o -> o.str("tag_name").orEmpty().contains("-beta") && o.bool("draft") != true }
+            .maxWithOrNull { a, b -> compareBeta(a.str("tag_name").orEmpty(), b.str("tag_name").orEmpty()) }
             ?: error("бета: на странице релизов пока нет бета-версий")
         val tag = json.str("tag_name").orEmpty()
         val version = tag.removePrefix("v")
