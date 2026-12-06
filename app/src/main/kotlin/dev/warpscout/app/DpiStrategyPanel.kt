@@ -181,9 +181,10 @@ class DpiStrategyPanel(
                 lines.joinToString("\n")
             }
         }
+        // Пояснения из блока DPI убраны (1.10.51-beta4-10.17) — цвет берём у обычного текста экрана.
         view.setTextColor(
             if (bad) ContextCompat.getColor(activity, R.color.check_fail)
-            else binding.textDpiStrategyHint.currentTextColor
+            else ContextCompat.getColor(activity, R.color.colorOnSurfaceVariant)
         )
     }
 
