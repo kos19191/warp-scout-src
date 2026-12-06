@@ -1015,6 +1015,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             TunnelDebug.stage("настройка «${getString(R.string.consider_whitelist_title)}»: ${if (isChecked) "включена" else "выключена"}")
             ensureMasqueProfile(isChecked)
         }
+        // Временная проверка MASQUE (beta4-10.12): «Всегда подключаться по TCP». Стоит сразу после
+        // «Учитывать MASQUE TCP», id не тратим — бюджет 253 исчерпан, ищем по тегу.
+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("alwaysTcp")?.let { view ->
+            view.isChecked = prefs.alwaysTcp
+            bind(view, getString(R.string.always_tcp_title), { prefs.alwaysTcp }, { prefs.alwaysTcp = it })
+        }
         val autoStartAfterStop = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("autoStartAfterManualStop")
             ?: error("autoStartAfterManualStop switch missing from expanded settings")
         bind(binding.switchFeatAutoStart, getString(R.string.feat_autostart), { prefs.featAutoStart }, {
@@ -6460,6 +6466,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun connectWithFallback(base: WarpConfig, preferred: WarpConfig? = null) {
+        // «Всегда подключаться по TCP» (beta4-10.12, временная проверка MASQUE): UDP-точки не трогаем,
+        // сразу резерв Cloudflare H2/TCP. Так видно, поднимается ли канал вообще, без ожидания, пока
+        // все UDP-точки промолчат. Галочку уберём после проверки.
+        if (prefs.alwaysTcp) {
+            TunnelDebug.stage("включено «Всегда подключаться по TCP» — пробую только MASQUE H2/TCP, UDP-точки пропускаю")
+            connectMasqueFallback()
+            return
+        }
         if (connecting) {
             // Молча игнорировать нельзя: со стороны это выглядит как «кнопка не работает».
             banner(getString(R.string.tunnel_connecting_busy))

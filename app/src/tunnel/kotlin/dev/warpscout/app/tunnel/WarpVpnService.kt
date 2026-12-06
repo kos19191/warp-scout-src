@@ -1931,14 +1931,11 @@ class WarpVpnService : VpnService() {
             if (!alive()) break
             TunnelDebug.stage("MASQUE H2/TCP: connecting to $endpoint with pinned peer key")
             val attempt = runCatching {
-                MasqueH2Channel(endpoint, account, createProtectedSocket = {
-                    val socket = Socket()
-                    if (!protect(socket)) {
-                        runCatching { socket.close() }
-                        throw java.io.IOException("VpnService.protect(Socket) failed")
-                    }
-                    socket
-                }) { line -> TunnelDebug.stage(line) }
+                // protectedTcp(), а не голый Socket(): без дескриптора protect() возвращает false и
+                // весь резерв «падал» ещё до соединения (см. protectedTcp).
+                MasqueH2Channel(endpoint, account, createProtectedSocket = { protectedTcp() }) { line ->
+                    TunnelDebug.stage(line)
+                }
             }
             if (attempt.isSuccess) {
                 channel = attempt.getOrNull()
@@ -1949,6 +1946,20 @@ class WarpVpnService : VpnService() {
             } else {
                 lastError = attempt.exceptionOrNull()?.message?.take(140) ?: lastError
                 TunnelDebug.stage("MASQUE endpoint $endpoint failed: $lastError")
+                // protect() — свойство всего приложения, а не адреса: перебирать остальные семь
+                // бессмысленно, и восемь одинаковых строк только прячут причину (beta4-10.12).
+                if (lastError.contains("protect", ignoreCase = true)) {
+                    val noPermission = runCatching {
+                        android.net.VpnService.prepare(this@WarpVpnService) != null
+                    }.getOrDefault(false)
+                    lastError = if (noPermission) {
+                        "нет разрешения на VPN (после переустановки его дают заново) — нажми «Подключить»"
+                    } else {
+                        "protect() отказал — сокет не удалось вывести из туннеля"
+                    }
+                    TunnelDebug.error("MASQUE H2/TCP: $lastError")
+                    break
+                }
             }
         }
         val connected = channel
@@ -4516,11 +4527,8 @@ class WarpVpnService : VpnService() {
         val cm = getSystemService(android.net.ConnectivityManager::class.java)
         val direct = object : DpiRelay.Connector {
             override fun connect(address: InetAddress, port: Int, timeoutMs: Int, uid: Int, bound: (Int) -> Unit): Socket {
-                val s = Socket()
+                val s = protectedTcp()
                 try {
-                    // Настройка создаёт дескриптор сокета: без него protect() защищать нечего.
-                    s.tcpNoDelay = true
-                    if (!protect(s)) throw java.io.IOException("protect() отказал")
                     s.connect(InetSocketAddress(address, port), timeoutMs)
                     return s
                 } catch (e: Exception) {
@@ -4983,6 +4991,24 @@ class WarpVpnService : VpnService() {
         }
         return runCatching { java.net.InetAddress.getAllByName(host).toList() }.getOrNull().orEmpty()
             .let { all -> all.firstOrNull { it.address.size == 4 } ?: all.firstOrNull() }
+    }
+
+    /**
+     * TCP-сокет, выведенный из туннеля. Дескриптор создаётся настройкой **до** protect(): у голого
+     * `Socket()` нативного дескриптора ещё нет (fd = −1), и `VpnService.protect()` с таким fd
+     * возвращает false. Ровно на этом ломался резерв MASQUE — журнал 06.12, 15:32 и 15:58:
+     * `MASQUE endpoint 162.159.198.2:443 failed: VpnService.protect(Socket) failed` на всех восьми
+     * адресах, по 20 мс на каждый, без единого TCP-соединения (beta4-10.12).
+     */
+    private fun protectedTcp(): Socket {
+        val socket = Socket()
+        // Настройка создаёт дескриптор сокета: без него protect() защищать нечего (см. buildDpiRelay).
+        socket.tcpNoDelay = true
+        if (!runCatching { protect(socket) }.getOrDefault(false)) {
+            runCatching { socket.close() }
+            throw java.io.IOException("protect() отказал")
+        }
+        return socket
     }
 
     /** Отдельный защищённый сокет для второго выхода: свой protect() обязателен, иначе петля. */

@@ -604,6 +604,15 @@ class Prefs(private val context: Context) {
         get() = sp.getString("pinnedJunk", "").orEmpty().trim()
         set(v) = sp.edit().putString("pinnedJunk", v.trim()).apply()
     /**
+     * Временная проверка MASQUE (1.10.51-beta4-10.12): «Всегда подключаться по TCP» — UDP не пробуем
+     * вовсе, сразу резерв Cloudflare H2/TCP. Галочка нужна, чтобы понять, поднимается ли канал
+     * вообще; после проверки её уберём.
+     */
+    var alwaysTcp: Boolean
+        get() = sp.getBoolean("alwaysTcp", false)
+        set(v) = sp.edit().putBoolean("alwaysTcp", v).apply()
+
+    /**
      * «Мусорные» параметры AWG (Jc / Jmin / Jmax) — с 1.10.51-beta4-10.4. Именно их меняют, когда
      * WARP перестаёт работать: после очередной волны блокировок совет — 16/40/70 или 6/10/50 вместо
      * прежних 4/40/70. Раньше числа были зашиты в профилях шума, и поменять их было нечем.

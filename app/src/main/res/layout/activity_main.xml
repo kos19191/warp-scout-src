@@ -1966,6 +1966,14 @@
                         android:layout_height="wrap_content"
                         android:text="@string/consider_whitelist_title" />
 
+                    <!-- Временная галочка проверки MASQUE (beta4-10.12): id не тратим — бюджет 253
+                         исчерпан, находим по тегу. Уберём, когда убедимся, что канал живёт. -->
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:tag="alwaysTcp"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/always_tcp_title" />
+
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchFeatAutoStart"
                         android:layout_width="match_parent"
