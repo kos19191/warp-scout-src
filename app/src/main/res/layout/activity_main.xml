@@ -680,16 +680,46 @@
                 android:paddingEnd="16dp"
                 android:paddingBottom="24dp">
 
-                <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_tunneling" />
+                <!--
+                  «Что идёт через туннель» — сворачиваемый раздел, как «Приложения» и «Второй выход»
+                  (1.10.51-beta4-10.19). Раньше это был голый заголовок и сразу за ним вся панель:
+                  вкладка открывалась длинной и прокручивалась вниз к остальным разделам.
+                -->
+                <LinearLayout
+                    android:tag="tunnelPanelHead"
+                    style="@style/SettingsGroupHead">
 
-                <!-- Единое окно «Туннелирование» (то же самое, что в упрощённом режиме: 3 кнопки, поиск, прокрутка). -->
-                <FrameLayout
-                    android:tag="embeddedTunnelingHost"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp" />
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/section_tunneling" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_tunnel_panel_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:tag="tunnelPanelArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:tag="tunnelPanelBody"
+                    style="@style/SettingsGroupBody">
+
+                    <!-- Единое окно «Туннелирование» (то же самое, что в упрощённом режиме: 3 кнопки, поиск, прокрутка). -->
+                    <FrameLayout
+                        android:tag="embeddedTunnelingHost"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp" />
+                </LinearLayout>
 
                 <LinearLayout
                     android:tag="legacyRoutesSection"

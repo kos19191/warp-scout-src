@@ -1389,6 +1389,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var scanModeAccordion: SettingsAccordion? = null
     private var sitesAccordion: SettingsAccordion? = null
 
+    /** Раздел «Что идёт через туннель» (1.10.51-beta4-10.19) — сворачивается, как остальные. */
+    private var tunnelPanelAccordion: SettingsAccordion? = null
+
     /**
      * «Настройки» гармошкой: при входе видны только заголовки. Не собралось — разделы остаются
      * раскрытыми (так они лежат в разметке): спрятать настройки хуже, чем показать их все сразу.
@@ -1503,11 +1506,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sitesAccordion = create(
                 "route_sites", tagged("sitesAccordionHead"), tagged("sitesAccordionBody"), tagged("sitesAccordionArrow")
             )
+            // «Что идёт через туннель» — тот же механизм (1.10.51-beta4-10.19).
+            tunnelPanelAccordion = create(
+                GROUP_TUNNEL_PANEL, tagged("tunnelPanelHead"), tagged("tunnelPanelBody"), tagged("tunnelPanelArrow")
+            )
         }.onFailure { t ->
             listOfNotNull(
                 binding.checksAccordionBody, binding.root.findViewWithTag<View>("scanModeBody"), binding.listsAccordionBody, binding.dpiStrategyAccordionBody,
                 binding.root.findViewWithTag<View>("endpointsAccordionBody"),
                 binding.root.findViewWithTag<View>("sitesAccordionBody"),
+                binding.root.findViewWithTag<View>("tunnelPanelBody"),
             ).forEach { it.visibility = View.VISIBLE }
             TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
         }
@@ -10985,6 +10993,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         /** Список приложений в «Маршрутах» (с 1.10.49-beta6) — тот же Prefs.settingsOpen, не переименовывать. */
         const val GROUP_APPS_LIST = "apps_list"
+
+        /** Раздел «Что идёт через туннель» на вкладке «Туннели» (с 1.10.51-beta4-10.19). */
+        const val GROUP_TUNNEL_PANEL = "tunnel_panel"
 
         /** Разделы «Обхода» (с 1.10.49-beta8) — тот же Prefs.settingsOpen, не переименовывать. */
         const val GROUP_BYPASS_AVAIL = "bypass_avail"

@@ -772,6 +772,7 @@
     <string name="avail_routes_note">В «Маршрутах» выбрано не всё: сайты вне списков открываются напрямую, и проверка показывает прямой путь.</string>
     <!-- ── 1.10.31: вкладка «Туннелирование», свои сайты, второй выход, обновления ── -->
     <string name="section_tunneling">Что идёт через туннель</string>
+    <string name="group_tunnel_panel_summary">Приложения, свои сайты и списки</string>
     <string name="tunnel_note">Выберите режим и отметьте нужные приложения.</string>
     <string name="tunnel_kind_apps">Приложения</string>
     <string name="tunnel_kind_sites">Сайты</string>
