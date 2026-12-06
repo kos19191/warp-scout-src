@@ -1529,6 +1529,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.appsListBody.visibility = View.VISIBLE
             fold.add(GROUP_APPS_LIST, requireNotNull(binding.root.findViewWithTag<View>("routeAppsHead")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsBody")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsArrow")))
             fold.add(GROUP_ROUTES_SECOND_EXIT, binding.bypassSecondHead, binding.bypassSecondBody, binding.bypassSecondArrow)
+            // Список приложений начинается свёрнутым, как и «Второй выход» (1.10.51-beta4-10.17):
+            // раньше он держался раскрытым с прошлого захода, и вкладка открывалась сразу длинной.
+            fold.close(GROUP_APPS_LIST)
             appsListFold = fold
         }.onFailure { t ->
             runCatching { fold.showAll() }
@@ -9605,7 +9608,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // «Сайты»: ручные поля + живые автоподсети с поиском и прокруткой.
         sheet.sheetSites.setText(start.sites)
         sheet.sheetSecondSites.setText(start.secondSites)
-        sheet.sheetSitesOn.isChecked = start.routes == 3 || (start.routes == 2 && start.sites.isNotBlank())
+        // По умолчанию включено (1.10.51-beta4-10.17): эти сайты и должны идти через туннель, а
+        // режим «весь трафик приложения целиком» для браузера — как раз то, чего человек не просил.
+        sheet.sheetSitesOn.isChecked = true
         sheet.sheetListsOn.isChecked = start.routes == 2
         var sitesWereBlank = start.sites.isBlank()
         sheet.sheetSites.doAfterTextChanged { text ->

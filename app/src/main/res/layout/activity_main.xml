@@ -1449,10 +1449,6 @@
                 android:paddingEnd="16dp"
                 android:paddingBottom="24dp">
 
-                <TextView
-                    style="@style/Text.Caption"
-                    android:layout_marginTop="@dimen/space_s"
-                    android:text="@string/bypass_intro" />
 
                 <!--
                   ── доступность (с 1.10.30): что открылось через туннель и что без VPN ──
@@ -1583,9 +1579,6 @@
                             style="@style/SettingsGroupTitle"
                             android:text="@string/section_dpi" />
 
-                        <TextView
-                            style="@style/SettingsGroupSummary"
-                            android:text="@string/group_dpi_summary" />
                     </LinearLayout>
 
                     <ImageView
@@ -1597,11 +1590,6 @@
                     android:id="@+id/bypassDpiBody"
                     style="@style/SettingsGroupBody">
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/dpi_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnDpiCheck"
@@ -1661,12 +1649,6 @@
                         android:layout_height="wrap_content"
                         android:orientation="vertical">
 
-                    <TextView
-                        android:id="@+id/textDpiStrategyHint"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/dpi_strategy_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnDpiStrategy"
@@ -1816,9 +1798,6 @@
                             style="@style/SettingsGroupTitle"
                             android:text="@string/section_tg_proxy" />
 
-                        <TextView
-                            style="@style/SettingsGroupSummary"
-                            android:text="@string/group_tg_summary" />
                     </LinearLayout>
 
                     <ImageView
@@ -1830,11 +1809,6 @@
                     android:id="@+id/bypassTgBody"
                     style="@style/SettingsGroupBody">
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/tg_proxy_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnTgProxyFind"
@@ -1908,12 +1882,6 @@
                     android:id="@+id/groupAutoBody"
                     style="@style/SettingsGroupBody">
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/tunnel_priority_summary"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
 
                     <RadioGroup
                         android:tag="tunnelPriorityGroup"
@@ -1952,13 +1920,6 @@
                             android:text="@string/tunnel_priority_stability" />
                     </RadioGroup>
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/feat_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
 
 
                     <com.google.android.material.materialswitch.MaterialSwitch
@@ -1997,20 +1958,7 @@
                         android:layout_height="wrap_content"
                         android:text="@string/feat_freeze" />
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/speed_tuning_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/automation_apply_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
 
                     <com.google.android.material.button.MaterialButton
                         android:tag="applyAutomationScan"

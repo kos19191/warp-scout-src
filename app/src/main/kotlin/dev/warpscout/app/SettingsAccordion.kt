@@ -35,6 +35,9 @@ class SettingsAccordion(
     /** Раскрыть раздел, если он свёрнут (например, «Показать конфиг» открывает «Экспорт»). */
     fun open(key: String) = set(key, true)
 
+    /** Свернуть раздел, даже если прошлый заход оставил его раскрытым. */
+    fun close(key: String) = set(key, false)
+
     fun toggle(key: String) = set(key, !isOpen(key))
 
     /** Заголовок раздела: к нему прокручивают, когда раздел открывают из кода. */
