@@ -453,7 +453,10 @@ class DesktopController(
             val res = AppUpdater.checkForUpdate(
                 current = BuildInfo.current,
                 includePrereleases = includePre,
-                cacheDir = store.paths.updatesDir
+                cacheDir = store.paths.updatesDir,
+                physicalIp = directRouteIp(),
+                tunnelUp = nativeTunnel.snapshot.isUp,
+                log = ::updateNetLog
             )
             val cacheNote = if (res.ok && res.fromCache) {
                 "GitHub сейчас недоступен — показываю данные проверки от ${AppUpdater.cacheStampText(res.cachedAtEpochMs)}"
@@ -563,7 +566,10 @@ class DesktopController(
                             )
                         )
                     }
-                }
+                },
+                physicalIp = directRouteIp(),
+                tunnelUp = nativeTunnel.snapshot.isUp,
+                log = ::updateNetLog
             )
 
             if (!dl.ok || dl.file == null) {
@@ -2356,6 +2362,23 @@ class DesktopController(
             hours,
             TimeUnit.HOURS
         )
+    }
+
+    /**
+     * Адрес физической карты, которым обновление ходит на GitHub в обход туннеля (1.10.67).
+     *
+     * Адрес самого Wintun (172.16.0.2) не годится: привязанный к нему сокет всё равно уйдёт
+     * в туннель, поэтому такие адреса отбрасываем.
+     */
+    private fun directRouteIp(): String? =
+        runCatching { resolvePhysicalGateway()?.sourceIp }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.startsWith("172.16.0.") }
+
+    /** Журнал сетевых попыток обновления: видно, каким маршрутом пошёл запрос и почему не вышло. */
+    private fun updateNetLog(message: String) {
+        appendLog("Обновление: $message")
     }
 
     private fun appendLog(message: String, level: LogLevel = LogLevel.INFO) {

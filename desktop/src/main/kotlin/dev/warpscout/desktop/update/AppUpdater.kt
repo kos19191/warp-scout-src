@@ -3,13 +3,12 @@ package dev.warpscout.desktop.update
 import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.WinReg
 import dev.warpscout.core.json.JsonVal
+import dev.warpscout.core.net.DirectHttps
 import dev.warpscout.core.json.parseJson
 import dev.warpscout.desktop.tunnel.WindowsAutostart
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URI
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
@@ -240,16 +239,22 @@ object AppUpdater {
         previewTag: String = defaultPreviewTag(),
         forLinux: Boolean = WindowsAutostart.isLinux(),
         cacheDir: File? = null,
-        fetcher: (String) -> String? = ::httpGetText
+        /** Адрес физической карты: им обходим туннель, если через WARP GitHub не отвечает. */
+        physicalIp: String? = null,
+        /** Поднят ли туннель: тогда прямой маршрут пробуем первым. */
+        tunnelUp: Boolean = false,
+        log: (String) -> Unit = {},
+        fetcher: ((String) -> String?)? = null
     ): UpdateCheckResult {
+        val fetch: (String) -> String? = fetcher ?: { url -> routeGet(url, physicalIp, log, tunnelUp = tunnelUp) }
         val tagUrl = "https://api.github.com/repos/${current.githubRepo}/releases/tags/$previewTag"
         val listUrl = "https://api.github.com/repos/${current.githubRepo}/releases?per_page=30"
 
         val fresh = buildList {
             if (includePrereleases) {
-                fetcher(tagUrl)?.let { add(it) }
+                fetch(tagUrl)?.let { add(it) }
             }
-            fetcher(listUrl)?.let { add(it) }
+            fetch(listUrl)?.let { add(it) }
         }
         // GitHub без туннеля у российских провайдеров часто недоступен: вместо красной ошибки
         // показываем данные последней удачной проверки (1.10.63).
@@ -264,8 +269,9 @@ object AppUpdater {
                 return UpdateCheckResult(
                     ok = false,
                     updateAvailable = false,
-                    error = "GitHub недоступен. Без туннеля GitHub у российских провайдеров часто не открывается — " +
-                        "включите туннель, проверка повторится автоматически"
+                    error = "GitHub недоступен: не ответил ни обычный маршрут, ни прямой в обход туннеля. " +
+                        "Проверьте подключение к сети и повторите проверку — при подъёме туннеля она " +
+                        "повторится автоматически"
                 )
             }
             fromCache = true
@@ -463,7 +469,10 @@ object AppUpdater {
         release: ReleaseInfo,
         installKind: InstallKind,
         destDir: File,
-        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        physicalIp: String? = null,
+        tunnelUp: Boolean = false,
+        log: (String) -> Unit = {}
     ): UpdateDownloadResult {
         val asset = release.assetFor(installKind)
             ?: return UpdateDownloadResult(false, error = "В релизе нет файла для Windows")
@@ -477,7 +486,10 @@ object AppUpdater {
             url = asset.downloadUrl,
             targetFile = tmp,
             expectedSize = asset.sizeBytes,
-            onProgress = onProgress
+            onProgress = onProgress,
+            physicalIp = physicalIp,
+            log = log,
+            tunnelUp = tunnelUp
         )
         if (downloadErr != null) {
             tmp.delete()
@@ -491,7 +503,7 @@ object AppUpdater {
             // Суммы берём ещё и из файла, скачанного в прошлый раз: если сейчас GitHub CDN
             // недоступен и текст не пришёл, сверка не должна молча отключаться (1.10.61).
             val cachedSums = File(destDir, SUMS_CACHE_FILE)
-            val freshSums = httpGetText(sumsAsset.downloadUrl, timeoutMs = 15_000)
+            val freshSums = routeGet(sumsAsset.downloadUrl, physicalIp, log, timeoutMs = 15_000, tunnelUp = tunnelUp)
             if (freshSums != null) runCatching { cachedSums.writeText(freshSums, Charsets.UTF_8) }
             val sumsText = freshSums
                 ?: runCatching { cachedSums.takeIf { it.exists() }?.readText(Charsets.UTF_8) }.getOrNull()
@@ -799,51 +811,6 @@ object AppUpdater {
         }.getOrDefault(false)
     }
 
-    private fun openWithRedirects(url: String, timeoutMs: Int, accept: String): HttpURLConnection {
-        var currentUrl = url
-        repeat(6) {
-            val conn = (URI(currentUrl).toURL().openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", accept)
-            }
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (loc.isNullOrBlank()) throw IllegalStateException("Пустой redirect для $currentUrl")
-                currentUrl = URI(currentUrl).resolve(loc).toString()
-            } else {
-                return conn
-            }
-        }
-        throw IllegalStateException("Слишком много перенаправлений: $url")
-    }
-
-    /**
-     * Загрузка JSON с GitHub с одной повторной попыткой: у российских провайдеров соединение
-     * то рвётся, то проходит, и одиночная попытка давала ложное «GitHub недоступен» (1.10.63).
-     */
-    private fun httpGetText(url: String, timeoutMs: Int = 8_000): String? {
-        repeat(2) { attempt ->
-            val body = runCatching {
-                val conn = openWithRedirects(url, timeoutMs, "application/vnd.github+json")
-                try {
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
-            if (!body.isNullOrBlank()) return body
-            if (attempt == 0) runCatching { Thread.sleep(800) }
-        }
-        return null
-    }
-
     internal data class ReleaseCache(val bodies: List<String>, val savedAt: Long)
 
     /** Кэш ответов GitHub Releases: панель обновлений остаётся осмысленной без туннеля. */
@@ -895,49 +862,104 @@ object AppUpdater {
         else -> null
     }
 
+    /**
+     * Маршруты для запросов к GitHub, в порядке предпочтения.
+     *
+     * Обычный маршрут — как настроена сеть. Если поднят туннель, запрос уходит через выход WARP,
+     * а GitHub адреса Cloudflare WARP придерживает: проверка обновлений и загрузка MSI перестают
+     * работать, и обновиться получалось только с выключенным туннелем (1.10.67). Второй маршрут —
+     * сокет, привязанный к адресу физической карты: пакеты уходят мимо туннеля, а TLS-проверка
+     * остаётся обычной, без ослаблений.
+     */
+    private fun routeCandidates(physicalIp: String?, tunnelUp: Boolean = false): List<Pair<String, String?>> {
+        val direct = physicalIp?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { "напрямую, мимо туннеля ($it)" to it }
+        val normal = "обычный маршрут" to null
+        // При поднятом туннеле первым идёт прямой маршрут: обычный в этом случае почти наверняка
+        // упрётся в отказ GitHub на адрес WARP, и ждать его таймаута незачем.
+        return if (tunnelUp && direct != null) listOf(direct, normal) else listOfNotNull(normal, direct)
+    }
+
+    /** GET небольшого текста (JSON релизов, SHA256SUMS) с перебором маршрутов. */
+    private fun routeGet(
+        url: String,
+        physicalIp: String?,
+        log: (String) -> Unit,
+        timeoutMs: Int = 8_000,
+        tunnelUp: Boolean = false
+    ): String? {
+        var lastError: String? = null
+        for ((label, bind) in routeCandidates(physicalIp, tunnelUp)) {
+            try {
+                val res = DirectHttps.getText(
+                    url = url,
+                    headers = mapOf("Accept" to "application/vnd.github+json"),
+                    timeoutMs = timeoutMs,
+                    bindIp = bind
+                )
+                if (res.status in 200..299) {
+                    if (bind != null) log("GitHub: ответ получен напрямую, мимо туннеля")
+                    return res.text()
+                }
+                lastError = "HTTP ${res.status}"
+                log("GitHub ($label): HTTP ${res.status}")
+            } catch (e: Exception) {
+                lastError = e.message ?: e.javaClass.simpleName
+                log("GitHub ($label): $lastError")
+            }
+        }
+        return null
+    }
+
+    /**
+     * Скачивание файла обновления: тот же перебор маршрутов, что и у проверки, плюс проверка
+     * полноты (1.10.61) — обрезанный файл установщику не отдаём.
+     */
     private fun downloadFileWithRedirects(
         url: String,
         targetFile: File,
         expectedSize: Long,
-        onProgress: (Long, Long) -> Unit
+        onProgress: (Long, Long) -> Unit,
+        physicalIp: String? = null,
+        log: (String) -> Unit = {},
+        tunnelUp: Boolean = false
     ): String? {
-        return try {
-            val conn = openWithRedirects(url, timeoutMs = 25_000, accept = "application/octet-stream")
+        var lastError: String? = null
+        for ((label, bind) in routeCandidates(physicalIp, tunnelUp)) {
+            runCatching { targetFile.delete() }
             try {
-                if (conn.responseCode !in 200..299) {
-                    return "GitHub вернул HTTP ${conn.responseCode}"
+                val res = DirectHttps.download(
+                    url = url,
+                    target = targetFile,
+                    headers = mapOf("Accept" to "application/octet-stream"),
+                    timeoutMs = 25_000,
+                    bindIp = bind,
+                    onProgress = { got, total -> onProgress(got, if (total > 0L) total else expectedSize) }
+                )
+                if (res.status !in 200..299) {
+                    lastError = "GitHub вернул HTTP ${res.status}"
+                    log("Загрузка ($label): HTTP ${res.status}")
+                    runCatching { targetFile.delete() }
+                    continue
                 }
-                val total = conn.contentLengthLong.takeIf { it > 0L } ?: expectedSize
-                var downloaded = 0L
-                var lastNotify = 0L
-                conn.inputStream.use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            output.write(buf, 0, n)
-                            downloaded += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastNotify >= 150L || (total > 0L && downloaded >= total)) {
-                                lastNotify = now
-                                onProgress(downloaded, total)
-                            }
-                        }
-                    }
-                }
-                val sizeError = checkDownloadedSize(downloaded, total)
+                val reported = res.headers["content-length"]?.toLongOrNull() ?: 0L
+                val expected = maxOf(expectedSize, reported)
+                val sizeError = checkDownloadedSize(targetFile.length(), expected)
                 if (sizeError != null) {
-                    sizeError
-                } else {
-                    onProgress(downloaded, total.coerceAtLeast(downloaded))
-                    null
+                    lastError = sizeError
+                    log("Загрузка ($label): $sizeError")
+                    runCatching { targetFile.delete() }
+                    continue
                 }
-            } finally {
-                conn.disconnect()
+                if (bind != null) log("Загрузка обновления идёт напрямую, мимо туннеля")
+                onProgress(targetFile.length(), maxOf(expected, targetFile.length()))
+                return null
+            } catch (e: Exception) {
+                lastError = "${e.javaClass.simpleName}: ${e.message}"
+                log("Загрузка ($label): $lastError")
+                runCatching { targetFile.delete() }
             }
-        } catch (e: Exception) {
-            "${e.javaClass.simpleName}: ${e.message}"
         }
+        return lastError ?: "Не удалось скачать файл обновления"
     }
 }
