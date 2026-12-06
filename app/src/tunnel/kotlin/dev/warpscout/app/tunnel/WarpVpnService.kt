@@ -1924,7 +1924,9 @@ class WarpVpnService : VpnService() {
             for (subnet in listOf("162.159.198.", "162.159.199.")) {
                 for (host in 1..10) add(Endpoint("$subnet$host", 443))
             }
-        }.distinct().take(8)
+        // Три адреса вместо восьми: каждый шаг установки теперь ограничен 8 секундами (см.
+        // MasqueH2Channel), и восемь попыток означали бы больше минуты ожидания впустую.
+        }.distinct().take(3)
         var channel: MasqueH2Channel? = null
         var lastError = "no MASQUE endpoint responded"
         for (endpoint in endpoints) {
@@ -1944,7 +1946,10 @@ class WarpVpnService : VpnService() {
                     break
                 }
             } else {
-                lastError = attempt.exceptionOrNull()?.message?.take(140) ?: lastError
+                val raw = attempt.exceptionOrNull()?.message?.take(140) ?: lastError
+                lastError = if (raw.contains("Canceled", ignoreCase = true) || raw.contains("cancel", ignoreCase = true)) {
+                    "за 8 с не дошёл до ответа CONNECT-IP (этап выше в журнале: TCP / TLS / CONNECT)"
+                } else raw
                 TunnelDebug.stage("MASQUE endpoint $endpoint failed: $lastError")
                 // protect() — свойство всего приложения, а не адреса: перебирать остальные семь
                 // бессмысленно, и восемь одинаковых строк только прячут причину (beta4-10.12).

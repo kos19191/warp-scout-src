@@ -3,7 +3,11 @@ package dev.warpscout.app.tunnel
 import dev.warpscout.core.model.Endpoint
 import dev.warpscout.core.model.WarpAccount
 import dev.warpscout.core.tunnel.IpPacketChannel
+import okhttp3.Call
+import okhttp3.Connection
 import okhttp3.Dns
+import okhttp3.EventListener
+import okhttp3.Handshake
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -85,6 +89,20 @@ class MasqueH2Channel(
     private var responseSource: okio.BufferedSource? = null
     @Volatile private var closed = false
 
+    /**
+     * До какого шага дошло соединение: `tcp`, `tls`, `connectip` (ответ на CONNECT получен) или пусто.
+     * Нужен и сторожу, и журналу: журнал 06.12 показал, что канал умирает «молча» — 25 секунд висело
+     * `connecting to 162.159.198.2:443`, и было непонятно, не проходит TCP, TLS или ответ CONNECT.
+     */
+    @Volatile private var setupStage: String = ""
+
+    private fun stageText(): String = when (setupStage) {
+        "tcp" -> "TCP соединён, TLS не ответил"
+        "tls" -> "TLS прошёл, Cloudflare не ответил на CONNECT-IP"
+        "connectip" -> "CONNECT-IP получен"
+        else -> "TCP не соединился"
+    }
+
     init {
         val body = object : RequestBody() {
             override fun contentType() = null
@@ -105,13 +123,31 @@ class MasqueH2Channel(
             .build()
         val activeCall = client.newCall(request)
         call = activeCall
-        val rsp = activeCall.execute()
+        // Сторож установки (beta4-10.13): readTimeout у потока бесконечный (так и надо — это живой
+        // туннель), поэтому без сторожа «TCP соединился, а TLS молчит» висело вечно.
+        val guard = Thread {
+            try {
+                Thread.sleep(SETUP_TIMEOUT_MS)
+            } catch (e: InterruptedException) {
+                return@Thread
+            }
+            if (setupStage != "connectip") {
+                log("MASQUE H2/TCP: за ${SETUP_TIMEOUT_MS / 1000} с не дошло до CONNECT-IP (${stageText()}) — отменяю")
+                runCatching { activeCall.cancel() }
+            }
+        }.apply { isDaemon = true; name = "warpscout-masque-setup"; start() }
+        val rsp = try {
+            activeCall.execute()
+        } finally {
+            guard.interrupt()
+        }
         response = rsp
         if (rsp.code != 200) {
             val code = rsp.code
             rsp.close()
             throw IOException("Cloudflare CONNECT-IP returned HTTP $code")
         }
+        setupStage = "connectip"
         responseSource = rsp.body?.source() ?: throw IOException("CONNECT-IP response has no body")
         log("MASQUE H2: authenticated CONNECT-IP stream established to $endpoint")
     }
@@ -203,6 +239,50 @@ class MasqueH2Channel(
                 override fun lookup(hostname: String): List<InetAddress> =
                     if (hostname.equals(CONNECT_AUTHORITY, ignoreCase = true)) listOf(pinnedIp)
                     else throw java.net.UnknownHostException("MASQUE client may only resolve its selected endpoint")
+            })
+            // Журнал по шагам: видно, где именно застревает соединение (TCP / TLS / ответ CONNECT).
+            .eventListener(object : EventListener() {
+                override fun connectStart(call: Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy) {
+                    log("MASQUE: TCP → ${inetSocketAddress.hostString}:${inetSocketAddress.port}")
+                }
+
+                override fun connectEnd(
+                    call: Call,
+                    inetSocketAddress: java.net.InetSocketAddress,
+                    proxy: java.net.Proxy,
+                    protocol: Protocol?
+                ) {
+                    setupStage = "tcp"
+                    log("MASQUE: TCP соединение установлено (${inetSocketAddress.hostString}:${inetSocketAddress.port})")
+                }
+
+                override fun connectFailed(
+                    call: Call,
+                    inetSocketAddress: java.net.InetSocketAddress,
+                    proxy: java.net.Proxy,
+                    protocol: Protocol?,
+                    ioe: java.io.IOException
+                ) {
+                    log("MASQUE: TCP не соединился с ${inetSocketAddress.hostString}:${inetSocketAddress.port} — " +
+                        "${ioe.javaClass.simpleName}: ${ioe.message.orEmpty().take(80)}")
+                }
+
+                override fun secureConnectStart(call: Call) {
+                    log("MASQUE: TLS рукопожатие…")
+                }
+
+                override fun secureConnectEnd(call: Call, handshake: Handshake?) {
+                    setupStage = "tls"
+                    log("MASQUE: TLS прошёл (${handshake?.tlsVersion?.javaName ?: "?"}, ${handshake?.cipherSuite?.javaName ?: "?"})")
+                }
+
+                override fun requestHeadersEnd(call: Call, request: Request) {
+                    log("MASQUE: CONNECT-IP отправлен, жду ответ Cloudflare")
+                }
+
+                override fun responseHeadersStart(call: Call) {
+                    setupStage = "connectip"
+                }
             })
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -345,6 +425,8 @@ class MasqueH2Channel(
     }
 
     companion object {
+        /** Сколько ждём установку канала (TCP → TLS → ответ CONNECT), прежде чем отменить попытку. */
+        private const val SETUP_TIMEOUT_MS = 8_000L
         private const val CAPSULE_DATAGRAM = 0L
         private const val MAX_CAPSULE_SIZE = 65_535L
         private const val MASQUE_SNI = "consumer-masque.cloudflareclient.com"
