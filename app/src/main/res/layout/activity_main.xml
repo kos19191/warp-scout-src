@@ -1239,6 +1239,17 @@
                             android:layout_weight="1"
                             android:checkable="true"
                             android:text="@string/primary_exit_proton" />
+
+                        <!-- 1.10.51-beta4-10.18: свой конфиг тоже может быть основным выходом -->
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnPrimaryOwn"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/primary_exit_own" />
                     </LinearLayout>
 
                     <TextView
@@ -1265,10 +1276,20 @@
                         android:orientation="horizontal">
 
                         <com.google.android.material.button.MaterialButton
+                            android:tag="btnSecondWarp"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/second_profile_warp" />
+
+                        <com.google.android.material.button.MaterialButton
                             android:tag="btnSecondProtonProfile"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
                             android:layout_weight="1"
                             android:checkable="true"
                             android:text="@string/second_profile_proton" />

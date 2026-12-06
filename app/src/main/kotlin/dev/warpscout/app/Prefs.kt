@@ -1,6 +1,7 @@
 package dev.warpscout.app
 
 import android.content.Context
+import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.junk.JunkLibrary
 import dev.warpscout.core.junk.SniSettings
 import dev.warpscout.core.lists.ProtonFree
@@ -419,11 +420,25 @@ class Prefs(private val context: Context) {
         get() = sp.getInt("secondRules", 0)
         set(v) = sp.edit().putInt("secondRules", v).apply()
 
-    /** Основной egress: false — WARP, true — весь трафик напрямую через профиль Proton. */
+    /**
+     * Основной egress: false — WARP, true — весь трафик напрямую через профиль второго выхода.
+     * Какой именно профиль — решает [primaryOwn] (1.10.51-beta4-10.18): Proton или свой конфиг.
+     */
     var primaryProton: Boolean
         get() = sp.getBoolean("primaryProton", false)
         set(v) {
             sp.edit().putBoolean("primaryProton", v).apply()
+            pushToService()
+        }
+
+    /**
+     * Основной выход — свой конфиг (а не Proton). Действует только вместе с [primaryProton]:
+     * весь трафик идёт через профиль «Свой» напрямую, WARP не используется.
+     */
+    var primaryOwn: Boolean
+        get() = sp.getBoolean("primaryOwn", false)
+        set(v) {
+            sp.edit().putBoolean("primaryOwn", v).apply()
             pushToService()
         }
 
@@ -1625,8 +1640,15 @@ class Prefs(private val context: Context) {
      * `ServiceSettingsStore.syncFromPrefs`, и новое поле легко было добавить только в одну копию.
      */
     fun serviceSettings(): ServiceSettings {
-        val primaryProtonNow = primaryProton && ProtonFree.isProton(secondProtonConf)
-        val effectiveSecondConf = if (primaryProtonNow) secondProtonConf else secondConf
+        // Профиль основного выхода: Proton или свой конфиг (beta4-10.18). Раньше основным мог быть
+        // только Proton — свой конфиг приходилось держать вторым выходом, и включить его как основной
+        // было нечем.
+        val primaryConfText = if (primaryOwn) secondOwnConf else secondProtonConf
+        val primaryProtonNow = primaryProton && when {
+            primaryOwn -> WgConf.toWarpConfig("свой", primaryConfText) != null
+            else -> ProtonFree.isProton(primaryConfText)
+        }
+        val effectiveSecondConf = if (primaryProtonNow) primaryConfText else secondConf
         // Тройки подбора для каждой сети — сервис перебирает их сам, когда текущая точка замолчит.
         val shortlist = runCatching { ConfigShortlist.load(context) }.getOrDefault(emptyList())
         fun endpointsOf(group: String): List<String> = shortlist

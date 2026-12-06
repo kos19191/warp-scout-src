@@ -3926,6 +3926,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         binding.root.findViewWithTag<View>("btnPrimaryWarp")?.setOnClickListener { setPrimaryProton(false) }
         binding.root.findViewWithTag<View>("btnPrimaryProton")?.setOnClickListener { setPrimaryProton(true) }
+        binding.root.findViewWithTag<View>("btnPrimaryOwn")?.setOnClickListener { setPrimaryOwn() }
+        binding.root.findViewWithTag<View>("btnSecondWarp")?.setOnClickListener { selectSecondWarp() }
         // Конфиг второго выхода вставляют копипастом: пока он не разобран, включённый
         // переключатель ничего не значит. Поэтому состояние пересчитываем сразу, а не
         // после «Сохранить и применить».
@@ -5150,15 +5152,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         if (!::binding.isInitialized) return
         val own = prefs.secondOwnConf.isNotBlank()
         val proton = prefs.secondProtonConf.isNotBlank()
-        binding.root.findViewWithTag<View>("secondProfileChoices")?.visibility =
-            if (own || proton) View.VISIBLE else View.GONE
+        // Три варианта видны всегда: «WARP» полезен и когда своих профилей ещё нет.
+        binding.root.findViewWithTag<View>("secondProfileChoices")?.visibility = View.VISIBLE
+        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondWarp")?.let {
+            // «WARP» — отдельного второго выхода нет: всё идёт через основной выход.
+            it.isEnabled = true
+            it.isChecked = !prefs.secondExitOn
+        }
         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondOwnProfile")?.let {
-            it.isEnabled = own && !prefs.primaryProton
-            it.isChecked = prefs.secondProfile == 0 && own
+            it.isEnabled = own
+            it.isChecked = prefs.secondExitOn && prefs.secondProfile == 0 && own
         }
         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondProtonProfile")?.let {
             it.isEnabled = proton
-            it.isChecked = prefs.secondProfile == 1 && proton
+            it.isChecked = prefs.secondExitOn && prefs.secondProfile == 1 && proton
         }
     }
 
@@ -5171,11 +5178,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryProton")?.let {
             it.isEnabled = Build.VERSION.SDK_INT >= 29 && ProtonFree.isProton(prefs.secondProtonConf) &&
                 runCatching { WgConf.toWarpConfig("Proton", prefs.secondProtonConf) != null }.getOrDefault(false)
-            it.isChecked = prefs.primaryProton
+            it.isChecked = prefs.primaryProton && !prefs.primaryOwn
+        }
+        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryOwn")?.let {
+            it.isEnabled = runCatching { WgConf.toWarpConfig("свой", prefs.secondOwnConf) != null }.getOrDefault(false)
+            it.isChecked = prefs.primaryProton && prefs.primaryOwn
         }
         binding.root.findViewWithTag<android.widget.TextView>("primaryExitNote")?.let { note ->
             note.visibility = if (prefs.primaryProton) View.VISIBLE else View.GONE
-            if (prefs.primaryProton) note.setText(R.string.primary_exit_proton_note)
+            if (prefs.primaryProton) {
+                note.setText(if (prefs.primaryOwn) R.string.primary_exit_own_note else R.string.primary_exit_proton_note)
+            }
         }
         binding.switchSecondViaWarp.visibility = if (prefs.primaryProton) View.GONE else View.VISIBLE
         binding.switchSecondExit.isEnabled = !prefs.primaryProton
@@ -5185,7 +5198,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Выбрать главный egress. Proton использует прямой second data plane, full-tunnel routes и fail-closed. */
     private fun setPrimaryProton(enable: Boolean) {
-        if (enable == prefs.primaryProton) return
+        if (enable && prefs.primaryProton) {
+            // Уже Proton/свой: переключаем профиль, если человек нажал другую кнопку.
+            if (enable && prefs.primaryOwn) {
+                prefs.primaryOwn = false
+                prefs.secondProfile = 1
+                prefs.secondConf = prefs.secondProtonConf
+                binding.editSecondConf.setText(prefs.secondProtonConf)
+                refreshSecondProfileChoices(); refreshPrimaryExitControls(); updateSecondState()
+                markSettingsDirty(getString(R.string.dirty_second_exit))
+            }
+            return
+        }
         if (enable) {
             val proton = prefs.secondProtonConf
             if (!ProtonFree.isProton(proton) || runCatching { WgConf.toWarpConfig("Proton", proton) == null }.getOrDefault(true)) {
@@ -5199,9 +5223,51 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.switchSecondExit.isChecked = true
         }
         prefs.primaryProton = enable
+        if (enable) prefs.primaryOwn = false
         refreshSecondProfileChoices()
         refreshPrimaryExitControls()
         refreshRoutesState()
+        updateSecondState()
+        markSettingsDirty(getString(R.string.dirty_second_exit))
+    }
+
+    /**
+     * Основной выход — свой конфиг (1.10.51-beta4-10.18). Весь трафик идёт через профиль «Свой»
+     * напрямую: WARP в этом режиме не используется, а без своего конфига приложение трафик не пустит.
+     */
+    private fun setPrimaryOwn() {
+        val own = prefs.secondOwnConf
+        if (runCatching { WgConf.toWarpConfig("свой", own) }.getOrNull() == null) {
+            toast(getString(R.string.primary_own_need_config))
+            return
+        }
+        if (prefs.primaryProton && prefs.primaryOwn) return
+        prefs.secondProfile = 0
+        prefs.secondConf = own
+        binding.editSecondConf.setText(own)
+        prefs.secondExitOn = true
+        binding.switchSecondExit.isChecked = true
+        prefs.primaryOwn = true
+        prefs.primaryProton = true
+        refreshSecondProfileChoices()
+        refreshPrimaryExitControls()
+        refreshRoutesState()
+        updateSecondState()
+        markSettingsDirty(getString(R.string.dirty_second_exit))
+    }
+
+    /**
+     * Второй выход = WARP: отдельного профиля нет, выбранные приложения идут как все — через
+     * основной выход. Так же, как «WARP» в меню выхода приложения.
+     */
+    private fun selectSecondWarp() {
+        if (!prefs.secondExitOn) {
+            refreshSecondProfileChoices()
+            return
+        }
+        prefs.secondExitOn = false
+        binding.switchSecondExit.isChecked = false
+        refreshSecondProfileChoices()
         updateSecondState()
         markSettingsDirty(getString(R.string.dirty_second_exit))
     }
@@ -5210,7 +5276,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun selectSecondProfile(profile: Int) {
         val conf = if (profile == 1) prefs.secondProtonConf else prefs.secondOwnConf
         if (conf.isBlank()) return
-        if (profile == 0 && prefs.primaryProton) prefs.primaryProton = false
+        if (!prefs.secondExitOn) {
+            prefs.secondExitOn = true
+            binding.switchSecondExit.isChecked = true
+        }
         if (prefs.secondProfile == profile && prefs.secondConf == conf) return
         prefs.secondProfile = profile
         binding.editSecondConf.setText(conf)

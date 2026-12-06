@@ -292,12 +292,16 @@
     <!-- Краткая подпись второго выхода в разделе «Маршруты». -->
     <string name="section_second_exit">Proton VPN или свой сервер</string>
     <string name="second_switch">Включить второй выход</string>
+    <string name="second_profile_warp">WARP</string>
     <string name="second_profile_proton">Proton VPN</string>
     <string name="second_profile_own">Свой</string>
     <string name="second_profile_label">Профиль дополнительного выхода</string>
     <string name="primary_exit_label">Основной выход всего трафика</string>
     <string name="primary_exit_warp">WARP</string>
     <string name="primary_exit_proton">Proton VPN</string>
+    <string name="primary_exit_own">Свой</string>
+    <string name="primary_exit_own_note">Весь трафик идёт через свой конфиг напрямую, WARP не используется. Без него приложение трафик не пустит.</string>
+    <string name="primary_own_need_config">Сначала добавьте свой конфиг: «Второй выход» → «Свой».</string>
     <string name="primary_exit_proton_note">Весь трафик идёт через Proton напрямую. При сбое WARP его не подменяет.</string>
     <string name="primary_proton_status">Основной выход — Proton VPN напрямую · %1$s</string>
     <string name="route_primary_proton_direct">весь трафик напрямую через Proton VPN</string>
