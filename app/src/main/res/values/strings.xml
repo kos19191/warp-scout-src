@@ -85,6 +85,12 @@
     <string name="home_backup_title">Резервная копия</string>
     <string name="btn_stop">Остановить подбор</string>
     <string name="btn_stopping">Останавливаю подбор…</string>
+    <!-- Подтверждение остановки подбора (beta4-10.34, просьба 07.12): кнопка нажимается случайно,
+         а к этому моменту подбор уже потратил минуты проб. -->
+    <string name="scan_stop_title">Остановить подбор?</string>
+    <string name="scan_stop_text">Прервём на середине: уже проверенные точки останутся в списке, но лучшую программа не выберет — при следующем запуске подбор начнётся заново.</string>
+    <string name="scan_stop_yes">Остановить</string>
+    <string name="scan_stop_no">Продолжить подбор</string>
     <string name="status_stopping">Останавливаю подбор — доделываю начатые пробы…</string>
     <string name="btn_schedule">Включить фоновый подбор</string>
     <string name="btn_schedule_off">Выключить авто-обновление</string>

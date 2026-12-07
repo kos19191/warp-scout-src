@@ -243,6 +243,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Экран на виду (между onResume и onPause): только тогда нужен опрос состояния туннеля. */
     private var screenResumed = false
 
+    /** Окно «остановить подбор?» уже открыто — второе не показываем (beta4-10.34). */
+    private var stopAskShown = false
+
     /** Подбор запущен кнопкой подключения: когда закончится — сразу поднимаем туннель. */
     private var autoConnectAfterScan = false
     private var exitRegion = ""
@@ -4158,20 +4161,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // упрощённого экрана. Только по нажатию: в фоне приложение никуда не ходит.
         binding.btnCheckUpdate.setOnClickListener { checkForUpdate() }
 
-        binding.btnStop.setOnClickListener {
-            cancelled.set(true)
-            engine.cancel()
-            if (engine.running) {
-                // Подбор доделывает уже начатые пробы (секунда-две) и только потом сообщает итог —
-                // показываем, что остановка идёт, а не делаем вид, что нажатие не сработало.
-                binding.btnStop.isEnabled = false
-                binding.btnStop.setText(R.string.btn_stopping)
-                binding.textStatus.setText(R.string.status_stopping)
-            } else {
-                binding.btnStop.visibility = View.GONE
-                binding.textStatus.setText(R.string.status_cancelled)
-            }
-        }
+        // «Остановить подбор» сначала спрашивает подтверждение (beta4-10.34, просьба 07.12):
+        // кнопка стоит на виду и нажимается случайно, а подбор к этому моменту уже потратил минуты
+        // и десятки проб — начинать заново дорого.
+        binding.btnStop.setOnClickListener { askStopScan() }
 
         binding.poolGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -7072,6 +7065,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         val head = mutableListOf<WarpConfig?>()
+        // 0.9) Первая строка топа этой сети — то, что подбор подтвердил последним (beta4-10.34).
+        //    Раньше она стояла после «конфига, который работал последним», а тот после подбора
+        //    часто оказывается точкой, на которую сервис откатился в самом конце («возвращаю
+        //    прежний»). Журнал 07.12, 15:55: подбор за 4 минуты до этого дал 188.114.99.5:500,
+        //    а «Подключить» первым делом 3,6 с стучалось в 188.114.96.8:1002 — и только потом
+        //    дошло до рабочей точки.
+        runCatching { ConfigShortlist.ordered(this, TuningCache.transportOf(this)).firstOrNull() }
+            .getOrNull()
+            ?.let { head += runCatching { ConfigShortlist.config(it) }.getOrNull() }
         // 1) конфиг, который работал последним
         head += savedConfig()
         // 2) точки из последнего подбора: их handshake уже проходил в этой сети, и это
@@ -7790,6 +7792,58 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             suppressModeListener = false
             TunnelDebug.error("переключение вида экрана: " + SafeMode.describe(t))
         }
+    }
+
+    /**
+     * Остановка подбора с подтверждением (beta4-10.34, просьба 07.12).
+     *
+     * Окно показывается только когда подбор действительно идёт: если проба уже закончилась, спрашивать
+     * не о чем — кнопка просто убирается, как раньше. Второе нажатие, пока окно открыто, второго окна не
+     * плодит. Если окно не открылось (сломанная тема, нет активности) — подбор останавливается сразу:
+     * человек нажал «остановить», и отказ из-за окна выглядел бы как «кнопка не работает».
+     */
+    private fun askStopScan() {
+        if (!engine.running) {
+            cancelled.set(true)
+            engine.cancel()
+            binding.btnStop.visibility = View.GONE
+            binding.textStatus.setText(R.string.status_cancelled)
+            return
+        }
+        if (stopAskShown) return
+        stopAskShown = true
+        runCatching {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.scan_stop_title)
+                .setMessage(R.string.scan_stop_text)
+                .setPositiveButton(R.string.scan_stop_yes) { _, _ -> stopScanNow() }
+                .setNegativeButton(R.string.scan_stop_no, null)
+                .setOnDismissListener { stopAskShown = false }
+                .show()
+        }.onFailure { t ->
+            stopAskShown = false
+            TunnelDebug.error("окно «остановить подбор?» не открылось: " + SafeMode.describe(t))
+            stopScanNow()
+        }
+    }
+
+    /** Остановить подбор прямо сейчас — то, что раньше делало нажатие кнопки. */
+    private fun stopScanNow() {
+        stopAskShown = false
+        cancelled.set(true)
+        engine.cancel()
+        if (!uiReady()) return
+        if (engine.running) {
+            // Подбор доделывает уже начатые пробы (секунда-две) и только потом сообщает итог —
+            // показываем, что остановка идёт, а не делаем вид, что нажатие не сработало.
+            binding.btnStop.isEnabled = false
+            binding.btnStop.setText(R.string.btn_stopping)
+            binding.textStatus.setText(R.string.status_stopping)
+        } else {
+            binding.btnStop.visibility = View.GONE
+            binding.textStatus.setText(R.string.status_cancelled)
+        }
+        TunnelDebug.stage("подбор остановлен человеком")
     }
 
     private fun onSimpleOrbClick() {
