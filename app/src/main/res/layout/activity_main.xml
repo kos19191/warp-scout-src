@@ -1985,6 +1985,15 @@
                         android:layout_height="wrap_content"
                         android:text="@string/feat_autostart_after_manual_stop" />
 
+                    <!-- «Без ограничений» (beta4-10.28): состояние берётся у системы, а не из настроек.
+                         Без этого разрешения телефон выгружает сервис туннеля в фоне — и к утру
+                         туннель «сам» выключен. tag, а не id: лимит android:id в разметке. -->
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:tag="switchBatteryFree"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feat_battery_free" />
+
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchFeatLink"
                         android:layout_width="match_parent"

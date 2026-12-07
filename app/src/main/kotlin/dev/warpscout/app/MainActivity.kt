@@ -296,6 +296,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Если приложение падало только что (меньше трёх минут назад), сначала показываем причину:
         // иначе получается замкнутый круг — падает при запуске, а журнал открыть не успеваешь.
         // «Продолжить» ведёт к обычному экрану, так что застрять здесь нельзя.
+        // «Назад» = свернуть раскрытый раздел (beta4-10.28). Ставим до сборки интерфейса: кнопка
+        // должна работать и на аварийном экране.
+        runCatching { setupBackToCollapse() }
         val recent = CrashLog.recentCrash(this)
         if (recent != null) {
             TunnelDebug.error("показываю причину прошлого падения до запуска интерфейса")
@@ -454,6 +457,38 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         runCatching { sink().log("✗ сбой обработчика ($what): $head") }
     }
 
+    /**
+     * «Назад» сначала сворачивает раскрытые разделы меню (beta4-10.28) — просьба 07.12.
+     *
+     * Привычка: развернул «Подбор и автоматика», прочитал, нажал «назад» — и ждёшь, что свернётся
+     * раздел, а приложение закрывалось. Теперь один «назад» закрывает все раскрытые разделы текущей
+     * вкладки, и только следующий выходит из приложения.
+     */
+    private fun setupBackToCollapse() {
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (collapseOpenSections()) return
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        })
+    }
+
+    /** Есть ли что сворачивать; сворачивает и говорит «да», если было. */
+    private fun collapseOpenSections(): Boolean {
+        if (!uiReady()) return false
+        val accs = listOfNotNull(
+            settingsGroups, bypassGroups, appsListFold, listsAccordion, sitesAccordion,
+            endpointsAccordion, checksAccordion, scanModeAccordion, tunnelPanelAccordion, strategyAccordion
+        )
+        val opened = accs.any { runCatching { it.anyOpen() }.getOrDefault(false) }
+        if (!opened) return false
+        accs.forEach { acc -> runCatching { acc.closeAll() } }
+        TunnelDebug.stage("экран: «назад» свернул раскрытые разделы")
+        return true
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -542,6 +577,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Хронология «был на экране / ушёл в фон» — по ней в отчёте видно, закрыли приложение на
         // глазах или в фоне (beta4-10.24).
         runCatching { TunnelDebug.stage("экран: на виду") }
+        // Вернулись из системных настроек — перечитываем «без ограничений»: переключатель должен
+        // показывать настоящее состояние системы, а не то, что было до похода в настройки.
+        runCatching { bindBatteryFree() }
         if (!uiReady()) return
         // Опрос нужен всегда, пока экран открыт: сервис сам переподнимает туннель после смены
         // сети, и кнопка должна это показывать. В фоне опрос выключен (см. onPause).
@@ -924,11 +962,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     private val TG_MEDIA_GAP_FOR_UI_MS = 5 * 60_000L
 
-    /** Отчёт об аварии уже показали в этом запуске: второе окно поверх него не нужно. */
-    private var crashReportShownAtLaunch = false
+    /** Переключатель «без ограничений» обновляем программно — не считаем это действием человека. */
+    private var suppressBatteryFree = false
 
-    /** Про ограничение батареи уже спросили в этом запуске. */
-    private var batteryAsked = false
 
     /** Сводка автоматического failover; текущий выход для каждого приложения — под кнопкой «Само». */
     private fun renderAppAuto() {
@@ -1005,6 +1041,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         bind(binding.switchFeatFreeze, getString(R.string.feat_freeze), { prefs.featFreezeReconnect }, { prefs.featFreezeReconnect = it })
         bind(binding.switchFeatDns, getString(R.string.feat_dns), { prefs.featDnsInTunnel }, { prefs.featDnsInTunnel = it })
         bind(binding.switchFeatAbroad, getString(R.string.feat_abroad), { prefs.featAbroadSearch }, { prefs.featAbroadSearch = it })
+        // «Без ограничений» (beta4-10.28): это не наша настройка, а системная — поэтому она не лежит
+        // в prefs: состоянием спрашиваем систему, а по нажатию ведём человека на её экран. Без этого
+        // разрешения телефон выгружает сервис туннеля в фоне, и к утру туннель «сам» выключен.
+        bindBatteryFree()
+    }
+
+    /** Показать в переключателе настоящее состояние системы (после возврата из настроек тоже). */
+    private fun bindBatteryFree() {
+        val view = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchBatteryFree")
+            ?: return
+        suppressBatteryFree = true
+        view.isChecked = BatteryFree.ignored(this)
+        suppressBatteryFree = false
+        view.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressBatteryFree) return@setOnCheckedChangeListener
+            TunnelDebug.stage("разрешение «без ограничений»: ${if (isChecked) "прошу" else "открываю настройки"}")
+            if (isChecked) BatteryFree.request(this) else BatteryFree.openSettings(this)
+            // Состояние подтвердит сама система: вернёмся из настроек — перечитаем.
+            tunnelHandler.postDelayed({ if (uiReady()) bindBatteryFree() }, 1_200L)
+        }
     }
 
     private fun buildJunkChecks() {
@@ -6843,15 +6899,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         TunnelDebug.stage("сервис закрыла система, а ограничение батареи включено — предлагаю снять")
         banner(getString(R.string.banner_killed_battery), error = true) { askBatteryFree() }
-        // Подробное объяснение — один раз за запуск и только если не показывали отчёт об аварии:
-        // два окна подряд читать невозможно.
-        if (!batteryAsked && crashReportShownAtLaunch.not()) {
-            batteryAsked = true
-            tunnelHandler.postDelayed({
-                if (isFinishing || isDestroyed) return@postDelayed
-                askBatteryFree()
-            }, 1_200L)
-        }
     }
 
     private fun askBatteryFree() {
@@ -6872,7 +6919,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val crashed = runCatching { CrashLog.fullReport(this) }.getOrNull()
         val report = crashed ?: runCatching { CrashLog.silentShutdown(this) }.getOrNull() ?: return
         val firstLine = report.lineSequence().drop(4).firstOrNull { it.isNotBlank() }.orEmpty()
-        crashReportShownAtLaunch = true
         TunnelDebug.error("прошлый запуск завершился падением", firstLine.take(160))
         runCatching { sink().log("✗ прошлый запуск завершился падением: " + firstLine.take(160)) }
         banner(getString(R.string.banner_crash_open), error = true) {
@@ -6880,20 +6926,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 TunnelDebug.error("отчёт об аварии не открылся: " + SafeMode.describe(t))
             }
         }
-        // Авто-показ: новое падение — один раз на падение (отметка autoShownFor), «тихий» обрыв —
-        // один раз сам по себе (silentShutdown снимает свою отметку при чтении). Дальше отчёт
-        // доступен с плашки.
-        val auto = if (crashed == null) true
-        else runCatching { !CrashLog.autoShownFor(this) }.getOrDefault(false)
-        if (!auto) return
-        runCatching { CrashLog.markAutoShown(this) }
-        // Небольшая задержка: экран должен успеть дорисоваться, иначе диалог откроется на пустом окне.
-        tunnelHandler.postDelayed({
-            if (isFinishing || isDestroyed) return@postDelayed
-            runCatching { CrashUi.show(this, report) }.onFailure { t ->
-                TunnelDebug.error("отчёт об аварии не открылся: " + SafeMode.describe(t))
-            }
-        }, 500L)
+        // Сам отчёт при запуске больше не открывается (beta4-10.28, просьба 07.12): человеку нужен
+        // экран, а не чтение журнала на каждом старте. Всё остаётся в красной плашке — она не гаснет
+        // и открывает отчёт с кнопкой «Отправить отчёт» одним нажатием.
+        if (crashed != null) runCatching { CrashLog.markAutoShown(this) }
     }
 
     private fun banner(text: String, error: Boolean = false, onClick: (() -> Unit)? = null) {

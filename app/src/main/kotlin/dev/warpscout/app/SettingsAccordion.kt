@@ -44,6 +44,9 @@ class SettingsAccordion(
     fun head(key: String): View? = groups[key]?.head
 
     /** Свернуть все группы этой гармошки при повторном входе в экран. */
+    /** Есть ли раскрытый раздел: по этому признаку «назад» сворачивает, а не закрывает приложение. */
+    fun anyOpen(): Boolean = groups.keys.any { isOpen(it) }
+
     fun closeAll() {
         val now = prefs.settingsOpen
         val next = now - groups.keys
