@@ -36,8 +36,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
 
     /** Старт; [requestedAt] — когда человек начал подключение (0 — не важно), см. [startAndAwait]. */
     private fun startAt(config: WarpConfig, requestedAt: Long): Boolean {
-        // Прошлая сессия могла не успеть закрыться: даём ей до 3 с, иначе старт молча «склеится».
-        WarpVpnService.waitDown(3000)
+        // Прошлая сессия могла не успеть закрыться — сервис сам разберётся с переподключением.
         if (runCatching { VpnService.prepare(context) != null }.getOrDefault(true)) {
             TunnelDebug.error(
                 "нет разрешения на VPN",
@@ -45,8 +44,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
             )
             return false
         }
-        // Сброс прошлого результата делает сам запуск сервиса (WarpVpnService.startWithText).
-        WarpVpnService.start(context, config, requestedAt)
+        // Сброс прошлого результата делает сам запуск сервиса.
+        WarpVpnService.startWithText(context, dev.warpscout.core.config.WgConf.render(config), requestedAt)
         return true
     }
 
@@ -95,7 +94,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
             // укладывались в 5 с, и рабочая точка уходила в «не поднялась».
             val checkAt = TunnelState.dataCheckAt
             if (ours && checkAt > 0L) deadline = maxOf(deadline, checkAt + DATA_CHECK_WAIT_MS)
-            if (!announced && ours && System.currentTimeMillis() - startMark > 500 && WarpVpnService.gaveUp()) {
+            if (!announced && ours && System.currentTimeMillis() - startMark > 500 && TunnelState.gaveUp) {
                 announced = true
                 // Причину уже назвал сервис, и она попадает в журнал отдельной строкой. Второй
                 // строкой «посмотри журнал» мы объясняли очевидное — человек и так в нём.
