@@ -52,7 +52,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
             putExtra("conf", text)
             if (requestedAt > 0L) putExtra("requestedAt", requestedAt)
         }
-        val first = runCatching<Boolean> { context.startForegroundService(intent) }
+        val component = context.startService(intent)
+        val first = runCatching<Boolean> { component != null }
         if (first.isFailure) {
             val why = first.exceptionOrNull()
             TunnelState.status = "сервис не запустился: ${why?.message}"
@@ -176,7 +177,14 @@ class VpnTunnelController(private val context: Context) : TunnelController {
         })
     }
 
-    override fun waitStopped(timeoutMs: Int): Boolean = WarpVpnService.waitDown(timeoutMs)
+    override fun waitStopped(timeoutMs: Int): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!TunnelState.busy) return true
+            Thread.sleep(50)
+        }
+        return !TunnelState.busy
+    }
 
     /**
      * Проверка точки рядом с работающим туннелем. Ответ сервис кладёт в снимок состояния с тем же
