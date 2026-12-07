@@ -9274,15 +9274,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun maybeShowWelcome(saved: Bundle?) {
         if (!prefs.welcomePending) return
-        if (welcome?.isShowing == true) return
-        welcomeManualSetupSelected = saved?.getBoolean(STATE_WELCOME_MANUAL, false) ?: false
-        val page = saved?.getInt(STATE_WELCOME_PAGE, WelcomeScreens.PAGE_INTRO) ?: WelcomeScreens.PAGE_INTRO
-        val checked = saved?.getStringArrayList(STATE_WELCOME_CHECKED)
-        TunnelDebug.stage(
-            if (saved == null) "начальные экраны: новая установка — показываю"
-            else "начальные экраны: экран создан заново — продолжаю (страница ${page + 1})"
-        )
-        welcome = WelcomeScreens(this, welcomeHost).also { it.show(page, checked) }
+        prefs.welcomePending = false
+        if (prefs.uiMode == Prefs.UI_DEFAULT) {
+            prefs.uiMode = Prefs.UI_SIMPLE
+            applyUiMode(animate = false)
+        }
+        TunnelDebug.stage("начальные экраны: пропущены — сразу упрощённый режим")
+        scheduleAutomaticProtonSetup(requested = false)
     }
 
     private val welcomeHost = object : WelcomeScreens.Host {
