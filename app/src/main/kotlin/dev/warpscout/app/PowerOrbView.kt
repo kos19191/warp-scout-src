@@ -201,17 +201,10 @@ class PowerOrbView @JvmOverloads constructor(
         super.onDraw(canvas)
         val size = minOf(width, height).toFloat()
         if (waveConnect && size > 0f) {
-            val cx = width / 2f
-            val cy = height / 2f
-            drawWaveGrid(canvas, cx, cy, size / 2f, android.os.SystemClock.uptimeMillis())
-            // Кнопка уходит вглубь, уступая место сетке.
-            val k = 0.62f
-            canvas.save()
-            canvas.translate(cx, cy)
-            canvas.scale(k, k)
-            canvas.translate(-cx, -cy)
+            // Кнопка остаётся того же размера (просьба 08.12): сетка живёт снаружи диска, волны идут
+            // вокруг кнопки, а не вместо неё. Раньше кнопка уходила вглубь (0.62) — и казалась меньше.
+            drawWaveGrid(canvas, width / 2f, height / 2f, size / 2f, android.os.SystemClock.uptimeMillis())
             drawOrb(canvas)
-            canvas.restore()
             return
         }
         drawOrb(canvas)
@@ -414,16 +407,19 @@ class PowerOrbView @JvmOverloads constructor(
         val key = (outer * 10f).toInt()
         if (key == waveDotsFor && waveDots.isNotEmpty()) return
         waveDotsFor = key
-        val step = 3f * resources.displayMetrics.density
-        val rIn = 0.5f
-        val rOut = 0.985f
+        val step = 2.6f * resources.displayMetrics.density
+        // Диск кнопки — 0.76 радиуса (см. drawOrb), поэтому сетка начинается сразу за его кромкой и
+        // уходит к краю вида: волны вокруг кнопки, сама кнопка не уменьшается.
+        val rIn = 0.775f
+        // Не 0.995: изгиб колец доходит до +8 %, и крайние точки обрезались бы о край вида.
+        val rOut = 0.93f
         var total = 0
-        val rings = 26
+        val rings = 11
         for (i in 0 until rings) {
             val rn = rIn + (rOut - rIn) * Math.pow((i / (rings - 1f)).toDouble(), 0.95).toFloat()
             total += maxOf(24, (t2 * rn * outer / step).toInt())
         }
-        val spokes = 110
+        val spokes = 132
         val steps = maxOf(8, ((rOut - rIn) * outer / step).toInt())
         total += (spokes * (steps + 1))
         // На точку — два числа: радиус (в долях половины кнопки) и угол. Косинус и синус считаются

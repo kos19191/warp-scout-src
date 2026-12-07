@@ -1273,8 +1273,8 @@ TELEGRAM
     <string name="troubleshoot_slow_details">Для следующего подбора включу приоритет стабильности вместо текущего приоритета, затем проверю точки и подключусь к лучшей. Подбор временно приостанавливает VPN; тип выхода не меняется. Настройку приоритета можно изменить обратно в разделе «Настройки».</string>
     <string name="troubleshoot_stability_action">Включить стабильность и подобрать</string>
     <string name="troubleshoot_second_title">Не работает второй выход</string>
-    <string name="troubleshoot_second_details">Открою настройки второго выхода, где можно проверить его состояние и выбрать сервер того же типа. Самостоятельно переключать трафик на другой выход не буду.</string>
-    <string name="troubleshoot_second_action">Открыть второй выход</string>
+    <string name="troubleshoot_second_details">Заново получу бесплатный ключ Proton без аккаунта и заново выберу сервер — тем же путём, что при первом подключении. На время настройки вокруг кнопки идёт та же анимация, а под кнопкой видно, что происходит. Ключ выдаётся только через туннель: если он сейчас выключен, приложение сначала поднимет его. Прежний сервер второго выхода заменится новым.</string>
+    <string name="troubleshoot_second_action">Получить новый ключ</string>
     <string name="troubleshoot_whitelist_title">Подбор с учётом MASQUE TCP</string>
     <string name="troubleshoot_whitelist_details">Включу учёт MASQUE TCP, получу защищённый ключ Cloudflare, затем заново подберу точку с этой проверкой. Перед запуском Android запросит разрешение VPN, если оно ещё не выдано.</string>
     <string name="troubleshoot_whitelist_action">Получить ключ и подобрать</string>

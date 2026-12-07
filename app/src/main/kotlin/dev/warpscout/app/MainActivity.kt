@@ -1501,13 +1501,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    /**
+     * Вопрос «не работает второй выход» (просьба 08.12): заново получаем бесплатный ключ Proton без
+     * аккаунта — тем же путём, что при первом подключении, и с той же анимацией вокруг кнопки на
+     * главном экране. Если туннель сейчас не поднят, сначала дождёмся его (ключ выдаётся только через
+     * туннель), а затем всё равно получим новый ключ: прежний конфиг не переиспользуем.
+     */
     private fun openTroubleshootSecondExit() {
-        showPage(TAB_ROUTES)
-        appsListFold?.open(GROUP_ROUTES_SECOND_EXIT)
-        binding.bypassSecondHead.post {
-            binding.bypassSecondHead.requestFocus()
-            binding.pageApps.smoothScrollTo(0, binding.bypassSecondHead.top)
-        }
+        TunnelDebug.stage("вопрос «не работает второй выход»: заново получаю ключ Proton без аккаунта")
+        prefs.protonAutoSetupCompleted = false
+        prefs.protonAutoSetupDisabled = false
+        prefs.protonAutoSetupAttemptAt = 0L
+        protonAutoSetupRequested = true
+        protonRenewAfterTunnel = true
+        beginSecondSetup()
     }
 
     /** Разделы «Настроек» гармошкой (с 1.10.49-beta5); null — не собрались, всё раскрыто. */
