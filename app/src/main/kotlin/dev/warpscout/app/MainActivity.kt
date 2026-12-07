@@ -5491,6 +5491,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                                     if (check.ms >= 0) getString(R.string.second_check_ms, check.ms) else ""
                             }
                         )
+                        // Списки второму выходу не назначены (beta4-10.31): по адресам через него идут
+                        // только свои сайты и chatgpt.com — отсюда «сайтов 1 → адресов 4» в строке
+                        // сборки. Это не поломка, а пустой выбор, и человеку надо сказать это прямо.
+                        if (prefs.secondSources.isEmpty()) {
+                            append("\n").append(getString(R.string.second_lists_none))
+                        }
                         if (prefs.appsMode == Prefs.APPS_ONLY && prefs.appsSelected.isNotEmpty()) {
                             append("\n").append(getString(R.string.second_apps_warn))
                         }

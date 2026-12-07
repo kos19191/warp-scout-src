@@ -2795,7 +2795,11 @@ class WarpVpnService : VpnService() {
      */
     private fun buildAppExits(rules: Map<String, Int>, auto: Boolean = false): AppExitTable? {
         val settings = serviceSettings()
-        val addressScopedPackages = settings.addressScopedApps
+        // Сам WilyScout — в адресной области (beta4-10.31): проверку второго выхода
+        // (chatgpt.com/cdn-cgi/trace) делает он сам, а адресный выход применялся только к браузерам
+        // и приложениям списков. Из-за этого проверка всегда уходила через WARP и честно писала
+        // «ушло через WARP — свой сервер его не принял», хотя второй выход работал (журнал 07.12).
+        val addressScopedPackages = (settings.addressScopedApps + packageName).distinct()
         val restrictAddressRouting = settings.addressScopedRouting
         if (rules.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
         if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || auto)) {
@@ -2835,6 +2839,20 @@ class WarpVpnService : VpnService() {
             byUid[info.uid] = AppExit.stronger(byUid[info.uid] ?: AppExit.AUTO, rule)
             names[info.uid] = info.label
             if (rule == AppExit.SECOND && dev.warpscout.core.lists.AppServices.strictSecond(pkg)) strict += info.uid
+        }
+        // Спутники получают правило своего сервиса (beta4-10.31). Gemini на Android — оболочка:
+        // запросы к Google и проверку страны делает приложение Google, и в туннель оно попадает
+        // (см. applyAppSplit). Правила у него не было — проверка страны уходила через WARP, где выход
+        // российский, и Gemini отвечал «Эта страна не поддерживается» (журнал 07.12, 15:03).
+        rules.forEach rules@{ (pkg, rule) ->
+            val companions = runCatching {
+                dev.warpscout.core.lists.AppServices.serviceOf(pkg)?.companions.orEmpty()
+            }.getOrDefault(emptyList())
+            companions.forEach comp@{ c ->
+                val info = resolveAppInfo(c.pkg) ?: return@comp
+                byUid[info.uid] = AppExit.stronger(byUid[info.uid] ?: AppExit.AUTO, rule)
+                names.putIfAbsent(info.uid, c.title)
+            }
         }
         if (byUid.isEmpty() && !auto && addressScopedUids.isEmpty() && !restrictAddressRouting) {
             TunnelDebug.stage("выход по приложениям: выбранных приложений нет на телефоне (${missing.joinToString(", ")})")

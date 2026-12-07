@@ -540,6 +540,9 @@ class TunDispatcher(
     /** Про придержанные пакеты в журнал — один раз за сессию. */
     private var strictSaid = false
 
+    /** Про молчаливый возврат во второй выход→WARP в журнал — один раз за сессию. */
+    private var fallbackSaid = false
+
     fun stop() {
         stopped = true
         lanes.forEach { runCatching { it.close() } }
@@ -609,6 +612,13 @@ class TunDispatcher(
                 wanted !in lanes.indices -> 0
                 !lanes[wanted].usable() -> 0
                 else -> wanted
+            }
+            // Молчаливый возврат в WARP — с 1.10.51-beta4-10.31 одной строкой в журнале: иначе
+            // выглядит так, будто второй выход работает, а приложение (и проверка страны у Gemini)
+            // видит российский адрес.
+            if (wanted == 1 && lane == 0 && !fallbackSaid) {
+                fallbackSaid = true
+                log("второй выход сейчас не работает — приложения с «Второй выход» идут через WARP, пока он не поднимется")
             }
             if (lane in lanes.indices) {
                 lanes[lane].offer(buf, n)
