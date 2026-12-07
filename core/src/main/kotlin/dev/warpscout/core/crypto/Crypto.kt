@@ -111,10 +111,19 @@ object Crypto {
         return KeyPair(priv.getEncoded().copyOf(32), priv.generatePublicKey().encoded)
     }
 
-    fun publicOf(privateKey: ByteArray): ByteArray =
-        X25519PrivateKeyParameters(privateKey, 0).generatePublicKey().encoded
+    /**
+     * Публичный ключ из приватного. Размер проверяем сами: BouncyCastle на пустом массиве бросает
+     * `ArrayIndexOutOfBoundsException: src.length=0 … dst.length=32`, и по такой строке невозможно
+     * понять, что дело в ключе, которого нет (журнал 07.12: подбор падал именно так).
+     */
+    fun publicOf(privateKey: ByteArray): ByteArray {
+        require(privateKey.size == 32) { "ключ X25519: нужно 32 байта, а пришло ${privateKey.size}" }
+        return X25519PrivateKeyParameters(privateKey, 0).generatePublicKey().encoded
+    }
 
     fun dh(privateKey: ByteArray, peerPublicKey: ByteArray): ByteArray {
+        require(privateKey.size == 32) { "ключ X25519: нужно 32 байта, а пришло ${privateKey.size}" }
+        require(peerPublicKey.size == 32) { "публичный ключ X25519: нужно 32 байта, а пришло ${peerPublicKey.size}" }
         val out = ByteArray(32)
         X25519PrivateKeyParameters(privateKey, 0)
             .generateSecret(X25519PublicKeyParameters(peerPublicKey, 0), out, 0)

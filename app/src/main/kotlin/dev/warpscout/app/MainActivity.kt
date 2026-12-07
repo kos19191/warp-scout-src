@@ -8554,9 +8554,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             .map { it.substringBefore('#').trim() }
             .firstOrNull { it.substringBefore('=').trim().equals("PrivateKey", ignoreCase = true) }
             ?.substringAfter('=')?.trim() ?: return null
-        val current = dev.warpscout.core.crypto.Crypto.base64(
-            dev.warpscout.core.crypto.Crypto.publicOf(dev.warpscout.core.crypto.Crypto.unBase64(priv))
-        )
+        // Ключ в конфиге может быть пустым или битым (правка руками, старая копия настроек): тогда
+        // publicOf бросает, а это строка подписи в панели — падать из-за неё нельзя (07.12).
+        val current = runCatching {
+            dev.warpscout.core.crypto.Crypto.base64(
+                dev.warpscout.core.crypto.Crypto.publicOf(dev.warpscout.core.crypto.Crypto.unBase64(priv))
+            )
+        }.getOrNull() ?: return null
         if (current != pub) return null
         val source = when (prefs.protonKeySource) {
             ProtonConnect.Via.ACCOUNT.id -> getString(R.string.proton_key_account, prefs.protonKeyAccount)

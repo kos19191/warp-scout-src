@@ -151,6 +151,15 @@ class WgProber(private val settings: NetSettings) {
         }
 
         val localPriv = Crypto.unBase64(account.privateB64)
+        // Ключа нет (подбор без профиля, зеркала генератора недоступны) — рукопожатие построить
+        // нечем. Раньше здесь всё равно шло построение публичного ключа, и пустой ключ валил подбор
+        // целиком: ArrayIndexOutOfBoundsException «src.length=0 … dst.length=32» на экране (07.12).
+        if (localPriv.size != 32 || peerPublic.size != 32) {
+            return WgProbeResult(
+                EndpointStats(endpoint, listOf(ProbeSample(endpoint, Verdict.ERROR, note = "нет ключа — рукопожатие не построить")),
+                    Verdict.ERROR, 0, settings.attempts), false, replyTypes
+            )
+        }
         val localPub = Crypto.publicOf(localPriv)
         val socket = try {
             settings.udpFactory.create(endpoint).apply {
@@ -308,6 +317,10 @@ class WgProber(private val settings: NetSettings) {
             return ProbeSample(endpoint, Verdict.DNS_FAIL, profile = name, note = "не разрешился ${endpoint.host}")
         }
         val localPriv = Crypto.unBase64(account.privateB64)
+        // То же, что в [probe]: без ключа рукопожатие не построить, и пустой ключ не должен валить подбор.
+        if (localPriv.size != 32 || peerPublic.size != 32) {
+            return ProbeSample(endpoint, Verdict.ERROR, profile = name, note = "нет ключа — рукопожатие не построить")
+        }
         val localPub = Crypto.publicOf(localPriv)
         val socket = try {
             settings.udpFactory.create(endpoint).apply {

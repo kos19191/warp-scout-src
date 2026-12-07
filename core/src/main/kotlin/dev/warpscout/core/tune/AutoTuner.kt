@@ -849,10 +849,20 @@ class AutoTuner(
         progress.log("Эвристический режим: ${endpoints.size} endpoint'ов, TLS+UDP")
         // По одной точке за раз, поэтому отмену проверяем перед каждой: иначе 60 точек по TLS+UDP
         // досчитывались бы минуты после «Остановить подбор».
+        // Ключа нет — и рукопожатия нет: проверяем только TLS. Раньше здесь всё равно звали UDP-пробу
+        // с пустым ключом, и она падала (журнал 07.12: «ArrayIndexOutOfBoundsException: src.length=0 …
+        // dst.length=32»), так что подбор вообще не доходил до результата.
+        val canHandshake = KeySource.looksLikeCurve25519(account.privateB64) &&
+            runCatching { Crypto.unBase64(account.peerPublicB64).size == 32 }.getOrDefault(false)
+        if (!canHandshake) {
+            notes += "Ключа нет — точки проверены только по TLS, рукопожатие не проверялось."
+            progress.log("эвристический режим: без ключа — только TLS, UDP-рукопожатий не будет")
+        }
+        val peerPub = runCatching { Crypto.unBase64(account.peerPublicB64) }.getOrElse { ByteArray(32) }
         val results = endpoints.asSequence().takeWhile { !progress.isCancelled() }.map { ep ->
             val tls = tlsProber.probe(ep)
-            val peerPub = runCatching { Crypto.unBase64(account.peerPublicB64) }.getOrElse { ByteArray(32) }
-            val udp = wgProber.probe(ep, account, peerPub, null).stats
+            val udp = if (canHandshake) wgProber.probe(ep, account, peerPub, null).stats
+            else EndpointStats(ep, emptyList(), Verdict.UDP_SILENT, 0, 0)
             val stats = EndpointStats(ep, udp.samples + tls, Verdict.bestOf(udp.bestVerdict, tls.verdict),
                 udp.replies + (if (tls.verdict == Verdict.TLS_OK) 1 else 0), udp.attempts + 1)
             val parts = Scoring.evaluate(stats, null, 0, 0, weights.forPriority(spec.tunnelPriority))
