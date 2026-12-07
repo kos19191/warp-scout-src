@@ -11614,7 +11614,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          * На сколько вид кнопки растягивается в каждую сторону, пока идёт настройка второго выхода:
          * 30 dp — примерно на треть меньше прежних 44 (просьба 08.12 «слишком широкая»).
          */
-        private const val PROTON_ORB_EXTRA_DP = 30
+        private const val PROTON_ORB_EXTRA_DP = 15
 
         /** Сколько «Настроить» второй выход ждёт подключения туннеля: первый подбор — минута-другая. */
         const val SECOND_SETUP_WAIT_MS = 15 * 60_000L
