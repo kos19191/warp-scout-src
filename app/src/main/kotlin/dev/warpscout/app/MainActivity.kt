@@ -367,6 +367,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             postStep("подпись точки") { updateEndpointNote() }
             postStep("список точек") { renderShortlist() }
             postStep("доступность") { renderAvailability() }
+            // «А почему к утру выключено?» — если сервис закрыла система, говорим это и предлагаем
+            // снять ограничение батареи (beta4-10.25).
+            postStep("причина выключения") { explainKilledIfAny() }
             askNotificationPermission()
             showCrashReportIfAny()
             binding.textStatus.setText(R.string.status_idle)
@@ -915,6 +918,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private val TG_MEDIA_GAP_FOR_UI_MS = 5 * 60_000L
+
+    /** Отчёт об аварии уже показали в этом запуске: второе окно поверх него не нужно. */
+    private var crashReportShownAtLaunch = false
+
+    /** Про ограничение батареи уже спросили в этом запуске. */
+    private var batteryAsked = false
 
     /** Сводка автоматического failover; текущий выход для каждого приложения — под кнопкой «Само». */
     private fun renderAppAuto() {
@@ -6812,6 +6821,45 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    /**
+     * Туннель выключился сам или его закрыли (beta4-10.25).
+     *
+     * Снимок сервиса с сердцебиением уже умеет отличать «выключен человеком» от «процесс убит
+     * системой» ([dev.warpscout.app.status.TunnelStatusBus.death]). Раньше это была одна строка
+     * состояния; теперь к ней добавляется объяснение и действие: если приложение не исключено из
+     * оптимизации батареи, телефон выгрузит его снова — и ночью, и через час.
+     */
+    private fun explainKilledIfAny() {
+        if (!uiReady()) return
+        if (TunnelStatusBus.death != TunnelStatusBus.DEATH_KILLED) return
+        if (BatteryFree.ignored(this)) {
+            TunnelDebug.stage("сервис закрыла система; ограничение батареи для приложения уже снято")
+            return
+        }
+        TunnelDebug.stage("сервис закрыла система, а ограничение батареи включено — предлагаю снять")
+        banner(getString(R.string.banner_killed_battery), error = true) { askBatteryFree() }
+        // Подробное объяснение — один раз за запуск и только если не показывали отчёт об аварии:
+        // два окна подряд читать невозможно.
+        if (!batteryAsked && crashReportShownAtLaunch.not()) {
+            batteryAsked = true
+            tunnelHandler.postDelayed({
+                if (isFinishing || isDestroyed) return@postDelayed
+                askBatteryFree()
+            }, 1_200L)
+        }
+    }
+
+    private fun askBatteryFree() {
+        runCatching {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.battery_free_title)
+                .setMessage(R.string.battery_free_text)
+                .setPositiveButton(R.string.battery_free_open) { _, _ -> BatteryFree.request(this) }
+                .setNegativeButton(R.string.battery_free_later, null)
+                .show()
+        }.onFailure { t -> TunnelDebug.error("окно про ограничение батареи не открылось: " + SafeMode.describe(t)) }
+    }
+
     private fun showCrashReportIfAny() {
         // Сначала — падение с исключением (есть стек). Если его не было, но прошлый запуск оборвался
         // без штатного закрытия, рассказываем и об этом: именно этот случай человек описывает как
@@ -6819,6 +6867,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val crashed = runCatching { CrashLog.fullReport(this) }.getOrNull()
         val report = crashed ?: runCatching { CrashLog.silentShutdown(this) }.getOrNull() ?: return
         val firstLine = report.lineSequence().drop(4).firstOrNull { it.isNotBlank() }.orEmpty()
+        crashReportShownAtLaunch = true
         TunnelDebug.error("прошлый запуск завершился падением", firstLine.take(160))
         runCatching { sink().log("✗ прошлый запуск завершился падением: " + firstLine.take(160)) }
         banner(getString(R.string.banner_crash_open), error = true) {

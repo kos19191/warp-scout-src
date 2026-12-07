@@ -35,6 +35,10 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Просьба исключить приложение из «оптимизации батареи»: без этого Samsung и Vivo закрывают
+         сервис туннеля ночью, и утром он «выключен» (beta4-10.25). Это не разрешение на данные,
+         а экран системных настроек, который открывается по нажатию. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Разрешения «Установка приложений» (REQUEST_INSTALL_PACKAGES) с 1.10.32 нет: с ним
          1.10.31 «Защита приложений» Samsung назвала вредоносной — приложение, которое само
          скачивает и ставит APK, для антивируса выглядит как «загрузчик». Обновление теперь
