@@ -537,6 +537,10 @@
     <string name="feat_autostart">Поднимать туннель после перезагрузки и обновления</string>
     <string name="feat_autostart_after_manual_stop">Поднимать, даже если перед этим выключил вручную</string>
     <string name="feat_battery_free">Без ограничений — не выгружать в фоне</string>
+    <!-- Автоматическая настройка Proton видна на экране (beta4-10.29): ключ выдаётся только через
+         уже поднятый туннель, и это занимает до минуты — молчание выглядело как «не подтянул». -->
+    <string name="proton_auto_setup_running">Настраиваю Proton — до минуты: ключ выдаётся только через туннель</string>
+    <string name="proton_auto_setup_ready">Proton готов: второй выход включён — ChatGPT, Gemini и Grok идут через него</string>
     <string name="feat_link">Переподключаться, если через туннель нет связи</string>
     <string name="feat_probe">Проверять точку перед переключением</string>
     <string name="feat_speed">Замерять скорость после подключения</string>

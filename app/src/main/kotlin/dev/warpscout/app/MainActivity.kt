@@ -962,6 +962,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     private val TG_MEDIA_GAP_FOR_UI_MS = 5 * 60_000L
 
+    /** Автоматическая настройка Proton идёт прямо сейчас: её итог покажем отдельной плашкой. */
+    private var protonAutoSetupInFlight = false
+
     /** Переключатель «без ограничений» обновляем программно — не считаем это действием человека. */
     private var suppressBatteryFree = false
 
@@ -8508,6 +8511,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val name = r.server.name.ifBlank { r.server.ip }
         val where = SecondProton.countryName(this, r.server.code)
         TunnelDebug.stage("второй выход: Proton кнопкой (${r.via.id}) — $name, страна ${r.country.ifEmpty { "любая" }}")
+        // Тихо настроили сами — говорим, что готово (после ручного нажатия своё сообщение уже есть).
+        if (protonAutoSetupInFlight) {
+            protonAutoSetupInFlight = false
+            runCatching { banner(getString(R.string.proton_auto_setup_ready)) }
+        }
         applyWithRoutes(
             getString(R.string.dirty_second_exit),
             getString(R.string.proton_connect_applying, name, where),
@@ -9293,6 +9301,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun launchAutomaticProtonConnect() {
         if (isFinishing || isDestroyed) return
         TunnelDebug.stage("Proton: запрашиваю безаккаунтный ключ у Proton через рабочий WARP; ближняя страна — первой")
+        // Молчаливая пауза до минуты выглядела как «Proton не подтянулся» (beta4-10.29): человек
+        // видел, что ChatGPT идёт через WARP, и не понимал, чего ждёт приложение. Показываем.
+        protonAutoSetupInFlight = true
+        runCatching { banner(getString(R.string.proton_auto_setup_running)) }
         ProtonConnect(this, prefs, automaticAnonymous = true) { result ->
             runCatching { applyProtonResult(result) }.onFailure { t ->
                 TunnelDebug.problem("Proton: автоматическое применение — " + SafeMode.describe(t))
