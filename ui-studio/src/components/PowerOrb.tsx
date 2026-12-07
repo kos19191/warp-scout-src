@@ -107,60 +107,48 @@ function drawGlowDot(
 }
 
 /**
- * Облако точек вокруг кнопки (просьба 07.12, вторая версия — «как на воде лежат»).
+ * Облако точек вокруг кнопки (просьба 07.12, третья версия — «форма как на картинке»).
  *
- * Точки стоят на месте: никакого вращения кольцом. По облаку бегут волны света — четыре волны
- * с разными направлениями и частотами, поэтому картинка не «едет» в одну сторону, а переливается,
- * как поверхность воды. Точки чуть покачиваются по радиусу вместе с волной, поэтому видно, что они
- * лежат на поверхности, а не нарисованы на плоскости.
+ * Широкий «цветок» из концентрических дуг мелких точек. Кольца деформируются одной общей волной
+ * с семью лепестками, амплитуда растёт к краю — поэтому у вложенных колец лепестки совпадают и
+ * облако читается как единая мнущаяся поверхность, а не как спутанные нитки. Яркость гуляет и
+ * вдоль кольца, и поперёк колец: отсюда «плетение» и тёмные провалы между дугами.
  *
- * Покрытие ровное (точки есть везде), неровная — яркость: в гребне волны точки яркие и их видно,
- * в провале они гаснут. Отсюда «неравномерность» без дыр в облаке.
+ * Показывается только пока идёт подключение (в приложении — настройка Proton), и занимает весь
+ * холст: кнопка на это время рисуется мельче, иначе облаку некуда расти.
  *
- * Точки считаются один раз при загрузке модуля: пересоздавать их на кадр — единственный способ
- * не уложиться в 60 кадров.
+ * Рисуется пунктирными дугами (setLineDash), а не отдельными точками: точек на кадр вышло бы
+ * около 25 000, а дуг — 64 кольца × 12 сегментов. Выглядит так же, считается в десятки раз дешевле.
  */
-interface CloudDot {
-  a: number;
-  rk: number;
-  size: number;
-  phase: number;
-  hot: number;
-}
-
-const CLOUD_DOTS: CloudDot[] = (() => {
-  // Свой генератор вместо Math.random: облако должно быть одинаковым при каждой перерисовке,
-  // иначе кнопка «дрожит» при смене состояния.
+const CLOUD_RINGS = (() => {
+  // Свой генератор вместо Math.random: облако должно быть одинаковым при каждой перерисовке.
   let seed = 20261207;
   const rand = () => {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
     return seed / 0x7fffffff;
   };
-  const out: CloudDot[] = [];
-  for (let i = 0; i < 5200; i++) {
-    out.push({
-      a: rand() * TAU,
-      // 0.55 — у внутренней кромки, 1.07 — внешняя рваная граница; пик плотности у 0.9.
-      rk: 0.55 + 0.52 * Math.pow(rand(), 0.9),
-      size: 0.42 + Math.pow(rand(), 2.6) * 1.6,
-      phase: rand() * TAU,
-      hot: rand(),
+  const rings: { f: number; base: number; bright: number }[] = [];
+  const N = 64;
+  for (let i = 0; i < N; i++) {
+    const f = i / (N - 1);
+    rings.push({
+      f,
+      // 0.55 — у кромки кнопки, 0.95 — внешний край: облако занимает почти весь холст.
+      base: 0.55 + 0.4 * Math.pow(f, 0.9),
+      bright: 0.35 + rand() * 0.65,
     });
   }
-  return out;
+  return rings;
 })();
 
-/**
- * «Вода»: сумма четырёх волн с разными направлениями и частотами. Направления не совпадают,
- * поэтому гребни идут не кольцом, а вразнобой — так и получается переливание вместо карусели.
- */
-function waterWave(x: number, y: number, t: number): number {
+const CLOUD_PETALS = 7;
+
+/** Общий контур «лепестков» для всех колец: медленно плывёт по времени. */
+function cloudPetal(u: number, t: number): number {
   return (
-    (0.52 * Math.sin(x * 3.1 + y * 1.4 + t * 0.55) +
-      0.3 * Math.sin(x * 5.7 - y * 4.2 - t * 0.82) +
-      0.2 * Math.sin(-x * 8.3 - y * 2.9 + t * 1.15) +
-      0.14 * Math.sin(x * 11.5 + y * 9.1 + t * 0.36)) /
-    1.16
+    0.55 * Math.sin(CLOUD_PETALS * u + 0.9 + t * 0.11) +
+    0.28 * Math.sin(2 * CLOUD_PETALS * u + 1.7 - t * 0.07) +
+    0.17 * Math.sin(3 * u - 0.6 + t * 0.05)
   );
 }
 
@@ -206,6 +194,9 @@ export function PowerOrb({
   const [seconds, setSeconds] = useState(865);
   const [scanPct, setScanPct] = useState(0.45);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  /** Масштаб кнопки: во время подключения она уходит вглубь, уступая место облаку. */
+  const shrinkRef = useRef(1);
+
   const prevStateRef = useRef<TunnelSimState>(simState);
   const flashStartRef = useRef<number>(0);
 
@@ -319,6 +310,26 @@ export function PowerOrb({
       const scanning = simState === 'scanning';
       const connecting = simState === 'connecting';
       const on = simState === 'on';
+
+      // Облако-«цветок» — только пока идёт подключение (в приложении: настройка Proton, просьба
+      // 07.12). Чтобы ему было куда расти, кнопка на это время рисуется мельче.
+      const haloKind = animations.halo ?? 'auto';
+      const haloWanted = haloKind === 'dot_cloud' || (haloKind === 'auto' && design === 'premium');
+      const cloudOn = haloWanted && connecting;
+      // Кнопка уменьшается и возвращается плавно, а не прыжком: облако раскрывается, кнопка
+      // отходит вглубь — и так же плавно обратно, когда подключение закончилось.
+      const targetScale = cloudOn ? 0.62 : 1;
+      shrinkRef.current += (targetScale - shrinkRef.current) * 0.12;
+      if (Math.abs(targetScale - shrinkRef.current) < 0.005) shrinkRef.current = targetScale;
+      const shrink = shrinkRef.current;
+      const cloudShown = haloWanted && shrink < 0.985;
+      // Всё, что было раньше, рисуем в уменьшенном масштабе вокруг центра.
+      ctx.save();
+      if (shrink < 0.999) {
+        ctx.translate(cx, cy);
+        ctx.scale(shrink, shrink);
+        ctx.translate(-cx, -cy);
+      }
       const progress = scanning ? ((t * 0.16) % 0.94) + 0.04 : -1;
 
       const r0 = outer * (design === 'soft' ? 0.75 : design === 'glass' ? 0.77 : 0.79);
@@ -345,50 +356,6 @@ export function PowerOrb({
         ctx.beginPath();
         ctx.arc(cx, cy, outer, 0, TAU);
         ctx.fill();
-      }
-
-      // 1.5 Облако точек вокруг кнопки (просьба 07.12). Ореол выше — мягкое свечение, это —
-      //     сами точки: по ним бегут волны света, пока идёт подключение (Proton, подбор); когда
-      //     туннель поднят, волны медленнее. В выключенном состоянии облако есть, но серое.
-      const haloKind = animations.halo ?? 'auto';
-      const haloOn = haloKind === 'dot_cloud' || (haloKind === 'auto' && design === 'premium');
-      if (haloOn) {
-        const cloudBase = (connecting ? 1.0 : on ? 0.8 : scanning ? 0.88 : 0.5) * Math.max(0.5, glowK);
-        const waveSpeed = connecting ? 2.1 : on ? 0.9 : scanning ? 1.4 : 0.4;
-        const cool = dark ? '#78808C' : '#9AA1AA';
-        const warm = acc;
-        const spark = partner;
-        const lit = on || connecting || scanning;
-        for (const d of CLOUD_DOTS) {
-          // Волна в точке облака: координаты — в долях внешнего радиуса, чтобы рисунок не зависел
-          // от размера кнопки.
-          const wx = Math.cos(d.a) * d.rk * 2.2;
-          const wy = Math.sin(d.a) * d.rk * 2.2;
-          const surf = waterWave(wx, wy, t * waveSpeed);
-          // Точка лежит на поверхности: по радиусу покачивается вместе с волной.
-          const rr = outer * d.rk * (1 + 0.035 * surf + 0.004 * Math.sin(t * 0.9 + d.phase));
-          const x = cx + Math.cos(d.a) * rr;
-          const y = cy + Math.sin(d.a) * rr * 0.96;
-          const falloff = Math.max(0, 1 - Math.pow(Math.abs(d.rk - 0.9) / 0.4, 2.0));
-          const crest = Math.pow(Math.max(0, surf * 0.5 + 0.5), 1.9);
-          // Покрытие ровное, неровная — яркость: в гребне точки яркие, в провале гаснут.
-          const k = 0.3 + 0.7 * crest * (0.45 + 0.55 * falloff);
-          const alpha = cloudBase * 1.1 * k;
-          if (alpha < 0.02) continue;
-          const dotR = d.size * u * (0.6 + 0.9 * k);
-          const color = lit ? (d.hot > 0.94 ? spark : warm) : cool;
-          ctx.fillStyle = rgba(color, alpha);
-          ctx.beginPath();
-          ctx.arc(x, y, dotR, 0, TAU);
-          ctx.fill();
-          // Свечение — только у редких самых ярких точек: иначе кадр превращается в пятно.
-          if (k > 0.62 && lit && d.hot > 0.85) {
-            ctx.fillStyle = rgba(warm, alpha * 0.13);
-            ctx.beginPath();
-            ctx.arc(x, y, dotR * 3.0, 0, TAU);
-            ctx.fill();
-          }
-        }
       }
 
       // 2. Outer Backdrop Effects (Scanning / Connecting)
@@ -704,13 +671,57 @@ export function PowerOrb({
         }
       }
 
+      // Уменьшение кнопки (см. cloudShown) закончилось: облако рисуем в полном масштабе холста.
       ctx.restore();
+
+      // «Цветок» вокруг кнопки: 64 кольца, каждое — 12 пунктирных дуг с общим контуром лепестков.
+      if (cloudShown) {
+        const warm = acc;
+        const spark = partner;
+        // Пока подключение идёт — облако полное; на обратном пути оно тает вместе с кнопкой.
+        const cloudFade = Math.min(1, Math.max(0, (1 - shrink) / (1 - 0.62)));
+        const dash = Math.max(1.1, 1.5 * u);
+        const gap = Math.max(1.6, 2.3 * u);
+        ctx.setLineDash([dash, gap]);
+        ctx.lineCap = 'round';
+        const SEGMENTS = 12;
+        for (const ring of CLOUD_RINGS) {
+          const amp = 0.02 + 0.16 * Math.pow(ring.f, 1.25);
+          const baseR = outer * ring.base;
+          for (let seg = 0; seg < SEGMENTS; seg++) {
+            const u0 = (seg / SEGMENTS) * TAU;
+            const u1 = ((seg + 1) / SEGMENTS) * TAU;
+            // Яркость сегмента — по его середине: волна света гуляет вдоль кольца.
+            const um = (u0 + u1) / 2;
+            const p = cloudPetal(um, t);
+            const band = 0.5 + 0.5 * Math.sin(CLOUD_PETALS * um + ring.f * 16 - t * 0.5 + p * 2.4);
+            const k = (0.22 + 0.78 * band) * (0.55 + 0.45 * Math.pow(ring.f, 0.5)) * ring.bright;
+            const alpha = Math.min(1, 1.35 * k) * Math.min(1, Math.max(0.5, glowK)) * cloudFade;
+            if (alpha < 0.03) continue;
+            ctx.strokeStyle = rgba(band > 0.8 ? spark : warm, alpha);
+            ctx.lineWidth = Math.max(0.8, 0.95 * u) * (band > 0.8 ? 1.5 : 1);
+            ctx.beginPath();
+            const steps = 14;
+            for (let q = 0; q <= steps; q++) {
+              const uu = u0 + ((u1 - u0) * q) / steps;
+              const rr = baseR * (1 + amp * cloudPetal(uu, t));
+              const px = cx + Math.cos(uu) * rr;
+              const py = cy + Math.sin(uu) * rr * 0.97;
+              if (q === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+          }
+        }
+        ctx.setLineDash([]);
+      }
 
       const needsLoop =
         connecting ||
         scanning ||
         flashing ||
-        haloOn ||
+        cloudShown ||
+        Math.abs(targetScale - shrinkRef.current) > 0.005 ||
         (on && animations.connectedIdle !== 'static');
 
       if (needsLoop) {
