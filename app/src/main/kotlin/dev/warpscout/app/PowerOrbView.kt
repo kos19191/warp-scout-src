@@ -121,6 +121,32 @@ class PowerOrbView @JvmOverloads constructor(
             invalidate()
         }
 
+    /**
+     * Во сколько раз уменьшать саму кнопку, пока рисуется сетка (beta4-10.41): вид на время настройки
+     * второго выхода растягивается, чтобы волнам было места, а кнопка остаётся прежнего размера.
+     */
+    var orbScale: Float = 1f
+        set(value) {
+            val v = if (value > 0.05f) value else 1f
+            if (field == v) return
+            field = v
+            waveDotsFor = -1
+            invalidate()
+        }
+
+    /** Сетка живёт своим тиком: кадры не зависят от системного «масштаба анимаций» (у части прошивок он 0). */
+    private var waveTicking = false
+    private val waveTick = object : Runnable {
+        override fun run() {
+            if (!waveConnect || !isAttachedToWindow || !isShown) {
+                waveTicking = false
+                return
+            }
+            invalidate()
+            postDelayed(this, 33L)
+        }
+    }
+
     /** Точки сетки: (радиус в долях половины кнопки, cos, sin, медь?) на точку. */
     private var waveDots = FloatArray(0)
     private var waveDotsFor = -1
@@ -201,10 +227,19 @@ class PowerOrbView @JvmOverloads constructor(
         super.onDraw(canvas)
         val size = minOf(width, height).toFloat()
         if (waveConnect && size > 0f) {
-            // Кнопка остаётся того же размера (просьба 08.12): сетка живёт снаружи диска, волны идут
-            // вокруг кнопки, а не вместо неё. Раньше кнопка уходила вглубь (0.62) — и казалась меньше.
-            drawWaveGrid(canvas, width / 2f, height / 2f, size / 2f, android.os.SystemClock.uptimeMillis())
+            // Кнопка того же размера, волны вокруг неё (просьбы 08.12–08.12): сетка занимает весь вид
+            // (он на время настройки растянут), а сама кнопка рисуется уменьшенной на [orbScale] —
+            // так её размер на экране не меняется, а облаку есть где разойтись.
+            val cx = width / 2f
+            val cy = height / 2f
+            drawWaveGrid(canvas, cx, cy, size / 2f, android.os.SystemClock.uptimeMillis())
+            val k = orbScale.coerceIn(0.05f, 1f)
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.scale(k, k)
+            canvas.translate(-cx, -cy)
             drawOrb(canvas)
+            canvas.restore()
             return
         }
         drawOrb(canvas)
@@ -304,20 +339,15 @@ class PowerOrbView @JvmOverloads constructor(
     private fun updateSpinner() {
         val visible = isAttachedToWindow && isShown
         if (waveConnect) {
-            // Волна живёт только на экране и только пока идёт настройка второго выхода.
-            if (visible && ValueAnimator.areAnimatorsEnabled()) {
-                if (spinner == null) {
-                    spinner = ValueAnimator.ofFloat(0f, 1f).apply {
-                        duration = 1_000L
-                        repeatCount = ValueAnimator.INFINITE
-                        interpolator = LinearInterpolator()
-                        addUpdateListener { invalidate() }
-                        start()
-                    }
-                }
-            } else if (spinner != null) {
-                spinner?.cancel()
-                spinner = null
+            // Волна живёт только на экране и только пока идёт настройка второго выхода. Кадры — свои,
+            // не ValueAnimator: у части прошивок «масштаб анимаций» выключен, и системный аниматор
+            // (а с ним и сетка) просто не тикает — на телефоне выглядело как «правки не заработали».
+            if (visible && !waveTicking) {
+                waveTicking = true
+                postDelayed(waveTick, 33L)
+            } else if (!visible && waveTicking) {
+                waveTicking = false
+                removeCallbacks(waveTick)
             }
             return
         }
@@ -362,6 +392,8 @@ class PowerOrbView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        waveTicking = false
+        removeCallbacks(waveTick)
         spinner?.cancel()
         spinner = null
         progressAnim?.cancel()
@@ -408,13 +440,13 @@ class PowerOrbView @JvmOverloads constructor(
         if (key == waveDotsFor && waveDots.isNotEmpty()) return
         waveDotsFor = key
         val step = 2.6f * resources.displayMetrics.density
-        // Диск кнопки — 0.76 радиуса (см. drawOrb), поэтому сетка начинается сразу за его кромкой и
-        // уходит к краю вида: волны вокруг кнопки, сама кнопка не уменьшается.
-        val rIn = 0.775f
+        // Диск кнопки — 0.76 радиуса (см. drawOrb) и ещё [orbScale], поэтому сетка начинается сразу за
+        // его кромкой и уходит к краю вида: волны вокруг кнопки, сама кнопка не уменьшается.
         // Не 0.995: изгиб колец доходит до +8 %, и крайние точки обрезались бы о край вида.
         val rOut = 0.93f
+        val rIn = (0.76f * orbScale.coerceIn(0.05f, 1f) + 0.03f).coerceAtMost(rOut - 0.05f)
         var total = 0
-        val rings = 11
+        val rings = 18
         for (i in 0 until rings) {
             val rn = rIn + (rOut - rIn) * Math.pow((i / (rings - 1f)).toDouble(), 0.95).toFloat()
             total += maxOf(24, (t2 * rn * outer / step).toInt())

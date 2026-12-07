@@ -976,6 +976,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Страховка: ответа нет — возвращаем обычный вид, чтобы экран не остался «настраивающимся». */
     private var protonSetupTimeout: Runnable? = null
 
+    /** Предки кнопки, у которых на время настройки отключали обрезку: облаку нужно выйти за рамку. */
+    private val protonSetupClip = ArrayList<android.view.ViewGroup>()
+
     /** Текущая автонастройка Proton: нужна, чтобы «Отмена» действительно её останавливала. */
     private var protonAutoConnect: ProtonConnect? = null
 
@@ -9442,10 +9445,63 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    /**
+     * Облако должно быть больше, а кнопка — прежней (просьба 08.12): на время настройки вид кнопки
+     * растягивается на 44 dp с каждой стороны и выходит за свою рамку (предки перестают обрезать), а
+     * сама кнопка рисуется уменьшенной ровно на столько же. Ничего не сдвигается, кнопка не меняет
+     * размер, а волнам становится где разойтись.
+     */
+    private fun widenOrbsForProton() {
+        val extra = (PROTON_ORB_EXTRA_DP * resources.displayMetrics.density).toInt()
+        runCatching { widenOrb(binding.simple.simpleOrb, binding.simple.simpleOrbView, extra) }
+        runCatching { widenOrb(binding.advOrb, binding.advOrbView, extra) }
+    }
+
+    private fun widenOrb(frame: android.view.ViewGroup, orb: PowerOrbView, extra: Int) {
+        val base = (if (frame.width > 0) frame.width else frame.layoutParams.width).toFloat()
+        if (base <= 0f) return
+        orb.orbScale = base / (base + 2f * extra)
+        orb.layoutParams = (orb.layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
+            leftMargin = -extra
+            topMargin = -extra
+            rightMargin = -extra
+            bottomMargin = -extra
+        }
+        var p: android.view.ViewParent? = frame
+        while (p is android.view.ViewGroup) {
+            if (p.clipChildren) {
+                p.clipChildren = false
+                protonSetupClip += p
+            }
+            p = p.parent
+        }
+        frame.requestLayout()
+    }
+
+    private fun narrowOrbsForProton() {
+        for (g in protonSetupClip) runCatching { g.clipChildren = true }
+        protonSetupClip.clear()
+        runCatching {
+            binding.simple.simpleOrbView.orbScale = 1f
+            binding.advOrbView.orbScale = 1f
+            for (orb in listOf(binding.simple.simpleOrbView, binding.advOrbView)) {
+                orb.layoutParams = (orb.layoutParams as android.view.ViewGroup.MarginLayoutParams).apply {
+                    leftMargin = 0
+                    topMargin = 0
+                    rightMargin = 0
+                    bottomMargin = 0
+                }
+                orb.requestLayout()
+            }
+        }
+    }
+
     /** Начали настройку второго выхода: волны у главной кнопки, строка под ней, «Отмена» на месте. */
     private fun startProtonSetupUi() {
         protonSetupOn = true
         protonSetupStage = getString(R.string.proton_busy_anonymous)
+        TunnelDebug.stage("Proton: сетка вокруг кнопки — вид растянут на $PROTON_ORB_EXTRA_DP dp, кнопка прежнего размера")
+        widenOrbsForProton()
         runCatching {
             binding.simple.simpleOrbView.waveConnect = true
             binding.advOrbView.waveConnect = true
@@ -9471,6 +9527,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         protonSetupTimeout = null
         protonSetupOn = false
         protonSetupStage = ""
+        runCatching { narrowOrbsForProton() }
         runCatching {
             binding.simple.simpleOrbView.waveConnect = false
             binding.advOrbView.waveConnect = false
@@ -11456,6 +11513,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         /** Сколько экран автонастройки второго выхода держится, если Proton не ответил (beta4-10.36). */
         private const val SECOND_CONNECT_MAX_MS = 120_000L
+
+        /** На сколько вид кнопки растягивается в каждую сторону, пока идёт настройка второго выхода. */
+        private const val PROTON_ORB_EXTRA_DP = 44
 
         /** Сколько «Настроить» второй выход ждёт подключения туннеля: первый подбор — минута-другая. */
         const val SECOND_SETUP_WAIT_MS = 15 * 60_000L
