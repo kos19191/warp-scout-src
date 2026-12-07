@@ -2492,9 +2492,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
                             android:text="@string/about_telegram_link"
-                            android:textAppearance="?attr/textAppearanceBodySmall"
-                            android:autoLinks="web"
-                            android:linksClickable="true" />
+                            android:textAppearance="?attr/textAppearanceBodySmall" />
 
                         <TextView
                             android:layout_width="match_parent"
