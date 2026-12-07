@@ -585,8 +585,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("LEGACY сохраняет прежние базовые веса", Weights().forPriority(TuningPriority.LEGACY) == Weights())
         check("новый подбор по умолчанию использует порядок 1.10.50",
             dev.warpscout.core.tune.TuningSpec().tunnelPriority == TuningPriority.LEGACY)
-        check("диагностика белых списков включена по умолчанию",
-            dev.warpscout.core.tune.TuningSpec().considerWhitelist)
+        // beta4-10.44: MASQUE TCP убран, поэтому и предварительная диагностика «белых списков»,
+        // которая решала «не перейти ли на MASQUE», по умолчанию выключена — она стоила времени
+        // перед каждым подбором и ни на что больше не влияла.
+        check("диагностика белых списков по умолчанию выключена (MASQUE в приложении нет)",
+            !dev.warpscout.core.tune.TuningSpec().considerWhitelist)
         expect("приоритет ABROAD ставит выше зарубежный выход", Shortlist.pick(listOf(fastRussia, slowAbroad), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host, "8.34.70.3")
         val failedZero = cand("188.114.97.4", 0, null)
         val unverifiedLive = cand("8.34.70.6", 0, null).copy(resourcesOk = -1, resourcesTotal = 0)
