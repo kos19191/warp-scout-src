@@ -46,6 +46,7 @@ import dev.warpscout.core.tunnel.SecondDefaults
 import dev.warpscout.core.tunnel.WelcomeApps
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.collections.plusAssign
 import kotlin.math.abs
 
 /**
