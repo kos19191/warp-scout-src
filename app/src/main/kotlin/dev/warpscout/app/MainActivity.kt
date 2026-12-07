@@ -9277,10 +9277,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.welcomePending = false
         if (prefs.uiMode == Prefs.UI_DEFAULT) {
             prefs.uiMode = Prefs.UI_SIMPLE
-            applyUiMode(animate = false)
+            applyUiMode()
         }
         TunnelDebug.stage("начальные экраны: пропущены — сразу упрощённый режим")
-        scheduleAutomaticProtonSetup(requested = false)
+        queueAutomaticProtonSetup(requested = false)
     }
 
     private val welcomeHost = object : WelcomeScreens.Host {
