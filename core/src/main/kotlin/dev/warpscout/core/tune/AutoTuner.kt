@@ -202,7 +202,7 @@ class AutoTuner(
         val started = LocalDateTime.now()
         val notes = mutableListOf<String>()
         // Веса скорингов подстраиваются под выбранный пользователем приоритет туннеля.
-        val effectiveWeights = Scoring.forPriority(spec.tunnelPriority)
+        val effectiveWeights = Weights.forPriority(spec.tunnelPriority)
 
         val account = try {
             keySource.account()
