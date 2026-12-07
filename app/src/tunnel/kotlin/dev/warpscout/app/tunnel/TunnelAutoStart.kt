@@ -30,7 +30,7 @@ class TunnelAutoStart : BroadcastReceiver() {
             else -> return
         }
         // Приёмник не имеет права уронить процесс: любая ошибка — строка в журнале, не больше.
-        runCatching {
+        runCatching<Unit> {
             TunnelDebug.attach(context)
             val snap = TunnelStatusBus.read(context) ?: return
             if (snap.stoppedByUser) {
