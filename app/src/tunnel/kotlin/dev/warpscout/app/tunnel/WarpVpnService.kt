@@ -1445,12 +1445,30 @@ class WarpVpnService : VpnService() {
             }
             return
         }
+        val primaryIn = if (secondPlan != null && !secondPlan.nat.v6) {
+            DnsAaaaFilterIn(tunIn, tunOut) { host ->
+                host == "chatgpt.com" || host.endsWith(".chatgpt.com") ||
+                    host == "openai.com" || host.endsWith(".openai.com") ||
+                    host == "oaistatic.com" || host.endsWith(".oaistatic.com") ||
+                    host == "oaiusercontent.com" || host.endsWith(".oaiusercontent.com") ||
+                    host == "claude.ai" || host.endsWith(".claude.ai") ||
+                    host == "anthropic.com" || host.endsWith(".anthropic.com") ||
+                    host == "gemini.google.com" || host == "perplexity.ai" || host.endsWith(".perplexity.ai") ||
+                    host == "grok.com" || host.endsWith(".grok.com") ||
+                    host == "x.ai" || host.endsWith(".x.ai") ||
+                    host == "notion.so" || host.endsWith(".notion.so") ||
+                    host == "canva.com" || host.endsWith(".canva.com") ||
+                    host == "figma.com" || host.endsWith(".figma.com") ||
+                    host == "cursor.com" || host.endsWith(".cursor.com") ||
+                    host == "copilot.microsoft.com"
+            }
+        } else tunIn
         val plane = DataPlane(
             // Таймаут приёма 0 — ждать пакет бесконечно. Было 1500 мс: в тишине поток просыпался
             // 40 раз в минуту только чтобы посмотреть на часы, и процесс не уходил в глубокий сон.
             // Остановка и смена сети будят его закрытием сокета, а не таймаутом.
             udp = udpChannel,
-            tunInput = tunIn,
+            tunInput = primaryIn,
             tunOutput = primaryOut,
             config = cfg,
             // Пять инициаций с интервалом 400 мс: первая же обычно отвечает за доли секунды,
