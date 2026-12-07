@@ -4708,7 +4708,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             lines += "--- Второй выход ---"
             lines += "Включён: ${s.secondExitOn}"
             lines += "secondViaWarp: ${s.secondViaWarp}"
-            lines += "secondPeer: ${s.secondPeer.orEmpty()}"
+            lines += "secondPeers: ${s.secondPeers.joinToString(", ").ifBlank { "пусто" }}"
             lines += "Состояние: ${TunnelState.second}"
             lines += ""
 
@@ -4723,7 +4723,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             lines += "--- Подбор ---"
             lines += "engine.running: ${engine.running}"
             lines += "Лучший endpoint: ${engine.last?.best?.endpoint?.render().orEmpty()}"
-            lines += "Лучший счёт: ${engine.last?.best?.score}"
+            lines += "Лучший счёт: ${engine.last?.report?.best?.score ?: 0}"
             lines += "Кандидаты: ${report?.candidates?.size.orEmpty()}"
             lines += ""
 
