@@ -666,7 +666,7 @@ class Prefs(private val context: Context) {
      * зарубежный выход или устойчивый шум обхода DPI. Влияет на веса скорингов и порядок тройки.
      */
     var tunnelPriority: TunnelPriority
-        get() = TunnelPriority.valueOf(sp.getString("tunnelPriority", TunnelPriority.SPEED.name))
+        get() = TunnelPriority.valueOf(sp.getString("tunnelPriority", TunnelPriority.SPEED.name) ?: TunnelPriority.SPEED.name)
         set(v) {
             sp.edit().putString("tunnelPriority", v.name).apply()
             pushToService()

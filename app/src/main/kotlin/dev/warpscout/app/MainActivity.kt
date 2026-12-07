@@ -4723,7 +4723,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val report = engine.last?.report
             lines.add("--- Подбор ---")
             lines.add("engine.running: ${engine.running}")
-            lines.add("Лучший endpoint: ${engine.last?.best?.endpoint?.render() ?: ""}")
+            val bestEndpoint = engine.last?.best?.endpoint?.render() ?: ""
+            lines.add("Лучший endpoint: $bestEndpoint")
             lines.add("Лучший счёт: ${engine.last?.report?.best?.score ?: 0}")
             lines.add("Кандидаты: ${report?.candidates?.size ?: 0}")
             lines.add("")
@@ -4731,7 +4732,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // Дамп отладки туннеля
             if (tunnel.supported) {
                 lines.add("--- Дамп туннеля ---")
-                lines.add(tunnel.debugDump()
+                lines.add(tunnel.debugDump())
             }
 
             val text = lines.joinToString("\n")
