@@ -4695,7 +4695,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             lines += ""
 
             // Настройки белых списков
-            val s = runCatching { serviceSettings() }.getOrDefault(dev.warpscout.core.state.ServiceSettings())
+            val s = runCatching { prefs.serviceSettings() }.getOrDefault(dev.warpscout.core.state.ServiceSettings())
             lines += "--- Белые списки ---"
             lines += "whitelistConsider: ${s.whitelistConsider}"
             lines += "whitelistForce: ${s.whitelistForce}"
