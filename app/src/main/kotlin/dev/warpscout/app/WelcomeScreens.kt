@@ -283,7 +283,8 @@ class WelcomeScreens(
                 TunnelDebug.stage("начальные экраны: «$how» — закрытие ${finishedMs} мс, продолжение ${total - finishedMs} мс")
             }
         }
-        val posted = runCatching { activity.window?.decorView?.post(run) }.getOrDefault(false)
+        // post возвращает Boolean?, поэтому сравниваем с true: getOrDefault(false) оставил бы Boolean?.
+        val posted = runCatching { activity.window?.decorView?.post(run) }.getOrNull() == true
         if (!posted) run.run()
     }
 
