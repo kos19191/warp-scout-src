@@ -45,7 +45,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
             return false
         }
         // Сброс прошлого результата делает сам запуск сервиса.
-        WarpVpnService.startWithText(context, dev.warpscout.core.config.WgConf.render(config), requestedAt)
+        WarpVpnService.start(context, config, requestedAt)
         return true
     }
 
@@ -98,7 +98,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
                 announced = true
                 // Причину уже назвал сервис, и она попадает в журнал отдельной строкой. Второй
                 // строкой «посмотри журнал» мы объясняли очевидное — человек и так в нём.
-                val reason = WarpVpnService.failureReason() ?: "сервис остановился без причины"
+                val reason = TunnelState.error ?: "сервис остановился без причины"
                 TunnelDebug.error(reason, hintFor(reason))
                 return false
             }
