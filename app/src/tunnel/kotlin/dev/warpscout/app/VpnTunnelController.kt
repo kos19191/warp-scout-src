@@ -37,7 +37,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     /** Старт; [requestedAt] — когда человек начал подключение (0 — не важно), см. [startAndAwait]. */
     private fun startAt(config: WarpConfig, requestedAt: Long): Boolean {
         // Прошлая сессия могла не успеть закрыться: даём ей до 3 с, иначе старт молча «склеится».
-        runCatching { WarpVpnService.waitDown(3000) }
+        WarpVpnService.waitDown(3000)
         if (runCatching { VpnService.prepare(context) != null }.getOrDefault(true)) {
             TunnelDebug.error(
                 "нет разрешения на VPN",
