@@ -292,9 +292,14 @@ class AutoTuner(
                         else -> "сохранённая конфигурация не подтвердилась — полный подбор"
                     }
                 )
-                // Прежние точки полный подбор проверит подробно первыми (если они ответят).
-                val prior = (listOf(cached.endpoint) + cached.queue).distinct()
-                return tuneWith(spec.copy(priority = spec.priority + prior), progress, started, notes, account, peerPublic, whitelistMode, whitelist)
+                // Если быстрый старт не подтвердился, не гоним те же мёртвые точки первыми в полном подборе.
+                val nextSpec = if (confirmed) {
+                    val prior = (listOf(cached.endpoint) + cached.queue).distinct()
+                    spec.copy(priority = spec.priority + prior)
+                } else {
+                    spec
+                }
+                return tuneWith(nextSpec, progress, started, notes, account, peerPublic, whitelistMode, whitelist)
             }
         }
 
