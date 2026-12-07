@@ -107,49 +107,35 @@ function drawGlowDot(
 }
 
 /**
- * Облако точек вокруг кнопки (просьба 07.12, третья версия — «форма как на картинке»).
+ * «Сеть на воде» вокруг кнопки (просьба 07.12, четвёртая версия).
  *
- * Широкий «цветок» из концентрических дуг мелких точек. Кольца деформируются одной общей волной
- * с семью лепестками, амплитуда растёт к краю — поэтому у вложенных колец лепестки совпадают и
- * облако читается как единая мнущаяся поверхность, а не как спутанные нитки. Яркость гуляет и
- * вдоль кольца, и поперёк колец: отсюда «плетение» и тёмные провалы между дугами.
+ * Две семьи линий — кольца и лучи — искажаются ОДНИМ полем смещений, поэтому их пересечения
+ * совпадают и рисунок читается как сетка, а не как две наложенные картинки. Поле — сумма четырёх
+ * волн по углу плюс мелкая рябь; амплитуда растёт к краю, отчего силуэт мнётся лепестками.
+ * Поверх сетки бегут волны света (мелкая и крупная), поэтому она лежит, как на воде.
  *
- * Показывается только пока идёт подключение (в приложении — настройка Proton), и занимает весь
- * холст: кнопка на это время рисуется мельче, иначе облаку некуда расти.
+ * Рисуется пунктирными линиями (setLineDash), а не отдельными точками: точек на кадр вышло бы
+ * около 40 000, а линий — 46 колец + 280 лучей. Выглядит так же, считается в разы дешевле.
  *
- * Рисуется пунктирными дугами (setLineDash), а не отдельными точками: точек на кадр вышло бы
- * около 25 000, а дуг — 64 кольца × 12 сегментов. Выглядит так же, считается в десятки раз дешевле.
+ * Показывается только пока идёт подключение (в приложении — настройка Proton).
  */
-const CLOUD_RINGS = (() => {
-  // Свой генератор вместо Math.random: облако должно быть одинаковым при каждой перерисовке.
-  let seed = 20261207;
-  const rand = () => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
-  };
-  const rings: { f: number; base: number; bright: number }[] = [];
-  const N = 64;
-  for (let i = 0; i < N; i++) {
-    const f = i / (N - 1);
-    rings.push({
-      f,
-      // 0.55 — у кромки кнопки, 0.95 — внешний край: облако занимает почти весь холст.
-      base: 0.55 + 0.4 * Math.pow(f, 0.9),
-      bright: 0.35 + rand() * 0.65,
-    });
-  }
-  return rings;
-})();
+const NET_RINGS = 46;
+const NET_SPOKES = 280;
 
-const CLOUD_PETALS = 7;
-
-/** Общий контур «лепестков» для всех колец: медленно плывёт по времени. */
-function cloudPetal(u: number, t: number): number {
-  return (
-    0.55 * Math.sin(CLOUD_PETALS * u + 0.9 + t * 0.11) +
-    0.28 * Math.sin(2 * CLOUD_PETALS * u + 1.7 - t * 0.07) +
-    0.17 * Math.sin(3 * u - 0.6 + t * 0.05)
-  );
+/**
+ * Смещение точки сети. [theta] — угол, [r] — радиус, [f] — 0 у кнопки … 1 у внешнего края.
+ * Возвращает угол, радиус и величину «лепестка» (нужна для волн света).
+ */
+function netWarp(theta: number, r: number, t: number, f: number): [number, number, number] {
+  const p =
+    0.55 * Math.sin(7 * theta + 0.9 + t * 0.11) +
+    0.3 * Math.sin(11 * theta - 0.7 - t * 0.07) +
+    0.17 * Math.sin(3 * theta + 1.9 + t * 0.05) +
+    0.12 * Math.sin(17 * theta + f * 3.1 - t * 0.2);
+  const rr = r * (1 + (0.015 + 0.14 * Math.pow(f, 1.3)) * p);
+  // Лучи чуть подкручиваются — сетка не выглядит бумажной.
+  const tt = theta + 0.06 * Math.sin(f * 5.5 - t * 0.35) * Math.sin(2 * theta + 1.2);
+  return [tt, rr, p];
 }
 
 function drawArcWithTrail(
@@ -674,39 +660,73 @@ export function PowerOrb({
       // Уменьшение кнопки (см. cloudShown) закончилось: облако рисуем в полном масштабе холста.
       ctx.restore();
 
-      // «Цветок» вокруг кнопки: 64 кольца, каждое — 12 пунктирных дуг с общим контуром лепестков.
+      // «Сеть на воде»: кольца и лучи по одному полю смещений, пунктиром.
       if (cloudShown) {
         const warm = acc;
         const spark = partner;
-        // Пока подключение идёт — облако полное; на обратном пути оно тает вместе с кнопкой.
+        // Пока подключение идёт — сеть полная; на обратном пути тает вместе с кнопкой.
         const cloudFade = Math.min(1, Math.max(0, (1 - shrink) / (1 - 0.62)));
+        const rIn = 0.5 * outer;
+        const rOut = 0.96 * outer;
         const dash = Math.max(1.1, 1.5 * u);
         const gap = Math.max(1.6, 2.3 * u);
         ctx.setLineDash([dash, gap]);
         ctx.lineCap = 'round';
-        const SEGMENTS = 12;
-        for (const ring of CLOUD_RINGS) {
-          const amp = 0.02 + 0.16 * Math.pow(ring.f, 1.25);
-          const baseR = outer * ring.base;
-          for (let seg = 0; seg < SEGMENTS; seg++) {
-            const u0 = (seg / SEGMENTS) * TAU;
-            const u1 = ((seg + 1) / SEGMENTS) * TAU;
-            // Яркость сегмента — по его середине: волна света гуляет вдоль кольца.
+        const glow = Math.min(1, Math.max(0.5, glowK));
+        // Яркость точки сети: мелкая волна + крупные «заливы» света.
+        const alphaAt = (crest: number, big: number, k: number) =>
+          Math.min(1, 1.35 * (0.15 + 0.85 * crest) * big * k) * cloudFade * glow;
+
+        // 1) кольца
+        const RING_SEG = 12;
+        for (let i = 0; i < NET_RINGS; i++) {
+          const f = i / (NET_RINGS - 1);
+          const baseR = rIn + (rOut - rIn) * Math.pow(f, 0.92);
+          for (let seg = 0; seg < RING_SEG; seg++) {
+            const u0 = (seg / RING_SEG) * TAU;
+            const u1 = ((seg + 1) / RING_SEG) * TAU;
             const um = (u0 + u1) / 2;
-            const p = cloudPetal(um, t);
-            const band = 0.5 + 0.5 * Math.sin(CLOUD_PETALS * um + ring.f * 16 - t * 0.5 + p * 2.4);
-            const k = (0.22 + 0.78 * band) * (0.55 + 0.45 * Math.pow(ring.f, 0.5)) * ring.bright;
-            const alpha = Math.min(1, 1.35 * k) * Math.min(1, Math.max(0.5, glowK)) * cloudFade;
+            const [, , p] = netWarp(um, baseR, t, f);
+            const crest = 0.5 + 0.5 * Math.sin(5 * um + f * 11 - t * 0.75 + p * 2.0);
+            const big = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(2 * um + 0.7 + t * 0.22 + f * 2.2));
+            const alpha = alphaAt(crest, big, 0.95);
             if (alpha < 0.03) continue;
-            ctx.strokeStyle = rgba(band > 0.8 ? spark : warm, alpha);
-            ctx.lineWidth = Math.max(0.8, 0.95 * u) * (band > 0.8 ? 1.5 : 1);
+            ctx.strokeStyle = rgba(crest > 0.85 ? spark : warm, alpha);
+            ctx.lineWidth = Math.max(0.8, 0.85 * u);
             ctx.beginPath();
-            const steps = 14;
-            for (let q = 0; q <= steps; q++) {
-              const uu = u0 + ((u1 - u0) * q) / steps;
-              const rr = baseR * (1 + amp * cloudPetal(uu, t));
-              const px = cx + Math.cos(uu) * rr;
-              const py = cy + Math.sin(uu) * rr * 0.97;
+            for (let q = 0; q <= 12; q++) {
+              const uu = u0 + ((u1 - u0) * q) / 12;
+              const [tt, rr] = netWarp(uu, baseR, t, f);
+              const px = cx + Math.cos(tt) * rr;
+              const py = cy + Math.sin(tt) * rr * 0.97;
+              if (q === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+          }
+        }
+
+        // 2) лучи — от кнопки к краю, с шагом как у колец: тогда это сетка.
+        const SPOKE_SEG = 4;
+        for (let j = 0; j < NET_SPOKES; j++) {
+          const th0 = (j / NET_SPOKES) * TAU;
+          for (let seg = 0; seg < SPOKE_SEG; seg++) {
+            const f0 = seg / SPOKE_SEG;
+            const f1 = (seg + 1) / SPOKE_SEG;
+            const fm = (f0 + f1) / 2;
+            const [, , p] = netWarp(th0, rIn + (rOut - rIn) * fm, t, fm);
+            const crest = 0.5 + 0.5 * Math.sin(5 * th0 + fm * 11 - t * 0.75 + p * 2.0);
+            const big = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(2 * th0 + 0.7 + t * 0.22 + fm * 2.2));
+            const alpha = alphaAt(crest, big, 0.85);
+            if (alpha < 0.03) continue;
+            ctx.strokeStyle = rgba(crest > 0.85 ? spark : warm, alpha);
+            ctx.lineWidth = Math.max(0.7, 0.75 * u);
+            ctx.beginPath();
+            for (let q = 0; q <= 8; q++) {
+              const ff = f0 + ((f1 - f0) * q) / 8;
+              const [tt, rr] = netWarp(th0, rIn + (rOut - rIn) * ff, t, ff);
+              const px = cx + Math.cos(tt) * rr;
+              const py = cy + Math.sin(tt) * rr * 0.97;
               if (q === 0) ctx.moveTo(px, py);
               else ctx.lineTo(px, py);
             }
