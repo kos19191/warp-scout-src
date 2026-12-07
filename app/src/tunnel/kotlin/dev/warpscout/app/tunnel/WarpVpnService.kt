@@ -6796,17 +6796,6 @@ class WarpVpnService : VpnService() {
         }, "warpscout-net-revive").apply { isDaemon = true }.start()
     }
 
-    companion object : WarpVpnServiceCompanion() {
-        fun stop(context: Context) = WarpVpnServiceCompanion.stop(context)
-        fun stop(context: Context, byUser: Boolean) = WarpVpnServiceCompanion.stop(context, byUser)
-        fun waitDown(timeoutMs: Int): Boolean = WarpVpnServiceCompanion.waitDown(timeoutMs)
-        fun probe(context: Context, endpoint: String, id: Long): Boolean = WarpVpnServiceCompanion.probe(context, endpoint, id)
-        fun requestLinkCheck(context: Context) = WarpVpnServiceCompanion.requestLinkCheck(context)
-        fun requestSpeedTest(context: Context) = WarpVpnServiceCompanion.requestSpeedTest(context)
-        fun reloadSecondRoutes(context: Context) = WarpVpnServiceCompanion.reloadSecondRoutes(context)
-        fun reloadDpi(context: Context) = WarpVpnServiceCompanion.reloadDpi(context)
-        fun answerTelegram(context: Context, switch: Boolean) = WarpVpnServiceCompanion.answerTelegram(context, switch)
-        fun startAndWait(context: Context, config: WarpConfig, settleMs: Long, isCancelled: () -> Boolean): Boolean =
-            WarpVpnServiceCompanion.startAndWait(context, config, settleMs, isCancelled)
+    companion object {
     }
 }

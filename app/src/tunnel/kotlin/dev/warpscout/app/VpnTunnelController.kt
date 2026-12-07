@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.VpnService
 import dev.warpscout.app.tunnel.TunnelState
 import dev.warpscout.app.tunnel.WarpVpnService
+import dev.warpscout.app.tunnel.WarpVpnServiceCompanion
 import dev.warpscout.core.model.ResourceCheck
 import dev.warpscout.core.model.ResourceResult
 import dev.warpscout.core.model.WarpConfig
@@ -193,7 +194,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     override fun probe(endpoint: String, timeoutMs: Int): Int {
         if (!TunnelState.up) return -1
         val id = System.currentTimeMillis()
-        if (!WarpVpnService.probe(context, endpoint, id)) return -1
+        if (!WarpVpnServiceCompanion.probe(context, endpoint, id)) return -1
         val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(1000)
         while (System.currentTimeMillis() < deadline) {
             val parts = runCatching { dev.warpscout.app.status.TunnelStatusBus.read(context)?.probe }
@@ -204,24 +205,24 @@ class VpnTunnelController(private val context: Context) : TunnelController {
         return -1
     }
 
-    override fun requestLinkCheck() = WarpVpnService.requestLinkCheck(context)
+    override fun requestLinkCheck() = WarpVpnServiceCompanion.requestLinkCheck(context)
 
-    override fun requestSpeedTest() = WarpVpnService.requestSpeedTest(context)
+    override fun requestSpeedTest() = WarpVpnServiceCompanion.requestSpeedTest(context)
 
     override fun reloadSecondRoutes() {
         // Сервис читает адреса из общего снимка настроек, а не из Prefs интерфейса: сначала его
         // обновить, иначе сервис перечитал бы прежние адреса.
         runCatching { dev.warpscout.app.status.ServiceSettingsStore.syncFromPrefs(context) }
-        WarpVpnService.reloadSecondRoutes(context)
+        WarpVpnServiceCompanion.reloadSecondRoutes(context)
     }
 
     override fun reloadDpi() {
         // Как и с адресами второго выхода: сначала снимок настроек, сервис читает план оттуда.
         runCatching { dev.warpscout.app.status.ServiceSettingsStore.syncFromPrefs(context) }
-        WarpVpnService.reloadDpi(context)
+        WarpVpnServiceCompanion.reloadDpi(context)
     }
 
-    override fun answerTelegram(switch: Boolean) = WarpVpnService.answerTelegram(context, switch)
+    override fun answerTelegram(switch: Boolean) = WarpVpnServiceCompanion.answerTelegram(context, switch)
 
     // Причину отказа называет сервис, а живёт она в снимке его состояния: в процессе интерфейса
     // TunnelDebug.lastError почти всегда пуст, и вместо причины показывалось «нет ответа».
@@ -278,7 +279,7 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
         // Проверка «из-под туннеля» должна идти ЧЕРЕЗ туннель: снимаем привязку к non-VPN сети,
         // иначе CleanNetwork вернул бы нам ту же самую чистую сеть и смысл проверки пропал.
         CleanNetwork.unbind(context)
-        if (!WarpVpnService.startAndWait(context, config, settleMs, isCancelled)) {
+        if (!WarpVpnServiceCompanion.startAndWait(context, config, settleMs, isCancelled)) {
             CleanNetwork.bind(context)
             if (isCancelled()) return emptyList()
             return checks.map {
