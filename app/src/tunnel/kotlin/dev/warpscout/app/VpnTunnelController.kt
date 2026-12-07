@@ -2,6 +2,7 @@ package dev.warpscout.app
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.net.VpnService
 import dev.warpscout.app.tunnel.TunnelState
 import dev.warpscout.app.tunnel.WarpVpnService
@@ -51,7 +52,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
             putExtra("conf", text)
             if (requestedAt > 0L) putExtra("requestedAt", requestedAt)
         }
-        val first = runCatching { context.startForegroundService(intent) }
+        val first = runCatching<Boolean> { context.startForegroundService(intent) }
         if (first.isFailure) {
             val why = first.exceptionOrNull()
             TunnelState.status = "сервис не запустился: ${why?.message}"
