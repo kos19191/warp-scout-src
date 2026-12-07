@@ -168,6 +168,16 @@ class DataPlane(
      * ждёт в списке, а TikTok без второго выхода стоит без интернета.
      */
     private val freshStall: Boolean = false,
+    /**
+     * Через сколько молчания признавать сессию мёртвой (по умолчанию [StallDetector.WINDOW_MS]).
+     *
+     * Меняют только те выходы, где ошибка дешева: второй выход Double-Hop при обрыве просто
+     * возвращает трафик в WARP, а 45 с ожидания пользователь воспринимает как «интернета нет»
+     * (журнал 07.12: 21:27 и 21:53 — по 45 с тишины, потом «Второй выход отключился»).
+     */
+    private val stallWindowMs: Long = StallDetector.WINDOW_MS,
+    /** Сколько пакетов должно уйти без ответа для решения о смерти (по умолчанию [StallDetector.MIN_PACKETS]). */
+    private val stallMinPackets: Int = StallDetector.MIN_PACKETS,
     private val log: (String) -> Unit = {},
     /**
      * Зовётся, когда сокет перестал отправлять пакеты (ENETUNREACH/EPERM после смены сети или
@@ -1059,7 +1069,7 @@ class DataPlane(
             onFatal?.invoke(reason)
             return
         }
-        if (!StallDetector.isStalled(now, lastRxAt, burstStartAt, sent)) return
+        if (!StallDetector.isStalled(now, lastRxAt, burstStartAt, sent, stallWindowMs, stallMinPackets)) return
         stallReported = true
         val reason = StallDetector.explain(now, lastRxAt, burstStartAt, sent)
         log(reason)

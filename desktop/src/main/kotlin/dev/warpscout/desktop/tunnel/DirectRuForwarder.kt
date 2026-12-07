@@ -6,7 +6,9 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
+import java.net.StandardSocketOptions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadLocalRandom
@@ -57,6 +59,14 @@ class DirectRuForwarder(
     private val tcpFlows = ConcurrentHashMap<String, TcpFlow>()
     private val udpFlows = ConcurrentHashMap<String, UdpFlow>()
     private val bypassRefs = ConcurrentHashMap<String, AtomicInteger>()
+
+    /** Один общий сокет для многоадресных рассылок (mDNS/SSDP) через физическую карту. */
+    private val multicastLock = Any()
+    private var multicastSocket: DatagramSocket? = null
+    private var multicastIfaceIp: String? = null
+
+    /** Когда последний раз жаловались на конкретную проблему — чтобы не залить журнал. */
+    private val lastComplaintAt = ConcurrentHashMap<String, Long>()
     private val stopped = AtomicBoolean(false)
     private val icmpDropLogged = AtomicBoolean(false)
     private val idSeq = AtomicInteger(0)
@@ -101,6 +111,11 @@ class DirectRuForwarder(
 
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
+        synchronized(multicastLock) {
+            runCatching { multicastSocket?.close() }
+            multicastSocket = null
+            multicastIfaceIp = null
+        }
         val tcp = tcpFlows.values.toList()
         val udp = udpFlows.values.toList()
         tcpFlows.clear()
@@ -136,6 +151,8 @@ class DirectRuForwarder(
         val payload = if (payloadLen > 0) packet.copyOfRange(payloadOff, packet.size) else ByteArray(0)
 
         val dstIpStr = ipToString(dstIp)
+        // TCP на многоадресный или широковещательный адрес — не соединение, а мусор: dial не делаем.
+        if (isGroupOrBroadcast(dstIp)) return
         val key = "$srcPort|$dstIpStr|$dstPort"
         val isSyn = (flags and 0x02) != 0
         val isAck = (flags and 0x10) != 0
@@ -232,7 +249,7 @@ class DirectRuForwarder(
                     startReader(s)
                 } catch (e: Exception) {
                     if (!closed.get()) {
-                        log("[прямой RU] TCP $dstIpStr:$dstPort не подключился: ${e.message}")
+                        logLimited("tcp-$dstIpStr:$dstPort", "[прямой RU] TCP $dstIpStr:$dstPort не подключился: ${e.message}")
                         sendRst()
                     }
                     close()
@@ -444,6 +461,10 @@ class DirectRuForwarder(
         if (udpLen < 8 || packet.size < ihl + udpLen) return
         val payload = packet.copyOfRange(ihl + 8, ihl + udpLen)
         val dstIpStr = ipToString(dstIp)
+        if (isGroupOrBroadcast(dstIp)) {
+            relayGroup(dstIp, dstIpStr, dstPort, payload)
+            return
+        }
         val key = "$srcPort|$dstIpStr|$dstPort"
         var flow = udpFlows[key]
         if (flow == null || flow.closed.get()) {
@@ -505,7 +526,7 @@ class DirectRuForwarder(
                     }
                 }, "ws-direct-udp-read").apply { isDaemon = true; start() }
             } catch (e: Exception) {
-                log("[прямой RU] UDP $dstIpStr:$dstPort не создался: ${e.message}")
+                logLimited("udp-$dstIpStr:$dstPort", "[прямой RU] UDP $dstIpStr:$dstPort не создался: ${e.message}")
                 close()
             }
         }
@@ -528,6 +549,85 @@ class DirectRuForwarder(
             runCatching { socket?.close() }
             removeBypass(dstIpStr)
         }
+    }
+
+    // ------------------------------------------------------------------ multicast
+
+    /**
+     * Многоадресный или широковещательный адрес назначения.
+     *
+     * Такие пакеты (mDNS 224.0.0.251:5353, SSDP 239.255.255.250:1900, NBNS) нельзя отправлять
+     * как обычный поток: unicast-сокет, привязанный к физическому IP, для группы не работает —
+     * Windows выбирает интерфейс по маршруту (а маршрут по умолчанию ведёт в туннель), и пакет
+     * возвращается в Wintun. Получалась петля и по потоку-сокету на каждую рассылку: журнал
+     * 07.12 (1.10.67) — 1106 строк «UDP 224.0.0.251:5353 не создался: No buffer space available
+     * (maximum connections reached?)» за полтора часа. Теперь рассылки идут через один общий
+     * сокет с указанием физического интерфейса, а без него — отбрасываются (петля хуже).
+     */
+    private fun isGroupOrBroadcast(ip: ByteArray): Boolean {
+        val a = ip[0].toInt() and 0xFF
+        if (a in 224..239) return true
+        // 255.255.255.255 — ограниченный broadcast: его отправляет сама ОС по нужному интерфейсу.
+        return a == 255 && ip.all { (it.toInt() and 0xFF) == 255 }
+    }
+
+    /** Отправка многоадресной датаграммы через физическую карту (общий сокет, TTL 1). */
+    private fun relayGroup(dstIp: ByteArray, dstIpStr: String, dstPort: Int, payload: ByteArray) {
+        val a = dstIp[0].toInt() and 0xFF
+        if (a == 255) {
+            // Ограниченный broadcast из туннеля не пересылаем: DHCP и обнаружение сеть делает сама.
+            logLimited("bcast", "[прямой RU] широковещательный пакет $dstIpStr:$dstPort не пересылается — сеть видит его сама")
+            return
+        }
+        val physIp = physicalGateway?.sourceIp?.takeIf { it.isNotBlank() }
+        val sock = synchronized(multicastLock) {
+            val current = multicastSocket
+            if (current != null && !current.isClosed && multicastIfaceIp == physIp) {
+                current
+            } else {
+                runCatching { current?.close() }
+                multicastSocket = null
+                val created = runCatching {
+                    val ni = physicalIface(physIp)
+                        ?: error("физическая карта ${physIp ?: "не определена"} не найдена")
+                    val s = DatagramSocket(null)
+                    s.reuseAddress = true
+                    s.bind(InetSocketAddress(0))
+                    s.setOption(StandardSocketOptions.IP_MULTICAST_IF, ni)
+                    runCatching { s.setOption(StandardSocketOptions.IP_MULTICAST_TTL, 1) }
+                    s
+                }.getOrElse { e ->
+                    logLimited("group-$physIp", "[прямой RU] многоадресные рассылки отключены: ${e.message}")
+                    return
+                }
+                multicastSocket = created
+                multicastIfaceIp = physIp
+                created
+            }
+        }
+        runCatching {
+            sock.send(DatagramPacket(payload, payload.size, InetAddress.getByName(dstIpStr), dstPort))
+            bytesToServer.addAndGet(payload.size.toLong())
+        }
+    }
+
+    /** Сетевой интерфейс, которому принадлежит адрес физической карты. */
+    private fun physicalIface(ip: String?): NetworkInterface? {
+        if (ip.isNullOrBlank()) return null
+        return runCatching {
+            NetworkInterface.getNetworkInterfaces().toList().firstOrNull { ni ->
+                ni.isUp && ni.inetAddresses.toList().any { it.hostAddress == ip }
+            }
+        }.getOrNull()
+    }
+
+    /** Запись в журнал не чаще одного раза в минуту на одну и ту же причину. */
+    private fun logLimited(key: String, message: String) {
+        val now = System.currentTimeMillis()
+        val last = lastComplaintAt[key] ?: 0L
+        if (now - last < 60_000L) return
+        lastComplaintAt[key] = now
+        log(message)
     }
 
     // ------------------------------------------------------------------ bypass

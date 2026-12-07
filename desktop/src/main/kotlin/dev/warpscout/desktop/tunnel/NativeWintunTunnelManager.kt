@@ -14,6 +14,7 @@ import dev.warpscout.core.tunnel.DataPlane
 import dev.warpscout.core.tunnel.ExitRouter
 import dev.warpscout.core.tunnel.IpPacket
 import dev.warpscout.core.tunnel.PacketQueueIn
+import dev.warpscout.core.tunnel.SecondRetry
 import dev.warpscout.core.tunnel.SharedPacketOut
 import dev.warpscout.core.tunnel.SocketUdpChannel
 import dev.warpscout.core.tunnel.UdpChannel
@@ -132,6 +133,12 @@ class NativeWintunTunnelManager(
     private val bypassRoutesAdded = LinkedHashSet<String>()
     private val cancelRequested = AtomicBoolean(false)
     private val reconnecting = AtomicBoolean(false)
+
+    /**
+     * Сколько раз подряд второй выход отваливался. Растёт при каждом обрыве и обнуляется, когда
+     * сессия поднялась вместе со вторым выходом. По нему считается пауза перед автоповтором.
+     */
+    private var secondFailStreak = 0
     private var consecutiveAutoSwitches = 0
     private var cooldownUntilMs = 0L
 
@@ -725,6 +732,11 @@ class NativeWintunTunnelManager(
                         onTunnelUp = { latch.countDown() },
                         screenOn = { true },
                         freshStall = true,
+                        // Второй выход не жалко: при обрыве трафик возвращается в WARP. Раньше
+                        // «мёртвую» сессию ждали общие 45 с, и всё это время браузер молчал
+                        // (журнал 07.12: 21:27 и 21:53) — здесь решаем за 20 с.
+                        stallWindowMs = 20_000L,
+                        stallMinPackets = 30,
                         log = { msg -> onLog("[Второй выход] $msg") },
                         onFatal = { reason ->
                             onLog("Второй выход отключился ($reason) — трафик возвращён в WARP")
@@ -737,6 +749,10 @@ class NativeWintunTunnelManager(
                                     secondExitError = "Сессия прервалась ($reason)"
                                 )
                             }
+                            // Раньше мёртвый второй выход висел выключенным до ручного «выключить и
+                            // включить туннель»: журнал 07.12 — 21:27:52 и 21:53:46, интернет при
+                            // этом работает, но выхода своего региона нет. Теперь возвращаем сами.
+                            scheduleSecondExitRecovery(reason)
                         }
                     )
                     secondaryPlane = plane2
@@ -836,6 +852,7 @@ class NativeWintunTunnelManager(
                 runCatching { netConfig.flushDns() }
             }
 
+            if (secondUp) secondFailStreak = 0
             resetCounters()
             activeConfig = effectiveCfg
             val nowMs = System.currentTimeMillis()
@@ -903,6 +920,10 @@ class NativeWintunTunnelManager(
                         syncAndCheckSecondExit()
                     }
                 }, "ws-second-verify").apply { isDaemon = true; start() }
+            } else if (!secondUp && secondError.isNotBlank() && !cancelRequested.get()) {
+                // Второй выход не поднялся с первого раза — пробуем вернуть его сами, без
+                // «выключить и включить туннель».
+                scheduleSecondExitRecovery(secondError)
             }
             return true
         }
@@ -995,7 +1016,35 @@ class NativeWintunTunnelManager(
         }
     }
 
-    private fun triggerAutoFailover() {
+    /**
+     * Возвращает второй выход после обрыва: переподключает сессию сам, с паузой и пределом попыток.
+     *
+     * Паузы — те же, что у Android-сервиса ([SecondRetry]): 1, 2, 5, 10 минут. После пятой неудачи
+     * подряд сдаёмся и пишем, что делать: бесконечно дёргать туннель из-за мёртвого .conf нельзя —
+     * это уже хуже ручного переключения.
+     */
+    private fun scheduleSecondExitRecovery(reason: String) {
+        if (cancelRequested.get()) return
+        if (!activeSecondExit.activeCandidate) return
+        secondFailStreak++
+        if (secondFailStreak > 5) {
+            onLog("Второй выход не поднимается ($secondFailStreak-я попытка подряд) — автоповтор остановлен. " +
+                "Проверьте .conf второго выхода или выберите другой сервер, затем переподключите туннель.")
+            return
+        }
+        val delayMs = SecondRetry.delayMs(secondFailStreak)
+        onLog("Второй выход: верну автоматически через ${SecondRetry.text(delayMs)} (попытка $secondFailStreak из 5)")
+        runCatching {
+            scheduler.schedule({
+                if (!cancelRequested.get() && snapshot.isUp) {
+                    onLog("Второй выход: переподключаю туннель, чтобы вернуть выход ($reason)")
+                    triggerAutoFailover(rotate = false)
+                }
+            }, delayMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun triggerAutoFailover(rotate: Boolean = true) {
         if (cancelRequested.get()) return
         val now = System.currentTimeMillis()
         if (now < cooldownUntilMs) return
@@ -1013,7 +1062,14 @@ class NativeWintunTunnelManager(
                 stopStatsPoller()
                 teardownActiveSession()
                 if (cancelRequested.get()) return@execute
-                val nextIdx = if (activeQueue.isEmpty()) 0 else (activeQueueIndex + 1) % activeQueue.size
+                val nextIdx = if (!rotate) {
+                    // Второй выход вернулся сам — точку входа WARP не трогаем, она рабочая.
+                    activeQueueIndex.coerceIn(0, (activeQueue.size - 1).coerceAtLeast(0))
+                } else if (activeQueue.isEmpty()) {
+                    0
+                } else {
+                    (activeQueueIndex + 1) % activeQueue.size
+                }
                 if (activeQueue.isNotEmpty()) {
                     tryQueueFrom(nextIdx, activeSecondExit, isFailover = true)
                 }
