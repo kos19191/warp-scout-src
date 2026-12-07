@@ -973,6 +973,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Что сейчас делает Proton — строка под кнопкой, как шаг подбора. */
     private var protonSetupStage = ""
 
+    /** Открытое окно «остановить подбор?» — по нему видно, подтверждение действительно на экране. */
+    private var stopAskDialog: androidx.appcompat.app.AlertDialog? = null
+
     /** Страховка: ответа нет — возвращаем обычный вид, чтобы экран не остался «настраивающимся». */
     private var protonSetupTimeout: Runnable? = null
 
@@ -7834,18 +7837,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.textStatus.setText(R.string.status_cancelled)
             return
         }
+        // Флаг мог остаться от окна, которого на экране уже нет (сбой показа, чужой дизайн/тема):
+        // тогда «Остановить» выглядело мёртвым — нажатие ничего не делало. Если окна нет, останавливаем
+        // сразу (beta4-10.43, жалоба с vivo «начал подбор — не остановить»).
+        if (stopAskShown && stopAskDialog?.isShowing != true) stopAskShown = false
         if (stopAskShown) return
         stopAskShown = true
         runCatching {
-            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            val d = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.scan_stop_title)
                 .setMessage(R.string.scan_stop_text)
                 .setPositiveButton(R.string.scan_stop_yes) { _, _ -> stopScanNow() }
                 .setNegativeButton(R.string.scan_stop_no, null)
-                .setOnDismissListener { stopAskShown = false }
-                .show()
+                .create()
+            d.setOnDismissListener {
+                stopAskShown = false
+                stopAskDialog = null
+            }
+            stopAskDialog = d
+            d.show()
         }.onFailure { t ->
             stopAskShown = false
+            stopAskDialog = null
             TunnelDebug.error("окно «остановить подбор?» не открылось: " + SafeMode.describe(t))
             stopScanNow()
         }
