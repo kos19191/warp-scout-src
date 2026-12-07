@@ -75,8 +75,22 @@ class ProtonConnect(
     private val activity: Activity,
     private val prefs: Prefs,
     private val automaticAnonymous: Boolean = false,
+    /**
+     * Куда рассказывать о ходе настройки, когда окна ждать не надо (beta4-10.37, просьба 08.12):
+     * экран второго выхода с волновой сеткой пишет эти же строки под анимацией — как главный экран
+     * во время подбора точек. null — обычные окна с полоской и «Отмена».
+     */
+    private val status: Status? = null,
     private val onDone: (Result) -> Unit,
 ) {
+
+    /** Строка о ходе настройки вместо окна поверх анимации: экран решает, как её показать. */
+    interface Status {
+        fun say(text: String)
+
+        /** Не получилось — текст тоже под анимацией, окно не вылезает поверх неё. */
+        fun failed(text: String)
+    }
 
     enum class Via(val id: String) { ACCOUNT("account"), ANONYMOUS("anonymous"), SERVICE("service") }
 
@@ -123,6 +137,13 @@ class ProtonConnect(
     }
 
     // ------------------------------------------------------------------ способ
+
+    /** «Отмена» на экране второго выхода: дальше не идём, никаких окон не показываем. */
+    fun cancel() {
+        cancelled = true
+        hideBusy()
+        TunnelDebug.stage("Proton: автонастройку отменили на экране второго выхода")
+    }
 
     private fun chooseWay() {
         var dialog: AlertDialog? = null
@@ -303,6 +324,12 @@ class ProtonConnect(
                 } catch (e: ProtonException) {
                     if (e.reason == ProtonException.Reason.HUMAN_VERIFICATION && e.hvToken.isNotBlank() && !cancelled) {
                         hideBusy()
+                        // Экран с волновой сеткой — без окон поверх неё (просьба 08.12): проверку «я не
+                        // робот» тут не показываем, а честно говорим, что её нужно пройти вручную.
+                        status?.let {
+                            it.failed(s(R.string.proton_hv_deferred))
+                            return@background
+                        }
                         ui { verifyHuman(e, onCancel = {}) { token -> api.humanVerification = token; attempt() } }
                         return@background
                     }
@@ -551,6 +578,10 @@ class ProtonConnect(
     }
 
     private fun showError(text: String, retryAccount: String?) {
+        status?.let {
+            it.failed(text)
+            return
+        }
         ui {
             MaterialAlertDialogBuilder(activity)
                 .setTitle(R.string.proton_err_title)
@@ -584,7 +615,16 @@ class ProtonConnect(
         }
     }
 
-    private fun showBusy(text: String) = ui {
+    private fun showBusy(text: String) {
+        // Экран с волновой сеткой: то же сообщение строкой под анимацией, окна нет (beta4-10.37).
+        status?.let {
+            it.say(text)
+            return
+        }
+        busyDialog(text)
+    }
+
+    private fun busyDialog(text: String) = ui {
         if (busy == null) {
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL

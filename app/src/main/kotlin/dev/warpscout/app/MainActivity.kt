@@ -582,6 +582,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // показывать настоящее состояние системы, а не то, что было до похода в настройки.
         runCatching { bindBatteryFree() }
         if (!uiReady()) return
+        // Экран второго выхода прятался в фоне (см. onPause): настройка ещё идёт — показываем снова.
+        if (protonAutoSetupInFlight) runCatching { showSecondConnect() }
         // Опрос нужен всегда, пока экран открыт: сервис сам переподнимает туннель после смены
         // сети, и кнопка должна это показывать. В фоне опрос выключен (см. onPause).
         //
@@ -972,6 +974,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Экран автонастройки второго выхода: кнопка с волновой сеткой и текст под ней (beta4-10.36). */
     private var secondConnectDialog: androidx.appcompat.app.AppCompatDialog? = null
     private var secondConnectHide: Runnable? = null
+    private var secondConnectViews: dev.warpscout.app.databinding.DialogSecondConnectBinding? = null
+
+    /** Последняя строка о ходе настройки — её же показываем, если экран открыли заново. */
+    private var secondConnectLastStatus = ""
+
+    /** Текущая автонастройка Proton: нужна, чтобы «Отмена» на экране действительно её останавливала. */
+    private var protonAutoConnect: ProtonConnect? = null
 
     /** Переключатель «без ограничений» обновляем программно — не считаем это действием человека. */
     private var suppressBatteryFree = false
@@ -9392,6 +9401,31 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     /**
+     * Proton рассказывает о ходе настройки сюда (beta4-10.37, просьба 08.12): окно «Второй выход через
+     * Proton» поверх анимации больше не показывается — те же строки идут под волновой сеткой, как на
+     * главном экране во время подбора точек.
+     */
+    private val secondConnectStatus = object : ProtonConnect.Status {
+        override fun say(text: String) {
+            secondConnectLastStatus = text
+            secondConnectViews?.let { v ->
+                runOnUiThread { runCatching { v.secondStatus.text = text } }
+            }
+        }
+
+        override fun failed(text: String) {
+            say(text)
+            // Ошибку видно несколько секунд, затем экран уходит: держать человека на неподвижной
+            // анимации незачем. Повтор по возвращении в приложение не открываем — попытка уже была.
+            protonAutoSetupInFlight = false
+            runCatching { hideSecondConnect(delayMs = 5_000L) }
+            tunnelHandler.postDelayed({
+                runCatching { banner(getString(R.string.second_connect_cancelled)) }
+            }, 5_200L)
+        }
+    }
+
+    /**
      * Экран «настраиваю второй выход» (beta4-10.36, просьба 07.12): вместо плашки — та же кнопка,
      * что на главном экране, вокруг неё волновая сетка, ниже — текст про подключение. Живёт, пока
      * идёт автонастройка Proton; если Proton так и не ответит — закрывается по таймауту, чтобы
@@ -9407,9 +9441,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             v.secondOrb.design = prefs.design
             v.secondOrb.setState(PowerOrbView.STATE_CONNECTING)
             v.secondOrb.waveConnect = true
+            v.secondStatus.text = secondConnectLastStatus
+            v.secondCancel.setOnClickListener {
+                protonAutoConnect?.cancel()
+                protonAutoConnect = null
+                hideSecondConnect()
+                runCatching { banner(getString(R.string.second_connect_cancelled)) }
+            }
             d.setCancelable(false)
             d.show()
             secondConnectDialog = d
+            secondConnectViews = v
             secondConnectHide?.let { tunnelHandler.removeCallbacks(it) }
             val hide = Runnable { hideSecondConnect() }
             secondConnectHide = hide
@@ -9419,9 +9461,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
-    private fun hideSecondConnect() {
+    private fun hideSecondConnect(delayMs: Long = 0L) {
         secondConnectHide?.let { tunnelHandler.removeCallbacks(it) }
         secondConnectHide = null
+        if (delayMs > 0L) {
+            val hide = Runnable { hideSecondConnect() }
+            secondConnectHide = hide
+            tunnelHandler.postDelayed(hide, delayMs)
+            return
+        }
+        secondConnectViews = null
         runCatching { secondConnectDialog?.dismiss() }
         secondConnectDialog = null
     }
@@ -9435,12 +9484,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Сначала экран с волновой сеткой и текстом; плашка — только если экран открыть не удалось.
         showSecondConnect()
         if (secondConnectDialog == null) runCatching { banner(getString(R.string.proton_auto_setup_running)) }
-        ProtonConnect(this, prefs, automaticAnonymous = true) { result ->
+        secondConnectLastStatus = getString(R.string.proton_busy_anonymous)
+        protonAutoConnect = ProtonConnect(this, prefs, automaticAnonymous = true, status = secondConnectStatus) { result ->
+            protonAutoConnect = null
             runCatching { applyProtonResult(result) }.onFailure { t ->
                 TunnelDebug.problem("Proton: автоматическое применение — " + SafeMode.describe(t))
                 banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
             }
-        }.start()
+        }
+        protonAutoConnect?.start()
     }
 
     /**

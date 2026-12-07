@@ -41,5 +41,30 @@
             android:text="@string/second_connect_note"
             android:textColor="#B9A79A"
             android:textSize="13sp" />
+
+        <!-- Что происходит сейчас (beta4-10.37): строкой под анимацией, вместо окна с полоской. -->
+        <TextView
+            android:id="@+id/secondStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center"
+            android:minHeight="22dp"
+            android:textColor="#FF8A1F"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/secondCancel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:paddingStart="20dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="8dp"
+            android:text="@string/second_connect_cancel"
+            android:textColor="#B9A79A"
+            android:textSize="14sp" />
     </LinearLayout>
 </FrameLayout>
