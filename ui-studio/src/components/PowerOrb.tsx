@@ -107,15 +107,17 @@ function drawGlowDot(
 }
 
 /**
- * Облако точек вокруг кнопки (просьба 07.12 — «как на картинке»).
+ * Облако точек вокруг кнопки (просьба 07.12, вторая версия — «как на воде лежат»).
  *
- * Точки лежат на оболочке вокруг кольца, от кромки кнопки до чуть дальше внешнего кольца.
- * Яркость каждой — произведение трёх множителей:
- *  • «волокно» по углу (24 струи с изгибом) — из-за него видно переплетение, а не ровную россыпь;
- *  • спад к кнопке и к краю — облако гуще посередине кольца;
- *  • бегущая волна по времени — то самое «переливание».
+ * Точки стоят на месте: никакого вращения кольцом. По облаку бегут волны света — четыре волны
+ * с разными направлениями и частотами, поэтому картинка не «едет» в одну сторону, а переливается,
+ * как поверхность воды. Точки чуть покачиваются по радиусу вместе с волной, поэтому видно, что они
+ * лежат на поверхности, а не нарисованы на плоскости.
  *
- * Точки считаются один раз при загрузке модуля: пересоздавать их на кадр — это единственный способ
+ * Покрытие ровное (точки есть везде), неровная — яркость: в гребне волны точки яркие и их видно,
+ * в провале они гаснут. Отсюда «неравномерность» без дыр в облаке.
+ *
+ * Точки считаются один раз при загрузке модуля: пересоздавать их на кадр — единственный способ
  * не уложиться в 60 кадров.
  */
 interface CloudDot {
@@ -135,18 +137,32 @@ const CLOUD_DOTS: CloudDot[] = (() => {
     return seed / 0x7fffffff;
   };
   const out: CloudDot[] = [];
-  for (let i = 0; i < 3200; i++) {
+  for (let i = 0; i < 5200; i++) {
     out.push({
       a: rand() * TAU,
-      // 0.55 — у внутренней кромки, 1.07 — внешняя рваная граница; пик плотности у 0.92.
+      // 0.55 — у внутренней кромки, 1.07 — внешняя рваная граница; пик плотности у 0.9.
       rk: 0.55 + 0.52 * Math.pow(rand(), 0.9),
-      size: 0.42 + Math.pow(rand(), 2.6) * 1.7,
+      size: 0.42 + Math.pow(rand(), 2.6) * 1.6,
       phase: rand() * TAU,
       hot: rand(),
     });
   }
   return out;
 })();
+
+/**
+ * «Вода»: сумма четырёх волн с разными направлениями и частотами. Направления не совпадают,
+ * поэтому гребни идут не кольцом, а вразнобой — так и получается переливание вместо карусели.
+ */
+function waterWave(x: number, y: number, t: number): number {
+  return (
+    (0.52 * Math.sin(x * 3.1 + y * 1.4 + t * 0.55) +
+      0.3 * Math.sin(x * 5.7 - y * 4.2 - t * 0.82) +
+      0.2 * Math.sin(-x * 8.3 - y * 2.9 + t * 1.15) +
+      0.14 * Math.sin(x * 11.5 + y * 9.1 + t * 0.36)) /
+    1.16
+  );
+}
 
 function drawArcWithTrail(
   ctx: CanvasRenderingContext2D,
@@ -332,43 +348,42 @@ export function PowerOrb({
       }
 
       // 1.5 Облако точек вокруг кнопки (просьба 07.12). Ореол выше — мягкое свечение, это —
-      //     сами точки: они «переливаются», пока идёт подключение (Proton, подбор), и тихо дышат,
-      //     когда туннель уже поднят. В выключенном состоянии облако есть, но серое и тусклое.
+      //     сами точки: по ним бегут волны света, пока идёт подключение (Proton, подбор); когда
+      //     туннель поднят, волны медленнее. В выключенном состоянии облако есть, но серое.
       const haloKind = animations.halo ?? 'auto';
       const haloOn = haloKind === 'dot_cloud' || (haloKind === 'auto' && design === 'premium');
       if (haloOn) {
-        const cloudBase = (connecting ? 1.0 : on ? 0.78 : scanning ? 0.85 : 0.5) * Math.max(0.5, glowK);
-        const cloudRot = t * (connecting ? 0.34 : on ? 0.12 : scanning ? 0.3 : 0.04);
-        const waveSpeed = connecting ? 2.1 : on ? 1.0 : 0.5;
+        const cloudBase = (connecting ? 1.0 : on ? 0.8 : scanning ? 0.88 : 0.5) * Math.max(0.5, glowK);
+        const waveSpeed = connecting ? 2.1 : on ? 0.9 : scanning ? 1.4 : 0.4;
         const cool = dark ? '#78808C' : '#9AA1AA';
         const warm = acc;
         const spark = partner;
         const lit = on || connecting || scanning;
         for (const d of CLOUD_DOTS) {
-          const swirl = 0.35 * Math.sin(d.rk * 4.2 - t * 0.15);
-          const a = d.a + cloudRot * (0.2 + 0.6 * d.rk) + swirl;
-          // Волокна: 24 струи, чуть изогнутые — там, где струя, точкам ярче.
-          const fiber = Math.pow(Math.abs(Math.sin(a * 12 + 0.8 * Math.sin(a * 3 + d.phase * 0.2))), 1.6);
-          const falloff = Math.max(0, 1 - Math.pow(Math.abs(d.rk - 0.92) / 0.34, 1.8));
-          const shimmer =
-            Math.sin(a * 2 + d.phase + t * waveSpeed) * 0.5 +
-            Math.sin(a * 5 - t * waveSpeed * 1.3 + d.phase * 1.7) * 0.3 +
-            Math.sin(d.rk * 20 + t * 0.9) * 0.2;
-          const k = (0.35 + 0.65 * fiber) * (0.25 + 0.75 * falloff) * (0.6 + 0.4 * (0.5 + 0.5 * shimmer));
-          const rr = outer * d.rk * (1 + 0.02 * Math.sin(t * 1.1 + d.phase));
-          const x = cx + Math.cos(a) * rr;
-          const y = cy + Math.sin(a) * rr * 0.96;
-          const alpha = cloudBase * 1.15 * k;
+          // Волна в точке облака: координаты — в долях внешнего радиуса, чтобы рисунок не зависел
+          // от размера кнопки.
+          const wx = Math.cos(d.a) * d.rk * 2.2;
+          const wy = Math.sin(d.a) * d.rk * 2.2;
+          const surf = waterWave(wx, wy, t * waveSpeed);
+          // Точка лежит на поверхности: по радиусу покачивается вместе с волной.
+          const rr = outer * d.rk * (1 + 0.035 * surf + 0.004 * Math.sin(t * 0.9 + d.phase));
+          const x = cx + Math.cos(d.a) * rr;
+          const y = cy + Math.sin(d.a) * rr * 0.96;
+          const falloff = Math.max(0, 1 - Math.pow(Math.abs(d.rk - 0.9) / 0.4, 2.0));
+          const crest = Math.pow(Math.max(0, surf * 0.5 + 0.5), 1.9);
+          // Покрытие ровное, неровная — яркость: в гребне точки яркие, в провале гаснут.
+          const k = 0.3 + 0.7 * crest * (0.45 + 0.55 * falloff);
+          const alpha = cloudBase * 1.1 * k;
           if (alpha < 0.02) continue;
-          const dotR = d.size * u * (0.7 + 0.7 * k);
+          const dotR = d.size * u * (0.6 + 0.9 * k);
           const color = lit ? (d.hot > 0.94 ? spark : warm) : cool;
           ctx.fillStyle = rgba(color, alpha);
           ctx.beginPath();
           ctx.arc(x, y, dotR, 0, TAU);
           ctx.fill();
           // Свечение — только у редких самых ярких точек: иначе кадр превращается в пятно.
-          if (k > 0.55 && lit && d.hot > 0.85) {
-            ctx.fillStyle = rgba(warm, alpha * 0.14);
+          if (k > 0.62 && lit && d.hot > 0.85) {
+            ctx.fillStyle = rgba(warm, alpha * 0.13);
             ctx.beginPath();
             ctx.arc(x, y, dotR * 3.0, 0, TAU);
             ctx.fill();
