@@ -4663,9 +4663,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         Thread {
             val lines = mutableListOf<String>()
             val now = System.currentTimeMillis()
-            lines += "=== Глобальная диагностика WarpScout ==="
-            lines += "Время: ${java.time.LocalDateTime.now()}"
-            lines += ""
+            lines.add("=== Глобальная диагностика WarpScout ===")
+            lines.add("Время: ${java.time.LocalDateTime.now()}")
+            lines.add("")
 
             // Сеть
             val cm = runCatching { getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager }.getOrNull()
@@ -4673,65 +4673,65 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 val net = it.activeNetwork
                 if (net != null) {
                     val caps = it.getNetworkCapabilities(net)
-                    lines += "Активная сеть: $net"
-                    lines += "Интернет: ${if (caps != null) caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) else false}"
-                    lines += "Не VPN: ${if (caps != null) caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) else false}"
-                    lines += "Возможности: ${if (caps != null) caps.toString() else "неизвестно"}"
+                    lines.add("Активная сеть: $net")
+                    lines.add("Интернет: ${if (caps != null) caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) else false}")
+                    lines.add("Не VPN: ${if (caps != null) caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) else false}")
+                    lines.add("Возможности: ${if (caps != null) caps.toString() else "неизвестно"}")
                 } else {
-                    lines += "Активная сеть: нет"
+                    lines.add("Активная сеть: нет")
                 }
-            } ?: lines += "ConnectivityManager недоступен"
-            lines += ""
+            } ?: lines.add("ConnectivityManager недоступен")
+            lines.add("")
 
             // Туннель
-            lines += "--- Туннель ---"
-            lines += "Поддерживается: ${tunnel.supported}"
-            lines += "Поднят: ${tunnel.isUp}"
-            lines += "Активен: ${tunnel.active}"
-            lines += "Статус: ${TunnelState.status}"
-            lines += "Этап: ${TunnelState.phase}"
-            lines += "Endpoint: ${TunnelDebug.endpoint.ifBlank { "неизвестен" }}"
-            lines += "Ошибка: ${TunnelState.error.orEmpty()}"
-            lines += "Последняя стадия: ${TunnelDebug.lastStageMs} мс назад"
-            lines += ""
+            lines.add("--- Туннель ---")
+            lines.add("Поддерживается: ${tunnel.supported}")
+            lines.add("Поднят: ${tunnel.isUp}")
+            lines.add("Активен: ${tunnel.active}")
+            lines.add("Статус: ${TunnelState.status}")
+            lines.add("Этап: ${TunnelState.phase}")
+            lines.add("Endpoint: ${TunnelDebug.endpoint.ifBlank { "неизвестен" }}")
+            lines.add("Ошибка: ${TunnelState.error.orEmpty()}")
+            lines.add("Последняя стадия: ${TunnelDebug.lastStageMs} мс назад")
+            lines.add("")
 
             // Настройки белых списков
             val s = runCatching { prefs.serviceSettings() }.getOrDefault(dev.warpscout.core.state.ServiceSettings())
-            lines += "--- Белые списки ---"
-            lines += "whitelistConsider: ${s.whitelistConsider}"
-            lines += "whitelistForce: ${s.whitelistForce}"
-            lines += "whitelistStatus: ${s.whitelistStatus}"
-            lines += "whitelistWorkingSni: ${s.whitelistWorkingSni.joinToString(", ").ifBlank { "пусто" }}"
-            lines += "tunnelPriority: ${s.tunnelPriority}"
-            lines += ""
+            lines.add("--- Белые списки ---")
+            lines.add("whitelistConsider: ${s.whitelistConsider}")
+            lines.add("whitelistForce: ${s.whitelistForce}")
+            lines.add("whitelistStatus: ${s.whitelistStatus}")
+            lines.add("whitelistWorkingSni: ${s.whitelistWorkingSni.joinToString(", ").ifBlank { "пусто" }}")
+            lines.add("tunnelPriority: ${s.tunnelPriority}")
+            lines.add("")
 
             // Второй выход
-            lines += "--- Второй выход ---"
-            lines += "Включён: ${s.secondExitOn}"
-            lines += "secondViaWarp: ${s.secondViaWarp}"
-            lines += "secondPeers: ${s.secondPeers.joinToString(", ").ifBlank { "пусто" }}"
-            lines += "Состояние: ${TunnelState.second}"
-            lines += ""
+            lines.add("--- Второй выход ---")
+            lines.add("Включён: ${s.secondExitOn}")
+            lines.add("secondViaWarp: ${s.secondViaWarp}")
+            lines.add("secondPeers: ${s.secondPeers.joinToString(", ").ifBlank { "пусто" }}")
+            lines.add("Состояние: ${TunnelState.second}")
+            lines.add("")
 
             // Маршруты
-            lines += "--- Маршруты ---"
-            lines += "routesMode: ${prefs.routesMode}"
-            lines += "routesNote: ${prefs.routesNote().take(120)}"
-            lines += ""
+            lines.add("--- Маршруты ---")
+            lines.add("routesMode: ${prefs.routesMode}")
+            lines.add("routesNote: ${prefs.routesNote().take(120)}")
+            lines.add("")
 
             // Результаты подбора
             val report = engine.last?.report
-            lines += "--- Подбор ---"
-            lines += "engine.running: ${engine.running}"
-            lines += "Лучший endpoint: ${engine.last?.best?.endpoint?.render().orEmpty()}"
-            lines += "Лучший счёт: ${engine.last?.report?.best?.score ?: 0}"
-            lines += "Кандидаты: ${report?.candidates?.size.orEmpty()}"
-            lines += ""
+            lines.add("--- Подбор ---")
+            lines.add("engine.running: ${engine.running}")
+            lines.add("Лучший endpoint: ${engine.last?.best?.endpoint?.render() ?: ""}")
+            lines.add("Лучший счёт: ${engine.last?.report?.best?.score ?: 0}")
+            lines.add("Кандидаты: ${report?.candidates?.size ?: 0}")
+            lines.add("")
 
             // Дамп отладки туннеля
             if (tunnel.supported) {
-                lines += "--- Дамп туннеля ---"
-                lines += tunnel.debugDump()
+                lines.add("--- Дамп туннеля ---")
+                lines.add(tunnel.debugDump()
             }
 
             val text = lines.joinToString("\n")

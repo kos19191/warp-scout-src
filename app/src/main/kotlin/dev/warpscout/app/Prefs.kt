@@ -130,11 +130,6 @@ class Prefs(private val context: Context) {
         get() = sp.getString("sniUrl", "") ?: ""
         set(v) = sp.edit().putString("sniUrl", v).apply()
 
-    /** Принудительно включать режим белых списков (MASQUE TCP 443), игнорируя детект сети. */
-    var whitelistForce: Boolean
-        get() = sp.getBoolean("whitelistForce", false)
-        set(v) = sp.edit().putBoolean("whitelistForce", v).apply()
-
     /** "Учитывать белые списки" на вкладке «Обход» → «Доступность». Включено — новые способы обхода
      *  (MASQUE через российские релеи, скан белых списков, WG-over-TCP, AmneziaWG 2.0) начинают
      *  работать; выключено — приложение ведёт себя как раньше. */
