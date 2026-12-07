@@ -144,8 +144,8 @@ class WarpVpnService : VpnService() {
         // onDestroy прежнего — значит, если прежний ещё «жив», про него забыли все, кроме него
         // самого. Такой экземпляр закрываем: в журнале 6-й диагностики их было до трёх сразу, и на
         // каждую смену сети каждый поднимал свой туннель на том же ключе.
-        val previous = live
-        live = this
+        val previous = WarpVpnServiceCompanion.live
+        WarpVpnServiceCompanion.live = this
         if (previous != null && previous !== this && !previous.destroyed) {
             runCatching {
                 dev.warpscout.app.TunnelDebug.stage(
@@ -980,7 +980,7 @@ class WarpVpnService : VpnService() {
         wanted = false
         cancelWifiDiagnostic()
         shutdown()
-        if (live === this) live = null
+        if (WarpVpnServiceCompanion.live === this) WarpVpnServiceCompanion.live = null
         super.onDestroy()
     }
 

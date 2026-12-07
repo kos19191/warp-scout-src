@@ -89,7 +89,7 @@ import java.util.concurrent.TimeUnit
 object WarpVpnServiceCompanion {
     /** Живой экземпляр сервиса в этом процессе (см. onCreate). */
     @Volatile
-    private var live: WarpVpnService? = null
+    internal var live: WarpVpnService? = null
 
     /**
      * Соединения приложений через tun (с 1.10.50-beta1, см. TcpGuard): один на процесс — соединения
