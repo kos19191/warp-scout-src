@@ -549,6 +549,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     override fun onPause() {
         screenResumed = false
+        // Экран автонастройки второго выхода — только пока приложение на виду.
+        runCatching { hideSecondConnect() }
         runCatching { LifeBeat.stop() }
         runCatching { TunnelDebug.stage("экран: ушёл с экрана (в фон или под шторку)") }
         // Свои сайты для «Доступности» — сохраняем и без кнопки «Сохранить»: набрал список и ушёл
@@ -966,6 +968,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Автоматическая настройка Proton идёт прямо сейчас: её итог покажем отдельной плашкой. */
     private var protonAutoSetupInFlight = false
+
+    /** Экран автонастройки второго выхода: кнопка с волновой сеткой и текст под ней (beta4-10.36). */
+    private var secondConnectDialog: androidx.appcompat.app.AppCompatDialog? = null
+    private var secondConnectHide: Runnable? = null
 
     /** Переключатель «без ограничений» обновляем программно — не считаем это действием человека. */
     private var suppressBatteryFree = false
@@ -8560,6 +8566,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun applyProtonResult(r: ProtonConnect.Result) {
         if (isFinishing || isDestroyed) return
+        hideSecondConnect()
         if (r.servers.isNotEmpty() && runCatching { SecondProton.save(this, r.servers) }.getOrDefault(false)) {
             TunnelDebug.stage("Proton: список серверов обновлён — ${r.servers.size} от Proton")
         }
@@ -9384,13 +9391,50 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         launchAutomaticProtonConnect()
     }
 
+    /**
+     * Экран «настраиваю второй выход» (beta4-10.36, просьба 07.12): вместо плашки — та же кнопка,
+     * что на главном экране, вокруг неё волновая сетка, ниже — текст про подключение. Живёт, пока
+     * идёт автонастройка Proton; если Proton так и не ответит — закрывается по таймауту, чтобы
+     * экран не остался навсегда.
+     */
+    private fun showSecondConnect() {
+        if (isFinishing || isDestroyed) return
+        if (secondConnectDialog?.isShowing == true) return
+        runCatching {
+            val d = androidx.appcompat.app.AppCompatDialog(this, Design.fullScreenTheme(this))
+            val v = dev.warpscout.app.databinding.DialogSecondConnectBinding.inflate(layoutInflater)
+            d.setContentView(v.root)
+            v.secondOrb.design = prefs.design
+            v.secondOrb.setState(PowerOrbView.STATE_CONNECTING)
+            v.secondOrb.waveConnect = true
+            d.setCancelable(false)
+            d.show()
+            secondConnectDialog = d
+            secondConnectHide?.let { tunnelHandler.removeCallbacks(it) }
+            val hide = Runnable { hideSecondConnect() }
+            secondConnectHide = hide
+            tunnelHandler.postDelayed(hide, SECOND_CONNECT_MAX_MS)
+        }.onFailure { t ->
+            TunnelDebug.error("экран второго выхода не открылся: " + SafeMode.describe(t))
+        }
+    }
+
+    private fun hideSecondConnect() {
+        secondConnectHide?.let { tunnelHandler.removeCallbacks(it) }
+        secondConnectHide = null
+        runCatching { secondConnectDialog?.dismiss() }
+        secondConnectDialog = null
+    }
+
     private fun launchAutomaticProtonConnect() {
         if (isFinishing || isDestroyed) return
         TunnelDebug.stage("Proton: запрашиваю безаккаунтный ключ у Proton через рабочий WARP; ближняя страна — первой")
         // Молчаливая пауза до минуты выглядела как «Proton не подтянулся» (beta4-10.29): человек
         // видел, что ChatGPT идёт через WARP, и не понимал, чего ждёт приложение. Показываем.
         protonAutoSetupInFlight = true
-        runCatching { banner(getString(R.string.proton_auto_setup_running)) }
+        // Сначала экран с волновой сеткой и текстом; плашка — только если экран открыть не удалось.
+        showSecondConnect()
+        if (secondConnectDialog == null) runCatching { banner(getString(R.string.proton_auto_setup_running)) }
         ProtonConnect(this, prefs, automaticAnonymous = true) { result ->
             runCatching { applyProtonResult(result) }.onFailure { t ->
                 TunnelDebug.problem("Proton: автоматическое применение — " + SafeMode.describe(t))
@@ -11314,6 +11358,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val STATE_PROTON_AUTO_SETUP = "warpscout.proton.auto.until"
         const val STATE_PROTON_AUTO_REQUESTED = "warpscout.proton.auto.requested"
         const val STATE_PROTON_RENEW_WAIT = "warpscout.proton.renew.wait"
+
+        /** Сколько экран автонастройки второго выхода держится, если Proton не ответил (beta4-10.36). */
+        private const val SECOND_CONNECT_MAX_MS = 120_000L
 
         /** Сколько «Настроить» второй выход ждёт подключения туннеля: первый подбор — минута-другая. */
         const val SECOND_SETUP_WAIT_MS = 15 * 60_000L

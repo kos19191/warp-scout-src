@@ -13,6 +13,8 @@ import android.util.AttributeSet
 import android.view.View
 import android.view.animation.LinearInterpolator
 import androidx.core.content.ContextCompat
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Круг главной кнопки упрощённого экрана: диск, кольцо и мягкое свечение вокруг.
@@ -101,6 +103,31 @@ class PowerOrbView @JvmOverloads constructor(
     /** Когда началась вспышка «подключено» (uptime, мс); 0 — не было. Только «Премиум». */
     private var flashStart = 0L
 
+    /**
+     * «Волновая сетка» вокруг кнопки на время подключения второго выхода (beta4-10.36, просьба 07.12):
+     * вид сверху на круговую волновую сетку из оранжевых и медных микроточек. Волны расходятся от
+     * кнопки, как звук; высота волны задаёт яркость точки, поэтому видно рельеф. Цикл бесшовный (12 с).
+     * Показывается только пока идёт настройка Proton — при обычном подключении и в покое её нет.
+     */
+    var waveConnect: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) {
+                waveDots = FloatArray(0)
+                waveDotsFor = -1
+            }
+            updateSpinner()
+            invalidate()
+        }
+
+    /** Точки сетки: (радиус в долях половины кнопки, cos, sin, медь?) на точку. */
+    private var waveDots = FloatArray(0)
+    private var waveDotsFor = -1
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private var waveBuf = FloatArray(0)
+    private var waveZ = FloatArray(0)
+
     /** Радиус, внутри которого помещаются надписи кнопки, — для подгонки строки скорости. */
     fun innerRadius(): Float {
         val size = minOf(width, height).toFloat()
@@ -172,6 +199,25 @@ class PowerOrbView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val size = minOf(width, height).toFloat()
+        if (waveConnect && size > 0f) {
+            val cx = width / 2f
+            val cy = height / 2f
+            drawWaveGrid(canvas, cx, cy, size / 2f, android.os.SystemClock.uptimeMillis())
+            // Кнопка уходит вглубь, уступая место сетке.
+            val k = 0.62f
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.scale(k, k)
+            canvas.translate(-cx, -cy)
+            drawOrb(canvas)
+            canvas.restore()
+            return
+        }
+        drawOrb(canvas)
+    }
+
+    private fun drawOrb(canvas: Canvas) {
         painter?.let { p ->
             p.draw(
                 canvas, width, height, state, shownProgress, android.os.SystemClock.uptimeMillis(), flashStart,
@@ -264,6 +310,24 @@ class PowerOrbView @JvmOverloads constructor(
      */
     private fun updateSpinner() {
         val visible = isAttachedToWindow && isShown
+        if (waveConnect) {
+            // Волна живёт только на экране и только пока идёт настройка второго выхода.
+            if (visible && ValueAnimator.areAnimatorsEnabled()) {
+                if (spinner == null) {
+                    spinner = ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 1_000L
+                        repeatCount = ValueAnimator.INFINITE
+                        interpolator = LinearInterpolator()
+                        addUpdateListener { invalidate() }
+                        start()
+                    }
+                }
+            } else if (spinner != null) {
+                spinner?.cancel()
+                spinner = null
+            }
+            return
+        }
         val need = if (premium) {
             visible && ValueAnimator.areAnimatorsEnabled() &&
                 (state == STATE_CONNECTING || targetProgress >= 0f || flashing())
@@ -323,6 +387,115 @@ class PowerOrbView @JvmOverloads constructor(
         updateSpinner()
     }
 
+    // ---------------------------------------------------------------- волновая сетка
+
+    private val t2 = (Math.PI * 2).toFloat()
+
+    /** Шаг волн: всё кратно 2π/12, поэтому цикл замыкается без стыка. */
+    private val waveW0 = t2 / 12f
+
+    /** Высота поверхности: расходящиеся круги («звук»), мелкая рябь и общий пульс. */
+    private fun waveHeight(rn: Float, th: Float, t: Float): Float {
+        val env = ((rn - 0.3f) / 0.7f).coerceIn(0f, 1f)
+        var w = 0.52f * sin(6f * t2 * rn - 2f * waveW0 * t)
+        w += 0.34f * sin(2.6f * t2 * rn + 3f * waveW0 * t + 2f * th)
+        w += 0.22f * sin(9f * t2 * rn - 5f * waveW0 * t + 3f * th)
+        w += 0.26f * sin(4f * th + waveW0 * t)
+        w += 0.16f * sin(7f * th - 2f * waveW0 * t + 1.3f)
+        val pulse = 0.78f + 0.22f * sin(waveW0 * t)
+        return w * env * pulse
+    }
+
+    /**
+     * Сетка (кольца + лучи) рисуется одной пачкой точек на группу яркости: drawPoints с 5 000 точек —
+     * один вызов на группу, а не 5 000 отдельных. Собирается заново только при смене размера.
+     */
+    private fun ensureWaveDots(outer: Float) {
+        val key = (outer * 10f).toInt()
+        if (key == waveDotsFor && waveDots.isNotEmpty()) return
+        waveDotsFor = key
+        val step = 3f * resources.displayMetrics.density
+        val rIn = 0.5f
+        val rOut = 0.985f
+        var total = 0
+        val rings = 26
+        for (i in 0 until rings) {
+            val rn = rIn + (rOut - rIn) * Math.pow((i / (rings - 1f)).toDouble(), 0.95).toFloat()
+            total += maxOf(24, (t2 * rn * outer / step).toInt())
+        }
+        val spokes = 110
+        val steps = maxOf(8, ((rOut - rIn) * outer / step).toInt())
+        total += (spokes * (steps + 1))
+        // На точку — два числа: радиус (в долях половины кнопки) и угол. Косинус и синус считаются
+        // на кадр: так таблица вдвое короче, а лишние 5 000 cos/sin дешевле лишних 10 000 float.
+        val arr = FloatArray(total * 2)
+        var p = 0
+        for (i in 0 until rings) {
+            val rn = rIn + (rOut - rIn) * Math.pow((i / (rings - 1f)).toDouble(), 0.95).toFloat()
+            val count = maxOf(24, (t2 * rn * outer / step).toInt())
+            for (k in 0 until count) {
+                arr[p++] = rn
+                arr[p++] = (k / count.toFloat()) * t2
+            }
+        }
+        for (j in 0 until spokes) {
+            val th = (j / spokes.toFloat()) * t2
+            for (k in 0..steps) {
+                arr[p++] = rIn + ((rOut - rIn) * k) / steps
+                arr[p++] = th
+            }
+        }
+        waveDots = arr
+        waveBuf = FloatArray(total * 2)
+        waveZ = FloatArray(total)
+    }
+
+    private fun drawWaveGrid(canvas: Canvas, cx: Float, cy: Float, outer: Float, nowMs: Long) {
+        ensureWaveDots(outer)
+        val n = waveDots.size / 2
+        if (n == 0) return
+        val t = ((nowMs % 12_000L) / 1000f)
+        // 4 группы яркости: в каждой свой цвет и ширина точки — этого хватает, чтобы читался рельеф.
+        val counts = IntArray(BUCKETS)
+        for (i in 0 until n) {
+            val z = waveHeight(waveDots[i * 2], waveDots[i * 2 + 1], t)
+            val zn = (z * 0.5f + 0.5f).coerceIn(0f, 1f)
+            waveZ[i] = zn
+            counts[(zn * BUCKETS).toInt().coerceIn(0, BUCKETS - 1)]++
+        }
+        val offsets = IntArray(BUCKETS + 1)
+        for (b in 0 until BUCKETS) offsets[b + 1] = offsets[b] + counts[b]
+        val cursor = offsets.copyOf()
+        val tight = 0.05f
+        for (i in 0 until n) {
+            val rn = waveDots[i * 2]
+            val zn = waveZ[i]
+            val th = waveDots[i * 2 + 1]
+            val cs = cos(th)
+            val sn = sin(th)
+            val bend = 1f + 0.05f * sin(3f * th + waveW0 * t + 1.1f) + 0.03f * sin(5f * th - 1.5f * waveW0 * t)
+            val rr = outer * rn * bend * (1f + 0.012f * (zn * 2f - 1f))
+            val idx = (cursor[(zn * BUCKETS).toInt().coerceIn(0, BUCKETS - 1)]++) * 2
+            waveBuf[idx] = cx + cs * rr
+            waveBuf[idx + 1] = cy + sn * rr
+            if (zn < tight) waveBuf[idx] = -10_000f
+        }
+        val density = resources.displayMetrics.density
+        for (b in 0 until BUCKETS) {
+            val from = offsets[b] * 2
+            val cnt = counts[b] * 2
+            if (cnt <= 0) continue
+            wavePaint.color = when (b) {
+                0 -> Color.argb((255 * 0.22f).toInt(), 184, 115, 51)
+                1 -> Color.argb((255 * 0.45f).toInt(), 255, 138, 31)
+                2 -> Color.argb((255 * 0.75f).toInt(), 255, 138, 31)
+                else -> Color.argb(255, 255, 201, 138)
+            }
+            wavePaint.strokeWidth = (0.9f + 0.35f * b) * density
+            canvas.drawPoints(waveBuf, from, cnt, wavePaint)
+        }
+    }
+
     companion object {
         const val STATE_OFF = 0
         const val STATE_CONNECTING = 1
@@ -330,5 +503,8 @@ class PowerOrbView @JvmOverloads constructor(
 
         /** Туннель поднят, но проверка связи не получила ответа. */
         const val STATE_ERROR = 3
+
+        /** Группы яркости точек волновой сетки: в каждой свой цвет и размер. */
+        private const val BUCKETS = 4
     }
 }

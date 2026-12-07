@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?><!--
+    Экран автонастройки второго выхода (beta4-10.36, просьба 07.12): та же кнопка, что на главном,
+    вокруг неё волновая сетка, под ней — текст про подключение. Полноэкранный, на чистом чёрном фоне,
+    чтобы сетка светилась так же, как в макете.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp">
+
+        <dev.warpscout.app.PowerOrbView
+            android:id="@+id/secondOrb"
+            android:layout_width="260dp"
+            android:layout_height="260dp" />
+
+        <TextView
+            android:id="@+id/secondTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:gravity="center"
+            android:text="@string/second_connect_title"
+            android:textColor="#FFF1E0"
+            android:textSize="18sp" />
+
+        <TextView
+            android:id="@+id/secondNote"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="@string/second_connect_note"
+            android:textColor="#B9A79A"
+            android:textSize="13sp" />
+    </LinearLayout>
+</FrameLayout>
