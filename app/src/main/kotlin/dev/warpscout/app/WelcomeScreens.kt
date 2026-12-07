@@ -106,6 +106,9 @@ class WelcomeScreens(
             override fun handleOnBackPressed() = back()
         })
         d.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        // Без анимации окна (просьба 08.12): «нажал — оно исчезло» должно быть буквально, а не через
+        // затухание системного диалога.
+        runCatching { d.window?.setWindowAnimations(0) }
         padForSystemBars(v.root)
         setupApps(v)
         setupSecond(v)
@@ -269,7 +272,7 @@ class WelcomeScreens(
         // подбора занимает их: списки приложений, набор по умолчанию, остановка туннеля), окно
         // висит на экране — «нажал, а оно думает». Поэтому продолжение — следующим кадром.
         val started = System.currentTimeMillis()
-        val run = Runnable {
+        val scenario = Runnable {
             val before = System.currentTimeMillis()
             runCatching { host.finished(how) }.onFailure { t ->
                 TunnelDebug.error("начальные экраны: " + SafeMode.describe(t))
@@ -283,9 +286,16 @@ class WelcomeScreens(
                 TunnelDebug.stage("начальные экраны: «$how» — закрытие ${finishedMs} мс, продолжение ${total - finishedMs} мс")
             }
         }
-        // post возвращает Boolean?, поэтому сравниваем с true: getOrDefault(false) оставил бы Boolean?.
-        val posted = runCatching { activity.window?.decorView?.post(run) }.getOrNull() == true
-        if (!posted) run.run()
+        // Окно обязано исчезнуть ДО сценария (просьба 08.12: «нажал — оно исчезло и начало выполнять
+        // сценарий»). Ждём не «post», а следующий кадр: снятие окна происходит в конце текущего, и
+        // сценарий, запущенный раньше, снова держал бы его на экране.
+        val start = Runnable { scenario.run() }
+        val frame = Runnable {
+            val again = runCatching { activity.window?.decorView?.post(start) }.getOrNull() == true
+            if (!again) scenario.run()
+        }
+        val queued = runCatching { activity.window?.decorView?.postOnAnimation(frame) }.getOrNull() == true
+        if (!queued) scenario.run()
     }
 
     private fun hideKeyboard(v: DialogWelcomeBinding) {

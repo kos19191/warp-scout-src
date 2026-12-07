@@ -552,6 +552,7 @@
     <string name="second_connect_title">Настраиваю второй выход</string>
     <string name="second_connect_note">Ключ Proton выдаётся только через туннель — до минуты. Ждать здесь, ничего нажимать не нужно.</string>
     <string name="second_connect_cancel">Отмена</string>
+    <string name="second_connect_state">Второй выход</string>
     <string name="second_connect_cancelled">Второй выход не настроен — можно позже: «Подключить второй выход (Proton)»</string>
     <string name="proton_hv_deferred">Proton просит подтвердить, что это не робот, — для этого нужно отдельное окно. Второй выход можно настроить вручную: «Подключить второй выход (Proton)».</string>
     <string name="proton_auto_setup_ready">Proton готов: второй выход включён — ChatGPT, Gemini и Grok идут через него</string>

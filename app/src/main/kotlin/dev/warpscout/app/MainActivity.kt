@@ -549,8 +549,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     override fun onPause() {
         screenResumed = false
-        // Экран автонастройки второго выхода — только пока приложение на виду.
-        runCatching { hideSecondConnect() }
         runCatching { LifeBeat.stop() }
         runCatching { TunnelDebug.stage("экран: ушёл с экрана (в фон или под шторку)") }
         // Свои сайты для «Доступности» — сохраняем и без кнопки «Сохранить»: набрал список и ушёл
@@ -582,8 +580,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // показывать настоящее состояние системы, а не то, что было до похода в настройки.
         runCatching { bindBatteryFree() }
         if (!uiReady()) return
-        // Экран второго выхода прятался в фоне (см. onPause): настройка ещё идёт — показываем снова.
-        if (protonAutoSetupInFlight) runCatching { showSecondConnect() }
         // Опрос нужен всегда, пока экран открыт: сервис сам переподнимает туннель после смены
         // сети, и кнопка должна это показывать. В фоне опрос выключен (см. onPause).
         //
@@ -971,15 +967,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Автоматическая настройка Proton идёт прямо сейчас: её итог покажем отдельной плашкой. */
     private var protonAutoSetupInFlight = false
 
-    /** Экран автонастройки второго выхода: кнопка с волновой сеткой и текст под ней (beta4-10.36). */
-    private var secondConnectDialog: androidx.appcompat.app.AppCompatDialog? = null
-    private var secondConnectHide: Runnable? = null
-    private var secondConnectViews: dev.warpscout.app.databinding.DialogSecondConnectBinding? = null
+    /** Идёт настройка второго выхода: волны вокруг главной кнопки и строки под ней (beta4-10.38). */
+    private var protonSetupOn = false
 
-    /** Последняя строка о ходе настройки — её же показываем, если экран открыли заново. */
-    private var secondConnectLastStatus = ""
+    /** Что сейчас делает Proton — строка под кнопкой, как шаг подбора. */
+    private var protonSetupStage = ""
 
-    /** Текущая автонастройка Proton: нужна, чтобы «Отмена» на экране действительно её останавливала. */
+    /** Страховка: ответа нет — возвращаем обычный вид, чтобы экран не остался «настраивающимся». */
+    private var protonSetupTimeout: Runnable? = null
+
+    /** Текущая автонастройка Proton: нужна, чтобы «Отмена» действительно её останавливала. */
     private var protonAutoConnect: ProtonConnect? = null
 
     /** Переключатель «без ограничений» обновляем программно — не считаем это действием человека. */
@@ -4179,7 +4176,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // «Остановить подбор» сначала спрашивает подтверждение (beta4-10.34, просьба 07.12):
         // кнопка стоит на виду и нажимается случайно, а подбор к этому моменту уже потратил минуты
         // и десятки проб — начинать заново дорого.
-        binding.btnStop.setOnClickListener { askStopScan() }
+        binding.btnStop.setOnClickListener {
+            if (protonSetupOn) cancelProtonSetup() else askStopScan()
+        }
 
         binding.poolGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -7863,7 +7862,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     private fun onSimpleOrbClick() {
         runCatching {
-            if (engine.running) {
+            if (protonSetupOn) {
+                // Пока настраивается второй выход, кнопка его и отменяет — как во время подбора.
+                cancelProtonSetup()
+            } else if (engine.running) {
                 // Идёт подбор — кнопка его останавливает, как «Остановить подбор» в расширенном виде.
                 binding.btnStop.performClick()
             } else {
@@ -7897,6 +7899,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * подбор — проценты, подключение — «нажмите, чтобы отменить», работает — время сессии.
      */
     private fun orbFace(snap: TunnelStatus?, up: Boolean, phase: Int, held: Boolean, linkBad: Boolean): OrbFace = when {
+        // Настройка второго выхода (beta4-10.38): на кнопке — то же «подключаюсь», что при подборе,
+        // под кнопкой — шаг Proton; нажатие на кнопку отменяет.
+        protonSetupOn -> OrbFace(
+            PowerOrbView.STATE_CONNECTING,
+            getString(R.string.second_connect_state),
+            getString(R.string.simple_tap_to_cancel)
+        )
         engine.running -> {
             // В кнопке — проценты кольца; что именно проверяется — строкой под кнопкой.
             val pct = (scanFraction * 100f).toInt()
@@ -7974,6 +7983,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         runCatching {
             s.simpleOrbView.setProgress(if (engine.running && scanFraction >= 0f) scanFraction else null)
             val activity = when {
+                protonSetupOn -> listOf(getString(R.string.second_connect_title), protonSetupStage)
+                    .filter { it.isNotBlank() }.joinToString("\n")
                 engine.running -> listOf(scanActivityText, getString(R.string.scan_time_estimate))
                     .filter { it.isNotBlank() }.joinToString("\n")
                 connecting -> serviceActivity(snap).ifBlank { connectActivityText }
@@ -8575,7 +8586,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun applyProtonResult(r: ProtonConnect.Result) {
         if (isFinishing || isDestroyed) return
-        hideSecondConnect()
+        runCatching { stopProtonSetupUi() }
         if (r.servers.isNotEmpty() && runCatching { SecondProton.save(this, r.servers) }.getOrDefault(false)) {
             TunnelDebug.stage("Proton: список серверов обновлён — ${r.servers.size} от Proton")
         }
@@ -9401,78 +9412,103 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     /**
-     * Proton рассказывает о ходе настройки сюда (beta4-10.37, просьба 08.12): окно «Второй выход через
-     * Proton» поверх анимации больше не показывается — те же строки идут под волновой сеткой, как на
-     * главном экране во время подбора точек.
+     * Ход настройки второго выхода — строками на главном экране (beta4-10.38, просьба 08.12): ни окон,
+     * ни отдельного экрана. Волновая сетка вокруг той же кнопки, что при подборе точек, и текст под
+     * ней: человек остаётся там же, где нажимал.
      */
     private val secondConnectStatus = object : ProtonConnect.Status {
         override fun say(text: String) {
-            secondConnectLastStatus = text
-            secondConnectViews?.let { v ->
-                runOnUiThread { runCatching { v.secondStatus.text = text } }
-            }
+            protonSetupStage = text
+            runOnUiThread { runCatching { renderProtonSetup() } }
         }
 
         override fun failed(text: String) {
             say(text)
-            // Ошибку видно несколько секунд, затем экран уходит: держать человека на неподвижной
-            // анимации незачем. Повтор по возвращении в приложение не открываем — попытка уже была.
+            // Ошибку видно несколько секунд, затем главный экран возвращается к обычному виду.
             protonAutoSetupInFlight = false
-            runCatching { hideSecondConnect(delayMs = 5_000L) }
             tunnelHandler.postDelayed({
-                runCatching { banner(getString(R.string.second_connect_cancelled)) }
-            }, 5_200L)
+                runCatching {
+                    if (protonSetupOn) stopProtonSetupUi()
+                    banner(getString(R.string.second_connect_cancelled))
+                }
+            }, 5_000L)
         }
+    }
+
+    /** Начали настройку второго выхода: волны у главной кнопки, строка под ней, «Отмена» на месте. */
+    private fun startProtonSetupUi() {
+        protonSetupOn = true
+        protonSetupStage = getString(R.string.proton_busy_anonymous)
+        runCatching {
+            binding.simple.simpleOrbView.waveConnect = true
+            binding.advOrbView.waveConnect = true
+        }
+        renderProtonSetup()
+        protonSetupTimeout?.let { tunnelHandler.removeCallbacks(it) }
+        val timeout = Runnable {
+            if (!protonSetupOn) return@Runnable
+            TunnelDebug.stage("Proton: ответа нет дольше $SECOND_CONNECT_MAX_MS мс — возвращаю обычный вид")
+            protonAutoConnect?.cancel()
+            protonAutoConnect = null
+            protonAutoSetupInFlight = false
+            runCatching { stopProtonSetupUi() }
+            runCatching { banner(getString(R.string.second_connect_cancelled)) }
+        }
+        protonSetupTimeout = timeout
+        tunnelHandler.postDelayed(timeout, SECOND_CONNECT_MAX_MS)
+    }
+
+    /** Настройка кончилась (успех, отмена или ошибка): обычный вид, волны убираем. */
+    private fun stopProtonSetupUi() {
+        protonSetupTimeout?.let { tunnelHandler.removeCallbacks(it) }
+        protonSetupTimeout = null
+        protonSetupOn = false
+        protonSetupStage = ""
+        runCatching {
+            binding.simple.simpleOrbView.waveConnect = false
+            binding.advOrbView.waveConnect = false
+            binding.textScanTimeEstimate.visibility = View.GONE
+            binding.progress.visibility = View.GONE
+            binding.btnStop.visibility = View.GONE
+            binding.btnStop.setText(R.string.btn_stop)
+        }
+        runCatching { updateSimple() }
+        runCatching { if (premium) updateAdvOrb() }
     }
 
     /**
-     * Экран «настраиваю второй выход» (beta4-10.36, просьба 07.12): вместо плашки — та же кнопка,
-     * что на главном экране, вокруг неё волновая сетка, ниже — текст про подключение. Живёт, пока
-     * идёт автонастройка Proton; если Proton так и не ответит — закрывается по таймауту, чтобы
-     * экран не остался навсегда.
+     * Строки о втором выходе — в те же места, где при подборе видно, что проверяется: «Настраиваю
+     * второй выход» и под ней шаг Proton.
      */
-    private fun showSecondConnect() {
-        if (isFinishing || isDestroyed) return
-        if (secondConnectDialog?.isShowing == true) return
+    private fun renderProtonSetup() {
+        if (!protonSetupOn || !::binding.isInitialized) return
+        val stage = protonSetupStage.ifBlank { getString(R.string.proton_busy_anonymous) }
         runCatching {
-            val d = androidx.appcompat.app.AppCompatDialog(this, Design.fullScreenTheme(this))
-            val v = dev.warpscout.app.databinding.DialogSecondConnectBinding.inflate(layoutInflater)
-            d.setContentView(v.root)
-            v.secondOrb.design = prefs.design
-            v.secondOrb.setState(PowerOrbView.STATE_CONNECTING)
-            v.secondOrb.waveConnect = true
-            v.secondStatus.text = secondConnectLastStatus
-            v.secondCancel.setOnClickListener {
-                protonAutoConnect?.cancel()
-                protonAutoConnect = null
-                hideSecondConnect()
-                runCatching { banner(getString(R.string.second_connect_cancelled)) }
+            val s = binding.simple
+            val activity = getString(R.string.second_connect_title) + "\n" + stage
+            if (s.simpleActivity.text.toString() != activity) s.simpleActivity.text = activity
+            s.simpleActivity.visibility = View.VISIBLE
+        }
+        runCatching {
+            if (binding.textStatus.text.toString() != getString(R.string.second_connect_title)) {
+                binding.textStatus.setText(R.string.second_connect_title)
             }
-            d.setCancelable(false)
-            d.show()
-            secondConnectDialog = d
-            secondConnectViews = v
-            secondConnectHide?.let { tunnelHandler.removeCallbacks(it) }
-            val hide = Runnable { hideSecondConnect() }
-            secondConnectHide = hide
-            tunnelHandler.postDelayed(hide, SECOND_CONNECT_MAX_MS)
-        }.onFailure { t ->
-            TunnelDebug.error("экран второго выхода не открылся: " + SafeMode.describe(t))
+            if (binding.textScanTimeEstimate.text.toString() != stage) binding.textScanTimeEstimate.text = stage
+            binding.textScanTimeEstimate.visibility = View.VISIBLE
+            binding.progress.visibility = View.VISIBLE
+            binding.btnStop.visibility = View.VISIBLE
+            binding.btnStop.isEnabled = true
+            binding.btnStop.setText(R.string.second_connect_cancel)
         }
     }
 
-    private fun hideSecondConnect(delayMs: Long = 0L) {
-        secondConnectHide?.let { tunnelHandler.removeCallbacks(it) }
-        secondConnectHide = null
-        if (delayMs > 0L) {
-            val hide = Runnable { hideSecondConnect() }
-            secondConnectHide = hide
-            tunnelHandler.postDelayed(hide, delayMs)
-            return
-        }
-        secondConnectViews = null
-        runCatching { secondConnectDialog?.dismiss() }
-        secondConnectDialog = null
+    /** «Отмена» на главном экране: останавливаем настройку второго выхода и возвращаем обычный вид. */
+    private fun cancelProtonSetup() {
+        protonAutoConnect?.cancel()
+        protonAutoConnect = null
+        protonAutoSetupInFlight = false
+        runCatching { stopProtonSetupUi() }
+        runCatching { banner(getString(R.string.second_connect_cancelled)) }
     }
 
     private fun launchAutomaticProtonConnect() {
@@ -9481,10 +9517,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Молчаливая пауза до минуты выглядела как «Proton не подтянулся» (beta4-10.29): человек
         // видел, что ChatGPT идёт через WARP, и не понимал, чего ждёт приложение. Показываем.
         protonAutoSetupInFlight = true
-        // Сначала экран с волновой сеткой и текстом; плашка — только если экран открыть не удалось.
-        showSecondConnect()
-        if (secondConnectDialog == null) runCatching { banner(getString(R.string.proton_auto_setup_running)) }
-        secondConnectLastStatus = getString(R.string.proton_busy_anonymous)
+        // Всё видно на главном экране: волны вокруг кнопки и шаг Proton строкой под ней (beta4-10.38).
+        startProtonSetupUi()
         protonAutoConnect = ProtonConnect(this, prefs, automaticAnonymous = true, status = secondConnectStatus) { result ->
             protonAutoConnect = null
             runCatching { applyProtonResult(result) }.onFailure { t ->
@@ -11158,6 +11192,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         sizeOrbSub(binding.advTimer, face.sub, 16f, 12f)
         val timerVisibility = if (face.sub.isBlank()) View.GONE else View.VISIBLE
         if (binding.advTimer.visibility != timerVisibility) binding.advTimer.visibility = timerVisibility
+        // Настройка второго выхода: строки под кнопкой, как при подборе, и «Отмена» на месте.
+        if (protonSetupOn) renderProtonSetup()
         // Работает — часы на кольце идут каждую секунду (опрос сервиса реже — раз в 3 с).
         val ticking = face.state == PowerOrbView.STATE_ON || face.state == PowerOrbView.STATE_ERROR
         if (ticking && !wasTicking) startSimpleTick()
