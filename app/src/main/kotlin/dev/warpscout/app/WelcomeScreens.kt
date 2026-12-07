@@ -264,12 +264,27 @@ class WelcomeScreens(
     private fun finish(how: String, then: () -> Unit) {
         views?.let { hideKeyboard(it) }
         dismiss()
-        runCatching { host.finished(how) }.onFailure { t ->
-            TunnelDebug.error("начальные экраны: " + SafeMode.describe(t))
+        // Окну нужно успеть исчезнуть (beta4-10.35). `dismiss()` только ставит снятие окна в очередь
+        // главного потока; если сразу после него занять поток на секунды (а подготовка первого
+        // подбора занимает их: списки приложений, набор по умолчанию, остановка туннеля), окно
+        // висит на экране — «нажал, а оно думает». Поэтому продолжение — следующим кадром.
+        val started = System.currentTimeMillis()
+        val run = Runnable {
+            val before = System.currentTimeMillis()
+            runCatching { host.finished(how) }.onFailure { t ->
+                TunnelDebug.error("начальные экраны: " + SafeMode.describe(t))
+            }
+            val finishedMs = System.currentTimeMillis() - before
+            runCatching(then).onFailure { t ->
+                TunnelDebug.error("начальные экраны: $how — " + SafeMode.describe(t))
+            }
+            val total = System.currentTimeMillis() - started
+            if (total >= 60) {
+                TunnelDebug.stage("начальные экраны: «$how» — закрытие ${finishedMs} мс, продолжение ${total - finishedMs} мс")
+            }
         }
-        runCatching(then).onFailure { t ->
-            TunnelDebug.error("начальные экраны: $how — " + SafeMode.describe(t))
-        }
+        val posted = runCatching { activity.window?.decorView?.post(run) }.getOrDefault(false)
+        if (!posted) run.run()
     }
 
     private fun hideKeyboard(v: DialogWelcomeBinding) {

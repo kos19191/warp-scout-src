@@ -9206,7 +9206,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (quickConnectKnownPoint()) return
             // Точки ещё нет — только что установили: тут подбор обязателен. Он сразу проверяет и
             // мобильную сеть, как и кнопка подключения (beta4-10.8).
-            startScan(autoConnect = true, mode = firstScanMode())
+            // Подготовка первого подбора тяжёлая (список приложений, набор по умолчанию, списки
+            // сайтов) и занимает секунды на главном потоке. Поэтому сначала говорим, что начали,
+            // и только следующим кадром запускаем — иначе экран после окна просто замирает
+            // (beta4-10.35).
+            banner(getString(R.string.scan_preparing))
+            tunnelHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                startScan(autoConnect = true, mode = firstScanMode())
+            }
         }
 
         override fun setupSecond() = beginAutomaticProtonSetup()
