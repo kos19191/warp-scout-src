@@ -273,7 +273,7 @@ class AutoTuner(
                 // должен рассказывать пользователю про точки, которые он даже не проверял.
                 val quickNotes = notes.toMutableList()
                 quickNotes += "Быстрый старт: сохранённые точки проверены заново, полный скан не понадобился."
-                val quick = tuneWith(narrow, progress, started, quickNotes, account, peerPublic, whitelistMode)
+                val quick = tuneWith(narrow, progress, started, quickNotes, account, peerPublic, whitelistMode, effectiveWeights)
                 val usable = quick.report.candidates.filter { it.usable }
                     .map { it.config.endpoint.render() }
                     .distinct()
@@ -298,11 +298,11 @@ class AutoTuner(
                 )
                 // Прежние точки полный подбор проверит подробно первыми (если они ответят).
                 val prior = (listOf(cached.endpoint) + cached.queue).distinct()
-                return tuneWith(spec.copy(priority = spec.priority + prior), progress, started, notes, account, peerPublic, whitelistMode)
+                return tuneWith(spec.copy(priority = spec.priority + prior), progress, started, notes, account, peerPublic, whitelistMode, effectiveWeights)
             }
         }
 
-        return tuneWith(spec, progress, started, notes, account, peerPublic, whitelistMode)
+        return tuneWith(spec, progress, started, notes, account, peerPublic, whitelistMode, effectiveWeights)
     }
 
     /**
@@ -387,7 +387,8 @@ class AutoTuner(
         notes: MutableList<String>,
         account: dev.warpscout.core.model.WarpAccount,
         peerPublic: ByteArray,
-        whitelistMode: Boolean = false
+        whitelistMode: Boolean = false,
+        effectiveWeights: Weights = Weights()
     ): TuningResult {
     val peerPublic = Crypto.unBase64(account.peerPublicB64)
 
@@ -799,7 +800,7 @@ class AutoTuner(
             val udp = wgProber.probe(ep, account, peerPub, null).stats
             val stats = EndpointStats(ep, udp.samples + tls, Verdict.bestOf(udp.bestVerdict, tls.verdict),
                 udp.replies + (if (tls.verdict == Verdict.TLS_OK) 1 else 0), udp.attempts + 1)
-            val parts = Scoring.evaluate(stats, null, 0, 0, Scoring.forPriority(spec.tunnelPriority))
+            val parts = Scoring.evaluate(stats, null, 0, 0, Weights.forPriority(spec.tunnelPriority))
             Candidate(buildConfig(spec, account, ep, JunkLibrary.tlsFixed(), parts.total), stats, parts)
         }.toList().sortedByDescending { it.score }
         // Здесь рукопожатий нет вовсе (нет ключа) — это догадка по TLS/UDP, и годность по ответу
