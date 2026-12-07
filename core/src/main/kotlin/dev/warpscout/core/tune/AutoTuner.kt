@@ -592,7 +592,7 @@ class AutoTuner(
     // --- фаза 2б: не встают ли данные через секунду ---------------------------------
     val frozenNames = ArrayList<String>()
     if (spec.dataProbe && spec.sustainTop > 0 && !progress.isCancelled()) {
-        sustainCheck(spec, candidates, account, peerPublic, progress, notes, frozenNames)
+        sustainCheck(spec, candidates, account, peerPublic, progress, notes, frozenNames, effectiveWeights)
     }
 
     val ordered = candidates.sortedByDescending { it.score }
@@ -693,7 +693,8 @@ class AutoTuner(
         peerPublic: ByteArray,
         progress: ProgressSink,
         notes: MutableList<String>,
-        frozenNames: MutableList<String>
+        frozenNames: MutableList<String>,
+        effectiveWeights: Weights = Weights()
     ) {
         val targets = sustainTargets(candidates, spec.sustainTop)
         if (targets.isEmpty()) return
