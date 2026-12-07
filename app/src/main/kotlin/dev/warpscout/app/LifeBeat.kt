@@ -34,6 +34,18 @@ object LifeBeat {
     @Volatile
     private var running = false
 
+    /**
+     * Как часто отмечаться главному потоку. Для экрана — раз в секунду (там всё равно горит
+     * подсветка и лишний вызов ничего не стоит), для сервиса — вчетверо реже пульса: сервис живёт
+     * всю ночь, и будить процессор шестьдесят раз в минуту ради отметки «жив» незачем
+     * (beta4-10.33). Порог «главный поток занят» считается от этого же шага.
+     */
+    @Volatile
+    private var tickMs = 1_000L
+
+    @Volatile
+    private var beatMs = 2_000L
+
     @Volatile
     private var lastMainTick = 0L
 
@@ -45,13 +57,14 @@ object LifeBeat {
     fun start(context: Context, intervalMs: Long = 2_000L) {
         if (running) return
         running = true
-        val app = context.applicationContext
+        beatMs = intervalMs
+        tickMs = if (intervalMs >= 10_000L) intervalMs / 4 else 1_000L
         lastMainTick = System.currentTimeMillis()
         val beat = object : Runnable {
             override fun run() {
                 if (!running) return
                 lastMainTick = System.currentTimeMillis()
-                main.postDelayed(this, 1_000L)
+                main.postDelayed(this, tickMs)
             }
         }
         tick = beat
@@ -60,7 +73,7 @@ object LifeBeat {
             while (running) {
                 runCatching { Thread.sleep(intervalMs) }
                 if (!running) break
-                runCatching { write(app) }
+                runCatching { write() }
             }
         }, "warpscout-lifebeat").apply { isDaemon = true; start() }
     }
@@ -81,7 +94,7 @@ object LifeBeat {
         return frames.take(12).joinToString("\n") { "    at " + it.toString() }
     }
 
-    private fun write(app: Context) {
+    private fun write() {
         val now = System.currentTimeMillis()
         val rt = Runtime.getRuntime()
         val used = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
@@ -94,19 +107,18 @@ object LifeBeat {
             .append(", нативная ").append(native).append(" МБ")
             .append(", потоков ").append(Thread.activeCount())
             .append(", шаг «").append(step.ifBlank { "—" }).append('»')
-        // Отметка старше двух секунд — главный поток занят: именно это система и называет ANR.
-        if (lag > 2_500L) line.append(", главный поток занят ").append(lag).append(" мс")
+        // Отметка старше шага отметок — главный поток занят: именно это система и называет ANR.
+        val lagLimit = tickMs + 2_500L
+        if (lag > lagLimit) line.append(", главный поток занят ").append(lag).append(" мс")
         TunnelDebug.stage(line.toString())
         // Зависший главный поток — это ANR, и система закрывает такое приложение. Чтобы не гадать,
         // какой именно код держит поток, печатаем его стек: по этим строкам видно виновника
-        // (beta4-10.26). Стек другого потока безопасно читать; чаще раза в четыре секунды — незачем.
-        if (lag > 2_500L && now - lastStackAt > 4_000L) {
+        // (beta4-10.26). Стек другого потока безопасно читать нечасто: не чаще двух пульсов подряд.
+        if (lag > lagLimit && now - lastStackAt > maxOf(4_000L, beatMs * 2)) {
             lastStackAt = now
             runCatching { TunnelDebug.stage("главный поток сейчас:\n" + mainStack()) }
         }
-        runCatching {
-            app.getSharedPreferences("crashes", Context.MODE_PRIVATE).edit()
-                .putLong("lastBeatAt", now).apply()
-        }
+        // Отметка времени в настройках убрана (beta4-10.33): её никто не читал, а запись файла
+        // каждые две секунды на экране и каждые пятнадцать в сервисе — чистая работа вхолостую.
     }
 }
