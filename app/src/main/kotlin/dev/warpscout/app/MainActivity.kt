@@ -138,6 +138,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Список вкладки «Туннелирование» построен с кнопками выхода — чтобы перестроить, когда это меняется. */
     private var appExitsShown = false
 
+    /** Панель «Туннели»: идёт построение, ждёт перестроения и когда строилась последний раз. */
+    private var embeddedPanelBusy = false
+    private var embeddedPanelDirty = false
+    private var embeddedPanelBuiltAt = 0L
+
     /**
      * Выбор файла конфига второго выхода (с 1.10.39): файл .conf, скачанный с сайта Proton, — без
      * копирования текста. Системное окно выбора файла: разрешений не нужно.
@@ -9351,10 +9356,32 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * тот же самый макет (`SheetAppsBinding`) и контроллер [bindTunnelingPanel], что и шторка
      * упрощённого экрана.
      */
+    /**
+     * Панель «Туннели» на вкладке [TAB_ROUTES] — самая дорогая часть экрана: разметка `sheet_apps`
+     * вставляется заново, а это 1,4 секунды главного потока (замерено на телефоне).
+     *
+     * beta4-10.27, по делу о зависаниях. Раньше панель строилась при **каждой** сборке экрана, даже
+     * когда открыта другая вкладка, и её же просили перестроить обработчики внутри неё. На медленном
+     * устройстве очередь главного потока переставала разгружаться: одно построение не успевало
+     * закончиться, а следом уже стояло следующее — экран переставал отвечать, система закрывала
+     * приложение (ANR), и в журнале оставалось только «главный поток занят 20033 мс».
+     *
+     * Теперь: на другой вкладке не строим (соберём при переходе), а повторные просьбы склеиваем —
+     * одно построение за раз, не чаще раза в полсекунды.
+     */
     private fun refreshEmbeddedTunnelingPanel() {
         if (!uiReady()) return
-        val host = binding.root.findViewWithTag<android.widget.FrameLayout>("embeddedTunnelingHost") ?: return
-        runCatching {
+        if (selectedTab != TAB_ROUTES) {
+            embeddedPanelDirty = true
+            return
+        }
+        if (embeddedPanelBusy) {
+            embeddedPanelDirty = true
+            return
+        }
+        embeddedPanelBusy = true
+        try {
+            val host = binding.root.findViewWithTag<android.widget.FrameLayout>("embeddedTunnelingHost") ?: return
             host.removeAllViews()
             val sheet = dev.warpscout.app.databinding.SheetAppsBinding.inflate(layoutInflater, host, false)
             host.addView(sheet.root)
@@ -9364,11 +9391,29 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 initialKind = embeddedTunnelKind,
                 onKindChanged = { embeddedTunnelKind = it },
                 onCancel = null,
-                onSaved = { refreshEmbeddedTunnelingPanel() }
+                onSaved = { markEmbeddedPanelDirty() }
             )
-        }.onFailure { t ->
+        } catch (t: Throwable) {
             TunnelDebug.error("встроенное «Туннелирование»: " + SafeMode.describe(t))
+        } finally {
+            embeddedPanelBusy = false
+            embeddedPanelBuiltAt = System.currentTimeMillis()
         }
+        if (embeddedPanelDirty) {
+            embeddedPanelDirty = false
+            tunnelHandler.postDelayed({ if (uiReady() && selectedTab == TAB_ROUTES) refreshEmbeddedTunnelingPanel() }, 600L)
+        }
+    }
+
+    /** Попросить перестроить панель «Туннели» — но не чаще, чем получится (см. [refreshEmbeddedTunnelingPanel]). */
+    private fun markEmbeddedPanelDirty() {
+        embeddedPanelDirty = true
+        if (embeddedPanelBusy) return
+        if (System.currentTimeMillis() - embeddedPanelBuiltAt < 600L) {
+            tunnelHandler.postDelayed({ if (uiReady() && selectedTab == TAB_ROUTES) refreshEmbeddedTunnelingPanel() }, 600L)
+            return
+        }
+        tunnelHandler.post { if (uiReady() && selectedTab == TAB_ROUTES) refreshEmbeddedTunnelingPanel() }
     }
 
     /**
