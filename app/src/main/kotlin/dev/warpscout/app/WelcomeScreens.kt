@@ -294,7 +294,12 @@ class WelcomeScreens(
             val again = runCatching { activity.window?.decorView?.post(start) }.getOrNull() == true
             if (!again) scenario.run()
         }
-        val queued = runCatching { activity.window?.decorView?.postOnAnimation(frame) }.getOrNull() == true
+        // postOnAnimation возвращает Unit, поэтому «получилось ли» считаем сами.
+        val queued = runCatching {
+            val decor = activity.window?.decorView ?: return@runCatching false
+            decor.postOnAnimation(frame)
+            true
+        }.getOrDefault(false)
         if (!queued) scenario.run()
     }
 
