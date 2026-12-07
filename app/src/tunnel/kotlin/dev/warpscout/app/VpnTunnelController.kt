@@ -307,12 +307,20 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
             }
             out
         } finally {
-            WarpVpnService.stop(context)
+            context.startService(Intent(context, WarpVpnService::class.java).apply {
+                action = "dev.warpscout.app.tunnel.STOP"
+                putExtra("byUser", false)
+            })
             CleanNetwork.bind(context)   // возвращаем «чистую» привязку для остатка подбора
         }
     }
 
-    override fun stop() = WarpVpnService.stop(context)
+    override fun stop() {
+        context.startService(Intent(context, WarpVpnService::class.java).apply {
+            action = "dev.warpscout.app.tunnel.STOP"
+            putExtra("byUser", false)
+        })
+    }
 
     /** Весь трафик в туннеле: иначе адрес замера мог оказаться вне маршрутов и мерил бы не то. */
     private fun fullTunnel(config: WarpConfig): Boolean =
