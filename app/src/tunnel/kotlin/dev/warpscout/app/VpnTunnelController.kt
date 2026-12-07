@@ -45,7 +45,23 @@ class VpnTunnelController(private val context: Context) : TunnelController {
             return false
         }
         // Сброс прошлого результата делает сам запуск сервиса.
-        WarpVpnService.start(context, config, requestedAt)
+        val text = dev.warpscout.core.config.WgConf.render(config)
+        val intent = Intent(context, WarpVpnService::class.java).apply {
+            action = "dev.warpscout.app.tunnel.START"
+            putExtra("conf", text)
+            if (requestedAt > 0L) putExtra("requestedAt", requestedAt)
+        }
+        val first = runCatching { context.startForegroundService(intent) }
+        if (first.isFailure) {
+            val why = first.exceptionOrNull()
+            TunnelState.status = "сервис не запустился: ${why?.message}"
+            TunnelDebug.error("сервис не запустился: ${why?.javaClass?.simpleName} ${why?.message}")
+            dev.warpscout.app.CrashLog.note(
+                context, "startForegroundService отказал: ${why?.javaClass?.simpleName}: ${why?.message}"
+            )
+            runCatching { context.startService(intent) }
+                .onFailure { TunnelState.status = "сервис не запустился: ${it.message}" }
+        }
         return true
     }
 
@@ -145,9 +161,19 @@ class VpnTunnelController(private val context: Context) : TunnelController {
         else -> "нажми «Включить туннель» ещё раз — перебор точек начнётся с другой пары адрес:порт"
     }
 
-    override fun stop() = WarpVpnService.stop(context)
+    override fun stop() {
+        context.startService(Intent(context, WarpVpnService::class.java).apply {
+            action = "dev.warpscout.app.tunnel.STOP"
+            putExtra("byUser", false)
+        })
+    }
 
-    override fun stopByUser() = WarpVpnService.stop(context, byUser = true)
+    override fun stopByUser() {
+        context.startService(Intent(context, WarpVpnService::class.java).apply {
+            action = "dev.warpscout.app.tunnel.STOP"
+            putExtra("byUser", true)
+        })
+    }
 
     override fun waitStopped(timeoutMs: Int): Boolean = WarpVpnService.waitDown(timeoutMs)
 
