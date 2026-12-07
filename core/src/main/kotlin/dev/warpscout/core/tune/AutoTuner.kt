@@ -90,7 +90,7 @@ data class TuningSpec(
     val enableIpv6Address: Boolean = true,
     /** Сколько точек проверять подробно (с профилями шума и лишними попытками). */
     val refineTop: Int = 10,
-    val checkBaselineResources: Boolean = true,
+    val checkBaselineResources: Boolean = false,
     val verifyThroughTunnel: Boolean = true,
     val tunnelSettleMs: Int = 6000,
     val namePrefix: String = "WARP-Auto",
@@ -120,7 +120,7 @@ data class TuningSpec(
      * Сколько лучших точек проверить долгой пробой данных (см. [WgProber.probeSustained]): идут
      * ли данные и через полторы секунды. 0 — не проверять.
      */
-    val sustainTop: Int = 4,
+    val sustainTop: Int = 2,
     /** Длина долгой пробы, мс. */
     val sustainMs: Int = WgProber.SUSTAIN_DEFAULT_MS,
     /**
@@ -147,7 +147,7 @@ data class TuningSpec(
      * см. [PointMix.forVerification]); после трёх проверка останавливается, если две точки уже
      * открыли не меньше 80% сайтов.
      */
-    val verifyTop: Int = PointMix.VERIFY_MAX
+    val verifyTop: Int = 2,
 )
 
 /**
