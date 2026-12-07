@@ -6,6 +6,7 @@ export const DEFAULT_ANIMATIONS: AnimationConfig = {
   flash: 'auto',
   connectedIdle: 'static',
   routeMap: 'pulses',
+  halo: 'auto',
   speed: 1.0,
   glowIntensity: 1.0,
 };

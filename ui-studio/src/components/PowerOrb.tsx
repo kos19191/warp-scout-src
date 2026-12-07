@@ -106,6 +106,48 @@ function drawGlowDot(
   ctx.fill();
 }
 
+/**
+ * Облако точек вокруг кнопки (просьба 07.12 — «как на картинке»).
+ *
+ * Точки лежат на оболочке вокруг кольца, от кромки кнопки до чуть дальше внешнего кольца.
+ * Яркость каждой — произведение трёх множителей:
+ *  • «волокно» по углу (24 струи с изгибом) — из-за него видно переплетение, а не ровную россыпь;
+ *  • спад к кнопке и к краю — облако гуще посередине кольца;
+ *  • бегущая волна по времени — то самое «переливание».
+ *
+ * Точки считаются один раз при загрузке модуля: пересоздавать их на кадр — это единственный способ
+ * не уложиться в 60 кадров.
+ */
+interface CloudDot {
+  a: number;
+  rk: number;
+  size: number;
+  phase: number;
+  hot: number;
+}
+
+const CLOUD_DOTS: CloudDot[] = (() => {
+  // Свой генератор вместо Math.random: облако должно быть одинаковым при каждой перерисовке,
+  // иначе кнопка «дрожит» при смене состояния.
+  let seed = 20261207;
+  const rand = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const out: CloudDot[] = [];
+  for (let i = 0; i < 3200; i++) {
+    out.push({
+      a: rand() * TAU,
+      // 0.55 — у внутренней кромки, 1.07 — внешняя рваная граница; пик плотности у 0.92.
+      rk: 0.55 + 0.52 * Math.pow(rand(), 0.9),
+      size: 0.42 + Math.pow(rand(), 2.6) * 1.7,
+      phase: rand() * TAU,
+      hot: rand(),
+    });
+  }
+  return out;
+})();
+
 function drawArcWithTrail(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -287,6 +329,51 @@ export function PowerOrb({
         ctx.beginPath();
         ctx.arc(cx, cy, outer, 0, TAU);
         ctx.fill();
+      }
+
+      // 1.5 Облако точек вокруг кнопки (просьба 07.12). Ореол выше — мягкое свечение, это —
+      //     сами точки: они «переливаются», пока идёт подключение (Proton, подбор), и тихо дышат,
+      //     когда туннель уже поднят. В выключенном состоянии облако есть, но серое и тусклое.
+      const haloKind = animations.halo ?? 'auto';
+      const haloOn = haloKind === 'dot_cloud' || (haloKind === 'auto' && design === 'premium');
+      if (haloOn) {
+        const cloudBase = (connecting ? 1.0 : on ? 0.78 : scanning ? 0.85 : 0.5) * Math.max(0.5, glowK);
+        const cloudRot = t * (connecting ? 0.34 : on ? 0.12 : scanning ? 0.3 : 0.04);
+        const waveSpeed = connecting ? 2.1 : on ? 1.0 : 0.5;
+        const cool = dark ? '#78808C' : '#9AA1AA';
+        const warm = acc;
+        const spark = partner;
+        const lit = on || connecting || scanning;
+        for (const d of CLOUD_DOTS) {
+          const swirl = 0.35 * Math.sin(d.rk * 4.2 - t * 0.15);
+          const a = d.a + cloudRot * (0.2 + 0.6 * d.rk) + swirl;
+          // Волокна: 24 струи, чуть изогнутые — там, где струя, точкам ярче.
+          const fiber = Math.pow(Math.abs(Math.sin(a * 12 + 0.8 * Math.sin(a * 3 + d.phase * 0.2))), 1.6);
+          const falloff = Math.max(0, 1 - Math.pow(Math.abs(d.rk - 0.92) / 0.34, 1.8));
+          const shimmer =
+            Math.sin(a * 2 + d.phase + t * waveSpeed) * 0.5 +
+            Math.sin(a * 5 - t * waveSpeed * 1.3 + d.phase * 1.7) * 0.3 +
+            Math.sin(d.rk * 20 + t * 0.9) * 0.2;
+          const k = (0.35 + 0.65 * fiber) * (0.25 + 0.75 * falloff) * (0.6 + 0.4 * (0.5 + 0.5 * shimmer));
+          const rr = outer * d.rk * (1 + 0.02 * Math.sin(t * 1.1 + d.phase));
+          const x = cx + Math.cos(a) * rr;
+          const y = cy + Math.sin(a) * rr * 0.96;
+          const alpha = cloudBase * 1.15 * k;
+          if (alpha < 0.02) continue;
+          const dotR = d.size * u * (0.7 + 0.7 * k);
+          const color = lit ? (d.hot > 0.94 ? spark : warm) : cool;
+          ctx.fillStyle = rgba(color, alpha);
+          ctx.beginPath();
+          ctx.arc(x, y, dotR, 0, TAU);
+          ctx.fill();
+          // Свечение — только у редких самых ярких точек: иначе кадр превращается в пятно.
+          if (k > 0.55 && lit && d.hot > 0.85) {
+            ctx.fillStyle = rgba(warm, alpha * 0.14);
+            ctx.beginPath();
+            ctx.arc(x, y, dotR * 3.0, 0, TAU);
+            ctx.fill();
+          }
+        }
       }
 
       // 2. Outer Backdrop Effects (Scanning / Connecting)
@@ -608,6 +695,7 @@ export function PowerOrb({
         connecting ||
         scanning ||
         flashing ||
+        haloOn ||
         (on && animations.connectedIdle !== 'static');
 
       if (needsLoop) {

@@ -80,6 +80,15 @@ export type ScanningAnimKind =
   | 'classic_progress'
   | 'none';
 
+/**
+ * Облако оранжевых точек вокруг кнопки (просьба 07.12): «как на картинке, облако точек переливается».
+ * Работает поверх существующего ореола, не заменяя его.
+ *  auto       — как в дизайне: в «Премиуме» включено, в остальных дизайнах нет;
+ *  dot_cloud  — включить в любом дизайне;
+ *  none       — выключено.
+ */
+export type HaloAnimKind = 'auto' | 'dot_cloud' | 'none';
+
 export type FlashAnimKind =
   | 'auto'
   | 'shield_wave'
@@ -98,6 +107,8 @@ export interface AnimationConfig {
   flash: FlashAnimKind;
   connectedIdle: ConnectedIdleAnimKind;
   routeMap: RouteMapAnimKind;
+  /** Облако точек вокруг кнопки (см. [HaloAnimKind]). */
+  halo: HaloAnimKind;
   speed: number;           // 0.4 .. 2.5 (1.0 default)
   glowIntensity: number;   // 0 .. 1.8 (1.0 default)
   accentOverride?: string;

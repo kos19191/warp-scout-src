@@ -6,6 +6,7 @@ import type {
   ConnectedIdleAnimKind,
   ConnectingAnimKind,
   FlashAnimKind,
+  HaloAnimKind,
   MediaConfig,
   OrbCenterMode,
   RouteMapAnimKind,
@@ -248,6 +249,23 @@ export function VisualStudioPanel({
             <option value="breathe">Мягкое дыхание ореола</option>
             <option value="slow_orbit">Медленный световой блик по кольцу</option>
           </select>
+        </div>
+
+        <div className="insp-field">
+          <label className="insp-label">Облако точек вокруг кнопки (как на картинке)</label>
+          <select
+            className="insp-select"
+            value={animations.halo ?? 'auto'}
+            onChange={(e) => onChangeAnimations({ halo: e.target.value as HaloAnimKind })}
+          >
+            <option value="auto">По дизайну (в «Премиуме» включено)</option>
+            <option value="dot_cloud">Включить во всех дизайнах</option>
+            <option value="none">Без облака (только ореол)</option>
+          </select>
+          <div className="insp-hint">
+            Точки «переливаются», пока идёт подключение (Proton, подбор), и тихо дышат, когда
+            туннель уже поднят. В выключенном состоянии облако серое и тусклое — как на картинке.
+          </div>
         </div>
 
         <div className="insp-field">

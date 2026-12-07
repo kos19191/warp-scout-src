@@ -1534,6 +1534,14 @@ body,
   border-color: var(--st-accent);
 }
 
+/* Пояснение под полем настройки (например, про облако точек вокруг кнопки). */
+.insp-hint {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--st-muted);
+  opacity: 0.85;
+}
+
 .insp-section-box {
   background: var(--st-bg);
   border: 1px solid var(--st-border);
