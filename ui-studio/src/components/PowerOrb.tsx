@@ -107,35 +107,142 @@ function drawGlowDot(
 }
 
 /**
- * «Сеть на воде» вокруг кнопки (просьба 07.12, четвёртая версия).
+ * «3D-волновая сетка» вокруг кнопки (просьба 07.12, финальная формулировка: вид сверху на
+ * круговую волновую сетку из светящихся оранжевых и медных микроточек, колышется и пульсирует
+ * как звуковая волна, вокруг тёмной круглой кнопки, на чистом чёрном фоне).
  *
- * Две семьи линий — кольца и лучи — искажаются ОДНИМ полем смещений, поэтому их пересечения
- * совпадают и рисунок читается как сетка, а не как две наложенные картинки. Поле — сумма четырёх
- * волн по углу плюс мелкая рябь; амплитуда растёт к краю, отчего силуэт мнётся лепестками.
- * Поверх сетки бегут волны света (мелкая и крупная), поэтому она лежит, как на воде.
+ * Как устроено. Сетка — кольца и лучи из микроточек. Высота поверхности в каждой точке считается
+ * суммой расходящихся круговых волн («звук»), мелкой ряби и общего пульса; высота задаёт яркость
+ * и размер точки: гребень светится, провал почти гаснет. Отсюда объём — сверху видно рельеф.
  *
- * Рисуется пунктирными линиями (setLineDash), а не отдельными точками: точек на кадр вышло бы
- * около 40 000, а линий — 46 колец + 280 лучей. Выглядит так же, считается в разы дешевле.
+ * Бесшовный цикл: все частоты кратны 2π/12 с, поэтому через 12 секунд картинка в точности та же
+ * и повтор идёт без стыка.
  *
- * Показывается только пока идёт подключение (в приложении — настройка Proton).
+ * Как рисуется. Микроточек на кадр ~30 000 — отдельными arc() это дорого, поэтому сетка
+ * собирается в один ImageData (аддитивно, точка к точке) и накладывается на холст в режиме
+ * «lighter». Чёрный фон при этом ничего не добавляет, а свечение складывается само.
  */
-const NET_RINGS = 46;
-const NET_SPOKES = 280;
+const WAVE_LOOP_S = 12;
+const WAVE_W0 = TAU / WAVE_LOOP_S;
 
-/**
- * Смещение точки сети. [theta] — угол, [r] — радиус, [f] — 0 у кнопки … 1 у внешнего края.
- * Возвращает угол, радиус и величину «лепестка» (нужна для волн света).
- */
-function netWarp(theta: number, r: number, t: number, f: number): [number, number, number] {
-  const p =
-    0.55 * Math.sin(7 * theta + 0.9 + t * 0.11) +
-    0.3 * Math.sin(11 * theta - 0.7 - t * 0.07) +
-    0.17 * Math.sin(3 * theta + 1.9 + t * 0.05) +
-    0.12 * Math.sin(17 * theta + f * 3.1 - t * 0.2);
-  const rr = r * (1 + (0.015 + 0.14 * Math.pow(f, 1.3)) * p);
-  // Лучи чуть подкручиваются — сетка не выглядит бумажной.
-  const tt = theta + 0.06 * Math.sin(f * 5.5 - t * 0.35) * Math.sin(2 * theta + 1.2);
-  return [tt, rr, p];
+interface WaveDot {
+  rn: number; // радиус в долях половины холста
+  th: number;
+  cos: number;
+  sin: number;
+  copper: boolean;
+}
+
+/** Высота поверхности: расходящиеся круги (как звук) + мелкая рябь + общий пульс. */
+function waveHeight(rn: number, th: number, t: number): number {
+  const env = Math.min(1, Math.max(0, (rn - 0.3) / 0.7)); // у кнопки спокойнее
+  const wave =
+    0.52 * Math.sin(6.0 * TAU * rn - 2 * WAVE_W0 * t) +
+    0.34 * Math.sin(2.6 * TAU * rn + 3 * WAVE_W0 * t + 2 * th) +
+    0.22 * Math.sin(9 * TAU * rn - 5 * WAVE_W0 * t + 3 * th) +
+    0.26 * Math.sin(4 * th + WAVE_W0 * t) +
+    0.16 * Math.sin(7 * th - 2 * WAVE_W0 * t + 1.3);
+  const pulse = 0.78 + 0.22 * Math.sin(WAVE_W0 * t);
+  return wave * env * pulse;
+}
+
+const WAVE_ORANGE: [number, number, number] = [255, 138, 31];
+const WAVE_COPPER: [number, number, number] = [184, 115, 51];
+const WAVE_HOT: [number, number, number] = [255, 201, 138];
+
+/** Слой сетки: свой холст того же размера, считается точками в ImageData. */
+interface WaveLayer {
+  canvas: HTMLCanvasElement;
+  draw: (t: number, glow: number) => void;
+}
+
+function makeWaveLayer(size: number, dpr: number): WaveLayer | null {
+  const px = Math.max(64, Math.round(size * dpr));
+  const canvas = document.createElement('canvas');
+  canvas.width = px;
+  canvas.height = px;
+  const octx = canvas.getContext('2d');
+  if (!octx) return null;
+  const img = octx.createImageData(px, px);
+  const words = new Uint32Array(img.data.buffer);
+  const u = size / 318;
+  const half = px / 2;
+
+  // Точки сетки: кольца и лучи. Шаг ~2,8 пикселя — на экране это «микроточки», но линии видны.
+  const STEP = 2.8 * dpr;
+  const RINGS = 36;
+  const SPOKES = 150;
+  const rIn = 0.5;
+  const rOut = 0.985;
+  const dots: WaveDot[] = [];
+  for (let i = 0; i < RINGS; i++) {
+    const rn = rIn + (rOut - rIn) * Math.pow(i / (RINGS - 1), 0.95);
+    const count = Math.max(24, Math.round((TAU * rn * half) / STEP));
+    for (let k = 0; k < count; k++) {
+      const th = (k / count) * TAU;
+      dots.push({ rn, th, cos: Math.cos(th), sin: Math.sin(th), copper: k % 3 === 0 });
+    }
+  }
+  for (let j = 0; j < SPOKES; j++) {
+    const th = (j / SPOKES) * TAU;
+    const cos = Math.cos(th);
+    const sin = Math.sin(th);
+    const steps = Math.max(8, Math.round(((rOut - rIn) * half) / STEP));
+    for (let k = 0; k <= steps; k++) {
+      const rn = rIn + ((rOut - rIn) * k) / steps;
+      dots.push({ rn, th, cos, sin, copper: j % 4 === 0 });
+    }
+  }
+
+  const plot = (x: number, y: number, rad: number, col: [number, number, number], a: number) => {
+    const r0 = Math.max(0.5, rad);
+    const x0 = Math.round(x);
+    const y0 = Math.round(y);
+    const ri = Math.ceil(r0);
+    for (let dy = -ri; dy <= ri; dy++) {
+      const yy = y0 + dy;
+      if (yy < 0 || yy >= px) continue;
+      const row = yy * px;
+      for (let dx = -ri; dx <= ri; dx++) {
+        const xx = x0 + dx;
+        if (xx < 0 || xx >= px) continue;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (d > r0) continue;
+        const k = a * (1 - 0.55 * (d / r0));
+        if (k <= 0.02) continue;
+        const idx = row + xx;
+        const cur = words[idx];
+        const cr = cur & 255;
+        const cg = (cur >> 8) & 255;
+        const cb = (cur >> 16) & 255;
+        const nr = Math.min(255, cr + col[0] * k) | 0;
+        const ng = Math.min(255, cg + col[1] * k) | 0;
+        const nb = Math.min(255, cb + col[2] * k) | 0;
+        words[idx] = 0xff000000 | (nb << 16) | (ng << 8) | nr;
+      }
+    }
+  };
+
+  const draw = (t: number, glow: number) => {
+    words.fill(0xff000000);
+    const tt = t % WAVE_LOOP_S;
+    for (const d of dots) {
+      const z = waveHeight(d.rn, d.th, tt);
+      const zn = Math.min(1, Math.max(0, z * 0.5 + 0.5));
+      if (zn < 0.1) continue; // в провале точки почти не видно — экономим и показываем рельеф
+      const bend =
+        1 + 0.05 * Math.sin(3 * d.th + WAVE_W0 * tt + 1.1) + 0.03 * Math.sin(5 * d.th - 1.5 * WAVE_W0 * tt);
+      const rr = half * d.rn * bend * (1 + 0.012 * z);
+      const x = half + d.cos * rr;
+      const y = half + d.sin * rr;
+      const col = zn > 0.84 ? WAVE_HOT : d.copper ? WAVE_COPPER : WAVE_ORANGE;
+      const alpha = (0.03 + 0.97 * Math.pow(zn, 2.2)) * Math.min(1, glow) * 0.9;
+      plot(x, y, (0.45 + 1.45 * zn) * u * dpr, col, alpha);
+    }
+    octx.putImageData(img, 0, 0);
+  };
+
+  return { canvas, draw };
 }
 
 function drawArcWithTrail(
@@ -267,6 +374,8 @@ export function PowerOrb({
     canvas.width = Math.round(size * dpr);
     canvas.height = Math.round(size * dpr);
 
+    const waveLayer = makeWaveLayer(size, dpr);
+
     let raf = 0;
     let running = true;
 
@@ -279,9 +388,34 @@ export function PowerOrb({
 
     const render = (now: number) => {
       if (!running) return;
+
+      // Облако-сетка — только пока идёт подключение (в приложении: настройка Proton, просьба
+      // 07.12). Чтобы ей было куда расти, кнопка на это время рисуется мельче.
+      const haloKind = animations.halo ?? 'auto';
+      const haloWanted = haloKind === 'dot_cloud' || (haloKind === 'auto' && design === 'premium');
+      const cloudOn = haloWanted && simState === 'connecting';
+      // Кнопка уменьшается и возвращается плавно, а не прыжком: сетка раскрывается, кнопка
+      // отходит вглубь — и так же плавно обратно, когда подключение закончилось.
+      const targetScale = cloudOn ? 0.62 : 1;
+      shrinkRef.current += (targetScale - shrinkRef.current) * 0.12;
+      if (Math.abs(targetScale - shrinkRef.current) < 0.005) shrinkRef.current = targetScale;
+      const shrink = shrinkRef.current;
+      const cloudShown = haloWanted && shrink < 0.985;
+
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, size, size);
+
+      // Волновая сетка — до кнопки и аддитивно: чёрное на чёрном ничего не добавляет,
+      // а перекрытия точек складываются в свечение.
+      if (waveLayer && cloudShown) {
+        waveLayer.draw(((now % (WAVE_LOOP_S * 1000)) / 1000) * spd, glowK);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = Math.min(1, Math.max(0, (1 - shrink) / (1 - 0.62)));
+        ctx.drawImage(waveLayer.canvas, 0, 0, size, size);
+        ctx.restore();
+      }
 
       const cx = size / 2;
       const cy = size / 2;
@@ -297,18 +431,6 @@ export function PowerOrb({
       const connecting = simState === 'connecting';
       const on = simState === 'on';
 
-      // Облако-«цветок» — только пока идёт подключение (в приложении: настройка Proton, просьба
-      // 07.12). Чтобы ему было куда расти, кнопка на это время рисуется мельче.
-      const haloKind = animations.halo ?? 'auto';
-      const haloWanted = haloKind === 'dot_cloud' || (haloKind === 'auto' && design === 'premium');
-      const cloudOn = haloWanted && connecting;
-      // Кнопка уменьшается и возвращается плавно, а не прыжком: облако раскрывается, кнопка
-      // отходит вглубь — и так же плавно обратно, когда подключение закончилось.
-      const targetScale = cloudOn ? 0.62 : 1;
-      shrinkRef.current += (targetScale - shrinkRef.current) * 0.12;
-      if (Math.abs(targetScale - shrinkRef.current) < 0.005) shrinkRef.current = targetScale;
-      const shrink = shrinkRef.current;
-      const cloudShown = haloWanted && shrink < 0.985;
       // Всё, что было раньше, рисуем в уменьшенном масштабе вокруг центра.
       ctx.save();
       if (shrink < 0.999) {
@@ -659,82 +781,6 @@ export function PowerOrb({
 
       // Уменьшение кнопки (см. cloudShown) закончилось: облако рисуем в полном масштабе холста.
       ctx.restore();
-
-      // «Сеть на воде»: кольца и лучи по одному полю смещений, пунктиром.
-      if (cloudShown) {
-        const warm = acc;
-        const spark = partner;
-        // Пока подключение идёт — сеть полная; на обратном пути тает вместе с кнопкой.
-        const cloudFade = Math.min(1, Math.max(0, (1 - shrink) / (1 - 0.62)));
-        const rIn = 0.5 * outer;
-        const rOut = 0.96 * outer;
-        const dash = Math.max(1.1, 1.5 * u);
-        const gap = Math.max(1.6, 2.3 * u);
-        ctx.setLineDash([dash, gap]);
-        ctx.lineCap = 'round';
-        const glow = Math.min(1, Math.max(0.5, glowK));
-        // Яркость точки сети: мелкая волна + крупные «заливы» света.
-        const alphaAt = (crest: number, big: number, k: number) =>
-          Math.min(1, 1.35 * (0.15 + 0.85 * crest) * big * k) * cloudFade * glow;
-
-        // 1) кольца
-        const RING_SEG = 12;
-        for (let i = 0; i < NET_RINGS; i++) {
-          const f = i / (NET_RINGS - 1);
-          const baseR = rIn + (rOut - rIn) * Math.pow(f, 0.92);
-          for (let seg = 0; seg < RING_SEG; seg++) {
-            const u0 = (seg / RING_SEG) * TAU;
-            const u1 = ((seg + 1) / RING_SEG) * TAU;
-            const um = (u0 + u1) / 2;
-            const [, , p] = netWarp(um, baseR, t, f);
-            const crest = 0.5 + 0.5 * Math.sin(5 * um + f * 11 - t * 0.75 + p * 2.0);
-            const big = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(2 * um + 0.7 + t * 0.22 + f * 2.2));
-            const alpha = alphaAt(crest, big, 0.95);
-            if (alpha < 0.03) continue;
-            ctx.strokeStyle = rgba(crest > 0.85 ? spark : warm, alpha);
-            ctx.lineWidth = Math.max(0.8, 0.85 * u);
-            ctx.beginPath();
-            for (let q = 0; q <= 12; q++) {
-              const uu = u0 + ((u1 - u0) * q) / 12;
-              const [tt, rr] = netWarp(uu, baseR, t, f);
-              const px = cx + Math.cos(tt) * rr;
-              const py = cy + Math.sin(tt) * rr * 0.97;
-              if (q === 0) ctx.moveTo(px, py);
-              else ctx.lineTo(px, py);
-            }
-            ctx.stroke();
-          }
-        }
-
-        // 2) лучи — от кнопки к краю, с шагом как у колец: тогда это сетка.
-        const SPOKE_SEG = 4;
-        for (let j = 0; j < NET_SPOKES; j++) {
-          const th0 = (j / NET_SPOKES) * TAU;
-          for (let seg = 0; seg < SPOKE_SEG; seg++) {
-            const f0 = seg / SPOKE_SEG;
-            const f1 = (seg + 1) / SPOKE_SEG;
-            const fm = (f0 + f1) / 2;
-            const [, , p] = netWarp(th0, rIn + (rOut - rIn) * fm, t, fm);
-            const crest = 0.5 + 0.5 * Math.sin(5 * th0 + fm * 11 - t * 0.75 + p * 2.0);
-            const big = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(2 * th0 + 0.7 + t * 0.22 + fm * 2.2));
-            const alpha = alphaAt(crest, big, 0.85);
-            if (alpha < 0.03) continue;
-            ctx.strokeStyle = rgba(crest > 0.85 ? spark : warm, alpha);
-            ctx.lineWidth = Math.max(0.7, 0.75 * u);
-            ctx.beginPath();
-            for (let q = 0; q <= 8; q++) {
-              const ff = f0 + ((f1 - f0) * q) / 8;
-              const [tt, rr] = netWarp(th0, rIn + (rOut - rIn) * ff, t, ff);
-              const px = cx + Math.cos(tt) * rr;
-              const py = cy + Math.sin(tt) * rr * 0.97;
-              if (q === 0) ctx.moveTo(px, py);
-              else ctx.lineTo(px, py);
-            }
-            ctx.stroke();
-          }
-        }
-        ctx.setLineDash([]);
-      }
 
       const needsLoop =
         connecting ||
