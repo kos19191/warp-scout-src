@@ -674,10 +674,11 @@ class AutoTuner(
         )
         val verified = ArrayList<Candidate>()
         val tv: TunnelVerifier = tunnel
-        for (cand in toVerify) {
+        for ((idx, cand) in toVerify.withIndex()) {
             if (progress.isCancelled()) break
             // Две «сильные» точки (≥80% сайтов) среди трёх проверенных — дальше не проверяем.
             if (PointMix.enough(verified.map { it.resourcesOk }, spec.resources.size)) break
+            progress.progress(idx, toVerify.size, "проверка сайтов · ${cand.config.endpoint.render()}")
             val results = runCatching {
                 tv.verify(cand.config, spec.resources, spec.tunnelSettleMs) { progress.isCancelled() }
             }

@@ -4689,9 +4689,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // подтвердился и пошёл полный поиск).
         val part = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
         val next = when {
-            current.startsWith("первичный") -> 0.03f + 0.42f * part
-            current.startsWith("проверка на заморозку") -> 0.85f + 0.12f * part
-            else -> 0.45f + 0.40f * part
+            current.startsWith("первичный") -> 0.03f + 0.32f * part
+            current.startsWith("проверка на заморозку") -> 0.65f + 0.10f * part
+            current.startsWith("проверка сайтов") -> 0.75f + 0.24f * part
+            else -> 0.35f + 0.30f * part
         }
         scanFraction = if (next >= scanFraction || next < scanFraction - 0.25f) next else scanFraction
         scanActivityText = scanActivityFor(done, total, current)
@@ -4704,6 +4705,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return when {
             current.startsWith("первичный") ->
                 if (total > 0) getString(R.string.simple_act_scan, done, total) else getString(R.string.simple_act_start)
+            current.startsWith("проверка сайтов") ->
+                parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { "проверка сайтов · $it" }
+                    ?: "проверка сайтов"
             current.startsWith("проверка на заморозку") ->
                 parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { getString(R.string.simple_act_sustain, it) }
                     ?: getString(R.string.simple_act_sustain_done)
