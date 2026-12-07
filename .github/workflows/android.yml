@@ -15,6 +15,10 @@ on:
         description: "Тег релиза (пусто → latest-preview)"
         required: false
         default: ""
+      restore_releases:
+        description: "Вернуть удалённые релизы из артефактов прошлых прогонов: «тег прогон полный-sha» через запятую (пусто — обычная сборка)"
+        required: false
+        default: ""
 
 # Один прогон на ветку: новый пуш отменяет предыдущий, чтобы не жечь минуты.
 concurrency:
@@ -28,6 +32,8 @@ permissions:
 jobs:
   core:
     name: "Ядро: самопроверка + интеграция с фейковым эндпоинтом"
+    # Восстановление релизов (см. job «restore») ничего не собирает — сборку пропускаем.
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -88,6 +94,47 @@ jobs:
           need /tmp/selftest.log "сеть: повтор ушёл раньше общего окна (быстро)"
           need /tmp/selftest.log "сеть: данные идут после потери инициации"
           need /tmp/integration.log "integration: сессия пересогласована автоматически"
+          # Метка времени в инициации (TAI64N): свой сервер отвергает инициацию с меткой не новее прошлой.
+          need /tmp/selftest.log "метка времени: инициации подряд (в одну миллисекунду) строго растут"
+          need /tmp/selftest.log "rekey: метка времени каждой инициации новее прошлой"
+          # «Подключено» = данные ходят: мягкий порог подозрения и честный разбор ответа Cloudflare.
+          need /tmp/selftest.log "подозрение: 8 пакетов и 15 с без ответа — пора проверить связь"
+          need /tmp/selftest.log "trace: мимо WARP так и называется"
+          # Вход в Proton (1.10.44-beta5): SRP байт в байт как у Proton и подпись модуля их ключом.
+          need /tmp/selftest.log "Proton: доказательство клиента M1 как у python-proton-core"
+          need /tmp/selftest.log "Proton: подменённый текст модуля отвергнут"
+          # Обходной путь Proton (1.10.46): посредники по TXT через DoH, ключи сертификатов закреплены.
+          need /tmp/selftest.log "Proton: прямые адреса молчат — сессия через посредника, с закреплёнными ключами"
+          # 1.10.49-beta1: переставленные пакеты не теряются (RFC 6479); AmneziaWG 3 и ключи vpn:// во втором выходе.
+          need /tmp/selftest.log "transport: переупорядоченный UDP-пакет принят (RFC 6479)"
+          need /tmp/selftest.log "AmneziaWG 3: сервер (как amneziawg-go) разбирает инициацию — тип H1, mac1 сходится"
+          need /tmp/selftest.log "ключ vpn:// (AmneziaVPN): AmneziaWG — конфиг извлечён"
+          # 1.10.49-beta2: «режут DPI или адрес» — приёмы ByeDPI против своего сервера TLS и «эмулятора DPI»;
+          # подбор — точки из разных семейств адресов (8.*, 162.*, 188.*), быстрый старт — от 75% сайтов.
+          need /tmp/selftest.log "DPI: эмулятор DPI — с двумя записями TLS открывается, итог «режет DPI, обход поможет»"
+          need /tmp/selftest.log "DPI: свой сервер TLS — «две записи TLS» сервер собирает в обычное соединение"
+          need /tmp/selftest.log "DPI: перестановка — первый кусок с TTL 1, затем TTL обратно 64"
+          need /tmp/selftest.log "изнутри: 8.*, 188.*, 162.*, затем новая подсеть 8.* — а не три московских подряд"
+          need /tmp/selftest.log "быстрый старт: 5 из 8 (как через DME без YouTube и Telegram) — не подтверждается"
+          # 1.10.49-beta3: обход DPI в туннеле — свой конец TCP, сервер за «эмулятором DPI», запасной путь через
+          # туннель, QUIC закрыт; план по проверке Tele2; настоящий сервер видео YouTube по ответу редиректора.
+          need /tmp/selftest.log "обход DPI: имя сайта из плана — напрямую с приёмом, «эмулятор DPI» пропустил, сервер ответил"
+          need /tmp/selftest.log "обход DPI: 200 КБ к серверу и обратно — по окнам (у «приложения» 20 КБ), байт в байт"
+          need /tmp/selftest.log "обход DPI: напрямую тишина — то же приветствие через туннель, приложение получает ответ"
+          need /tmp/selftest.log "обход DPI: QUIC выбранного приложения закрыт («порт закрыт» — сразу перейдёт на TCP), чужой — мимо"
+          need /tmp/selftest.log "обход DPI: план по проверке на Tele2 (26.11) — YouTube «разрез», X «лишний байт (OOB)», Instagram нет"
+          need /tmp/selftest.log "DPI: имя узла видео по кластеру — как у conv.py"
+          # 1.10.49-beta4: стратегии как у ByeDPI (свои строки, фейк), выбор человека поверх проверки сети,
+          # план beta3 не применяется; прокси MTProto — проверка до ответа Telegram, а не «порт открыт».
+          need /tmp/selftest.log "стратегия: «--split 1+s --disorder 3+s» и «-s1+s -d3+s» — одно и то же"
+          need /tmp/selftest.log "фейк: отправка — подделка той же длины с TTL 5, обычный TTL 64 после; сервер получил настоящее приветствие"
+          need /tmp/selftest.log "обход DPI: выбор человека поверх проверки — YouTube «фейк (TTL 5)» целиком, Discord не обходить, X по проверке"
+          need /tmp/selftest.log "обход DPI: план beta3 (подобран по картинкам) не применяется — нужна новая проверка; план beta4 читается"
+          need /tmp/selftest.log "Telegram: прокси Fake-TLS — до ответа Telegram (obfuscated2, req_pq → resPQ), сервер 2"
+          need /tmp/selftest.log "Telegram: ответ TLS подписан чужим ключом — не MTProxy этого секрета (только «порт открыт»)"
+          # Начальные экраны (1.10.44-beta6): сохраняется ровно отмеченное, снятое руками не возвращается.
+          need /tmp/selftest.log "начальные экраны: сохраняются ровно отмеченные"
+          need /tmp/selftest.log "начальные экраны: снятый TikTok второй выход не получает, отмеченный ChatGPT — получает"
 
           say "галочек в selftest: $(grep -c '✓' /tmp/selftest.log || true)"
           say "галочек в интеграции: $(grep -c '✓' /tmp/integration.log || true)"
@@ -159,7 +206,8 @@ jobs:
           fi
 
   apk:
-    name: "APK (scout + tunnel)"
+    name: "APK"
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -200,7 +248,8 @@ jobs:
       - name: "Сборка отладочных APK"
         run: |
           set -o pipefail
-          ./gradlew --no-daemon :app:assembleScoutDebug :app:assembleTunnelDebug 2>&1 | tee /tmp/apk.log
+          # С 1.10.48 сборка одна — tunnel (приложение WilyScout); scout больше не собирается.
+          ./gradlew --no-daemon :app:assembleTunnelDebug 2>&1 | tee /tmp/apk.log
 
       # Главная проверка подписи — по готовым APK, а не по файлу ключа: важно, чем подписан
       # именно тот файл, который человек скачает. Отпечаток закреплён: если он изменится,
@@ -229,6 +278,36 @@ jobs:
             fi
           done < <(find app/build/outputs/apk -name '*.apk' | sort)
           [ "$n" -gt 0 ] || { echo "::error title=подпись::не нашёл ни одного APK"; fail=1; }
+          exit $fail
+
+      # С 1.10.32: «Защита приложений» Samsung (движок McAfee) назвала 1.10.31 вредоносной — из-за
+      # разрешения ставить другие приложения. Проверяем итоговый манифест готовых APK (вместе с
+      # библиотеками): таких разрешений там быть не должно. Полный список — в заметках сборки.
+      - name: "Разрешения готовых APK: без установки приложений и без списка всех приложений"
+        run: |-
+          set -o pipefail
+          AAPT2="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/aapt2"
+          [ -x "$AAPT2" ] || AAPT2=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name aapt2 -type f | sort | tail -1)
+          echo "aapt2: $AAPT2"
+          FORBIDDEN="REQUEST_INSTALL_PACKAGES QUERY_ALL_PACKAGES PACKAGE_USAGE_STATS REQUEST_DELETE_PACKAGES"
+          fail=0
+          n=0
+          while IFS= read -r apk; do
+            [ -n "$apk" ] || continue
+            n=$((n + 1))
+            perms=$("$AAPT2" dump permissions "$apk" 2>&1) || { echo "$perms"; echo "::error title=разрешения::aapt2 не прочитал $apk"; fail=1; continue; }
+            echo "== $apk"
+            echo "$perms"
+            list=$(echo "$perms" | grep -oE "android\.permission\.[A-Z_]+" | sed 's/android.permission.//' | sort -u | tr '\n' ' ' || true)
+            echo "::notice title=разрешения $(basename "$apk")::$list"
+            for p in $FORBIDDEN; do
+              if echo "$perms" | grep -qE "android\.permission\.$p([^A-Z_]|\$)"; then
+                echo "::error title=разрешения::$(basename "$apk") просит $p — антивирусы считают это признаком вредоносного приложения"
+                fail=1
+              fi
+            done
+          done < <(find app/build/outputs/apk -name '*.apk' | sort)
+          [ "$n" -gt 0 ] || { echo "::error title=разрешения::не нашёл ни одного APK"; fail=1; }
           exit $fail
 
       - uses: actions/upload-artifact@v4
@@ -302,11 +381,10 @@ jobs:
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           mkdir -p out
-          SCOUT=$(find apk -name '*scout*.apk' | head -1)
-          TUNNEL=$(find apk -name '*tunnel*.apk' | head -1)
-          [ -n "$SCOUT" ] && [ -n "$TUNNEL" ] || { echo "не нашёл один из APK"; find apk -name '*.apk'; exit 1; }
-          cp "$SCOUT" "out/WarpScout-$VERSION-scout.apk"
-          cp "$TUNNEL" "out/WarpScout-$VERSION-tunnel.apk"
+          # С 1.10.48 приложение одно — WilyScout (сборка tunnel), и файл без приписок: WilyScout-<версия>.apk.
+          APK=$(find apk -name '*tunnel*.apk' | head -1)
+          [ -n "$APK" ] || { echo "не нашёл APK"; find apk -name '*.apk'; exit 1; }
+          cp "$APK" "out/WilyScout-$VERSION.apk"
           ( cd out && sha256sum *.apk | tee SHA256SUMS.txt )
           ls -l out
 
@@ -322,85 +400,294 @@ jobs:
             if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then TAG="${GITHUB_REF_NAME}"; else TAG="latest-preview"; fi
           fi
           echo "тег: $TAG"
+          # Бета (с 1.10.44-beta1): тег вида v1.10.44-beta1 — пре-релиз, «Latest» не становится. Обычная
+          # версия смотрит только на releases/latest (пре-релизы туда не попадают) и бету себе не ставит;
+          # «пять последних» считает только теги версий vX.Y.Z — беты их не вытесняют.
+          BETA=0
+          if [[ "$TAG" == *-beta* ]]; then BETA=1; fi
 
-          # Описание релиза — только про сам релиз: что лежит в файлах, что нужно для установки,
-          # что приложение делает. Без пересказа правок и без истории версий: разбор изменений
-          # живёт в коммитах, а страница релиза нужна человеку, который пришёл скачать APK.
+          # Описание релиза — только про сам релиз: что лежит в файлах, что нужно для установки и
+          # обновления, что приложение делает. Без пересказа правок и истории версий: изменения живут в
+          # коммитах, а страница релиза нужна человеку, который пришёл скачать APK. README — того же тега,
+          # что и релиз: ветка main от релизов отстаёт.
           {
-            echo "WarpScout $VERSION — Android-приложение для работы через Cloudflare WARP."
+            echo "WilyScout $VERSION — Android-приложение для работы через Cloudflare WARP (раньше называлось WarpScout)."
             echo
-            echo "Находит в вашей сети адрес Cloudflare, который пропускает трафик, поднимает на нём"
-            echo "туннель WireGuard/AmneziaWG и держит его сам: переподключается после смены сети,"
-            echo "меняет точку входа, когда прежняя перестала отвечать, показывает, что реально"
-            echo "открывается, и умеет отправить часть сайтов в свою страну через второй туннель."
-            echo "Своих серверов и посредников нет: только адреса Cloudflare и телефон."
+            echo "Находит в вашей сети адрес Cloudflare, который пропускает трафик, поднимает на нём туннель"
+            echo "WireGuard/AmneziaWG и держит его сам: переподключается после обрыва и смены сети, меняет точку"
+            echo "входа, когда прежняя перестала отвечать, и показывает, что реально открывается. Сайты, закрытые"
+            echo "для российских адресов (ChatGPT, Claude, Gemini, Grok), может пускать через второй выход — ваш"
+            echo "сервер WireGuard/AmneziaWG или бесплатный Proton VPN, — а TikTok пускает через второй выход целиком:"
+            echo "с российского адреса он показывает только старые видео."
             echo
-            echo "| Файл | Что внутри | applicationId |"
-            echo "|---|---|---|"
-            echo "| \`WarpScout-$VERSION-tunnel.apk\` | полная сборка: подбор, собственный туннель, проверки из-под него | \`dev.warpscout.app.tunnel\` |"
-            echo "| \`WarpScout-$VERSION-scout.apk\` | только подбор и экспорт конфигов для AmneziaVPN | \`dev.warpscout.app\` |"
+            echo "| Файл | Что внутри |"
+            echo "|---|---|"
+            echo "| \`WilyScout-$VERSION.apk\` | приложение: открывается упрощённым экраном, все вкладки — в расширенном виде (тумблер внизу экрана) |"
+            echo "| \`SHA256SUMS.txt\` | контрольная сумма SHA-256 APK |"
             echo
-            echo "**Что нужно:** Android 8.0 и новее; при первом подключении система спросит разрешение"
-            echo "на VPN. Для разделения по приложениям — доступ к списку приложений."
+            echo "**Что нужно.** Android 8.0 и новее. При первом подключении система спросит разрешение на VPN,"
+            echo "на Android 13 и новее — ещё на уведомления."
             echo
-            echo "**Как поставить:** разрешить установку из неизвестных источников → открыть APK."
-            echo "Обновление ставится поверх предыдущей версии: настройки, ключи и подобранный конфиг"
-            echo "сохраняются. Обе сборки можно держать на телефоне одновременно — идентификаторы разные."
-            echo "Сборки подписаны debug-ключом: для сайдлоада и тестов, не для магазина."
+            echo "**Как поставить.** Разрешите «Установка неизвестных приложений» браузеру или файловому менеджеру"
+            echo "и откройте APK."
             echo
-            echo "Контрольные суммы SHA-256 — \`SHA256SUMS.txt\` в этом же релизе."
-            echo "Как устроено приложение, что и как часто оно запрашивает — в [README](https://github.com/${GITHUB_REPOSITORY}/blob/main/README.md)."
+            echo "**Как обновить.** Кнопка «Проверить обновления» в приложении скачивает новую версию в «Загрузки» —"
+            echo "поставьте её нажатием на файл. Или откройте APK из этого релиза поверх установленного. Настройки,"
+            echo "ключи и подобранный конфиг сохраняются."
+            echo
+            echo "**Если стоит WarpScout.** WilyScout — то же приложение под новым именем (\`dev.warpscout.app.tunnel\`):"
+            echo "оно ставится поверх WarpScout (tunnel) как обновление, с настройками. WarpScout 1.10.47 и более ранние"
+            echo "сами на WilyScout не обновятся — они ищут файл со старым именем: скачайте APK отсюда и откройте его."
+            echo "Отдельной сборки scout больше нет: если она стоит, сохраните в ней резервную копию, в WilyScout"
+            echo "выберите «Восстановить из копии» → «Выбрать файл…» → Download/WarpScout, а scout удалите."
+            echo
+            echo "Пока работает VPN другого приложения, подбор точки не запускается: замеры шли бы через чужой туннель."
+            echo "Сборка подписана debug-ключом: для установки из файла, не для магазина приложений."
+            echo "На странице релизов хранятся пять последних версий. Более старую поверх новой Android не поставит —"
+            echo "только после удаления приложения (настройки при этом сотрутся)."
+            echo
+            echo "Как устроено приложение, что и как часто оно запрашивает — в [README](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md)."
             echo "Собрано автоматически из коммита \`${GITHUB_SHA:0:7}\`, прогон: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo
-            echo "—"
-            echo "На странице релизов хранятся три последние версии: при выпуске новой самая старая"
-            echo "удаляется вместе с тегом, поэтому откатиться на одну-две версии назад можно всегда."
           } > notes.md
+
+          if [ "$BETA" = "1" ]; then
+            {
+              echo "**Бета WilyScout $VERSION — для проверки, не обычное обновление.**"
+              echo
+              echo "Ставится отдельным приложением **«WilyScout β»** рядом с обычным WilyScout и его не трогает:"
+              echo "applicationId с «.beta» на конце (\`dev.warpscout.app.tunnel.beta\`)."
+              echo "VPN в Android работает один: перед проверкой отключите туннель в обычном приложении (и «Постоянную VPN»"
+              echo "для него в настройках Android, если включена), после — наоборот. Настройки, точки, второй выход"
+              echo "и списки переносятся резервной копией: в обычном приложении «Сохранить резервную копию» — она ляжет"
+              echo "в «Загрузки/WilyScout» (у WarpScout до 1.10.48 — в «Загрузки/WarpScout»), в бете — «Восстановить"
+              echo "из копии» → «Выбрать файл…» → эта папка → самый новый файл."
+              echo
+              echo "Обычная версия бету себе не предлагает; бета проверяет обновления только среди бет."
+              echo
+              echo "| Файл | Что внутри |"
+              echo "|---|---|"
+              echo "| \`WilyScout-$VERSION.apk\` | бета — отдельное приложение «WilyScout β» |"
+              echo "| \`SHA256SUMS.txt\` | контрольная сумма SHA-256 APK |"
+              echo
+              echo "Что в бете и как устроено — в [README](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md), раздел «Бета»."
+              echo "Собрано автоматически из коммита \`${GITHUB_SHA:0:7}\`, прогон: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            } > notes.md
+          fi
+          TITLE="WilyScout $VERSION"
+          PRE=()
+          if [ "$BETA" = "1" ]; then
+            TITLE="WilyScout $VERSION (бета)"
+            PRE=(--prerelease --latest=false)
+          fi
 
           if gh release view "$TAG" > /dev/null 2>&1; then
             # Описание и заголовок тоже обновляем: иначе у перезалитого релиза остаются
             # заметки и ссылка на прогон от предыдущей сборки.
-            gh release edit "$TAG" --title "WarpScout $VERSION" --notes-file notes.md
+            gh release edit "$TAG" --title "$TITLE" --notes-file notes.md "${PRE[@]}"
             gh release upload "$TAG" out/*.apk out/SHA256SUMS.txt --clobber
             echo "обновил существующий релиз $TAG"
           else
             if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
               gh release create "$TAG" out/*.apk out/SHA256SUMS.txt \
-                --title "WarpScout $VERSION" --notes-file notes.md --verify-tag
+                --title "$TITLE" --notes-file notes.md --verify-tag "${PRE[@]}"
             else
               gh release create "$TAG" out/*.apk out/SHA256SUMS.txt \
-                --title "WarpScout $VERSION ($TAG)" --notes-file notes.md --target "$GITHUB_SHA"
+                --title "WilyScout $VERSION ($TAG)" --notes-file notes.md --target "$GITHUB_SHA"
             fi
             echo "создал релиз $TAG"
           fi
           gh release view "$TAG" --json url,assets --jq '{url, assets: [.assets[].name]}'
 
-      # На странице релизов остаются только три последние версии.
-      #
-      # Иначе список растёт без конца и нужную сборку приходится искать среди десятков строк.
-      # Три — потому что откатиться на одну-две версии назад бывает нужно, а хранить историю
-      # всех debug-сборок смысла нет: каждая весит по 10 МБ. Тег удаляем вместе с релизом
-      # (`--cleanup-tag`), иначе он остаётся висеть отдельно и путает.
-      - name: "Оставить три последних релиза"
-        if: success()
+      # Релизы больше не удаляются автоматически — оставляем все версии.
+      # Раньше здесь был шаг "Оставить пять последних релизов" с KEEP=5, который удалял старые
+      # релизы вместе с тегами. Отключено: пользователи хотят видеть все версии на странице релизов.
+      - name: "Оставить все релизы (удаление отключено)"
+        if: false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: "10000"
         run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
+            --jq '.[] | select(.draft | not) | .tag_name' > /tmp/release_tags_all.txt
+          { grep -E '^v[0-9]+(\.[0-9]+)*$' /tmp/release_tags_all.txt || true; } | sort -V -r > /tmp/release_tags.txt
+          echo "релизов версий: $(wc -l < /tmp/release_tags.txt), оставляю $KEEP"
+          head -n "$KEEP" /tmp/release_tags.txt | sed 's/^/оставляю: /'
+          tail -n +"$((KEEP + 1))" /tmp/release_tags.txt | while read -r tag; do
+            if [ "$tag" = "${GITHUB_REF_NAME}" ]; then
+              echo "только что опубликован — не трогаю: $tag"
+              continue
+            fi
+            if gh release delete "$tag" --yes --cleanup-tag; then
+              echo "удалил: $tag"
+            else
+              echo "::warning title=релизы::не удалось удалить $tag"
+            fi
+          done
+
+  # Восстановление удалённых релизов (с 1.10.30): исходные APK берутся из артефактов тех прогонов,
+  # которые их собирали (артефакты живут 90 дней), без пересборки — это ровно те файлы, что были
+  # опубликованы. Тег ставится через API на исходный коммит. Теги, созданные GITHUB_TOKEN, сборку
+  # не запускают — поэтому workflow старого коммита со своим шагом удаления «лишних» релизов не
+  # сработает и новые релизы не тронет. «Latest» остаётся за самой новой версией (--latest=false).
+  restore:
+    name: "Восстановление релизов из артефактов"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      LIST: ${{ github.event.inputs.restore_releases }}
+    steps:
+      - name: "Скачать исходные APK и опубликовать"
+        run: |
+          # Раннер запускает шаг через «bash -e»: первая же ненулевая команда (а 404 на «есть ли
+          # такой тег» — ожидаемый ответ) молча обрывала шаг без единой аннотации. Ошибки здесь
+          # разбираются по каждому релизу отдельно, поэтому -e выключаем явно.
+          set +e
           set -uo pipefail
-          KEEP=3
-          # Самые новые сверху; всё, что дальше третьего, — удаляем.
-          # Через API, а не `gh release list --json`: во раннерах встречается gh без --json
-          # у этой команды, и шаг тихо ломался бы.
-          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq "sort_by(.created_at) | reverse | .[$KEEP:] | .[].tag_name" > /tmp/old-releases.txt || exit 0
-          if [ ! -s /tmp/old-releases.txt ]; then
-            echo "удалять нечего: релизов не больше $KEEP"
-            exit 0
-          fi
-          while IFS= read -r tag; do
-            [ -n "$tag" ] || continue
-            echo "удаляю старый релиз $tag"
-            gh release delete "$tag" --yes --cleanup-tag || echo "::warning title=релизы::не удалось удалить $tag"
-          done < /tmp/old-releases.txt
-          echo "осталось:"
-          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=10" --jq '.[] | .tag_name' 
+          PINNED="76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/nonexistent}}"
+          APKSIGNER=$(find "$SDK/build-tools" -name apksigner -type f 2>/dev/null | sort | tail -1)
+          fail=0
+          err() { echo "::error title=восстановление::$1"; fail=1; }
+
+          # Одна строка — один релиз: «тег прогон полный-sha». Разделитель — запятая или новая строка.
+          while read -r TAG RUN SHA REST; do
+            [ -n "${TAG:-}" ] || continue
+            echo "::group::$TAG"
+            if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "${RUN:-}" =~ ^[0-9]+$ && "${SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+              err "непонятная строка «$TAG ${RUN:-} ${SHA:-}»: нужно «тег прогон полный-sha»"; echo "::endgroup::"; continue
+            fi
+            VERSION="${TAG#v}"
+            if gh release view "$TAG" > /dev/null 2>&1; then
+              echo "::notice title=восстановление::$TAG уже есть — не трогаю"; echo "::endgroup::"; continue
+            fi
+            # Тег уже есть — релиз публикуется на нём (--verify-tag). Годится тот же коммит или
+            # служебный коммит прямо поверх него. Служебный нужен, когда workflow исходного коммита
+            # отличается от main: тогда GITHUB_TOKEN ставить тег не вправе (403), тег ставится
+            # вручную на коммит с тем же кодом, у которого из старого workflow убран запуск по тегу.
+            target=(--target "$SHA")
+            have=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha' 2>/dev/null)
+            if [[ "$have" =~ ^[0-9a-f]{40}$ ]]; then
+              if [ "$have" != "$SHA" ]; then
+                parent=$(gh api "repos/$GH_REPO/git/commits/$have" --jq '.parents[0].sha' 2>/dev/null)
+                if [ "$parent" != "$SHA" ]; then
+                  err "тег $TAG стоит на ${have:0:7}: это не ${SHA:0:7} и не коммит поверх него"; echo "::endgroup::"; continue
+                fi
+                echo "тег $TAG стоит на служебном коммите ${have:0:7} поверх ${SHA:0:7}"
+              fi
+              target=(--verify-tag)
+            fi
+            # Прогон собран именно из этого коммита, и в коммите именно эта версия.
+            head=$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '.head_sha' 2>/dev/null)
+            if [ "$head" != "$SHA" ]; then
+              err "прогон $RUN собран из «${head:0:7}», а не из ${SHA:0:7}"; echo "::endgroup::"; continue
+            fi
+            built=$(gh api "repos/$GH_REPO/contents/app/build.gradle.kts?ref=$SHA" --jq '.content' 2>/dev/null \
+              | base64 -d 2>/dev/null | grep -oP 'versionName\s*=\s*"\K[^"]+' | head -1)
+            if [ "$built" != "$VERSION" ]; then
+              err "в коммите ${SHA:0:7} версия «$built», а тег $TAG"; echo "::endgroup::"; continue
+            fi
+
+            work="work/$TAG"
+            rm -rf "$work"; mkdir -p "$work/apk" "$work/out"
+            if ! out=$(gh run download "$RUN" -n warpscout-debug-apk -D "$work/apk" 2>&1); then
+              err "$TAG: не скачался артефакт прогона $RUN: ${out:0:150}"; echo "::endgroup::"; continue
+            fi
+            SCOUT=$(find "$work/apk" -name '*scout*.apk' | head -1)
+            TUNNEL=$(find "$work/apk" -name '*tunnel*.apk' | head -1)
+            # С 1.10.48 в артефакте один APK — WilyScout (сборка tunnel); до неё — два, WarpScout scout и tunnel.
+            NAME="WarpScout"
+            if [ -n "$TUNNEL" ] && [ -z "$SCOUT" ]; then
+              NAME="WilyScout"
+              cp "$TUNNEL" "$work/out/WilyScout-$VERSION.apk"
+            elif [ -n "$SCOUT" ] && [ -n "$TUNNEL" ]; then
+              cp "$SCOUT" "$work/out/WarpScout-$VERSION-scout.apk"
+              cp "$TUNNEL" "$work/out/WarpScout-$VERSION-tunnel.apk"
+            else
+              find "$work/apk" -type f
+              err "$TAG: в артефакте прогона $RUN нет APK"; echo "::endgroup::"; continue
+            fi
+            ( cd "$work/out" && sha256sum *.apk | tee SHA256SUMS.txt )
+
+            # Подпись проверял исходный прогон; здесь — ещё раз, если на раннере есть apksigner.
+            bad=0
+            if [ -n "$APKSIGNER" ]; then
+              for apk in "$work"/out/*.apk; do
+                if "$APKSIGNER" verify --print-certs "$apk" 2>&1 | grep -qi "$PINNED"; then
+                  echo "подпись совпадает с закреплённой: $(basename "$apk")"
+                else
+                  bad=1; err "$TAG: $(basename "$apk") подписан не закреплённым ключом"
+                fi
+              done
+            else
+              echo "::warning title=восстановление::apksigner не найден — подпись проверена только исходным прогоном"
+            fi
+            [ "$bad" = 0 ] || { echo "::endgroup::"; continue; }
+
+            # Описание — тот же шаблон, что у выпусков 1.10.25–1.10.26 (таблица — про тогдашние
+            # сборки), ссылка — на прогон, который собрал эти файлы.
+            {
+              echo "WarpScout $VERSION — Android-приложение для работы через Cloudflare WARP."
+              echo
+              echo "Находит в вашей сети адрес Cloudflare, который пропускает трафик, поднимает на нём"
+              echo "туннель WireGuard/AmneziaWG и держит его сам: переподключается после смены сети,"
+              echo "меняет точку входа, когда прежняя перестала отвечать, показывает, что реально"
+              echo "открывается, и умеет отправить часть сайтов в свою страну через второй туннель."
+              echo "Своих серверов и посредников нет: только адреса Cloudflare и телефон."
+              echo
+              echo "| Файл | Что внутри | applicationId |"
+              echo "|---|---|---|"
+              echo "| \`WarpScout-$VERSION-tunnel.apk\` | полная сборка: подбор, собственный туннель, проверки из-под него | \`dev.warpscout.app.tunnel\` |"
+              echo "| \`WarpScout-$VERSION-scout.apk\` | только подбор и экспорт конфигов для AmneziaVPN | \`dev.warpscout.app\` |"
+              echo
+              echo "**Что нужно:** Android 8.0 и новее; при первом подключении система спросит разрешение"
+              echo "на VPN. Для разделения по приложениям — доступ к списку приложений."
+              echo
+              echo "**Как поставить:** разрешить установку из неизвестных источников → открыть APK."
+              echo "Обновление ставится поверх предыдущей версии: настройки, ключи и подобранный конфиг"
+              echo "сохраняются. Обе сборки можно держать на телефоне одновременно — идентификаторы разные."
+              echo "Сборки подписаны debug-ключом: для сайдлоада и тестов, не для магазина."
+              echo
+              echo "Контрольные суммы SHA-256 — \`SHA256SUMS.txt\` в этом же релизе."
+              echo "Как устроено приложение, что и как часто оно запрашивает — в [README](https://github.com/${GH_REPO}/blob/main/README.md)."
+              echo "Собрано автоматически из коммита \`${SHA:0:7}\`, прогон: https://github.com/${GH_REPO}/actions/runs/${RUN}"
+              echo
+              echo "—"
+              echo "Предыдущие версии остаются на странице релизов. Вернуться на более старую можно, только"
+              echo "удалив текущую: поверх новой версии Android старую не ставит (настройки при этом сотрутся)."
+            } > "$work/notes.md"
+            if [ "$NAME" = "WilyScout" ]; then
+              {
+                echo "WilyScout $VERSION — Android-приложение для работы через Cloudflare WARP (раньше называлось WarpScout)."
+                echo
+                echo "| Файл | Что внутри |"
+                echo "|---|---|"
+                echo "| \`WilyScout-$VERSION.apk\` | приложение (\`dev.warpscout.app.tunnel\`) |"
+                echo "| \`SHA256SUMS.txt\` | контрольная сумма SHA-256 APK |"
+                echo
+                echo "Восстановлено из артефакта прогона, который собирал этот релиз: файл тот же, без пересборки."
+                echo "Как устроено приложение — в [README](https://github.com/${GH_REPO}/blob/${TAG}/README.md)."
+                echo "Собрано автоматически из коммита \`${SHA:0:7}\`, прогон: https://github.com/${GH_REPO}/actions/runs/${RUN}"
+              } > "$work/notes.md"
+            fi
+
+            if ! out=$(gh release create "$TAG" "$work"/out/*.apk "$work/out/SHA256SUMS.txt" \
+                "${target[@]}" --title "$NAME $VERSION" --notes-file "$work/notes.md" --latest=false 2>&1); then
+              err "$TAG: релиз не создан: ${out:0:170}"; echo "::endgroup::"; continue
+            fi
+            echo "$out"
+            assets=$(gh release view "$TAG" --json assets --jq '[.assets[].name] | join(", ")' 2>/dev/null)
+            echo "::notice title=восстановление::$TAG восстановлен из прогона $RUN: $assets"
+            echo "::endgroup::"
+          done < <(printf '%s\n' "$LIST" | tr ',;' '\n\n')
+
+          echo "релизы сейчас:"
+          gh api "repos/$GH_REPO/releases?per_page=20" --jq '.[] | "\(.tag_name)\t\(.created_at)"' || true
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>/dev/null)
+          echo "::notice title=восстановление::Latest = $latest"
+          exit $fail
