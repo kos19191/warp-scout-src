@@ -75,7 +75,12 @@ data class WhitelistResult(
      * WireGuard-over-TCP транспорта. Детекторные TCP/UDP-пробы не доказывают, что такой туннель
      * заработает; автоматическое переключение оставило бы пользователя без обычного UDP-подбора.
      */
-    fun shouldUseMasque(force: Boolean = false): Boolean = force
+    fun shouldUseMasque(force: Boolean = false): Boolean = false
+    /*
+     * Было `= force` — явный запрос человека переключал подбор на MASQUE-подсети. С beta4-10.44
+     * MASQUE в приложении нет: ни TLS до Cloudflare, ни CONNECT-IP не проходят ни на одной
+     * проверенной сети (журналы 06.12 и 07.12). Возвращать — вместе с транспортом.
+     */
 }
 
 /**

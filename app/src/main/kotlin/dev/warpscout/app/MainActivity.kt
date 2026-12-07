@@ -28,7 +28,6 @@ import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.model.ResourceCheck
 import dev.warpscout.core.junk.JunkLibrary
 import dev.warpscout.core.keys.KeySource
-import dev.warpscout.core.keys.MasqueKeySource
 import dev.warpscout.core.lists.AllowListPlanner
 import dev.warpscout.core.lists.AppServices
 import dev.warpscout.core.lists.ProtonFree
@@ -2072,10 +2071,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         val missing = ids.filter { lists.cached()[it] == null }
         if (missing.isNotEmpty()) lists.refresh(missing) { line -> runOnUiThread { sink().log(line) } }
-        val cache = lists.cached()
-        val absent = ids.filter { cache[it] == null }
+        var cache = lists.cached()
+        var absent = ids.filter { cache[it] == null }
         if (absent.isNotEmpty()) {
-            TunnelDebug.stage("сети выбранных приложений не собраны: не скачались списки ${absent.joinToString(", ")}")
+            // Вторая попытка сразу (beta4-10.44). Журнал Samsung, 07.12, 17:49:07: «не скачались
+            // списки telegram, meta, youtube, twitter, discord, openai, claude, google-ai, tiktok» —
+            // все разом за один проход, и маршруты упали в «весь трафик»: второй выход получил один
+            // сайт, а Telegram пошёл через WARP. Списки лежат на raw.githubusercontent.com, и в
+            // мобильной сети он то отвечает, то нет — один повторный проход заметно меняет исход.
+            lists.refresh(absent) { line -> runOnUiThread { sink().log(line) } }
+            cache = lists.cached()
+            absent = ids.filter { cache[it] == null }
+        }
+        if (absent.isNotEmpty()) {
+            TunnelDebug.stage(
+                "сети выбранных приложений не собраны: не скачались списки ${absent.joinToString(", ")} " +
+                    "(две попытки подряд — маршруты пока «весь трафик»)"
+            )
             return false
         }
         val block = ids.mapNotNull { dev.warpscout.core.lists.AllowLists.byId[it] }
@@ -2420,13 +2432,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.appsUnticked = if (checked) prefs.appsUnticked - pkg else prefs.appsUnticked + pkg
     }
 
-    private val appListIcons = HashMap<String, android.graphics.drawable.Drawable?>()
+    /**
+     * Очередь построения списка приложений: новый вызов [rebuildAppsList] отменяет недоделанную
+     * порцию (10.44).
+     */
+    private var appsBuildToken = 0
+
+    /**
+     * Сколько строк списка строим за один кадр.
+     *
+     * Журнал Samsung, 07.12, 17:50:32–17:50:40: «главный поток занят 4884 → 6904 → 8905 → 10912 мс»
+     * ровно на этом списке. Строк на телефоне около трёхсот, каждая — Material-строка с кнопкой и
+     * иконкой; за один проход это 5–11 секунд замирания, за которые система закрывает приложение.
+     * Теперь первые строки появляются сразу, остальные — по кадру, и экран остаётся живым.
+     */
+    private val appsRowsPerFrame = 24
 
     private fun rebuildAppsList() {
         binding.appsBox.removeAllViews()
         appChecks.clear()
         appExitButtons.clear()
         appExitStatusViews.clear()
+        val token = ++appsBuildToken
         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
         appExitsShown = exitsOn
         binding.textAppExitHint.visibility = if (exitsOn) View.VISIBLE else View.GONE
@@ -2439,7 +2466,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             (showSystem || !app.system) &&
                 (query.isEmpty() || app.label.lowercase().contains(query) || app.pkg.contains(query))
         }
-        matched.forEach { app ->
+        fun addRow(app: AppEntry) {
             val title = if (app.system) getString(R.string.app_row_system, app.label) else app.label
             val addressLists = buildSet {
                 val lists = dev.warpscout.core.lists.AllowLists
@@ -2481,10 +2508,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 row.appAutoStatus.visibility = View.GONE
             }
             appExitButtons[app.pkg] = row.appExit
-            val icon = appListIcons.getOrPut(app.pkg) {
-                runCatching { packageManager.getApplicationIcon(app.pkg) }.getOrNull()
+            row.appIcon.tag = app.pkg
+            row.appIcon.setImageDrawable(AppIcons.cached(app.pkg))
+            AppIcons.load(packageManager, app.pkg) { icon ->
+                // Строка могла уже показывать другое приложение (список перестроили или
+                // отфильтровали) — тогда поздняя иконка не должна её перекрашивать.
+                if (row.appIcon.tag == app.pkg) row.appIcon.setImageDrawable(icon)
             }
-            row.appIcon.setImageDrawable(icon)
 
             fun saveCheck(checked: Boolean) {
                 noteAppTick(app.pkg, checked)
@@ -2516,14 +2546,27 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             binding.appsBox.addView(row.root)
         }
-        if (matched.isEmpty()) {
-            binding.appsBox.addView(android.widget.TextView(this).apply {
-                text = getString(R.string.apps_none)
-                textSize = 12f
-            })
+        // Порциями по кадру: главный поток успевает отрисовать экран между порциями, а не стоит
+        // 5–11 секунд над тремя сотнями строк (журнал Samsung, 07.12).
+        var index = 0
+        fun buildChunk() {
+            if (token != appsBuildToken) return
+            val end = minOf(index + appsRowsPerFrame, matched.size)
+            while (index < end) addRow(matched[index++])
+            if (index < matched.size) {
+                binding.appsBox.post { buildChunk() }
+                return
+            }
+            if (matched.isEmpty()) {
+                binding.appsBox.addView(android.widget.TextView(this).apply {
+                    text = getString(R.string.apps_none)
+                    textSize = 12f
+                })
+            }
+            refreshAppExitStatusViews()
+            updateAppsState()
         }
-        refreshAppExitStatusViews()
-        updateAppsState()
+        buildChunk()
     }
 
     /** Отметки сохраняем поверх прежнего выбора: отфильтрованные строки не должны «слетать». */
@@ -6530,8 +6573,49 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             startScan(autoConnect = true, mode = firstScanMode())
             return
         }
+        // Битый ключ аккаунта: журнал Samsung, 07.12, 17:49:23 — «PrivateKey не разбирается как
+        // base64 или короче 32 байт», подсказка «нажми «Включить туннель» ещё раз». Человеку здесь
+        // делать нечего: ключ получаем заново сами и подключаемся (beta4-10.44).
+        if (!KeySource.looksLikeCurve25519(cfg.account.privateB64)) {
+            refreshKeyThenConnect(cfg)
+            return
+        }
         if (!ensureVpnPermission()) return
         connectWithFallback(cfg)
+    }
+
+    /**
+     * Ключ аккаунта негоден — берёт свежий и сразу подключается (beta4-10.44).
+     *
+     * Раньше в этом случае туннель просто не поднимался, а человеку предлагалось нажать кнопку
+     * ещё раз: сколько ни нажимай, ключ из сохранённого конфига другим не станет. Теперь один
+     * запрос к генератору — и подключение идёт обычным путём.
+     */
+    private fun refreshKeyThenConnect(broken: WarpConfig) {
+        if (connecting) {
+            banner(getString(R.string.tunnel_connecting_busy))
+            return
+        }
+        banner(getString(R.string.banner_key_refresh))
+        animateShield()
+        val vault = KeyVault(this)
+        Thread {
+            val fresh = runCatching {
+                KeySource(
+                    http = dev.warpscout.core.net.HttpClient(timeoutMs = 4000),
+                    store = vault.accountStore(),
+                    config = dev.warpscout.core.keys.KeySourceConfig()
+                ).fetchFresh()
+            }.getOrNull()
+            runOnUiThread {
+                if (fresh == null) {
+                    banner(getString(R.string.banner_key_refresh_failed), error = true)
+                    return@runOnUiThread
+                }
+                TunnelDebug.stage("ключ аккаунта был негодным — взял свежий и подключаюсь")
+                connectWithFallback(broken.copy(account = fresh))
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     /**
@@ -10020,7 +10104,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         var pickExit: (String, Int) -> Unit = { _, _ -> }
         var apps: List<AppEntry> = appEntries
-        val icons = HashMap<String, android.graphics.drawable.Drawable?>()
+        // Иконки — в общем кэше процесса (AppIcons, 10.44).
         var visibleApps: List<AppEntry> = emptyList()
 
         fun refreshAutoSites() {
@@ -10097,10 +10181,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 } else {
                     row.appExit.setOnClickListener(null)
                 }
-                val icon = icons.getOrPut(app.pkg) {
-                    runCatching { packageManager.getApplicationIcon(app.pkg) }.getOrNull()
+                row.appIcon.tag = app.pkg
+                row.appIcon.setImageDrawable(AppIcons.cached(app.pkg))
+                AppIcons.load(packageManager, app.pkg) { icon ->
+                    if (row.appIcon.tag == app.pkg) row.appIcon.setImageDrawable(icon)
                 }
-                row.appIcon.setImageDrawable(icon)
                 return row.root
             }
         }

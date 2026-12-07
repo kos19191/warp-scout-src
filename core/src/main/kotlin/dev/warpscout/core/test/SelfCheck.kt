@@ -12,7 +12,6 @@ import dev.warpscout.core.lists.ListSide
 import dev.warpscout.core.report.ConfigExport
 import dev.warpscout.core.tunnel.ExitRouter
 import dev.warpscout.core.tunnel.Keepalive
-import dev.warpscout.core.tunnel.MasqueTransport
 import dev.warpscout.core.tunnel.StallDetector
 import dev.warpscout.core.tune.CachedPoint
 import dev.warpscout.core.tunnel.IpPacket
@@ -198,8 +197,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.SUSPECTED).shouldUseMasque())
             check("whitelist: NETWORK_DOWN без явного запроса — не включаем MASQUE",
                 !unclearUdpBlocked.copy(status = dev.warpscout.core.tune.WhitelistStatus.CONTROLS_UNREACHABLE).shouldUseMasque())
-            check("whitelist: MASQUE включается только явным принудительным запросом",
-                unclearUdpOk.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque(force = true))
+            // beta4-10.44: MASQUE убран из приложения, поэтому и явный запрос больше не включает его.
+            check("whitelist: MASQUE не включается даже явным запросом — его больше нет в приложении",
+                !unclearUdpOk.copy(status = dev.warpscout.core.tune.WhitelistStatus.INACTIVE).shouldUseMasque(force = true))
             val udpEndpoint = Endpoint("188.114.97.8", 8886)
             val wgAnswered = EndpointStats(udpEndpoint, emptyList(), Verdict.HANDSHAKE_OK, replies = 1, attempts = 1)
             check("whitelist: валидный WG-ответ важнее пустой UDP-пробы при оценке фактической доступности",
@@ -213,9 +213,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             val explicitPool = regularPool.copy(mode = PoolMode.EXPLICIT, hostnames = listOf("188.114.97.1:500"))
             check("явный список адресов не подменяется даже при MASQUE-режиме",
                 dev.warpscout.core.tune.endpointSpecForScan(explicitPool, whitelistMode = true) == explicitPool)
-            check("только явно выбранный MASQUE-режим использует MASQUE-подсети",
+            // beta4-10.44: подмена пула на MASQUE-подсети убрана — даже «режим белых списков»
+            // больше не уводит подбор на TCP-адреса, через которые туннель не поднимается.
+            check("MASQUE-подсети больше не подставляются даже в режиме белых списков",
                 dev.warpscout.core.tune.endpointSpecForScan(regularPool, whitelistMode = true).subnets ==
-                    dev.warpscout.core.net.WarpDefaults.MASQUE_SUBNETS)
+                    regularPool.subnets)
             val tcpEndpoint = Endpoint("162.159.198.4", 443)
             val tlsOnly = EndpointStats(
                 endpoint = tcpEndpoint,
@@ -238,104 +240,106 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             )
             check("whitelist: один TLS-ответ не делает WG-конфигурацию рабочей", !tlsOnlyCandidate.usable)
 
-            val masqueEndpoints = listOf(
-                Endpoint("162.159.198.1", 443),
-                Endpoint("162.159.198.2", 443),
-                Endpoint("162.159.198.3", 443)
-            )
-            val tried = mutableListOf<Endpoint>()
-            val masqueLogs = mutableListOf<String>()
-            val opened = MasqueTransport.tryEndpoints(
-                masqueEndpoints, sni = "yandex.ru", maxAttempts = 2,
-                log = { masqueLogs += it }
-            ) { endpoint ->
-                tried += endpoint
-                if (endpoint == masqueEndpoints.first()) error("connection refused")
-                "channel:${endpoint.render()}"
-            }
-            expect("MASQUE: ошибка первого endpoint не завершает перебор", tried, masqueEndpoints.take(2))
-            expect("MASQUE: возвращается первый канал, который открылся", opened, "channel:${masqueEndpoints[1].render()}")
-            check("MASQUE: ошибка первого endpoint попала в журнал", masqueLogs.any { it.contains("connection refused") })
-
-            val allFailed = mutableListOf<Endpoint>()
-            val noneOpened = MasqueTransport.tryEndpoints(
-                masqueEndpoints, sni = "yandex.ru", maxAttempts = 3
-            ) { endpoint ->
-                allFailed += endpoint
-                error("unreachable")
-            }
-            expect("MASQUE: при отказах перебираются все разрешённые попытки", allFailed, masqueEndpoints)
-            expect("MASQUE: при отказе всех endpoint возвращается null", noneOpened, null)
-
-            val packet = ByteArray(20).apply {
-                this[0] = 0x45
-                this[2] = 0
-                this[3] = 20
-                this[8] = 64
-            }
-            val sent = java.util.concurrent.CountDownLatch(1)
-            val closed = java.util.concurrent.atomic.AtomicBoolean(false)
-            val fake = object : dev.warpscout.core.tunnel.IpPacketChannel {
-                override fun sendPacket(packet: ByteArray) { sent.countDown() }
-                override fun receivePacket(): ByteArray? {
-                    if (!sent.await(2, java.util.concurrent.TimeUnit.SECONDS)) return null
-                    return packet.copyOf()
-                }
-                override fun close() { closed.set(true) }
-            }
-            val out = java.io.ByteArrayOutputStream()
-            var upEvent = false
-            lateinit var dataPlane: dev.warpscout.core.tunnel.MasqueDataPlane
-            dataPlane = dev.warpscout.core.tunnel.MasqueDataPlane(
-                fake, java.io.ByteArrayInputStream(packet), out,
-                onTunnelUp = { upEvent = true; dataPlane.stop() }
-            )
-            val ran = dataPlane.run()
-            check("MASQUE CONNECT-IP считает канал рабочим только после IP в обе стороны",
-                ran && upEvent && dataPlane.bytesUp == 20L && dataPlane.bytesDown == 20L && out.size() == 20 && closed.get())
-
-            // Активная DNS-проба в MASQUE: канал подтверждается сам без трафика приложений и ответ не течёт в TUN.
-            val probeSent = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
-            val probeLatch = java.util.concurrent.CountDownLatch(1)
-            val probeFake = object : dev.warpscout.core.tunnel.IpPacketChannel {
-                override fun sendPacket(packet: ByteArray) {
-                    if (probeSent.compareAndSet(null, packet.copyOf())) probeLatch.countDown()
-                }
-                override fun receivePacket(): ByteArray? {
-                    if (!probeLatch.await(2, java.util.concurrent.TimeUnit.SECONDS)) return null
-                    val q = probeSent.get() ?: return null
-                    if (q.size < 40) return null
-                    val srcPort = ((q[20].toInt() and 0xff) shl 8) or (q[21].toInt() and 0xff)
-                    val txId = ((q[28].toInt() and 0xff) shl 8) or (q[29].toInt() and 0xff)
-                    val dnsReply = ByteArray(12).apply {
-                        this[0] = (txId ushr 8).toByte()
-                        this[1] = txId.toByte()
-                        this[2] = 0x81.toByte()
-                    }
-                    return dev.warpscout.core.tunnel.DataProbe.udp4(
-                        dev.warpscout.core.tunnel.DataProbe.TARGET,
-                        dev.warpscout.core.tunnel.DataProbe.TARGET_PORT,
-                        byteArrayOf(172.toByte(), 16, 0, 2),
-                        srcPort,
-                        dnsReply,
-                    )
-                }
-                override fun close() = Unit
-            }
-            val probeOut = java.io.ByteArrayOutputStream()
-            var probeUp = false
-            lateinit var probePlane: dev.warpscout.core.tunnel.MasqueDataPlane
-            probePlane = dev.warpscout.core.tunnel.MasqueDataPlane(
-                channel = probeFake,
-                tunInput = java.io.ByteArrayInputStream(ByteArray(0)),
-                tunOutput = probeOut,
-                onTunnelUp = { probeUp = true; probePlane.stop() },
-                probeIpv4 = "172.16.0.2/32",
-            )
-            val probeRan = probePlane.run()
-            check("MASQUE: активная DNS-проба подтверждает канал сама и не пишет ответ в TUN",
-                probeRan && probeUp && probeSent.get() != null && probeOut.size() == 0)
-
+            // MASQUE TCP выключен в beta4-10.44: проверки транспорта убраны вместе с ним.
+            // Сами проверки остаются здесь закомментированными — вернуть их надо будет вместе с кодом.
+//            val masqueEndpoints = listOf(
+//                Endpoint("162.159.198.1", 443),
+//                Endpoint("162.159.198.2", 443),
+//                Endpoint("162.159.198.3", 443)
+//            )
+//            val tried = mutableListOf<Endpoint>()
+//            val masqueLogs = mutableListOf<String>()
+//            val opened = MasqueTransport.tryEndpoints(
+//                masqueEndpoints, sni = "yandex.ru", maxAttempts = 2,
+//                log = { masqueLogs += it }
+//            ) { endpoint ->
+//                tried += endpoint
+//                if (endpoint == masqueEndpoints.first()) error("connection refused")
+//                "channel:${endpoint.render()}"
+//            }
+//            expect("MASQUE: ошибка первого endpoint не завершает перебор", tried, masqueEndpoints.take(2))
+//            expect("MASQUE: возвращается первый канал, который открылся", opened, "channel:${masqueEndpoints[1].render()}")
+//            check("MASQUE: ошибка первого endpoint попала в журнал", masqueLogs.any { it.contains("connection refused") })
+//
+//            val allFailed = mutableListOf<Endpoint>()
+//            val noneOpened = MasqueTransport.tryEndpoints(
+//                masqueEndpoints, sni = "yandex.ru", maxAttempts = 3
+//            ) { endpoint ->
+//                allFailed += endpoint
+//                error("unreachable")
+//            }
+//            expect("MASQUE: при отказах перебираются все разрешённые попытки", allFailed, masqueEndpoints)
+//            expect("MASQUE: при отказе всех endpoint возвращается null", noneOpened, null)
+//
+//            val packet = ByteArray(20).apply {
+//                this[0] = 0x45
+//                this[2] = 0
+//                this[3] = 20
+//                this[8] = 64
+//            }
+//            val sent = java.util.concurrent.CountDownLatch(1)
+//            val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+//            val fake = object : dev.warpscout.core.tunnel.IpPacketChannel {
+//                override fun sendPacket(packet: ByteArray) { sent.countDown() }
+//                override fun receivePacket(): ByteArray? {
+//                    if (!sent.await(2, java.util.concurrent.TimeUnit.SECONDS)) return null
+//                    return packet.copyOf()
+//                }
+//                override fun close() { closed.set(true) }
+//            }
+//            val out = java.io.ByteArrayOutputStream()
+//            var upEvent = false
+//            lateinit var dataPlane: dev.warpscout.core.tunnel.MasqueDataPlane
+//            dataPlane = dev.warpscout.core.tunnel.MasqueDataPlane(
+//                fake, java.io.ByteArrayInputStream(packet), out,
+//                onTunnelUp = { upEvent = true; dataPlane.stop() }
+//            )
+//            val ran = dataPlane.run()
+//            check("MASQUE CONNECT-IP считает канал рабочим только после IP в обе стороны",
+//                ran && upEvent && dataPlane.bytesUp == 20L && dataPlane.bytesDown == 20L && out.size() == 20 && closed.get())
+//
+//            // Активная DNS-проба в MASQUE: канал подтверждается сам без трафика приложений и ответ не течёт в TUN.
+//            val probeSent = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
+//            val probeLatch = java.util.concurrent.CountDownLatch(1)
+//            val probeFake = object : dev.warpscout.core.tunnel.IpPacketChannel {
+//                override fun sendPacket(packet: ByteArray) {
+//                    if (probeSent.compareAndSet(null, packet.copyOf())) probeLatch.countDown()
+//                }
+//                override fun receivePacket(): ByteArray? {
+//                    if (!probeLatch.await(2, java.util.concurrent.TimeUnit.SECONDS)) return null
+//                    val q = probeSent.get() ?: return null
+//                    if (q.size < 40) return null
+//                    val srcPort = ((q[20].toInt() and 0xff) shl 8) or (q[21].toInt() and 0xff)
+//                    val txId = ((q[28].toInt() and 0xff) shl 8) or (q[29].toInt() and 0xff)
+//                    val dnsReply = ByteArray(12).apply {
+//                        this[0] = (txId ushr 8).toByte()
+//                        this[1] = txId.toByte()
+//                        this[2] = 0x81.toByte()
+//                    }
+//                    return dev.warpscout.core.tunnel.DataProbe.udp4(
+//                        dev.warpscout.core.tunnel.DataProbe.TARGET,
+//                        dev.warpscout.core.tunnel.DataProbe.TARGET_PORT,
+//                        byteArrayOf(172.toByte(), 16, 0, 2),
+//                        srcPort,
+//                        dnsReply,
+//                    )
+//                }
+//                override fun close() = Unit
+//            }
+//            val probeOut = java.io.ByteArrayOutputStream()
+//            var probeUp = false
+//            lateinit var probePlane: dev.warpscout.core.tunnel.MasqueDataPlane
+//            probePlane = dev.warpscout.core.tunnel.MasqueDataPlane(
+//                channel = probeFake,
+//                tunInput = java.io.ByteArrayInputStream(ByteArray(0)),
+//                tunOutput = probeOut,
+//                onTunnelUp = { probeUp = true; probePlane.stop() },
+//                probeIpv4 = "172.16.0.2/32",
+//            )
+//            val probeRan = probePlane.run()
+//            check("MASQUE: активная DNS-проба подтверждает канал сама и не пишет ответ в TUN",
+//                probeRan && probeUp && probeSent.get() != null && probeOut.size() == 0)
+//
             val wsSettings = dev.warpscout.core.state.ServiceSettings(considerWhitelist = true)
             expect("настройки сервиса: considerWhitelist переживает JSON",
                 dev.warpscout.core.state.ServiceSettings.fromJson(wsSettings.toJson())?.considerWhitelist, true)

@@ -131,9 +131,16 @@ data class TuningSpec(
     val seekAbroad: Boolean = false,
     /** Цель и порядок подбора; LEGACY повторяет ранжирование до появления стратегий в 1.10.50. */
     val tunnelPriority: TuningPriority = TuningPriority.LEGACY,
-    /** Выполнять предварительную диагностику признаков белых списков перед обычным UDP-подбором. */
-    val considerWhitelist: Boolean = true,
-    /** Принудительно запрашивать MASQUE-диагностику; сам по себе TLS не подтверждает рабочий WG-туннель. */
+    /**
+     * Предварительная диагностика «белых списков» перед UDP-подбором — выключена в beta4-10.44.
+     *
+     * Она существовала, чтобы решать, не перейти ли на MASQUE TCP. MASQUE из приложения убран
+     * (сеть не пропускает TLS до Cloudflare — журналы 06.12 и 07.12), значит решение принимать
+     * не о чем, а пробы стоили времени перед каждым подбором. Диагностика как таковая осталась
+     * в [WhitelistDetector] — её можно вызвать вручную из «Не работает?».
+     */
+    val considerWhitelist: Boolean = false,
+    /** Принудительно запрашивать MASQUE-диагностику — с beta4-10.44 не используется (MASQUE убран). */
     val whitelistForce: Boolean = false,
     /**
      * Сколько кандидатов проверить изнутри туннеля (с 1.10.49-beta2 — из разных семейств адресов,
@@ -174,19 +181,11 @@ class TuningResult(
  * При обычном подборе сохраняет UDP/AWG-пул из настроек. MASQUE-подсети подставляем только в
  * явном MASQUE-режиме; проверка одного лишь TLS не делает эти адреса пригодными для WireGuard/UDP.
  */
-internal fun endpointSpecForScan(spec: EndpointSpec, whitelistMode: Boolean): EndpointSpec = when {
-    spec.mode == PoolMode.EXPLICIT || !whitelistMode -> spec
-    else -> EndpointSpec(
-        subnets = WarpDefaults.MASQUE_SUBNETS,
-        hostnames = emptyList(),
-        ports = WarpDefaults.MASQUE_PORTS,
-        octetRange = 1..10,
-        mode = PoolMode.STRATIFIED,
-        samplesPerKey = 2,
-        maxEndpoints = 200,
-        seed = spec.seed
-    )
-}
+internal fun endpointSpecForScan(spec: EndpointSpec, whitelistMode: Boolean): EndpointSpec =
+    // MASQUE-подсети больше не подставляются (beta4-10.44): пул — всегда UDP/AWG из настроек.
+    // Прежняя ветка с подменой на 162.159.198/199 и порты 443/8443 осталась в истории:
+    // она давала подбор по TCP-адресам, через которые туннель не поднимался ни разу.
+    spec
 
 /**
  * Основной конвейер:

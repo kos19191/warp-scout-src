@@ -79,7 +79,7 @@ class WelcomeScreens(
 
     /** Отметки, сохранённые при пересоздании экрана (поворот), — вместо отмеченных сразу. */
     private var restored: Set<String>? = null
-    private val icons = HashMap<String, Drawable?>()
+    // Иконки живут в общем кэше процесса (AppIcons, 10.44): своя карта на экран больше не нужна.
 
     val isShowing: Boolean get() = dialog?.isShowing == true
 
@@ -161,11 +161,13 @@ class WelcomeScreens(
             row.appAutoStatus.visibility = View.GONE
             row.appExit.visibility = View.GONE
             row.appExit.setOnClickListener(null)
-            // Иконку читаем, только когда строка видна, и запоминаем: их сотни, а видно десяток.
-            val icon = icons.getOrPut(app.pkg) {
-                runCatching { activity.packageManager.getApplicationIcon(app.pkg) }.getOrNull()
+            // Иконку читаем в фоне и запоминаем на процесс (10.44): у Samsung каждая иконка —
+            // это ещё и запрос к настройкам, на главном потоке он заметен.
+            row.appIcon.tag = app.pkg
+            row.appIcon.setImageDrawable(AppIcons.cached(app.pkg))
+            AppIcons.load(activity.packageManager, app.pkg) { icon ->
+                if (row.appIcon.tag == app.pkg) row.appIcon.setImageDrawable(icon)
             }
-            row.appIcon.setImageDrawable(icon)
             return row.root
         }
     }

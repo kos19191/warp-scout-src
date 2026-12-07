@@ -464,6 +464,12 @@
                         android:layout_weight="1"
                         android:text="@string/btn_pool_default" />
 
+                    <!--
+                        Пул «только MASQUE» скрыт в beta4-10.44: MASQUE TCP выключен из приложения
+                        (сеть не пропускает TLS до Cloudflare — журналы 06.12 и 07.12). Кнопка
+                        осталась в разметке, чтобы не ломать ссылки на id, но её не видно и нажать
+                        её нельзя; у кого пул был выбран, настройка один раз переведена на обычный.
+                    -->
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnPoolMasque"
                         style="@style/Widget.Material3.Button.TonalButton"
@@ -471,6 +477,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
+                        android:visibility="gone"
                         android:text="@string/btn_pool_masque" />
 
                     <com.google.android.material.button.MaterialButton

@@ -58,19 +58,21 @@ interface TunnelController {
     fun startAndAwait(config: WarpConfig, waitMs: Int, requestedAt: Long, isCancelled: () -> Boolean): Boolean =
         startAndAwait(config, waitMs)
 
-    /**
-     * Поднять резервный Cloudflare MASQUE H2/TCP напрямую (когда UDP-подбор или перебор точек не
-     * дал рабочего результата, а включён учёт белых списков). Возвращает true после подтверждения
-     * двустороннего IP-трафика.
-     */
-    fun startMasqueAndAwait(
-        allowedIps: String,
-        dns: List<String>,
-        mtu: Int,
-        waitMs: Int = 15000,
-        requestedAt: Long = 0L,
-        isCancelled: () -> Boolean = { false },
-    ): Boolean = false
+    // MASQUE H2/TCP выключен в beta4-10.44: объявления в интерфейсе больше нет. Пустое
+    // объявление оставлять нельзя — иначе любой новый код снова позовёт путь, которого нет.
+//    /**
+//     * Поднять резервный Cloudflare MASQUE H2/TCP напрямую (когда UDP-подбор или перебор точек не
+//     * дал рабочего результата, а включён учёт белых списков). Возвращает true после подтверждения
+//     * двустороннего IP-трафика.
+//     */
+//    fun startMasqueAndAwait(
+//        allowedIps: String,
+//        dns: List<String>,
+//        mtu: Int,
+//        waitMs: Int = 15000,
+//        requestedAt: Long = 0L,
+//        isCancelled: () -> Boolean = { false },
+//    ): Boolean = false
 
     /** Верификация доступности ресурсов из-под туннеля; null — если туннеля нет. */
     fun verifier(): TunnelVerifier? = null

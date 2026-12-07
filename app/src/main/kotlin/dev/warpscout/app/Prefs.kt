@@ -75,6 +75,17 @@ class Prefs(private val context: Context) {
                 .putBoolean("considerWhitelist", false)
                 .apply()
         }
+        // 1.10.51-beta4-10.44: MASQUE TCP выключен из приложения. У кого-то в настройках остался
+        // пул «только MASQUE» — с ним подбор искал бы точки по TCP 443, которых сеть не пропускает
+        // (журналы 06.12 и 07.12), и человек видел бы «подбор ничего не нашёл». Переводим такой пул
+        // на обычные AWG/WireGuard-подсети один раз.
+        if (!sp.getBoolean("masquePoolMigrated", false)) {
+            val edit = sp.edit().putBoolean("masquePoolMigrated", true)
+            if (sp.getInt("poolMode", POOL_DEFAULT) == POOL_MASQUE) edit.putInt("poolMode", POOL_DEFAULT)
+            edit.putBoolean("considerWhitelist", false)
+            edit.putBoolean("whitelistForce", false)
+            edit.apply()
+        }
         // Раньше был один переключатель «split-tunnel: whitelist» (ключ «whitelist», по умолчанию
         // включён). Он стал 4-позиционным режимом + списочным режимом — мигрируем молча, чтобы у
         // обновившихся людей поведение не поменялось: включённый whitelist = пресет маршрутов.

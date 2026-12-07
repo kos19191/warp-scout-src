@@ -279,6 +279,8 @@
     <string name="banner_connect_failed">Не удалось подключиться (%1$d попыток): %2$s</string>
     <string name="banner_auto_rescan">Известные точки не работают — подбираю новые и подключусь к лучшей</string>
     <string name="banner_stopped">Туннель отключён</string>
+    <string name="banner_key_refresh">Ключ аккаунта оказался негодным — беру новый и подключаюсь</string>
+    <string name="banner_key_refresh_failed">Новый ключ получить не удалось: генератор не отвечает. Попробуй через минуту</string>
     <!-- Перебор точек при подключении можно отменить: кнопка подключения на это время становится «Отменить». -->
     <string name="btn_connect_cancel">Отменить подключение</string>
     <string name="btn_connect_cancelling">Отменяю подключение…</string>

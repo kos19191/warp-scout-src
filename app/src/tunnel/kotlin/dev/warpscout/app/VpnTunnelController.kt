@@ -77,58 +77,61 @@ class VpnTunnelController(private val context: Context) : TunnelController {
         return awaitTunnelUp(config.endpoint.render(), waitMs, isCancelled)
     }
 
-    override fun startMasqueAndAwait(
-        allowedIps: String,
-        dns: List<String>,
-        mtu: Int,
-        waitMs: Int,
-        requestedAt: Long,
-        isCancelled: () -> Boolean,
-    ): Boolean {
-        if (isCancelled()) return false
-        runCatching { WarpVpnService.waitDown(3000) }
-        if (runCatching { VpnService.prepare(context) != null }.getOrDefault(true)) {
-            TunnelDebug.error(
-                "нет разрешения на VPN",
-                "открой приложение и нажми «Включить туннель» ещё раз — система спросит разрешение один раз"
-            )
-            return false
-        }
-        val account = runCatching {
-            val vault = KeyVault(context)
-            val store = vault.masqueAccountStore()
-            runCatching {
-                dev.warpscout.core.keys.MasqueKeySource(store = store, mirrors = emptyList()).account {
-                    TunnelDebug.stage(it)
-                }
-            }.getOrElse {
-                TunnelDebug.stage("MASQUE: локальный профиль не найден — регистрирую устройство Cloudflare")
-                val raw = MasqueAccountProvisioner(context.applicationContext).registerAndEnroll { stage ->
-                    TunnelDebug.stage("MASQUE registration: $stage")
-                }
-                val parsed = dev.warpscout.core.keys.KeySource.parseAccount(raw, "Cloudflare official registration")
-                    ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
-                if (!dev.warpscout.core.keys.MasqueKeySource.validMasqueKeys(parsed)) {
-                    throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
-                }
-                store.save(raw)
-                parsed
-            }
-        }.getOrElse { e ->
-            TunnelDebug.error("MASQUE H2/TCP недоступен: ${e.javaClass.simpleName}: ${e.message?.take(160)}")
-            return false
-        }
-        if (isCancelled()) return false
-        val masqueText = WarpVpnService.buildMasqueConfigText(
-            account = account,
-            allowedIps = allowedIps,
-            dns = dns,
-            mtu = mtu,
-        )
-        WarpVpnService.startWithText(context, masqueText, requestedAt)
-        return awaitTunnelUp("Cloudflare MASQUE H2/TCP", waitMs.coerceAtLeast(15_000), isCancelled)
-    }
-
+    // MASQUE H2/TCP выключен в beta4-10.44. Здесь был подъём настоящего CONNECT-IP:
+    // регистрация EC-профиля, маркер транспорта в тексте конфига и ожидание подтверждения.
+    // Ни одна сеть из журналов этого не пропустила, а ожидание стоило 25 секунд на попытку.
+//    override fun startMasqueAndAwait(
+//        allowedIps: String,
+//        dns: List<String>,
+//        mtu: Int,
+//        waitMs: Int,
+//        requestedAt: Long,
+//        isCancelled: () -> Boolean,
+//    ): Boolean {
+//        if (isCancelled()) return false
+//        runCatching { WarpVpnService.waitDown(3000) }
+//        if (runCatching { VpnService.prepare(context) != null }.getOrDefault(true)) {
+//            TunnelDebug.error(
+//                "нет разрешения на VPN",
+//                "открой приложение и нажми «Включить туннель» ещё раз — система спросит разрешение один раз"
+//            )
+//            return false
+//        }
+//        val account = runCatching {
+//            val vault = KeyVault(context)
+//            val store = vault.masqueAccountStore()
+//            runCatching {
+//                dev.warpscout.core.keys.MasqueKeySource(store = store, mirrors = emptyList()).account {
+//                    TunnelDebug.stage(it)
+//                }
+//            }.getOrElse {
+//                TunnelDebug.stage("MASQUE: локальный профиль не найден — регистрирую устройство Cloudflare")
+//                val raw = MasqueAccountProvisioner(context.applicationContext).registerAndEnroll { stage ->
+//                    TunnelDebug.stage("MASQUE registration: $stage")
+//                }
+//                val parsed = dev.warpscout.core.keys.KeySource.parseAccount(raw, "Cloudflare official registration")
+//                    ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
+//                if (!dev.warpscout.core.keys.MasqueKeySource.validMasqueKeys(parsed)) {
+//                    throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
+//                }
+//                store.save(raw)
+//                parsed
+//            }
+//        }.getOrElse { e ->
+//            TunnelDebug.error("MASQUE H2/TCP недоступен: ${e.javaClass.simpleName}: ${e.message?.take(160)}")
+//            return false
+//        }
+//        if (isCancelled()) return false
+//        val masqueText = WarpVpnService.buildMasqueConfigText(
+//            account = account,
+//            allowedIps = allowedIps,
+//            dns = dns,
+//            mtu = mtu,
+//        )
+//        WarpVpnService.startWithText(context, masqueText, requestedAt)
+//        return awaitTunnelUp("Cloudflare MASQUE H2/TCP", waitMs.coerceAtLeast(15_000), isCancelled)
+//    }
+//
     private fun awaitTunnelUp(label: String, waitMs: Int, isCancelled: () -> Boolean): Boolean {
         val startMark = System.currentTimeMillis()
         var deadline = startMark + waitMs.coerceAtLeast(3000)

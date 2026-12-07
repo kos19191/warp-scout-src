@@ -138,69 +138,73 @@ class TcpChannel(
     }
 }
 
-/**
- * MASQUE-транспорт: WireGuard-over-TCP через whitelisted SNI.
- *
- * Подбирает endpoint из пула MASQUE (162.159.198/199.*, порты 443/8443/4443/8095)
- * и whitelisted SNI из SniSource. Возвращает [TcpChannel], готовый к передаче в [DataPlane].
- *
- * Использование:
- *   val channel = MasqueTransport.open(settings, sniSource, log)
- *   val plane = DataPlane(channel, tunInput, tunOutput, config)
- */
-object MasqueTransport {
-
-    /** Подсети MASQUE — те же, что в [WarpDefaults.MASQUE_SUBNETS]. */
-    private val MASQUE_SUBNETS = listOf("162.159.198.", "162.159.199.")
-    private val MASQUE_PORTS = listOf(443, 8443, 4443, 8095)
-
-    /**
-     * Открывает TCP/TLS-канал к первому ответившему MASQUE-endpoint.
-     *
-     * @param settings настройки сети;
-     * @param sniSource источник SNI-доменов;
-     * @param maxAttempts сколько endpoint'ов перебирать (по умолчанию все);
-     * @param log куда писать прогресс;
-     * @return открытый канал или null, если ни один endpoint не ответил.
-     */
-    fun open(
-        settings: NetSettings = NetSettings(),
-        sni: String,
-        maxAttempts: Int = 8,
-        log: (String) -> Unit = {}
-    ): TcpChannel? = tryEndpoints(buildEndpoints(), sni, maxAttempts, log) { endpoint ->
-        TcpChannel(endpoint, sni, settings, log = log)
-    }
-
-    /** Перебирает кандидатов по порядку и возвращает первый открывшийся канал. */
-    internal fun <T> tryEndpoints(
-        endpoints: List<Endpoint>,
-        sni: String,
-        maxAttempts: Int,
-        log: (String) -> Unit = {},
-        open: (Endpoint) -> T
-    ): T? {
-        for (endpoint in endpoints.take(maxAttempts.coerceAtLeast(0))) {
-            log("MASQUE: пробуем $endpoint (SNI=$sni)…")
-            try {
-                return open(endpoint)
-            } catch (e: Exception) {
-                log("MASQUE: $endpoint не ответил: ${e.message?.take(100)}")
-            }
-        }
-        log("MASQUE: ни один endpoint не ответил")
-        return null
-    }
-
-    private fun buildEndpoints(): List<Endpoint> {
-        val out = mutableListOf<Endpoint>()
-        for (subnet in MASQUE_SUBNETS) {
-            for (octet in 1..10) {
-                for (port in MASQUE_PORTS) {
-                    out += Endpoint("$subnet$octet", port)
-                }
-            }
-        }
-        return out
-    }
-}
+// MASQUE-транспорт выключен и закомментирован в beta4-10.44 — вместе с остальным MASQUE.
+// Обёртка подбирала адреса 162.159.198–199 и отдавала TcpChannel в DataPlane; ни одна сеть из
+// журналов не пропустила TLS до Cloudflare: путь не мог сработать, но занимал время.
+///**
+// * MASQUE-транспорт: WireGuard-over-TCP через whitelisted SNI.
+// *
+// * Подбирает endpoint из пула MASQUE (162.159.198/199.*, порты 443/8443/4443/8095)
+// * и whitelisted SNI из SniSource. Возвращает [TcpChannel], готовый к передаче в [DataPlane].
+// *
+// * Использование:
+// *   val channel = MasqueTransport.open(settings, sniSource, log)
+// *   val plane = DataPlane(channel, tunInput, tunOutput, config)
+// */
+//object MasqueTransport {
+//
+//    /** Подсети MASQUE — те же, что в [WarpDefaults.MASQUE_SUBNETS]. */
+//    private val MASQUE_SUBNETS = listOf("162.159.198.", "162.159.199.")
+//    private val MASQUE_PORTS = listOf(443, 8443, 4443, 8095)
+//
+//    /**
+//     * Открывает TCP/TLS-канал к первому ответившему MASQUE-endpoint.
+//     *
+//     * @param settings настройки сети;
+//     * @param sniSource источник SNI-доменов;
+//     * @param maxAttempts сколько endpoint'ов перебирать (по умолчанию все);
+//     * @param log куда писать прогресс;
+//     * @return открытый канал или null, если ни один endpoint не ответил.
+//     */
+//    fun open(
+//        settings: NetSettings = NetSettings(),
+//        sni: String,
+//        maxAttempts: Int = 8,
+//        log: (String) -> Unit = {}
+//    ): TcpChannel? = tryEndpoints(buildEndpoints(), sni, maxAttempts, log) { endpoint ->
+//        TcpChannel(endpoint, sni, settings, log = log)
+//    }
+//
+//    /** Перебирает кандидатов по порядку и возвращает первый открывшийся канал. */
+//    internal fun <T> tryEndpoints(
+//        endpoints: List<Endpoint>,
+//        sni: String,
+//        maxAttempts: Int,
+//        log: (String) -> Unit = {},
+//        open: (Endpoint) -> T
+//    ): T? {
+//        for (endpoint in endpoints.take(maxAttempts.coerceAtLeast(0))) {
+//            log("MASQUE: пробуем $endpoint (SNI=$sni)…")
+//            try {
+//                return open(endpoint)
+//            } catch (e: Exception) {
+//                log("MASQUE: $endpoint не ответил: ${e.message?.take(100)}")
+//            }
+//        }
+//        log("MASQUE: ни один endpoint не ответил")
+//        return null
+//    }
+//
+//    private fun buildEndpoints(): List<Endpoint> {
+//        val out = mutableListOf<Endpoint>()
+//        for (subnet in MASQUE_SUBNETS) {
+//            for (octet in 1..10) {
+//                for (port in MASQUE_PORTS) {
+//                    out += Endpoint("$subnet$octet", port)
+//                }
+//            }
+//        }
+//        return out
+//    }
+//}
+//

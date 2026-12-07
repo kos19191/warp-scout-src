@@ -22,7 +22,6 @@ import dev.warpscout.app.TunnelLaneComparisonBridge
 import dev.warpscout.app.TunnelDebug
 import dev.warpscout.app.Prefs
 import dev.warpscout.app.KeyVault
-import dev.warpscout.app.MasqueAccountProvisioner
 import dev.warpscout.core.config.SplitRoutes
 import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.crypto.Crypto
@@ -48,7 +47,6 @@ import dev.warpscout.core.net.EndpointSpec
 import dev.warpscout.core.net.ExitSite
 import dev.warpscout.core.net.NetSettings
 import dev.warpscout.core.keys.KeySource
-import dev.warpscout.core.keys.MasqueKeySource
 import dev.warpscout.core.net.SpeedTest
 import dev.warpscout.core.net.TelegramChoice
 import dev.warpscout.core.net.TelegramMedia
@@ -71,7 +69,6 @@ import dev.warpscout.core.tunnel.AppAuto
 import dev.warpscout.core.tunnel.AwgChannel
 import dev.warpscout.core.tunnel.ExitNat
 import dev.warpscout.core.tunnel.InnerUdpChannel
-import dev.warpscout.core.tunnel.MasqueDataPlane
 import dev.warpscout.core.tunnel.NatPacketIn
 import dev.warpscout.core.tunnel.NatPacketOut
 import dev.warpscout.core.tunnel.PacketMath
@@ -180,10 +177,8 @@ class WarpVpnService : VpnService() {
     private var bootSnapshot: dev.warpscout.core.state.TunnelStatus? = null
 
     private var plane: DataPlane? = null
-    /** Настоящий CONNECT-IP data plane (в отличие от WG DataPlane), используется только MASQUE H2. */
-    private var masquePlane: MasqueDataPlane? = null
-    private val masqueFallbackAttempting = java.util.concurrent.atomic.AtomicBoolean(false)
-    @Volatile private var masqueRetryAfterMs = 0L
+    // MASQUE TCP выключен в beta4-10.44 (см. закомментированные startMasqueDataPath и
+    // scheduleMasqueFallback ниже): отдельного CONNECT-IP data plane и паузы повтора больше нет.
     /** Второй выход (другой сервер): свой data plane и сокет, если включён. */
     private var plane2: DataPlane? = null
     /** Сколько раз туннель переподнимался сам: переподключения — главный подозреваемый в расходе. */
@@ -914,8 +909,9 @@ class WarpVpnService : VpnService() {
         // хватало plane != null: после неудачного переподъёма мёртвый plane оставался в поле, и
         // следующее «Подключить» получало «уже поднимается или работает» — в журнале 18:44:38
         // первая точка перебора сгорела так впустую, а плитка в этом состоянии не делала ничего.
-        val planeRunning = (plane != null || masquePlane != null) && worker?.isAlive == true
-        if ((starting && plane == null && masquePlane == null) || planeRunning) {
+        // MASQUE TCP в приложении больше нет (beta4-10.44): второго вида data plane не бывает.
+        val planeRunning = plane != null && worker?.isAlive == true
+        if ((starting && plane == null) || planeRunning) {
             // Повторное нажатие «Подключить» (кнопка, плитка быстрых настроек) не должно
             // поднимать второй туннель поверх первого — только напомнить, что уже работаем.
             // Работающий туннель «поднимающимся» не называем: раньше второе нажатие плитки
@@ -962,21 +958,34 @@ class WarpVpnService : VpnService() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (plane != null || masquePlane != null || tun != null) {
+        if (plane != null || tun != null) {
             // Прошлая попытка кончилась, но её plane и tun остались на месте: освобождаем их сами.
             TunnelDebug.stage("прошлая попытка закончилась, но не освободила туннель — освобождаю")
             epoch.incrementAndGet()
             // Сразу будет новый подъём: tun отложим до нового (с 1.10.50-beta1, см. parkTun).
             closeAll(handover = true)
         }
+        // Новая команда подъёма — новое состояние перебора (beta4-10.44).
+        //
+        // Журнал Samsung SM-N985F, 07.12, 17:55:39–17:56:18: подбор поднял только что проверенную
+        // 8.34.70.10:891 (данные шли, 96 мс), а через четыре секунды сервис уже стучался в
+        // резервную 188.114.96.8:854, потом в 162.159.192.7:864 и 8.39.125.10:7152 — по 2,6 с на
+        // каждую, «сервер молчит». Туннеля не было 34 секунды, и Telegram в это время отвалился.
+        // Причина: очередь перебора осталась от прошлого подключения, и её позиция указывала не на
+        // ту точку, которую дали сейчас. Чистим очередь на каждом старте — она строится заново от
+        // точки этого конфига (rebuildFailoverOrder), а не от прежней.
+        val prevEndpoint = currentEndpointLine()
+        failoverOrder = emptyList()
+        failoverPos = -1
         lastConfigText = text
+        val startEndpoint = currentEndpointLine()
+        if (!prevEndpoint.isNullOrBlank() && !startEndpoint.isNullOrBlank() && prevEndpoint != startEndpoint) {
+            TunnelDebug.stage("точка сменилась: $prevEndpoint → $startEndpoint (так решило приложение)")
+        }
         lastStartId = startId
         // Проверочный подъём подбора (см. startAndWait): ему не нужен автозамер скорости — он
         // мерит сам, и два замера разом мешали бы друг другу.
         quietSession = explicit != null && intent?.getBooleanExtra(EXTRA_QUIET, false) == true
-        // Ручной старт снимает прежнюю 5-минутную паузу MASQUE-резерва, чтобы повторное «Подключить»
-        // могло сразу перейти на TCP при заблокированном UDP.
-        if (!redelivered && !quietSession) masqueRetryAfterMs = 0L
         // Подключение по кнопке/плитке — не автопереподъём: при неудаче сервис снимает себя, как
         // и раньше, иначе следующее ручное нажатие упрётся в «уже поднимается». Исключение —
         // старт без перебора в интерфейсе: мёртвую точку там меняет сам сервис (см. superviseStart).
@@ -1105,7 +1114,7 @@ class WarpVpnService : VpnService() {
         // поднимать второй data plane рядом с первым: в журнале 23:14:01 два переподъёма подряд
         // оставили в одном экземпляре два plane (эпохи 73 и 74), и первый, никому не нужный, ещё
         // долго слал свои rekey на том же ключе.
-        if (plane != null || masquePlane != null || tun != null || udpSocket != null) closeAll(handover = true)
+        if (plane != null || tun != null || udpSocket != null) closeAll(handover = true)
         starting = true
         // Экземпляр сервиса переиспользуется: без сброса флага «остановлен» второй подъём после
         // «Отключить» жил бы с чужим состоянием (watchdog и статусы считали бы себя остановленными).
@@ -1115,20 +1124,15 @@ class WarpVpnService : VpnService() {
         TunnelState.error = null
         TunnelState.gaveUp = false
         TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_STARTING
-        val masqueMode = text.lineSequence().any { it.trim() == MASQUE_MARKER }
+        // MASQUE TCP выключен (beta4-10.44): конфига с маркером транспорта больше не бывает,
+        // поэтому и веток по маркеру нет — держать в коде путь, которого не существует, незачем.
         TunnelState.startedAt = System.currentTimeMillis()
         // Итог проверки связи и замер скорости — про прошлую сессию; у новой их ещё нет.
         TunnelState.clearLink()
         TunnelState.clearSpeed()
-        // Для MASQUE H2/TCP сразу отмечаем активную проверку/подъём, чтобы VpnTunnelController.startAndAwait
-        // не обрывал переключение на TCP по 5-секундному таймауту UDP-попытки.
-        TunnelState.dataCheckAt = if (masqueMode) System.currentTimeMillis() else 0L
-        if (masqueMode) {
-            TunnelState.status = "подключаюсь по Cloudflare MASQUE H2/TCP…"
-            TunnelStatusPublisher.request(urgent = true)
-        }
+        TunnelState.dataCheckAt = 0L
         freezeStreak = 0
-        if (!masqueMode) TunnelDebug.reset()
+        TunnelDebug.reset()
         createChannel()
         postNotification(getString(R.string.notif_starting))
 
@@ -1137,7 +1141,7 @@ class WarpVpnService : VpnService() {
         // экземпляр сервиса — это двойные рукопожатия и двойной расход, а не «просто лог»).
         TunnelDebug.stage("подъём: экземпляр ${System.identityHashCode(this)}, эпоха $myEpoch")
         TunnelDebug.stage("конфиг получен (${text.toByteArray().size} байт)")
-        val parsed = runCatching { WgConf.toWarpConfig(if (masqueMode) "Cloudflare MASQUE" else "WARP", text) }.getOrNull()
+        val parsed = runCatching { WgConf.toWarpConfig("WARP", text) }.getOrNull()
         if (parsed == null) {
             fail("конфиг не разбирается: нет PrivateKey или PublicKey", startId, myEpoch)
             return
@@ -1151,24 +1155,19 @@ class WarpVpnService : VpnService() {
         val withRoutes = if (quietSession) null else routesFromSettings(parsed)
         val routedCfg = withRoutes?.first ?: parsed
         val routedText = withRoutes?.second ?: text
-        if (withRoutes != null && myEpoch == epoch.get() && !masqueMode) lastConfigText = routedText
+        if (withRoutes != null && myEpoch == epoch.get()) lastConfigText = routedText
         // Шум под эту сеть (с 1.10.30): если на ней шум конфига замерзает (см. NoiseMemory), та же
         // точка поднимается с маской, которая здесь работает. Конфиг, который потом сохранится для
         // перезагрузки и пойдёт в перебор, — уже с новым шумом.
-        val noiseFix = if (masqueMode) null else noiseForNetwork(routedCfg)
+        val noiseFix = noiseForNetwork(routedCfg)
         val cfg = noiseFix?.first ?: routedCfg
         val runText = noiseFix?.second ?: routedText
-        if (noiseFix != null && myEpoch == epoch.get() && !masqueMode) lastConfigText = runText
+        if (noiseFix != null && myEpoch == epoch.get()) lastConfigText = runText
         TunnelState.endpoint = cfg.endpoint.render()
         TunnelDebug.stage(
-            if (masqueMode) "MASQUE server ${cfg.endpoint.render()}, MTU ${cfg.mtu}"
-            else "сервер ${cfg.endpoint.render()}, шум ${JunkLibrary.nameOf(cfg.junk)}, " +
+            "сервер ${cfg.endpoint.render()}, шум ${JunkLibrary.nameOf(cfg.junk)}, " +
                 "мусор ${cfg.junk.awg.jc}/${cfg.junk.awg.jmin}/${cfg.junk.awg.jmax}, MTU ${cfg.mtu}"
         )
-        if (masqueMode) {
-            startMasqueDataPath(cfg, startId, myEpoch, ::alive, ::abandon)
-            return
-        }
 
         val socket = try {
             // soTimeout = 1500: ровно столько ждём один ответ handshake; attempts в NetSettings умножает это.
@@ -1564,10 +1563,8 @@ class WarpVpnService : VpnService() {
                 stopped.get() -> TunnelState.status = "туннель остановлен"
                 !ok -> {
                     val why = plane.failureReason ?: "endpoint молчит"
-                    // UDP remains primary. Only after the real WG session/data check fails do we
-                    // start the separately authenticated MASQUE CONNECT-IP reserve.
-                    val udpNotUsable = !plane.handshakeOk || plane.freshDead || plane.probeReplies == 0
-                    if (udpNotUsable && scheduleMasqueFallback(cfg, startId, myEpoch)) return@Thread
+                    // Резерва MASQUE больше нет (beta4-10.44): сессия не подтвердилась — сразу
+                    // причина и следующая точка перебора.
                     fail(
                         if (plane.handshakeOk) "туннель закрылся во время работы"
                         else "handshake не прошёл (инициаций: ${plane.attemptCount}): $why",
@@ -1894,262 +1891,272 @@ class WarpVpnService : VpnService() {
         }.apply { isDaemon = true; name = "warpscout-vpn-watch"; start() }
     }
 
-    /**
-     * Native MASQUE branch: Android TUN carries raw IP packets, so it must bypass DataPlane/WG
-     * crypto entirely. A CONNECT 200 only authenticates the stream; TunnelState becomes UP only
-     * after at least one packet has gone out and one valid IP packet has come back.
-     */
-    private fun startMasqueDataPath(
-        cfg: WarpConfig,
-        startId: Int,
-        myEpoch: Int,
-        alive: () -> Boolean,
-        abandon: () -> Unit
-    ) {
-        val builder = builderFor(cfg)
-        val pfd = try {
-            builder.establish()
-        } catch (e: Exception) {
-            fail("MASQUE TUN: ${e.javaClass.simpleName}: ${e.message?.take(120)}", startId, myEpoch)
-            return
-        }
-        if (pfd == null) {
-            fail("MASQUE TUN не выдан Android", startId, myEpoch)
-            return
-        }
-        val owned = synchronized(life) {
-            if (alive()) {
-                tun = pfd
-                udpSocket = null
-                true
-            } else false
-        }
-        if (!owned) {
-            runCatching { pfd.close() }
-            abandon()
-            return
-        }
-        closeParkedTun()
-        val account = cfg.account
-        val endpoints = buildList {
-            if (cfg.endpoint.port == 443 && cfg.endpoint.host.matches(Regex("162\\.159\\.(198|199)\\.\\d+"))) add(cfg.endpoint)
-            for (subnet in listOf("162.159.198.", "162.159.199.")) {
-                for (host in 1..10) add(Endpoint("$subnet$host", 443))
-            }
-        // Три адреса вместо восьми: каждый шаг установки теперь ограничен 8 секундами (см.
-        // MasqueH2Channel), и восемь попыток означали бы больше минуты ожидания впустую.
-        }.distinct().take(2)
-        // Проба TLS (beta4-10.14): журнал 17:01 показал, что TCP до Cloudflare проходит, а дальше
-        // 8 секунд тишины — и было непонятно, сеть режет рукопожатие по SNI или ломается наш клиент.
-        // Две короткие пробы по 5 с отвечают на это до основных попыток.
-        runCatching { diagnosticsTlsProbe(endpoints.firstOrNull()?.host ?: cfg.endpoint.host) }
-        var channel: MasqueH2Channel? = null
-        var lastError = "no MASQUE endpoint responded"
-        for (endpoint in endpoints) {
-            if (!alive()) break
-            TunnelDebug.stage("MASQUE H2/TCP: connecting to $endpoint with pinned peer key")
-            val attempt = runCatching {
-                // protectedTcp(), а не голый Socket(): без дескриптора protect() возвращает false и
-                // весь резерв «падал» ещё до соединения (см. protectedTcp).
-                MasqueH2Channel(endpoint, account, createProtectedSocket = { protectedTcp() }) { line ->
-                    TunnelDebug.stage(line)
-                }
-            }
-            if (attempt.isSuccess) {
-                channel = attempt.getOrNull()
-                if (channel != null) {
-                    TunnelState.endpoint = endpoint.render()
-                    break
-                }
-            } else {
-                val raw = attempt.exceptionOrNull()?.message?.take(140) ?: lastError
-                lastError = if (raw.contains("Canceled", ignoreCase = true) || raw.contains("cancel", ignoreCase = true)) {
-                    "за 8 с не дошёл до ответа CONNECT-IP (этап выше в журнале: TCP / TLS / CONNECT)"
-                } else raw
-                TunnelDebug.stage("MASQUE endpoint $endpoint failed: $lastError")
-                // protect() — свойство всего приложения, а не адреса: перебирать остальные семь
-                // бессмысленно, и восемь одинаковых строк только прячут причину (beta4-10.12).
-                if (lastError.contains("protect", ignoreCase = true)) {
-                    val noPermission = runCatching {
-                        android.net.VpnService.prepare(this@WarpVpnService) != null
-                    }.getOrDefault(false)
-                    lastError = if (noPermission) {
-                        "нет разрешения на VPN (после переустановки его дают заново) — нажми «Подключить»"
-                    } else {
-                        "protect() отказал — сокет не удалось вывести из туннеля"
-                    }
-                    TunnelDebug.error("MASQUE H2/TCP: $lastError")
-                    break
-                }
-            }
-        }
-        val connected = channel
-        if (connected == null) {
-            synchronized(life) { if (tun === pfd) tun = null }
-            runCatching { pfd.close() }
-            fail("Cloudflare MASQUE H2/TCP не подключился: $lastError", startId, myEpoch)
-            return
-        }
-
-        val tunFd = pfd.fileDescriptor
-        val rawIn = FileInputStream(tunFd)
-        val rawOut = FileOutputStream(tunFd)
-        val plane = MasqueDataPlane(
-            channel = connected,
-            tunInput = rawIn,
-            tunOutput = rawOut,
-            tunReady = tunWaiter(tunFd),
-            onTunnelUp = {
-                if (myEpoch == epoch.get() && !destroyed) {
-                    TunnelState.up = true
-                    TunnelState.phase = TunnelStatus.PHASE_UP
-                    TunnelState.status = "туннель работает · Cloudflare MASQUE H2/TCP"
-                    TunnelState.error = null
-                    TunnelState.busy = false
-                    TunnelState.dataCheckAt = 0L
-                    starting = false
-                    TunnelDebug.ok("Cloudflare MASQUE: двусторонний IP-трафик подтверждён")
-                    TunnelStatusPublisher.request(urgent = true)
-                    postNotification(TunnelState.status)
-                }
-            },
-            onFatal = { reason -> TunnelDebug.error(reason) },
-            probeIpv4 = cfg.account.ipv4,
-            log = { line -> TunnelDebug.stage(line) }
-        )
-        val thread = Thread({
-            val ok = runCatching { plane.run() }.getOrElse {
-                TunnelDebug.error("MASQUE data path: ${it.javaClass.simpleName}: ${it.message?.take(120)}")
-                false
-            }
-            if (myEpoch != epoch.get()) return@Thread
-            val wasUp = plane.tunnelUp
-            TunnelState.up = false
-            TunnelState.dataCheckAt = 0L
-            TunnelState.phase = TunnelStatus.PHASE_IDLE
-            TunnelState.busy = false
-            starting = false
-            if (!stopped.get() && wanted && !destroyed) {
-                masqueRetryAfterMs = System.currentTimeMillis() + MASQUE_RETRY_COOLDOWN_MS
-                if (!wasUp && !autoRebind && !selfDrivenStart) {
-                    fail(
-                        if (ok) "MASQUE CONNECT-IP закрылся до подтверждения трафика"
-                        else "MASQUE H2/TCP не подтвердил двусторонний IP-трафик",
-                        startId,
-                        myEpoch
-                    )
-                } else {
-                    restartAfterNetworkChange(
-                        if (ok) "MASQUE CONNECT-IP stream closed" else "MASQUE CONNECT-IP failed",
-                        R.string.status_reconnect_silent
-                    )
-                }
-            }
-        }, "warpscout-masque-h2").apply { isDaemon = true }
-        val committed = synchronized(life) {
-            if (alive()) {
-                masquePlane = plane
-                worker = thread
-                thread.start()
-                true
-            } else false
-        }
-        if (!committed) {
-            plane.stop()
-            synchronized(life) { if (tun === pfd) tun = null }
-            runCatching { pfd.close() }
-            abandon()
-            return
-        }
-        TunnelState.status = "MASQUE H2/TCP подключён; проверяю двусторонний IP-трафик"
-        TunnelState.endpoint = connectedEndpointLabel(TunnelState.endpoint)
-        TunnelState.dataCheckAt = System.currentTimeMillis()
-        TunnelStatusPublisher.request(urgent = true)
-        TunnelDebug.stage("MASQUE H2/TCP готов; отправлена DNS-проба, трафик маршрутизируется через TUN")
-        postNotification(TunnelState.status)
-        Thread({
-            try { Thread.sleep(MASQUE_FIRST_TRAFFIC_TIMEOUT_MS) } catch (_: InterruptedException) { return@Thread }
-            if (myEpoch == epoch.get() && !plane.tunnelUp && !stopped.get()) {
-                plane.fail("MASQUE H2: no bidirectional IP traffic within ${MASQUE_FIRST_TRAFFIC_TIMEOUT_MS / 1000}s")
-            }
-        }, "warpscout-masque-traffic-timeout").apply { isDaemon = true; start() }
-    }
-
-    private fun scheduleMasqueFallback(cfg: WarpConfig, startId: Int, myEpoch: Int): Boolean {
-        if (!MASQUE_FALLBACK_E2E_VALIDATED) {
-            TunnelDebug.stage("резерв MASQUE отключён: сеть режет TLS до Cloudflare — работаю обычным путём")
-            return false
-        }
-        val settings = serviceSettings()
-        if (quietSession || !isWarpPeer(cfg) || settings.primaryProton) return false
-        val whitelistOn = settings.considerWhitelist ||
-            runCatching { Prefs(this).considerWhitelist }.getOrDefault(false)
-        if (!whitelistOn) {
-            TunnelDebug.stage("MASQUE H2/TCP резерв не запускаю: переключатель «Учитывать MASQUE TCP при подборе» выключен")
-            return false
-        }
-        if (System.currentTimeMillis() < masqueRetryAfterMs) {
-            TunnelDebug.stage("MASQUE резерв временно на паузе после недавнего отказа")
-            return false
-        }
-        if (!masqueFallbackAttempting.compareAndSet(false, true)) return true
-        // Сразу продлеваем окно ожидания startAndAwait, пока поток резерва поднимает TCP/HTTP2.
-        TunnelState.dataCheckAt = System.currentTimeMillis()
-        TunnelState.status = "UDP не прошёл — переключаюсь на MASQUE H2/TCP…"
-        TunnelStatusPublisher.request(urgent = true)
-        Thread({
-            try {
-                if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
-                TunnelDebug.stage("UDP/WireGuard не подтвердил рабочую сессию; учёт MASQUE TCP включён — готовлю MASQUE H2/TCP резерв")
-                val vault = KeyVault(this)
-                val store = vault.masqueAccountStore()
-                val account = runCatching {
-                    MasqueKeySource(store = store, mirrors = emptyList()).account { TunnelDebug.stage(it) }
-                }.getOrElse {
-                    // Профиль ещё не регистрировался (или был сброшен): пробуем зарегистрировать его на лету.
-                    TunnelDebug.stage("MASQUE: локальный профиль не найден — регистрирую устройство Cloudflare")
-                    val raw = MasqueAccountProvisioner(applicationContext).registerAndEnroll { stage ->
-                        TunnelDebug.stage("MASQUE registration: $stage")
-                    }
-                    val parsed = KeySource.parseAccount(raw, "Cloudflare official registration")
-                        ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
-                    if (!MasqueKeySource.validMasqueKeys(parsed)) {
-                        throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
-                    }
-                    store.save(raw)
-                    parsed
-                }
-                if (!MasqueKeySource.validMasqueKeys(account)) throw IllegalStateException("MASQUE account keys are invalid")
-                if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
-                val endpointHost = account.masqueEndpoint ?: "162.159.198.2"
-                TunnelDebug.stage(
-                    if (account.masqueEndpoint != null) "MASQUE: Cloudflare enrollment endpoint $endpointHost:443"
-                    else "MASQUE: enrollment has no IPv4 peer endpoint; using fallback 162.159.198.2:443"
-                )
-                val masqueText = buildMasqueConfigText(
-                    account = account,
-                    allowedIps = cfg.allowedIps,
-                    dns = cfg.dns,
-                    mtu = cfg.mtu,
-                    extraComments = cfg.comments
-                )
-                TunnelDebug.stage("MASQUE credentials ready; retrying with direct CONNECT-IP (not WireGuard-over-TCP)")
-                startVpn(masqueText, startId)
-            } catch (e: Exception) {
-                masqueRetryAfterMs = System.currentTimeMillis() + MASQUE_RETRY_COOLDOWN_MS
-                TunnelState.dataCheckAt = 0L
-                TunnelDebug.error("MASQUE reserve unavailable: ${e.javaClass.simpleName}: ${e.message?.take(180)}")
-                if (myEpoch == epoch.get() && !stopped.get() && !destroyed) {
-                    fail("UDP tunnel failed and MASQUE reserve unavailable", startId, myEpoch)
-                }
-            } finally {
-                masqueFallbackAttempting.set(false)
-            }
-        }, "warpscout-masque-fallback").apply { isDaemon = true; start() }
-        return true
-    }
-
-    private fun connectedEndpointLabel(value: String): String = value.ifBlank { "Cloudflare MASQUE H2/TCP" }
+    // 
+    // MASQUE TCP выключен в beta4-10.44 и закомментирован целиком.
+    // 
+    // Почему: резерв не работал ни на одной проверенной сети. Журнал 06.12, 17:01 — TCP до
+    // consumer-masque.cloudflareclient.com встаёт за 78 мс, дальше тишина на всех восьми адресах;
+    // журнал 07.12 (Samsung) — «резерв MASQUE отключён: сеть режет TLS до Cloudflare». Пока путь
+    // существовал, он стоил человеку до 25 секунд ожидания на каждой неудаче, а интерфейс отвечал
+    // «уже подключаюсь». Оставлено закомментированным, а не удалённым: если Cloudflare вернёт
+    // рабочий CONNECT-IP, код можно вернуть.
+    // 
+//    /**
+//     * Native MASQUE branch: Android TUN carries raw IP packets, so it must bypass DataPlane/WG
+//     * crypto entirely. A CONNECT 200 only authenticates the stream; TunnelState becomes UP only
+//     * after at least one packet has gone out and one valid IP packet has come back.
+//     */
+//    private fun startMasqueDataPath(
+//        cfg: WarpConfig,
+//        startId: Int,
+//        myEpoch: Int,
+//        alive: () -> Boolean,
+//        abandon: () -> Unit
+//    ) {
+//        val builder = builderFor(cfg)
+//        val pfd = try {
+//            builder.establish()
+//        } catch (e: Exception) {
+//            fail("MASQUE TUN: ${e.javaClass.simpleName}: ${e.message?.take(120)}", startId, myEpoch)
+//            return
+//        }
+//        if (pfd == null) {
+//            fail("MASQUE TUN не выдан Android", startId, myEpoch)
+//            return
+//        }
+//        val owned = synchronized(life) {
+//            if (alive()) {
+//                tun = pfd
+//                udpSocket = null
+//                true
+//            } else false
+//        }
+//        if (!owned) {
+//            runCatching { pfd.close() }
+//            abandon()
+//            return
+//        }
+//        closeParkedTun()
+//        val account = cfg.account
+//        val endpoints = buildList {
+//            if (cfg.endpoint.port == 443 && cfg.endpoint.host.matches(Regex("162\\.159\\.(198|199)\\.\\d+"))) add(cfg.endpoint)
+//            for (subnet in listOf("162.159.198.", "162.159.199.")) {
+//                for (host in 1..10) add(Endpoint("$subnet$host", 443))
+//            }
+//        // Три адреса вместо восьми: каждый шаг установки теперь ограничен 8 секундами (см.
+//        // MasqueH2Channel), и восемь попыток означали бы больше минуты ожидания впустую.
+//        }.distinct().take(2)
+//        // Проба TLS (beta4-10.14): журнал 17:01 показал, что TCP до Cloudflare проходит, а дальше
+//        // 8 секунд тишины — и было непонятно, сеть режет рукопожатие по SNI или ломается наш клиент.
+//        // Две короткие пробы по 5 с отвечают на это до основных попыток.
+//        runCatching { diagnosticsTlsProbe(endpoints.firstOrNull()?.host ?: cfg.endpoint.host) }
+//        var channel: MasqueH2Channel? = null
+//        var lastError = "no MASQUE endpoint responded"
+//        for (endpoint in endpoints) {
+//            if (!alive()) break
+//            TunnelDebug.stage("MASQUE H2/TCP: connecting to $endpoint with pinned peer key")
+//            val attempt = runCatching {
+//                // protectedTcp(), а не голый Socket(): без дескриптора protect() возвращает false и
+//                // весь резерв «падал» ещё до соединения (см. protectedTcp).
+//                MasqueH2Channel(endpoint, account, createProtectedSocket = { protectedTcp() }) { line ->
+//                    TunnelDebug.stage(line)
+//                }
+//            }
+//            if (attempt.isSuccess) {
+//                channel = attempt.getOrNull()
+//                if (channel != null) {
+//                    TunnelState.endpoint = endpoint.render()
+//                    break
+//                }
+//            } else {
+//                val raw = attempt.exceptionOrNull()?.message?.take(140) ?: lastError
+//                lastError = if (raw.contains("Canceled", ignoreCase = true) || raw.contains("cancel", ignoreCase = true)) {
+//                    "за 8 с не дошёл до ответа CONNECT-IP (этап выше в журнале: TCP / TLS / CONNECT)"
+//                } else raw
+//                TunnelDebug.stage("MASQUE endpoint $endpoint failed: $lastError")
+//                // protect() — свойство всего приложения, а не адреса: перебирать остальные семь
+//                // бессмысленно, и восемь одинаковых строк только прячут причину (beta4-10.12).
+//                if (lastError.contains("protect", ignoreCase = true)) {
+//                    val noPermission = runCatching {
+//                        android.net.VpnService.prepare(this@WarpVpnService) != null
+//                    }.getOrDefault(false)
+//                    lastError = if (noPermission) {
+//                        "нет разрешения на VPN (после переустановки его дают заново) — нажми «Подключить»"
+//                    } else {
+//                        "protect() отказал — сокет не удалось вывести из туннеля"
+//                    }
+//                    TunnelDebug.error("MASQUE H2/TCP: $lastError")
+//                    break
+//                }
+//            }
+//        }
+//        val connected = channel
+//        if (connected == null) {
+//            synchronized(life) { if (tun === pfd) tun = null }
+//            runCatching { pfd.close() }
+//            fail("Cloudflare MASQUE H2/TCP не подключился: $lastError", startId, myEpoch)
+//            return
+//        }
+//
+//        val tunFd = pfd.fileDescriptor
+//        val rawIn = FileInputStream(tunFd)
+//        val rawOut = FileOutputStream(tunFd)
+//        val plane = MasqueDataPlane(
+//            channel = connected,
+//            tunInput = rawIn,
+//            tunOutput = rawOut,
+//            tunReady = tunWaiter(tunFd),
+//            onTunnelUp = {
+//                if (myEpoch == epoch.get() && !destroyed) {
+//                    TunnelState.up = true
+//                    TunnelState.phase = TunnelStatus.PHASE_UP
+//                    TunnelState.status = "туннель работает · Cloudflare MASQUE H2/TCP"
+//                    TunnelState.error = null
+//                    TunnelState.busy = false
+//                    TunnelState.dataCheckAt = 0L
+//                    starting = false
+//                    TunnelDebug.ok("Cloudflare MASQUE: двусторонний IP-трафик подтверждён")
+//                    TunnelStatusPublisher.request(urgent = true)
+//                    postNotification(TunnelState.status)
+//                }
+//            },
+//            onFatal = { reason -> TunnelDebug.error(reason) },
+//            probeIpv4 = cfg.account.ipv4,
+//            log = { line -> TunnelDebug.stage(line) }
+//        )
+//        val thread = Thread({
+//            val ok = runCatching { plane.run() }.getOrElse {
+//                TunnelDebug.error("MASQUE data path: ${it.javaClass.simpleName}: ${it.message?.take(120)}")
+//                false
+//            }
+//            if (myEpoch != epoch.get()) return@Thread
+//            val wasUp = plane.tunnelUp
+//            TunnelState.up = false
+//            TunnelState.dataCheckAt = 0L
+//            TunnelState.phase = TunnelStatus.PHASE_IDLE
+//            TunnelState.busy = false
+//            starting = false
+//            if (!stopped.get() && wanted && !destroyed) {
+//                masqueRetryAfterMs = System.currentTimeMillis() + MASQUE_RETRY_COOLDOWN_MS
+//                if (!wasUp && !autoRebind && !selfDrivenStart) {
+//                    fail(
+//                        if (ok) "MASQUE CONNECT-IP закрылся до подтверждения трафика"
+//                        else "MASQUE H2/TCP не подтвердил двусторонний IP-трафик",
+//                        startId,
+//                        myEpoch
+//                    )
+//                } else {
+//                    restartAfterNetworkChange(
+//                        if (ok) "MASQUE CONNECT-IP stream closed" else "MASQUE CONNECT-IP failed",
+//                        R.string.status_reconnect_silent
+//                    )
+//                }
+//            }
+//        }, "warpscout-masque-h2").apply { isDaemon = true }
+//        val committed = synchronized(life) {
+//            if (alive()) {
+//                masquePlane = plane
+//                worker = thread
+//                thread.start()
+//                true
+//            } else false
+//        }
+//        if (!committed) {
+//            plane.stop()
+//            synchronized(life) { if (tun === pfd) tun = null }
+//            runCatching { pfd.close() }
+//            abandon()
+//            return
+//        }
+//        TunnelState.status = "MASQUE H2/TCP подключён; проверяю двусторонний IP-трафик"
+//        TunnelState.endpoint = connectedEndpointLabel(TunnelState.endpoint)
+//        TunnelState.dataCheckAt = System.currentTimeMillis()
+//        TunnelStatusPublisher.request(urgent = true)
+//        TunnelDebug.stage("MASQUE H2/TCP готов; отправлена DNS-проба, трафик маршрутизируется через TUN")
+//        postNotification(TunnelState.status)
+//        Thread({
+//            try { Thread.sleep(MASQUE_FIRST_TRAFFIC_TIMEOUT_MS) } catch (_: InterruptedException) { return@Thread }
+//            if (myEpoch == epoch.get() && !plane.tunnelUp && !stopped.get()) {
+//                plane.fail("MASQUE H2: no bidirectional IP traffic within ${MASQUE_FIRST_TRAFFIC_TIMEOUT_MS / 1000}s")
+//            }
+//        }, "warpscout-masque-traffic-timeout").apply { isDaemon = true; start() }
+//    }
+//
+//    private fun scheduleMasqueFallback(cfg: WarpConfig, startId: Int, myEpoch: Int): Boolean {
+//        if (!MASQUE_FALLBACK_E2E_VALIDATED) {
+//            TunnelDebug.stage("резерв MASQUE отключён: сеть режет TLS до Cloudflare — работаю обычным путём")
+//            return false
+//        }
+//        val settings = serviceSettings()
+//        if (quietSession || !isWarpPeer(cfg) || settings.primaryProton) return false
+//        val whitelistOn = settings.considerWhitelist ||
+//            runCatching { Prefs(this).considerWhitelist }.getOrDefault(false)
+//        if (!whitelistOn) {
+//            TunnelDebug.stage("MASQUE H2/TCP резерв не запускаю: переключатель «Учитывать MASQUE TCP при подборе» выключен")
+//            return false
+//        }
+//        if (System.currentTimeMillis() < masqueRetryAfterMs) {
+//            TunnelDebug.stage("MASQUE резерв временно на паузе после недавнего отказа")
+//            return false
+//        }
+//        if (!masqueFallbackAttempting.compareAndSet(false, true)) return true
+//        // Сразу продлеваем окно ожидания startAndAwait, пока поток резерва поднимает TCP/HTTP2.
+//        TunnelState.dataCheckAt = System.currentTimeMillis()
+//        TunnelState.status = "UDP не прошёл — переключаюсь на MASQUE H2/TCP…"
+//        TunnelStatusPublisher.request(urgent = true)
+//        Thread({
+//            try {
+//                if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
+//                TunnelDebug.stage("UDP/WireGuard не подтвердил рабочую сессию; учёт MASQUE TCP включён — готовлю MASQUE H2/TCP резерв")
+//                val vault = KeyVault(this)
+//                val store = vault.masqueAccountStore()
+//                val account = runCatching {
+//                    MasqueKeySource(store = store, mirrors = emptyList()).account { TunnelDebug.stage(it) }
+//                }.getOrElse {
+//                    // Профиль ещё не регистрировался (или был сброшен): пробуем зарегистрировать его на лету.
+//                    TunnelDebug.stage("MASQUE: локальный профиль не найден — регистрирую устройство Cloudflare")
+//                    val raw = MasqueAccountProvisioner(applicationContext).registerAndEnroll { stage ->
+//                        TunnelDebug.stage("MASQUE registration: $stage")
+//                    }
+//                    val parsed = KeySource.parseAccount(raw, "Cloudflare official registration")
+//                        ?: throw IllegalStateException("Cloudflare returned an invalid MASQUE profile")
+//                    if (!MasqueKeySource.validMasqueKeys(parsed)) {
+//                        throw IllegalStateException("Cloudflare returned invalid MASQUE key material")
+//                    }
+//                    store.save(raw)
+//                    parsed
+//                }
+//                if (!MasqueKeySource.validMasqueKeys(account)) throw IllegalStateException("MASQUE account keys are invalid")
+//                if (myEpoch != epoch.get() || stopped.get() || destroyed) return@Thread
+//                val endpointHost = account.masqueEndpoint ?: "162.159.198.2"
+//                TunnelDebug.stage(
+//                    if (account.masqueEndpoint != null) "MASQUE: Cloudflare enrollment endpoint $endpointHost:443"
+//                    else "MASQUE: enrollment has no IPv4 peer endpoint; using fallback 162.159.198.2:443"
+//                )
+//                val masqueText = buildMasqueConfigText(
+//                    account = account,
+//                    allowedIps = cfg.allowedIps,
+//                    dns = cfg.dns,
+//                    mtu = cfg.mtu,
+//                    extraComments = cfg.comments
+//                )
+//                TunnelDebug.stage("MASQUE credentials ready; retrying with direct CONNECT-IP (not WireGuard-over-TCP)")
+//                startVpn(masqueText, startId)
+//            } catch (e: Exception) {
+//                masqueRetryAfterMs = System.currentTimeMillis() + MASQUE_RETRY_COOLDOWN_MS
+//                TunnelState.dataCheckAt = 0L
+//                TunnelDebug.error("MASQUE reserve unavailable: ${e.javaClass.simpleName}: ${e.message?.take(180)}")
+//                if (myEpoch == epoch.get() && !stopped.get() && !destroyed) {
+//                    fail("UDP tunnel failed and MASQUE reserve unavailable", startId, myEpoch)
+//                }
+//            } finally {
+//                masqueFallbackAttempting.set(false)
+//            }
+//        }, "warpscout-masque-fallback").apply { isDaemon = true; start() }
+//        return true
+//    }
+//
+    private fun connectedEndpointLabel(value: String): String = value.ifBlank { "WARP" }
 
     // ------------------------------------------------------------ проверка данных после рукопожатия
 
@@ -2235,9 +2242,8 @@ class WarpVpnService : VpnService() {
         // Точку — в мёртвые для этой сети и из памяти «работала здесь», но только с маской: без шума
         // виноват скорее сам чистый WireGuard, а не точка. На медленной связи — нет (см. выше).
         if (!plain && !slow) markDataDead(ep)
-        // The WG handshake alone is not enough: when the real in-tunnel data gate fails, use the
-        // enabled MASQUE reserve instead of claiming UDP works or wrapping WG in arbitrary TLS.
-        if (scheduleMasqueFallback(cfg, startId, myEpoch)) return false
+        // Резерва MASQUE больше нет (beta4-10.44): если UDP-туннель не подтвердил данные, честно
+        // говорим причину и уходим на следующую точку перебора — без ожидания TCP, которого нет.
         fail(reason, startId, myEpoch)
         return false
     }
@@ -5050,57 +5056,60 @@ class WarpVpnService : VpnService() {
         return socket
     }
 
-    /**
-     * Проба TLS до адреса MASQUE (beta4-10.14). Сертификат в пробе не проверяется — важен сам факт
-     * ответа Cloudflare на ClientHello с конкретным SNI: так видно, режет ли сеть рукопожатие по SNI
-     * (`consumer-masque.cloudflareclient.com`) или дело в нашем клиенте.
-     */
-    private fun diagnosticsTlsProbe(host: String) {
-        val snis = listOf("consumer-masque.cloudflareclient.com", "cloudflare.com")
-        for (sni in snis) {
-            val started = android.os.SystemClock.elapsedRealtime()
-            val result = runCatching { tlsHandshakeProbe(host, sni) }
-            val ms = android.os.SystemClock.elapsedRealtime() - started
-            val text = result.fold(
-                onSuccess = { proto -> "OK, $proto" },
-                onFailure = { e ->
-                    val tail = e.message?.let { ": " + it.take(60) }.orEmpty()
-                    "нет рукопожатия — ${e.javaClass.simpleName}$tail"
-                }
-            )
-            TunnelDebug.stage("MASQUE-проверка TLS $host:443 · SNI $sni — $text ($ms мс)")
-        }
-    }
-
-    private fun tlsHandshakeProbe(host: String, sni: String): String {
-        val raw = protectedTcp()
-        try {
-            raw.connect(InetSocketAddress(host, 443), 5_000)
-            // Рукопожатие тоже ограничено: иначе молчащая сеть держит пробу бесконечно.
-            raw.soTimeout = 5_000
-            val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
-            ctx.init(null, arrayOf(trustAllForProbe), java.security.SecureRandom())
-            val ssl = ctx.socketFactory.createSocket(raw, sni, 443, true) as javax.net.ssl.SSLSocket
-            ssl.sslParameters = ssl.sslParameters.apply {
-                serverNames = listOf(javax.net.ssl.SNIHostName(sni))
-                applicationProtocols = arrayOf("h2", "http/1.1")
-            }
-            ssl.startHandshake()
-            val proto = ssl.session.protocol
-            runCatching { ssl.close() }
-            return proto
-        } finally {
-            runCatching { raw.close() }
-        }
-    }
-
-    /** Доверяет любому сертификату: используется только диагностической пробой выше. */
-    private val trustAllForProbe = object : javax.net.ssl.X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>, authType: String) = Unit
-        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>, authType: String) = Unit
-        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
-    }
-
+    // Проба TLS до адреса MASQUE, рукопожатие для неё и доверяющий всему проверяющий
+    // сертификаты — часть выключенного резерва (beta4-10.44). Оставлены закомментированными:
+    // если Cloudflare вернёт рабочий CONNECT-IP, пробу надо будет вернуть вместе с ним.
+//    /**
+//     * Проба TLS до адреса MASQUE (beta4-10.14). Сертификат в пробе не проверяется — важен сам факт
+//     * ответа Cloudflare на ClientHello с конкретным SNI: так видно, режет ли сеть рукопожатие по SNI
+//     * (`consumer-masque.cloudflareclient.com`) или дело в нашем клиенте.
+//     */
+//    private fun diagnosticsTlsProbe(host: String) {
+//        val snis = listOf("consumer-masque.cloudflareclient.com", "cloudflare.com")
+//        for (sni in snis) {
+//            val started = android.os.SystemClock.elapsedRealtime()
+//            val result = runCatching { tlsHandshakeProbe(host, sni) }
+//            val ms = android.os.SystemClock.elapsedRealtime() - started
+//            val text = result.fold(
+//                onSuccess = { proto -> "OK, $proto" },
+//                onFailure = { e ->
+//                    val tail = e.message?.let { ": " + it.take(60) }.orEmpty()
+//                    "нет рукопожатия — ${e.javaClass.simpleName}$tail"
+//                }
+//            )
+//            TunnelDebug.stage("MASQUE-проверка TLS $host:443 · SNI $sni — $text ($ms мс)")
+//        }
+//    }
+//
+//    private fun tlsHandshakeProbe(host: String, sni: String): String {
+//        val raw = protectedTcp()
+//        try {
+//            raw.connect(InetSocketAddress(host, 443), 5_000)
+//            // Рукопожатие тоже ограничено: иначе молчащая сеть держит пробу бесконечно.
+//            raw.soTimeout = 5_000
+//            val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
+//            ctx.init(null, arrayOf(trustAllForProbe), java.security.SecureRandom())
+//            val ssl = ctx.socketFactory.createSocket(raw, sni, 443, true) as javax.net.ssl.SSLSocket
+//            ssl.sslParameters = ssl.sslParameters.apply {
+//                serverNames = listOf(javax.net.ssl.SNIHostName(sni))
+//                applicationProtocols = arrayOf("h2", "http/1.1")
+//            }
+//            ssl.startHandshake()
+//            val proto = ssl.session.protocol
+//            runCatching { ssl.close() }
+//            return proto
+//        } finally {
+//            runCatching { raw.close() }
+//        }
+//    }
+//
+//    /** Доверяет любому сертификату: используется только диагностической пробой выше. */
+//    private val trustAllForProbe = object : javax.net.ssl.X509TrustManager {
+//        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>, authType: String) = Unit
+//        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>, authType: String) = Unit
+//        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+//    }
+//
     /** Отдельный защищённый сокет для второго выхода: свой protect() обязателен, иначе петля. */
     private fun openSecondSocket(cfg: WarpConfig, remote: java.net.InetAddress?): DatagramSocket? {
         val socket = runCatching {
@@ -5438,7 +5447,6 @@ class WarpVpnService : VpnService() {
         var s2: DatagramSocket? = null
         var w2: Thread? = null
         var p: DataPlane? = null
-        var mp: MasqueDataPlane? = null
         var w: Thread? = null
         var s: DatagramSocket? = null
         var t: ParcelFileDescriptor? = null
@@ -5456,8 +5464,6 @@ class WarpVpnService : VpnService() {
             worker2 = null
             p = plane
             plane = null
-            mp = masquePlane
-            masquePlane = null
             w = worker
             worker = null
             s = udpSocket
@@ -5495,7 +5501,6 @@ class WarpVpnService : VpnService() {
         // Поток второго выхода может ждать повтора (см. waitSecondRetry) — будим, чтобы вышел.
         w2?.let { if (it !== Thread.currentThread()) runCatching { it.interrupt(); it.join(500) } }
         runCatching { p?.stop() }
-        runCatching { mp?.stop() }
         // Поток закрыт → читающий его цикл выйдет сам; join только из чужого потока.
         w?.let { if (it !== Thread.currentThread()) runCatching { it.join(1000) } }
         runCatching { s?.close() }
@@ -6652,6 +6657,14 @@ class WarpVpnService : VpnService() {
     /** Дольше поиск не идёт: туннеля всё это время нет. */
     private val ABROAD_MAX_MS = 120_000L
 
+    /**
+     * Сколько тишины нужно, чтобы гасить туннель ради поиска выхода за рубежом (beta4-10.44).
+     *
+     * Три минуты: короткая пауза в мессенджере не должна стоить человеку разрыва соединения —
+     * после поиска Telegram всё равно переподключается заново.
+     */
+    private val ABROAD_QUIET_TRAFFIC_MS = 3 * 60_000L
+
     /** Пора ли искать выход за рубежом. Зовётся со строкой статистики (раз в ~5 минут). */
     private fun maybeAbroadSearch() {
         if (destroyed || !wanted || stopped.get() || !TunnelState.up || quietScanRunning || rescueBusy.get()) return
@@ -6664,6 +6677,17 @@ class WarpVpnService : VpnService() {
         if (!ExitSite.isRussian(site)) return
         val (_, charging) = batteryState()
         if (!charging) return
+        // Не гасим работающий туннель, если через него прямо сейчас идёт трафик (beta4-10.44).
+        // Журнал 07.12, 18:23:17: «поиск выхода за рубежом … экран выключен 11 мин» погасил туннель
+        // на 28 секунд — ровно в это время шёл Telegram, и он отвалился. Поиск подождёт тишины.
+        val idle = plane?.idleForMs() ?: Long.MAX_VALUE
+        if (idle < ABROAD_QUIET_TRAFFIC_MS) {
+            TunnelDebug.stage(
+                "поиск выхода за рубежом отложен: трафик шёл ${idle / 1000} с назад " +
+                    "(жду ${ABROAD_QUIET_TRAFFIC_MS / 60_000} мин тишины)"
+            )
+            return
+        }
         val kind = memoryNetKind()
         if (kind.isBlank()) return
         if (!SiteMemory.searchDue(this, kind)) return
@@ -7436,39 +7460,43 @@ class WarpVpnService : VpnService() {
     }
 
     companion object {
-        // User requested a real-device MASQUE fallback trial. This enables attempts but does not itself
-        // imply that CONNECT-IP or bidirectional traffic has already passed end-to-end validation.
-        // Резерв MASQUE окончательно выключен (1.10.51-beta4-10.15). Причина из журнала 06.12:
-        // TCP до Cloudflare встаёт за 78 мс, а TLS-рукопожатие с SNI consumer-masque.cloudflareclient.com
-        // сеть вырезает на всех адресах 162.159.198.x — канал не поднимается ни разу за сессию.
-        // Транспорт оставлен в коде: если Cloudflare переедет на другое имя/адрес, его можно вернуть.
-        private const val MASQUE_FALLBACK_E2E_VALIDATED = false
-        internal const val MASQUE_MARKER = "# WarpScout-Transport: MASQUE-H2"
-        private const val MASQUE_FIRST_TRAFFIC_TIMEOUT_MS = 20_000L
-        private const val MASQUE_RETRY_COOLDOWN_MS = 5 * 60 * 1000L
-
-        /** Собирает текст конфига с маркером прямого Cloudflare MASQUE H2/TCP (CONNECT-IP). */
-        internal fun buildMasqueConfigText(
-            account: WarpAccount,
-            allowedIps: String,
-            dns: List<String>,
-            mtu: Int,
-            extraComments: List<String> = emptyList(),
-        ): String {
-            val endpointHost = account.masqueEndpoint ?: "162.159.198.2"
-            val masqueCfg = WarpConfig(
-                name = "Cloudflare MASQUE",
-                account = account,
-                endpoint = Endpoint(endpointHost, 443),
-                junk = JunkLibrary.none(),
-                allowedIps = allowedIps.ifBlank { "0.0.0.0/0, ::/0" },
-                dns = dns,
-                mtu = mtu.coerceIn(576, 1280),
-                comments = extraComments + "Cloudflare MASQUE H2/TCP reserve; client EC credentials",
-            )
-            return MASQUE_MARKER + "\n" + WgConf.render(masqueCfg)
-        }
-
+    // 
+    // Константы и сборка текста конфига для MASQUE — часть выключенного резерва (beta4-10.44).
+    // Путь в этот код закрыт: startMasqueDataPath и scheduleMasqueFallback закомментированы выше.
+    // 
+//        // User requested a real-device MASQUE fallback trial. This enables attempts but does not itself
+//        // imply that CONNECT-IP or bidirectional traffic has already passed end-to-end validation.
+//        // Резерв MASQUE окончательно выключен (1.10.51-beta4-10.15). Причина из журнала 06.12:
+//        // TCP до Cloudflare встаёт за 78 мс, а TLS-рукопожатие с SNI consumer-masque.cloudflareclient.com
+//        // сеть вырезает на всех адресах 162.159.198.x — канал не поднимается ни разу за сессию.
+//        // Транспорт оставлен в коде: если Cloudflare переедет на другое имя/адрес, его можно вернуть.
+//        private const val MASQUE_FALLBACK_E2E_VALIDATED = false
+//        internal const val MASQUE_MARKER = "# WarpScout-Transport: MASQUE-H2"
+//        private const val MASQUE_FIRST_TRAFFIC_TIMEOUT_MS = 20_000L
+//        private const val MASQUE_RETRY_COOLDOWN_MS = 5 * 60 * 1000L
+//
+//        /** Собирает текст конфига с маркером прямого Cloudflare MASQUE H2/TCP (CONNECT-IP). */
+//        internal fun buildMasqueConfigText(
+//            account: WarpAccount,
+//            allowedIps: String,
+//            dns: List<String>,
+//            mtu: Int,
+//            extraComments: List<String> = emptyList(),
+//        ): String {
+//            val endpointHost = account.masqueEndpoint ?: "162.159.198.2"
+//            val masqueCfg = WarpConfig(
+//                name = "Cloudflare MASQUE",
+//                account = account,
+//                endpoint = Endpoint(endpointHost, 443),
+//                junk = JunkLibrary.none(),
+//                allowedIps = allowedIps.ifBlank { "0.0.0.0/0, ::/0" },
+//                dns = dns,
+//                mtu = mtu.coerceIn(576, 1280),
+//                comments = extraComments + "Cloudflare MASQUE H2/TCP reserve; client EC credentials",
+//            )
+//            return MASQUE_MARKER + "\n" + WgConf.render(masqueCfg)
+//        }
+//
         /** Живой экземпляр сервиса в этом процессе (см. onCreate). */
         @Volatile
         private var live: WarpVpnService? = null

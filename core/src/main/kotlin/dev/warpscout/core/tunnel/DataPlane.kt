@@ -257,6 +257,16 @@ class DataPlane(
     @Volatile
     private var lastUserTrafficAt: Long = 0L
 
+    /**
+     * Сколько прошло с последнего пакета приложений (с beta4-10.44).
+     *
+     * `Long.MAX_VALUE` — трафика ещё не было. Нужно сервису: перед тем как гасить туннель ради
+     * поиска выхода за рубежом, он ждёт тишины, а не рвёт соединение посреди разговора
+     * (журнал 07.12, 18:23 — 28 секунд без туннеля при живом Telegram).
+     */
+    fun idleForMs(): Long =
+        if (lastUserTrafficAt == 0L) Long.MAX_VALUE else System.currentTimeMillis() - lastUserTrafficAt
+
     /** Счётчики сеанса — для строки «сколько чего было» в журнале. */
     @Volatile
     private var keepalivesSent: Int = 0

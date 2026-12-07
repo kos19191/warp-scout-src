@@ -105,43 +105,46 @@ class KeyVault(context: Context) {
     /** [AccountStore] из ядра поверх хранилища: кеш аккаунта генератора лежит в вольте. */
     fun accountStore(): AccountStore = accountStore(ALIAS_ACCOUNT, ALIAS_ACCOUNT_PLAIN)
 
-    /**
-     * MASQUE EC credentials are kept separately and fail closed if Android Keystore encryption fails.
-     * Stored in a dedicated file under filesDir (atomic write + direct disk read) so the `:vpn`
-     * process immediately sees credentials registered by the UI process without SharedPreferences
-     * cross-process caching staleness.
-     */
-    fun masqueAccountStore(): AccountStore = object : AccountStore {
-        override fun load(): String? {
-            val fileBlob = runCatching { masqueFile.takeIf { it.isFile }?.readText()?.trim() }
-                .getOrNull()?.takeIf { it.isNotEmpty() }
-            if (fileBlob != null) {
-                val decoded = decryptBlob(fileBlob)
-                if (decoded != null) return decoded
-                runCatching { masqueFile.delete() }
-            }
-            return get(ALIAS_MASQUE_ACCOUNT)
-        }
-
-        override fun save(raw: String) {
-            val blob = encryptBlob(raw)
-                ?: throw SecurityException("MASQUE credentials were not cached because Android Keystore encryption failed")
-            val written = runCatching {
-                masqueFile.parentFile?.mkdirs()
-                val tmp = File(masqueFile.parentFile, masqueFile.name + ".tmp")
-                tmp.writeText(blob)
-                if (!tmp.renameTo(masqueFile)) {
-                    masqueFile.delete()
-                    if (!tmp.renameTo(masqueFile)) tmp.copyTo(masqueFile, overwrite = true)
-                }
-                true
-            }.getOrDefault(false)
-            prefs.edit().putString(ALIAS_MASQUE_ACCOUNT, blob).commit()
-            if (!written) {
-                throw SecurityException("MASQUE credentials were not persisted to cross-process vault file")
-            }
-        }
-    }
+    // MASQUE TCP выключен в beta4-10.44: отдельного хранилища EC-профиля Cloudflare больше нет.
+    // Записанные ранее учётные данные никому не мешают — их просто больше никто не читает.
+    // Возвращать этот код надо будет вместе с транспортом, а не по частям.
+//    /**
+//     * MASQUE EC credentials are kept separately and fail closed if Android Keystore encryption fails.
+//     * Stored in a dedicated file under filesDir (atomic write + direct disk read) so the `:vpn`
+//     * process immediately sees credentials registered by the UI process without SharedPreferences
+//     * cross-process caching staleness.
+//     */
+//    fun masqueAccountStore(): AccountStore = object : AccountStore {
+//        override fun load(): String? {
+//            val fileBlob = runCatching { masqueFile.takeIf { it.isFile }?.readText()?.trim() }
+//                .getOrNull()?.takeIf { it.isNotEmpty() }
+//            if (fileBlob != null) {
+//                val decoded = decryptBlob(fileBlob)
+//                if (decoded != null) return decoded
+//                runCatching { masqueFile.delete() }
+//            }
+//            return get(ALIAS_MASQUE_ACCOUNT)
+//        }
+//
+//        override fun save(raw: String) {
+//            val blob = encryptBlob(raw)
+//                ?: throw SecurityException("MASQUE credentials were not cached because Android Keystore encryption failed")
+//            val written = runCatching {
+//                masqueFile.parentFile?.mkdirs()
+//                val tmp = File(masqueFile.parentFile, masqueFile.name + ".tmp")
+//                tmp.writeText(blob)
+//                if (!tmp.renameTo(masqueFile)) {
+//                    masqueFile.delete()
+//                    if (!tmp.renameTo(masqueFile)) tmp.copyTo(masqueFile, overwrite = true)
+//                }
+//                true
+//            }.getOrDefault(false)
+//            prefs.edit().putString(ALIAS_MASQUE_ACCOUNT, blob).commit()
+//            if (!written) {
+//                throw SecurityException("MASQUE credentials were not persisted to cross-process vault file")
+//            }
+//        }
+//    }
 
     private fun accountStore(alias: String, plainAlias: String): AccountStore = object : AccountStore {
         override fun load(): String? = get(alias) ?: prefs.getString(plainAlias, null)
