@@ -38,6 +38,7 @@ import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.report.ConfigExport
 import dev.warpscout.core.report.Report
 import dev.warpscout.core.tune.ProgressSink
+import dev.warpscout.app.tunnel.TunnelState
 import dev.warpscout.core.tune.TuningResult
 import dev.warpscout.core.tunnel.AppExit
 import dev.warpscout.core.tunnel.ExitRouter
