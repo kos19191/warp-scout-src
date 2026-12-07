@@ -186,7 +186,7 @@ object WarpVpnServiceCompanion {
     private const val WIFI_DIAGNOSTIC_INTERVAL_MS = 30 * 60_000L
     private const val WIFI_DIAGNOSTIC_WAKE_MS = 45_000L
     private const val WIFI_DIAGNOSTIC_BYTES = 128 * 1024
-    private const val WIFI_DIAGNOSTIC_REQUEST = 4203
+    internal const val WIFI_DIAGNOSTIC_REQUEST = 4203
 
     /** «Трафик мимо туннеля» переподнимаем не чаще раза в 15 минут (с 1.10.44-beta1). */
     private const val BYPASS_HEAL_GAP_MS = 15 * 60_000L

@@ -791,19 +791,19 @@ class WarpVpnService : VpnService() {
         // startForegroundService: требования «покажи уведомление за 5 с» у них нет. Обрабатываем
         // их раньше всего остального — иначе уведомление на миг сменилось бы на «Поднимаю туннель…»
         // у работающего туннеля.
-        if (intent?.action == ACTION_PROBE) {
+        if (intent?.action == WarpVpnServiceCompanion.ACTION_PROBE) {
             handleProbe(intent, startId)
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_CHECK) {
+        if (intent?.action == WarpVpnServiceCompanion.ACTION_CHECK) {
             handleCheckRequest(startId)
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_WIFI_DIAGNOSTIC) {
+        if (intent?.action == WarpVpnServiceCompanion.ACTION_WIFI_DIAGNOSTIC) {
             handleWifiDiagnostic(startId)
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_SPEED) {
+        if (intent?.action == WarpVpnServiceCompanion.ACTION_SPEED) {
             handleSpeedRequest(startId)
             return START_NOT_STICKY
         }
@@ -3662,7 +3662,7 @@ class WarpVpnService : VpnService() {
         android.app.PendingIntent.getService(
             this,
             WIFI_DIAGNOSTIC_REQUEST,
-            Intent(this, WarpVpnService::class.java).apply { action = ACTION_WIFI_DIAGNOSTIC },
+            Intent(this, WarpVpnService::class.java).apply { action = WarpVpnServiceCompanion.ACTION_WIFI_DIAGNOSTIC },
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
     }.getOrNull()
