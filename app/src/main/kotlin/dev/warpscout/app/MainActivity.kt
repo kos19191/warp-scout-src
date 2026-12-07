@@ -286,26 +286,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         super.onCreate(savedInstanceState)
         // Первым делом: если приложение падало, это должно попасть в журнал, а не исчезнуть.
         CrashLog.install(this)
-        // Отметка «этот запуск идёт»: если процесс оборвётся без исключения, следующий запуск об этом
-        // скажет и покажет журнал (beta4-10.23, см. CrashLog.silentShutdown).
-        runCatching { CrashLog.markUiRunAlive(this) }
         // Журнал общий с процессом туннеля: строки обоих процессов сходятся в одном файле.
         TunnelDebug.attach(this)
+        // Оборвался ли прошлый запуск без исключения — спрашиваем ДО отметки о новом запуске: эта
+        // отметка перезаписывает след прошлого, и без такого порядка «прошлый запуск завершился
+        // падением» находилось при каждом старте, даже после обычного закрытия (beta4-10.30).
+        val interrupted = runCatching { CrashLog.silentShutdown(this) }.getOrNull()
+        // Отметка «этот запуск идёт»: если процесс оборвётся без исключения, следующий запуск об этом
+        // скажет в журнале (см. CrashLog.silentShutdown).
+        runCatching { CrashLog.markUiRunAlive(this) }
         // Настройки сервиса — отдельным снимком: SharedPreferences между процессами расходятся.
-        // Синхронизация — внутри try ниже: она тоже может бросить (битый файл снимка).
-        // Если приложение падало только что (меньше трёх минут назад), сначала показываем причину:
-        // иначе получается замкнутый круг — падает при запуске, а журнал открыть не успеваешь.
-        // «Продолжить» ведёт к обычному экрану, так что застрять здесь нельзя.
         // «Назад» = свернуть раскрытый раздел (beta4-10.28). Ставим до сборки интерфейса: кнопка
         // должна работать и на аварийном экране.
         runCatching { setupBackToCollapse() }
-        val recent = CrashLog.recentCrash(this)
-        if (recent != null) {
-            TunnelDebug.error("показываю причину прошлого падения до запуска интерфейса")
-            SafeMode.showReport(this, recent) { buildUi(savedInstanceState) }
-        } else {
-            buildUi(savedInstanceState)
-        }
+        // Прошлое падение — только строкой в журнал (beta4-10.30, просьба 07.12): ни окна, ни плашки,
+        // экран запускается как обычно. Причину разбираем по выгруженному журналу.
+        runCatching { logCrashIfAny(interrupted) }
+        buildUi(savedInstanceState)
     }
 
     /**
@@ -379,7 +376,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // снять ограничение батареи (beta4-10.25).
             postStep("причина выключения") { explainKilledIfAny() }
             askNotificationPermission()
-            showCrashReportIfAny()
             binding.textStatus.setText(R.string.status_idle)
             // Номер сборки рядом с версией: мелкие доправки пересобирают ту же версию поверх, и
             // только так видно, какая именно сборка стоит. С 1.10.27 туннель есть в обеих сборках —
@@ -961,6 +957,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private val TG_MEDIA_GAP_FOR_UI_MS = 5 * 60_000L
+
+    /** Сколько строк причины прошлого падения писать в журнал при запуске (beta4-10.30). */
+    private val CRASH_STACK_LINES = 20
 
     /** Автоматическая настройка Proton идёт прямо сейчас: её итог покажем отдельной плашкой. */
     private var protonAutoSetupInFlight = false
@@ -6915,23 +6914,38 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }.onFailure { t -> TunnelDebug.error("окно про ограничение батареи не открылось: " + SafeMode.describe(t)) }
     }
 
-    private fun showCrashReportIfAny() {
+    /**
+     * Прошлое падение — строкой и стеком в журнал, и только туда (beta4-10.30, просьба 07.12).
+     *
+     * История: в beta4-10.23 причину вынесли на главный экран, потому что после краха не открывался
+     * журнал. Теперь приложение стартует стабильно, а сообщение о крахе на старте стало помехой:
+     * человек закрыл приложение сам, открыл снова — и получил «прошлый запуск завершился падением»,
+     * хотя ничего не падало. Поэтому на экране об этом больше ни слова: причина остаётся в журнале
+     * («✗ прошлый запуск завершился падением» + стек) и целиком в выгруженном журнале — раздел
+     * «падения» (см. [exportJournal]).
+     *
+     * [interrupted] — уже прочитанный «тихий» обрыв прошлого запуска (его нельзя читать после отметки
+     * о новом запуске, см. onCreate).
+     */
+    private fun logCrashIfAny(interrupted: String?) {
         // Сначала — падение с исключением (есть стек). Если его не было, но прошлый запуск оборвался
-        // без штатного закрытия, рассказываем и об этом: именно этот случай человек описывает как
-        // «закрылось, а в журнале ничего» (beta4-10.23).
+        // без штатного закрытия, в журнал идёт и это: именно такой случай человек описывает как
+        // «закрылось, а в журнале ничего».
         val crashed = runCatching { CrashLog.fullReport(this) }.getOrNull()
-        val report = crashed ?: runCatching { CrashLog.silentShutdown(this) }.getOrNull() ?: return
+        val report = crashed ?: interrupted ?: return
         val firstLine = report.lineSequence().drop(4).firstOrNull { it.isNotBlank() }.orEmpty()
-        TunnelDebug.error("прошлый запуск завершился падением", firstLine.take(160))
-        runCatching { sink().log("✗ прошлый запуск завершился падением: " + firstLine.take(160)) }
-        banner(getString(R.string.banner_crash_open), error = true) {
-            runCatching { CrashUi.show(this, report) }.onFailure { t ->
-                TunnelDebug.error("отчёт об аварии не открылся: " + SafeMode.describe(t))
-            }
+        // Именно problem, а не error: строка должна остаться в журнале, но не становиться «последней
+        // ошибкой туннеля» — иначе старый крах висел бы в строке состояния как сбой подключения.
+        TunnelDebug.problem("прошлый запуск завершился падением", firstLine.take(160))
+        // Причина стеком — тоже в журнал: экран об аварии молчит, разобрать её можно только по
+        // выгруженному журналу. Двадцать строк хватает, чтобы увидеть место падения, и не превращает
+        // журнал в простыню.
+        runCatching {
+            report.lineSequence().drop(4)
+                .filter { it.isNotBlank() }
+                .take(CRASH_STACK_LINES)
+                .forEach { TunnelDebug.note(it.take(200)) }
         }
-        // Сам отчёт при запуске больше не открывается (beta4-10.28, просьба 07.12): человеку нужен
-        // экран, а не чтение журнала на каждом старте. Всё остаётся в красной плашке — она не гаснет
-        // и открывает отчёт с кнопкой «Отправить отчёт» одним нажатием.
         if (crashed != null) runCatching { CrashLog.markAutoShown(this) }
     }
 
@@ -6942,8 +6956,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             androidx.core.content.ContextCompat.getColor(this, if (error) R.color.state_error else R.color.state_ok)
         )
         binding.cardBanner.visibility = View.VISIBLE
-        // Плашка с действием (отчёт об аварии) не гаснет и открывает отчёт по нажатию; у остальных
-        // сообщений действия нет — иначе человек ткнул бы в «ничего» (beta4-10.23).
+        // Плашка с действием (например, «разрешить работу в фоне») не гаснет и выполняет его по
+        // нажатию; у остальных сообщений действия нет — иначе человек ткнул бы в «ничего».
         binding.cardBanner.isClickable = onClick != null
         binding.cardBanner.setOnClickListener(onClick?.let { action -> View.OnClickListener { action() } })
         // То же сообщение — строкой над плитками упрощённого экрана: панель вкладки «Главная» там
@@ -6955,8 +6969,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 androidx.core.content.ContextCompat.getColor(this, if (error) R.color.state_error else R.color.state_ok)
             )
             m.visibility = View.VISIBLE
-            // На упрощённом экране та же плашка: отчёт об аварии должен открываться и оттуда —
-            // именно с него приложение чаще всего и запускают (beta4-10.23).
+            // На упрощённом экране та же плашка с тем же действием: с него приложение чаще всего и
+            // запускают, и «точка не отвечает» человек должен прочитать именно здесь.
             m.isClickable = onClick != null
             m.setOnClickListener(onClick?.let { action -> View.OnClickListener { action() } })
         }
