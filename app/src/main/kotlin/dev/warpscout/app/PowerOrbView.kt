@@ -440,13 +440,15 @@ class PowerOrbView @JvmOverloads constructor(
         if (key == waveDotsFor && waveDots.isNotEmpty()) return
         waveDotsFor = key
         val step = 2.6f * resources.displayMetrics.density
-        // Диск кнопки — 0.76 радиуса (см. drawOrb) и ещё [orbScale], поэтому сетка начинается сразу за
-        // его кромкой и уходит к краю вида: волны вокруг кнопки, сама кнопка не уменьшается.
-        // Не 0.995: изгиб колец доходит до +8 %, и крайние точки обрезались бы о край вида.
-        val rOut = 0.93f
-        val rIn = (0.76f * orbScale.coerceIn(0.05f, 1f) + 0.03f).coerceAtMost(rOut - 0.05f)
+        // Диск кнопки — 0.76 радиуса (см. drawOrb) и ещё [orbScale]. Сетка начинается ровно от внешнего
+        // контура кнопки и никогда не заходит на неё: изгиб колец уводит точку внутрь до −9,1 %
+        // (0,92 от изгиба и 0,988 от высоты волны), поэтому внутреннее кольцо сдвинуто на этот запас.
+        // Не 0,99 снаружи: тот же изгиб доходит до +8 %, и крайние точки обрезались бы о край вида.
+        val rOut = 0.91f
+        val discRatio = 0.76f * orbScale.coerceIn(0.05f, 1f)
+        val rIn = (discRatio / 0.9088f).coerceAtMost(rOut - 0.04f)
         var total = 0
-        val rings = 18
+        val rings = 16
         for (i in 0 until rings) {
             val rn = rIn + (rOut - rIn) * Math.pow((i / (rings - 1f)).toDouble(), 0.95).toFloat()
             total += maxOf(24, (t2 * rn * outer / step).toInt())
