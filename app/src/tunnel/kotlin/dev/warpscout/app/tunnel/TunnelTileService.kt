@@ -67,7 +67,7 @@ class TunnelTileService : TileService() {
         // человека: после него сервис сам туннель не включает (см. EXTRA_BY_USER).
         if (TunnelState.up || TunnelState.wanted) {
             // Состояние обновит сервис: он владелец снимка, плитка только читает.
-            WarpVpnService.stop(this, byUser = true)
+            WarpVpnServiceCompanion.stop(this, byUser = true)
             updateTile()
             return
         }
@@ -84,7 +84,7 @@ class TunnelTileService : TileService() {
             launch(permission)
             return
         }
-        WarpVpnService.startWithText(this, text)
+        WarpVpnServiceCompanion.startWithText(this, text)
         updateTile()
     }
 

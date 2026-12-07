@@ -67,7 +67,7 @@ class TunnelAutoStart : BroadcastReceiver() {
             // конфига — без сетей Google для видео YouTube, до первого открытия экрана.
             runCatching { dev.warpscout.app.status.ServiceSettingsStore.syncFromPrefs(context) }
             TunnelDebug.stage("$reason: туннель был включён — поднимаю сам")
-            WarpVpnService.autoStart(context, reason)
+            WarpVpnServiceCompanion.autoStart(context, reason)
         }.onFailure { t ->
             runCatching { TunnelDebug.error("автоподъём ($reason) не удался: ${t.javaClass.simpleName} ${t.message.orEmpty().take(120)}") }
         }
