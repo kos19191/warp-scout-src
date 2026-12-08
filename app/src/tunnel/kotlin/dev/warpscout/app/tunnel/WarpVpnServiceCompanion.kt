@@ -111,7 +111,7 @@ object WarpVpnServiceCompanion {
     internal const val MAX_RESET_LOOKUPS = 64
 
     /** Сбросы по ходу сессии — в журнал не больше стольких. */
-    private const val REACTIVE_SAY_LIMIT = 5
+    internal const val REACTIVE_SAY_LIMIT = 5
 
     const val ACTION_START = "dev.warpscout.app.tunnel.START"
     const val ACTION_STOP = "dev.warpscout.app.tunnel.STOP"

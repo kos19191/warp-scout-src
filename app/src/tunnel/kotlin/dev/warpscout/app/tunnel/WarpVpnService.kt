@@ -2115,13 +2115,13 @@ class WarpVpnService : VpnService() {
     /** Прежнее соединение молчало после переподключения — TcpGuard сейчас его сбросит (зовётся до сброса). */
     private fun noteReactiveReset(f: TcpGuard.Flow) {
         val n = reactiveSaid.incrementAndGet()
-        if (n > REACTIVE_SAY_LIMIT) return
+        if (n > WarpVpnServiceCompanion.REACTIVE_SAY_LIMIT) return
         val uid = ownerUidOf(f)
         val name = if (uid >= 0) appCounts(listOf(uid)).substringBefore(" ×") else ""
         TunnelDebug.stage(
             "соединение ${if (name.isNotEmpty()) "$name " else ""}(${f.describe()}) молчит после переподключения " +
                 "${WarpVpnServiceCompanion.tcpGuard.staleMs / 1000} с, а туннель работает — сбросил, приложение откроет новое" +
-                (if (n == REACTIVE_SAY_LIMIT) "; дальше такие сбросы не пишу по одному" else "")
+                (if (n == WarpVpnServiceCompanion.REACTIVE_SAY_LIMIT) "; дальше такие сбросы не пишу по одному" else "")
         )
     }
 
