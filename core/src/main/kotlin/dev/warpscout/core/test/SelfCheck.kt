@@ -3351,16 +3351,24 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val line = report.line(listOf(fine, timeout, forbidden))
         check("проверка сайтов: в строке есть счёт и виновники",
             line.contains("открылось 1 из 3") && line.contains("YouTube — таймаут"))
-        val poisonedDns = dev.warpscout.core.net.DnsCheck(
+        // Разные адреса — не приговор: у Google и Cloudflare на каждый запрос свой адрес. Подменой
+        // считаем только случай, когда системный адрес ещё и не отвечает (журнал 13).
+        val substituted = dev.warpscout.core.net.DnsCheck(
             domain = "youtube.com",
             system = listOf("82.112.1.1"),
             cloudflareDoH = listOf("142.250.1.1"),
             googleDoH = emptyList(),
-            verdict = dev.warpscout.core.net.DnsVerdict.DIFFERENT
+            verdict = dev.warpscout.core.net.DnsVerdict.DIFFERENT,
+            systemReachable = false
         )
         check("проверка сайтов: подмена DNS видна в строке про домен",
-            report.dnsLine(poisonedDns).contains("youtube.com") && report.dnsLine(poisonedDns).contains("подмена"))
-        val clean = poisonedDns.copy(verdict = dev.warpscout.core.net.DnsVerdict.SAME)
+            report.dnsLine(substituted).contains("youtube.com") && report.dnsLine(substituted).contains("подмена"))
+        check("подмена: флаг ставится только для неотвечающего адреса", substituted.poisoned)
+        val balanced = substituted.copy(systemReachable = true)
+        check("балансировка CDN — не подмена", balanced.suspicious && !balanced.poisoned)
+        check("проверка сайтов: балансировка названа балансировкой",
+            report.dnsLine(balanced).contains("балансировка") && !report.dnsLine(balanced).contains("подмена"))
+        val clean = substituted.copy(verdict = dev.warpscout.core.net.DnsVerdict.SAME)
         check("проверка сайтов: чистый DNS так и назван", report.dnsLine(clean).contains("совпадает"))
     }
 

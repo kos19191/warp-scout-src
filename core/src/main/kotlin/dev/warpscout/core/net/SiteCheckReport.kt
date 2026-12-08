@@ -48,11 +48,21 @@ object SiteCheckReport {
         return "$head · не открылось: $shown$more"
     }
 
-    /** «youtube.com → системный 82.112.1.1, DoH 142.250.1.1 · подмена DNS». */
+    /**
+     * «youtube.com → системный 82.112.1.1, DoH 142.250.1.1 · подмена DNS» — или, если адрес
+     * отвечает, «отличается от DoH (у Google/Cloudflare это норма — балансировка)».
+     *
+     * Разница важна: у крупных CDN системный и DoH-ответы почти всегда разные, и раньше это
+     * писалось как «подмена DNS» с предупреждением — ложная тревога на ровном месте.
+     */
     fun dnsLine(check: DnsCheck): String {
         val sys = check.system.take(3).joinToString(", ").ifBlank { "нет ответа" }
         val doh = (check.cloudflareDoH + check.googleDoH).distinct().take(3).joinToString(", ").ifBlank { "нет ответа" }
-        val verdict = if (check.suspicious) "подмена DNS" else "совпадает с DoH"
+        val verdict = when {
+            check.poisoned -> "подмена DNS: адрес провайдера не отвечает"
+            check.suspicious -> "отличается от DoH (для крупных CDN это норма — балансировка)"
+            else -> "совпадает с DoH"
+        }
         return "${check.domain} → системный $sys, DoH $doh · $verdict"
     }
 }

@@ -1151,7 +1151,9 @@ class DesktopController(
                     DnsInspector().check(listOf("youtube.com", "discord.com", "chatgpt.com", "telegram.org"))
                 }.getOrDefault(emptyList())
 
-                val poisoned = dns.count { it.suspicious }
+                // «Подмена» — только когда системный адрес ещё и не отвечает: у Google и Cloudflare
+                // свой адрес на каждый запрос, и раньше это давало ложное предупреждение.
+                val poisoned = dns.count { it.poisoned }
                 // 1.10.71: пишем, какой именно сайт не открылся и почему. Раньше в журнале была
                 // только цифра «открылось 8 из 10», и на вопрос «почему не работает YouTube»
                 // приложение ответить не могло.
@@ -1160,7 +1162,7 @@ class DesktopController(
                         if (poisoned > 0) " · внимание: обнаружена подмена DNS ($poisoned домена)" else " · DNS чистый",
                     if (poisoned > 0 || results.any { !it.ok }) LogLevel.WARN else LogLevel.OK
                 )
-                for (d in dns) appendLog("DNS: " + SiteCheckReport.dnsLine(d), if (d.suspicious) LogLevel.WARN else LogLevel.INFO)
+                for (d in dns) appendLog("DNS: " + SiteCheckReport.dnsLine(d), if (d.poisoned) LogLevel.WARN else LogLevel.INFO)
                 _state.update {
                     it.copy(
                         checkingResources = false,

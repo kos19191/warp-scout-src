@@ -59,7 +59,11 @@ object Presets {
 
     /** Стандартный набор проверок доступности («то, ради чего всё это»). */
     val RESOURCE_CHECKS: List<ResourceCheck> = listOf(
-        ResourceCheck("WARP: контроль (в РФ работает без VPN)", "https://ru.wikipedia.org/wiki/Zapad",
+        // Контрольная точка: должна открываться без VPN. Раньше здесь стояла статья Википедии
+        // `wiki/Zapad` — её удалили, и проверка годами отвечала «HTTP 404», то есть виноватым
+        // выглядел туннель (в журнале 13: «контроль … — HTTP 404», а в подборе контроль ещё и
+        // считался провалом точки). Яндекс — стабильнее и точно открывается в РФ.
+        ResourceCheck("WARP: контроль (в РФ работает без VPN)", "https://ya.ru/",
             baselineExpected = true),
         ResourceCheck("Google (204)", "https://www.google.com/generate_204", 200..399),
         ResourceCheck("YouTube", "https://www.youtube.com/", 200..399),
@@ -67,7 +71,9 @@ object Presets {
         ResourceCheck("OpenAI API", "https://api.openai.com/v1/models", 200..499),
         ResourceCheck("Telegram web", "https://web.telegram.org/a/", 200..399),
         ResourceCheck("Discord", "https://discord.com/api/guilds", 200..499),
-        ResourceCheck("WhatsApp web", "https://web.whatsapp.com/", 200..399),
+        // web.whatsapp.com на запрос без браузерных заголовков отвечает 400 — это не блокировка
+        // (журнал 13: «WhatsApp web — HTTP 400»). Проверяем обычную страницу WhatsApp.
+        ResourceCheck("WhatsApp", "https://www.whatsapp.com/", 200..399),
         ResourceCheck("X", "https://x.com/", 200..399),
         ResourceCheck("Cloudflare trace", "https://www.cloudflare.com/cdn-cgi/trace", 200..299)
     )
@@ -140,7 +146,10 @@ object Presets {
 
     /** Проверки, которые имеют смысл только внутри туннеля (через них и «видно», что WARP работает). */
     val TUNNEL_ONLY_CHECKS: List<ResourceCheck> = listOf(
-        ResourceCheck("Кто я для Cloudflare", "https://cloudflare.com/cdn-cgi/trace", 200..299, mustContain = "warp=on"),
+        // `warp=on` здесь не требуем: когда включён второй выход, запрос уходит через него, и
+        // Cloudflare честно отвечает `warp=off` — это не поломка (журнал 13 показывал это как
+        // «не открылось»). Достаточно того, что ответ получен, а страну видно в подробностях.
+        ResourceCheck("Кто я для Cloudflare (warp=on — только через чистый WARP)", "https://cloudflare.com/cdn-cgi/trace", 200..299),
         ResourceCheck("IP-гео через туннель", "https://ipinfo.io/json", 200..299)
     )
 

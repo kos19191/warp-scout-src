@@ -100,8 +100,25 @@ class DohClient(private val endpoint: String = "https://cloudflare-dns.com/dns-q
 
 enum class DnsVerdict { SAME, DIFFERENT, UNAVAILABLE }
 
-data class DnsCheck(val domain: String, val system: List<String>, val cloudflareDoH: List<String>, val googleDoH: List<String>, val verdict: DnsVerdict) {
+data class DnsCheck(
+    val domain: String,
+    val system: List<String>,
+    val cloudflareDoH: List<String>,
+    val googleDoH: List<String>,
+    val verdict: DnsVerdict,
+    /**
+     * Отвечает ли системный адрес по TCP 443. У Google/Cloudflare системный и DoH-ответы почти
+     * всегда разные — это балансировка, а не подмена (журнал 13: «youtube.com → системный
+     * 192.178.50.78, DoH 172.217.165.206 · подмена DNS», хотя оба адреса гугловые). Настоящая
+     * подмена — когда системный адрес ещё и не отвечает.
+     */
+    val systemReachable: Boolean = true
+) {
+    /** Адрес отличается от DoH. Само по себе — не приговор. */
     val suspicious: Boolean get() = verdict == DnsVerdict.DIFFERENT
+
+    /** Похоже на подмену: системный ответ отличается от DoH и при этом не отвечает. */
+    val poisoned: Boolean get() = suspicious && !systemReachable
 }
 
 class DnsInspector(
@@ -125,8 +142,17 @@ class DnsInspector(
                 if (trusted.isEmpty() || sys.any { it !in trusted }) DnsVerdict.DIFFERENT else DnsVerdict.SAME
             }
         }
-        DnsCheck(d, sys, a ?: emptyList(), b ?: emptyList(), verdict)
+        val reachable = if (verdict == DnsVerdict.DIFFERENT && sys.isNotEmpty()) tcpReachable(sys.first()) else true
+        DnsCheck(d, sys, a ?: emptyList(), b ?: emptyList(), verdict, reachable)
     }
+
+    /** Быстрая проба: слушает ли системный адрес порт 443. 1,5 с — чтобы проверка не висела. */
+    private fun tcpReachable(ip: String): Boolean = runCatching {
+        java.net.Socket().use { s ->
+            s.connect(java.net.InetSocketAddress(ip, 443), 1500)
+            true
+        }
+    }.getOrDefault(false)
 }
 
 /** Проверка доступности конкретного ресурса (то, ради чего всё затевалось). */

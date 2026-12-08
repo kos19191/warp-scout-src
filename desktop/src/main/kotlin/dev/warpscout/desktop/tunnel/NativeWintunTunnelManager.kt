@@ -1275,7 +1275,9 @@ class NativeWintunTunnelManager(
                 update {
                     it.copy(
                         secondExitCheckOk = true,
-                        secondExitCheckText = text
+                        // В подписи сразу говорим, что проверяются все выбранные сайты, а не
+                        // только chatgpt.com: раньше «ОК» рядом с ним читалось как «всё хорошо».
+                        secondExitCheckText = "$text · проверяю сайты по выбранным категориям…"
                     )
                 }
                 // 1.10.71: chatgpt.com — ещё не доказательство, что через выход открываются
@@ -1323,18 +1325,14 @@ class NativeWintunTunnelManager(
      */
     private fun probeSecondExitSites() {
         if (cancelRequested.get() || !snapshot.secondExitActive) return
-        scheduler.execute {
-            val probes = listOf(
-                "YouTube" to "https://www.youtube.com/",
-                "Telegram" to "https://web.telegram.org/a/",
-                // discord.com/api/... отвечает 403 без авторизации — это не блокировка, а норма,
-                // и в журнале 12 выглядело как «Discord не открылся». Берём главную страницу.
-                "Discord" to "https://discord.com/"
-            )
+        // Свой поток: проверок теперь столько же, сколько выбрано категорий, и занимать ими
+        // планировщик туннеля нельзя — он обслуживает keepalive и пересогласование.
+        val task = Runnable {
+            val probes = secondExitProbeTargets()
             val parts = ArrayList<String>(probes.size)
             val failed = ArrayList<String>(2)
             for ((name, url) in probes) {
-                if (cancelRequested.get() || !snapshot.secondExitActive) return@execute
+                if (cancelRequested.get() || !snapshot.secondExitActive) return@Runnable
                 val host = runCatching { java.net.URI(url).host }.getOrNull() ?: continue
                 // Резолвим только DoH: системный DNS в РФ отдаёт подменённые адреса, и вердикт
                 // «мимо выхода» тогда был бы про подмену, а не про маршрут.
@@ -1358,7 +1356,7 @@ class NativeWintunTunnelManager(
                     failed += name
                 }
             }
-            if (parts.isEmpty()) return@execute
+            if (parts.isEmpty()) return@Runnable
             onLog("[Второй выход] Сайты через выход: ${parts.joinToString(" · ")}")
             if (failed.isNotEmpty()) {
                 onLog(
@@ -1368,5 +1366,32 @@ class NativeWintunTunnelManager(
                 )
             }
         }
+        Thread(task, "warpscout-exit-probe").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * Что проверять через второй выход: по одному сайту на каждую выбранную категорию
+     * (и на каждый свой домен), а не фиксированные три.
+     *
+     * Раньше проверялись только чатгпт (при подтверждении выхода) и YouTube/Telegram/Discord
+     * (после 1.10.71) — и вопрос «а открывается ли то, что я выбрал» оставался без ответа для
+     * остальных категорий. Здесь берётся первый (главный) домен каждой категории из списка,
+     * который и так уже собран для синхронизации DNS; `www.` и поддомены того же сайта — одна
+     * проверка, чтобы не гонять по три запроса на YouTube.
+     */
+    private fun secondExitProbeTargets(max: Int = 10): List<Pair<String, String>> {
+        val hosts = activeSecondSyncHosts
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() && '.' in it && it != SecondExitCatalog.CHECK_HOST }
+        val seenFamilies = LinkedHashSet<String>()
+        val out = ArrayList<Pair<String, String>>(max)
+        for (raw in hosts) {
+            val host = raw.removePrefix("www.")
+            val family = host.split('.').takeLast(2).joinToString(".")
+            if (!seenFamilies.add(family)) continue
+            out += host to "https://$host/"
+            if (out.size >= max) break
+        }
+        return out
     }
 }
