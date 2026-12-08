@@ -1536,7 +1536,7 @@ class WarpVpnService : VpnService() {
                 }
                 TunnelDebug.bytesUp = planeBytesUp()
             }
-        }
+        )
         val tunnelPlane = createTunnelPlane(udpChannel)
 
 
