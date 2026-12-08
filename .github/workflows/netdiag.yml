@@ -1,0 +1,59 @@
+name: netdiag-android
+
+on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+    paths:
+      - 'netdiag/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - '.github/workflows/netdiag.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: netdiag-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-netdiag:
+    name: "WilyDiag Android APK: тесты и сборка"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: "Установка Android SDK 35 и build-tools"
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SM="$(command -v sdkmanager || find "$SDK" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -n "$SM" ]; then
+            yes | "$SM" --licenses > /dev/null 2>&1 || true
+            "$SM" --install "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: "Юнит-тесты и сборка WilyDiag"
+        run: ./gradlew --no-daemon :netdiag:testDebugUnitTest :netdiag:assembleDebug --stacktrace
+
+      - name: "Подготовка APK и SHA-256"
+        run: |
+          mkdir -p out-netdiag
+          cp netdiag/build/outputs/apk/debug/netdiag-debug.apk out-netdiag/WilyDiag-1.0.1.apk
+          (cd out-netdiag && sha256sum WilyDiag-1.0.1.apk > SHA256SUMS.txt)
+          ls -lh out-netdiag/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WilyDiag-1.0.1-APK
+          path: out-netdiag/*
+          retention-days: 30
