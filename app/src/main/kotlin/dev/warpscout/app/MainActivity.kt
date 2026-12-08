@@ -2463,6 +2463,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val selected = prefs.appsSelected
         val exits = prefs.appExits
         val matched = appEntries.filter { app ->
+            val only = appsSheetFilterPkgs
+            if (only != null && app.pkg !in only) return@filter false
             (showSystem || !app.system) &&
                 (query.isEmpty() || app.label.lowercase().contains(query) || app.pkg.contains(query))
         }
@@ -9777,7 +9779,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     // ------------------------------------------------ приложения (упрощённый экран)
 
-    private fun showAppsSheet() {
+    private var appsSheetFilterPkgs: Set<String>? = null
+
+    private fun showAppsSheet(filterPkgs: Set<String>? = null) {
+        appsSheetFilterPkgs = filterPkgs
         runCatching { showAppsSheetUnsafe() }.onFailure { t ->
             TunnelDebug.error("выбор приложений: " + SafeMode.describe(t))
             banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
@@ -11172,12 +11177,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.textEndpointNow.setOnClickListener { showRouteScreen() }
         binding.textEndpointNow.setBackgroundResource(ripple.resourceId)
         s.simpleRouteCard.setOnClickListener { showRouteScreen() }
-        s.simpleSecondOff.setOnClickListener {
-            binding.switchSecondExit.isChecked = false
-            prefs.secondExitOn = false
-            TunnelDebug.stage("второй выход: отключён пользователем с главного экрана")
-            updateSimple()
-        }
         binding.btnTunnel.visibility = if (premium) View.GONE else View.VISIBLE
         if (!premium) return
 
@@ -11208,7 +11207,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         s.simpleRate.setTextSize(sp, 14f)
         s.simpleWhere.visibility = View.GONE
         s.simpleRouteCard.visibility = View.VISIBLE
-        s.simpleSecondOff.visibility = if (prefs.secondExitOn && !engine.running) View.VISIBLE else View.GONE
         s.simpleTunnelIcon.visibility = View.VISIBLE
         s.simpleBackupIcon.visibility = View.VISIBLE
         for (title in listOf(s.simpleTunnelTitle, s.simpleBackupTitle)) {
@@ -11456,9 +11454,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     showPage(TAB_START)
                     startScan(autoConnect = true)
                 },
-                onGroupClick = {
+                onToggleSecond = {
+                    val next = !prefs.secondExitOn
+                    binding.switchSecondExit.isChecked = next
+                    prefs.secondExitOn = next
+                    TunnelDebug.stage(
+                        if (next) "второй выход: включён пользователем с экрана маршрутов"
+                        else "второй выход: отключён пользователем с экрана маршрутов"
+                    )
+                    refreshRouteScreen()
+                    updateSimple()
+                },
+                onGroupClick = { pkgs ->
                     routeScreen?.dismiss()
-                    showAppsSheet()
+                    showAppsSheet(pkgs)
                 }
             )
             routeScreen = screen
@@ -11527,6 +11536,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val labels = HashMap<String, String>()
         groups.forEach { g -> g.pkgs.forEach { labels[it] = labelOfPackage(it) } }
         return RouteScreen.Info(
+            secondEnabled = prefs.secondExitOn,
             mode = mode, stateText = stateText, stateColor = stateColor, net = net,
             endpoint = endpoint, entryNote = getString(R.string.route_entry_note), exitPlace = mainExitPlace,
             exitDetail = mainExitDetail, primaryProton = prefs.primaryProton,

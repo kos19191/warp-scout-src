@@ -23,7 +23,8 @@ import dev.warpscout.app.databinding.ScreenRouteBinding
 class RouteScreen(
     private val activity: Activity,
     private val onScan: () -> Unit,
-    private val onGroupClick: (Int) -> Unit = {}
+    private val onToggleSecond: () -> Unit = {},
+    private val onGroupClick: (Set<String>) -> Unit = {}
 ) {
 
     /** Группа приложений у одного выхода. [kind] — [KIND_SECOND], [KIND_WARP] или [KIND_DIRECT]. */
@@ -43,6 +44,7 @@ class RouteScreen(
         val primaryProton: Boolean = false,
         /** Второй выход настроен и включён в настройках. */
         val secondConfigured: Boolean,
+        val secondEnabled: Boolean = false,
         /** Страна второго выхода в этой сессии: null — не поднят, "" — поднят, страна неизвестна. */
         val second: String?,
         val secondDetail: String,
@@ -79,6 +81,9 @@ class RouteScreen(
         v.routeScan.setOnClickListener {
             dismiss()
             onScan()
+        }
+        v.routeSecondToggle.setOnClickListener {
+            onToggleSecond()
         }
         render(info, first = true)
         d.setOnDismissListener {
@@ -138,6 +143,7 @@ class RouteScreen(
 
         // Шаги маршрута.
         val box = v.routeSteps
+        v.routeSecondToggle.text = if (info.secondEnabled) "Отключить второй выход" else "Включить второй выход"
         box.removeAllViews()
         val reached = info.mode == RouteMapView.MODE_ON
         step(box, STEP_YOU, s(R.string.route_you), info.net, "", lit = true, first = true)
@@ -247,7 +253,7 @@ class RouteScreen(
         val row = LinearLayout(ctx)
         row.orientation = LinearLayout.HORIZONTAL
         row.setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
-        row.setOnClickListener { onGroupClick(g.kind) }
+        row.setOnClickListener { onGroupClick(g.pkgs.toSet()) }
         val tag = TextView(ctx)
         val color = when (g.kind) {
             KIND_SECOND -> pal.accent

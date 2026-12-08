@@ -252,19 +252,6 @@
                         android:maxLines="2"
                         android:textAppearance="?attr/textAppearanceBodyMedium"
                         android:textColor="?attr/colorOnSurfaceVariant" />
-
-                    <TextView
-                        android:id="@+id/simpleSecondOff"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:background="?attr/selectableItemBackgroundBorderless"
-                        android:paddingTop="2dp"
-                        android:paddingBottom="2dp"
-                        android:text="Отключить второй выход"
-                        android:textAppearance="?attr/textAppearanceLabelLarge"
-                        android:textColor="?attr/colorPrimary"
-                        android:visibility="gone" />
                 </LinearLayout>
 
                 <View
