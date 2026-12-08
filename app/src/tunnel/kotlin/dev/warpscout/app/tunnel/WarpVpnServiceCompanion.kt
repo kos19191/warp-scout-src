@@ -179,7 +179,7 @@ object WarpVpnServiceCompanion {
     private val TG_FAR_COUNTRIES = setOf("US", "CA", "MX", "JP", "SG")
 
     /** Пометка проверки связи «ответ пришёл, но не через WARP» — по ней узнаём «трафик мимо туннеля». */
-    private const val BYPASS_WARP_NOTE = "ответ пришёл мимо WARP"
+    internal const val BYPASS_WARP_NOTE = "ответ пришёл мимо WARP"
 
     /** Ночная диагностика: первые 10 минут после подъёма, затем раз в полчаса. */
     internal const val WIFI_DIAGNOSTIC_FIRST_MS = 10 * 60_000L
@@ -189,7 +189,7 @@ object WarpVpnServiceCompanion {
     internal const val WIFI_DIAGNOSTIC_REQUEST = 4203
 
     /** «Трафик мимо туннеля» переподнимаем не чаще раза в 15 минут (с 1.10.44-beta1). */
-    private const val BYPASS_HEAL_GAP_MS = 15 * 60_000L
+    internal const val BYPASS_HEAL_GAP_MS = 15 * 60_000L
 
     /** Замер после подъёма не повторяем, если на той же точке и сети он был так недавно и прошёл (с 1.10.44-beta1). */
     private const val UP_SPEED_GAP_MS = 10 * 60_000L

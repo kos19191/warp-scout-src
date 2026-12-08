@@ -2302,10 +2302,10 @@ class WarpVpnService : VpnService() {
                 // отвечает» — три минуты всё шло мимо, пока человек не нажал «Сохранить и применить».
                 // Переподнимаем сами, не чаще раза в 15 минут — по кругу не пойдём.
                 if (!quietSession && wanted && linkAlive(myEpoch) && result.web == TunnelStatus.LINK_BYPASS &&
-                    result.webNote == BYPASS_WARP_NOTE && result.tg == TunnelStatus.LINK_FAIL
+                    result.webNote == WarpVpnServiceCompanion.BYPASS_WARP_NOTE && result.tg == TunnelStatus.LINK_FAIL
                 ) {
                     val now = System.currentTimeMillis()
-                    if (bypassHealAt <= 0L || now - bypassHealAt !in 0 until BYPASS_HEAL_GAP_MS) {
+                    if (bypassHealAt <= 0L || now - bypassHealAt !in 0 until WarpVpnServiceCompanion.BYPASS_HEAL_GAP_MS) {
                         bypassHealAt = now
                         restartAfterNetworkChange(
                             "трафик идёт мимо туннеля (ответ пришёл мимо WARP, Telegram не отвечает)",
@@ -2422,7 +2422,7 @@ class WarpVpnService : VpnService() {
                 webMs = (android.os.SystemClock.elapsedRealtime() - t0).toInt()
                 exit = trace.summary()
                 web = if (trace.viaWarp) TunnelStatus.LINK_OK else TunnelStatus.LINK_BYPASS
-                if (!trace.viaWarp) webNote = BYPASS_WARP_NOTE
+                if (!trace.viaWarp) webNote = WarpVpnServiceCompanion.BYPASS_WARP_NOTE
             } else {
                 webNote = body.exceptionOrNull()
                     ?.let { "${it.javaClass.simpleName}: ${it.message.orEmpty().take(60)}" }
