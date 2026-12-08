@@ -163,9 +163,6 @@ class WarpVpnService : VpnService() {
     @Volatile
     private var bootSnapshot: dev.warpscout.core.state.TunnelStatus? = null
 
-    /** TcpGuard для отслеживания соединений приложений через tun (с 1.10.50-beta1). */
-    private val tcpGuard = TcpGuard()
-
     private var plane: DataPlane? = null
     /** Второй выход (другой сервер): свой data plane и сокет, если включён. */
     private var plane2: DataPlane? = null
@@ -1340,6 +1337,7 @@ class WarpVpnService : VpnService() {
         }
         // Чтение и запись tun — через TcpGuard (с 1.10.50-beta1): он видит соединения приложений и после
         // переподключения сбрасывает зависшие (см. resetStaleConnections).
+        val tcpGuard = TcpGuard()
         val rawIn = tcpGuard.In(FileInputStream(pfd.fileDescriptor))
         // Ожидание данных в tun — poll() по его дескриптору вместо паузы 20 мс между пустыми
         // чтениями (см. DataPlane.tunReady и waitTunReadable).
