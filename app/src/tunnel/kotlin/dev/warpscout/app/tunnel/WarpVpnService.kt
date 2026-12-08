@@ -807,17 +807,17 @@ class WarpVpnService : VpnService() {
             handleSpeedRequest(startId)
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_SECOND_ROUTES) {
+        if (intent?.action == WarpVpnServiceCompanion.ACTION_SECOND_ROUTES) {
             handleSecondRoutes(startId)
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_DPI_RELOAD) {
+        if (intent?.action == WarpVpnServiceCompanion.ACTION_DPI_RELOAD) {
             handleDpiReload(startId)
             return START_NOT_STICKY
         }
         // Ответ на вопрос про Telegram (с 1.10.36): кнопка уведомления или окно на экране. Приходит
         // обычным startService, как проверки выше: туннель не трогаем и не поднимаем.
-        if (intent?.action == ACTION_TG_SWITCH || intent?.action == ACTION_TG_STAY) {
+        if (intent?.action == WarpVpnServiceCompanion.ACTION_TG_SWITCH || intent?.action == WarpVpnServiceCompanion.ACTION_TG_STAY) {
             handleTelegramAnswer(intent, startId)
             return START_NOT_STICKY
         }
@@ -839,7 +839,7 @@ class WarpVpnService : VpnService() {
         // уведомление» осталось бы невыполненным, и она убила бы процесс приложения
         // (ForegroundServiceDidNotStartInTimeException) — со стороны это выглядит как «вылетает
         // при переключении вкладки».
-        if (intent?.action == ACTION_STOP) {
+        if (intent?.action == WarpVpnServiceCompanion.ACTION_STOP) {
             // «Выключить» нажал человек (кнопка, плитка, «Отключить» в уведомлении) — запоминаем:
             // после этого ничто не включает туннель само. Остановки перебора точек и подбора
             // приходят без этой отметки: за ними сразу следует новый старт.
@@ -870,7 +870,7 @@ class WarpVpnService : VpnService() {
         // (плитка, «Отключить» в уведомлении): старт разминулся с выключением и опоздал. Раньше он
         // проходил и снимал отметку «выключил сам» — туннель включался вопреки человеку.
         val requestedAt = intent?.getLongExtra(EXTRA_REQUESTED_AT, 0L) ?: 0L
-        if (intent?.action == ACTION_START && requestedAt > 0L && TunnelState.stoppedByUserAt >= requestedAt) {
+        if (intent?.action == WarpVpnServiceCompanion.ACTION_START && requestedAt > 0L && TunnelState.stoppedByUserAt >= requestedAt) {
             TunnelDebug.stage("старт пропущен: туннель выключили вручную уже после начала подключения")
             if (plane == null && !starting) runCatching { stopSelf(startId) }
             return START_NOT_STICKY
@@ -916,7 +916,7 @@ class WarpVpnService : VpnService() {
         // конфигурацию — если туннель был включён и человек его не выключал (см. autoStartText).
         val text = explicit ?: autoStartText(intent)
         if (text.isNullOrBlank()) {
-            if (explicit == null && intent?.action != ACTION_START) {
+            if (explicit == null && intent?.action != WarpVpnServiceCompanion.ACTION_START) {
                 // Автоподъём отказался сам и объяснил почему в журнале: это не сбой, а решение
                 // (выключен вручную, не был включён, нет рабочей конфигурации).
                 TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_IDLE
@@ -3422,8 +3422,8 @@ class WarpVpnService : VpnService() {
             .setAutoCancel(true)
             .setTimeoutAfter(TelegramChoice.ASK_GAP_MS)
             .setContentIntent(open)
-            .addAction(0, getString(R.string.tg_ask_switch), answer(ACTION_TG_SWITCH, 21))
-            .addAction(0, getString(R.string.tg_ask_stay), answer(ACTION_TG_STAY, 22))
+            .addAction(0, getString(R.string.tg_ask_switch), answer(WarpVpnServiceCompanion.ACTION_TG_SWITCH, 21))
+            .addAction(0, getString(R.string.tg_ask_stay), answer(WarpVpnServiceCompanion.ACTION_TG_STAY, 22))
             .build()
         notifyManager().notify(NOTIF_ASK_ID, n)
     }
@@ -3439,7 +3439,7 @@ class WarpVpnService : VpnService() {
      * сети при работающем туннеле — сразу переключить Telegram (на лету).
      */
     private fun handleTelegramAnswer(intent: Intent, startId: Int) {
-        val switch = intent.action == ACTION_TG_SWITCH
+        val switch = intent.action == WarpVpnServiceCompanion.ACTION_TG_SWITCH
         val net = intent.getStringExtra(EXTRA_NET).orEmpty().ifBlank { tgAskNet }.ifBlank { memoryNetKind() }
         runCatching { TelegramChoiceMemory.note(this, net, if (switch) TelegramChoice.SECOND else TelegramChoice.STAY) }
         clearTelegramAsk()
@@ -4451,7 +4451,7 @@ class WarpVpnService : VpnService() {
         val why = when {
             intent == null -> "система перезапустила сервис"
             action == VpnService.SERVICE_INTERFACE -> "постоянный VPN (настройки Android)"
-            action == ACTION_AUTOSTART -> intent?.getStringExtra(EXTRA_REASON) ?: "автоподъём"
+            action == WarpVpnServiceCompanion.ACTION_AUTOSTART -> intent?.getStringExtra(EXTRA_REASON) ?: "автоподъём"
             else -> return null
         }
         if (TunnelState.stoppedByUser) {
@@ -4461,7 +4461,7 @@ class WarpVpnService : VpnService() {
         // Автоподъём после загрузки и обновления можно выключить в настройках. «Постоянный VPN»
         // и перезапуск системой — не про него: первое включил сам человек в настройках Android,
         // второе — восстановление после обрыва без его участия.
-        if (action == ACTION_AUTOSTART && !runCatching { serviceSettings().autoStart }.getOrDefault(true)) {
+        if (action == WarpVpnServiceCompanion.ACTION_AUTOSTART && !runCatching { serviceSettings().autoStart }.getOrDefault(true)) {
             TunnelDebug.stage("$why: автоподъём выключен в настройках — сам не включаю")
             return null
         }
@@ -4830,7 +4830,7 @@ class WarpVpnService : VpnService() {
         val stopPi = android.app.PendingIntent.getService(
             this, 1,
             Intent(this, WarpVpnService::class.java).apply {
-                action = ACTION_STOP
+                action = WarpVpnServiceCompanion.ACTION_STOP
                 putExtra(EXTRA_BY_USER, true)
             },
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
