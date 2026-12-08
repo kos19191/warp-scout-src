@@ -2464,7 +2464,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val exits = prefs.appExits
         val matched = appEntries.filter { app ->
             val only = appsSheetFilterPkgs
-            if (only != null && app.pkg !in only) return@filter false
+            if (only != null && app.pkg !in only && app.label !in only) return@filter false
             (showSystem || !app.system) &&
                 (query.isEmpty() || app.label.lowercase().contains(query) || app.pkg.contains(query))
         }
