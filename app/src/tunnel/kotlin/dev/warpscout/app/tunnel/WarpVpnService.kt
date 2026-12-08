@@ -2582,6 +2582,28 @@ class WarpVpnService : VpnService() {
      * ответа, сессия мертва: переподнимаем туннель тем же путём, что и после обрыва (с его
      * лимитами — бесконечного цикла переподключений не будет).
      */
+    private fun probeVkUrl(urlStr: String): String {
+        val t0 = System.currentTimeMillis()
+        return runCatching {
+            val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 4000
+                readTimeout = 4000
+                requestMethod = "HEAD"
+            }
+            try {
+                val code = conn.responseCode
+                val ms = System.currentTimeMillis() - t0
+                "HTTP $code за $ms мс"
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrElse { e ->
+            val ms = System.currentTimeMillis() - t0
+            "✗ ${e.javaClass.simpleName}: ${e.message ?: "ошибка"} ($ms мс)"
+        }
+    }
+
     private fun startLinkCheck(
         myEpoch: Int,
         reason: String,
@@ -2651,6 +2673,13 @@ class WarpVpnService : VpnService() {
                 // Аварийная проверка выхода для приложений «Само» — в своём потоке.
                 if (!quietSession && result.web == TunnelStatus.LINK_OK && linkAlive(myEpoch)) {
                     runCatching { appAutoAfterLink(myEpoch, site) }
+                }
+                if (!quietSession && why == "открыт экран" && linkAlive(myEpoch)) {
+                    runCatching {
+                        val vkMain = probeVkUrl("https://vk.ru/")
+                        val vkApi = probeVkUrl("https://api.vk.com/method/utils.getServerTime")
+                        TunnelDebug.stage("диагностика VK: vk.ru — $vkMain; api.vk.com — $vkApi")
+                    }
                 }
                 if (!linkAlive(myEpoch)) return@Thread
                 val settings = serviceSettings()
