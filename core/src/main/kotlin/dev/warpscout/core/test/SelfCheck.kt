@@ -765,7 +765,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             check("медиа Telegram: оборвали посреди — встаёт", cut.verdict == t.STALL && cut.bytes == 20_000L, cut.toString())
             val short = get("/short")
             check("медиа Telegram: короткий ответ — не судим", short.verdict == t.UNKNOWN, short.toString())
-            expect("медиа Telegram: нет файла — не пошло", get("/missing").verdict, t.FAIL)
+            expect("медиа Telegram: нет файла (404) — связь с CDN есть", get("/missing").verdict, t.OK)
             check("медиа Telegram: перенаправление на другую схему — не идём", get("/away").verdict == t.UNKNOWN)
             val before = server.connections.get()
             val foreign = get("/full", accept = t::isTelegramIp)
