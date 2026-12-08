@@ -1088,9 +1088,9 @@ class WarpVpnService : VpnService() {
 
             TunnelDebug.stage("UDP handshake не прошёл — пробую MASQUE TCP fallback (TCP 443, whitelisted SNI)…")
 
-            // Освобождаем UDP-ресурсы этой попытки
-            runCatching { plane.stop() }
-            runCatching { socket.close() }
+            // Освобождаем UDP-ресурсы этой попытку
+            runCatching { plane?.stop() }
+            runCatching { socket?.close() }
             synchronized(life) {
                 if (udpSocket === socket) udpSocket = null
             }
