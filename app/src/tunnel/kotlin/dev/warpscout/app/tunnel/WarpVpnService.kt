@@ -1541,7 +1541,6 @@ class WarpVpnService : VpnService() {
                 TunnelDebug.bytesUp = planeBytesUp()
             }
         }
-        }
 
         val planeThread = Thread {
             val ok = runCatching { plane.run() }.getOrDefault(false)
