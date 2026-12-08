@@ -1112,47 +1112,8 @@ class WarpVpnService : VpnService() {
                 return false
             }
 
-            TunnelDebug.stage("MASQUE: канал открыт, поднимаю туннель поверх TCP/TLS")
-
-            // Новый data plane поверх TCP/TLS — тот же tun, тот же конфиг, тот же handshake latch
-            val tcpPlane = createTunnelPlane(tcpChannel)
-            val tcpThread = Thread {
-                val tcpOk = runCatching { tcpPlane.run() }.getOrDefault(false)
-                if (myEpoch != epoch.get()) return@Thread
-                TunnelDebug.bytesUp = tcpPlane.bytesUp
-                TunnelDebug.bytesDown = tcpPlane.bytesDown
-                TunnelState.up = false
-                TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_IDLE
-                if (!tcpOk) {
-                    val why = tcpPlane.failureReason ?: "endpoint молчит"
-                    fail(
-                        if (tcpPlane.handshakeOk) "туннель закрылся во время работы"
-                        else "MASQUE TCP handshake не прошёл (инициаций: ${tcpPlane.attemptCount}): $why",
-                        startId, myEpoch
-                    )
-                } else {
-                    TunnelState.status = "туннель поднят (MASQUE TCP)"
-                    TunnelDebug.ok("туннель поднят через MASQUE TCP")
-                }
-            }.apply { isDaemon = true; name = "warpscout-vpn-masque" }
-
-            val committed = synchronized(life) {
-                if (alive() && myEpoch == epoch.get()) {
-                    this.plane = tcpPlane
-                    worker = tcpThread
-                    tcpThread.start()
-                    true
-                } else {
-                    false
-                }
-            }
-
-            if (!committed) {
-                runCatching { tcpPlane.stop() }
-                return false
-            }
-
-            return true
+            TunnelDebug.stage("MASQUE: TCP fallback не поддерживается в этой сборке — возвращаемся к обычному режиму")
+            return false
         }
         // Остатки прошлой попытки (plane, сокет, tun) закрываем до новой. startVpn не должен
         // поднимать второй data plane рядом с первым: в журнале 23:14:01 два переподъёма подряд
