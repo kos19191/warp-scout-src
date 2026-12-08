@@ -2088,14 +2088,14 @@ class WarpVpnService : VpnService() {
         val netChanged = prev != 0L && handle != 0L && handle != prev
         Thread({
             try {
-                val stale = tcpGuard.staleFlows(all = netChanged)
+                val stale = WarpVpnServiceCompanion.tcpGuard.staleFlows(all = netChanged)
                 if (stale.isEmpty() || myEpoch != epoch.get()) return@Thread
                 // Владельцев узнаём до сброса: после него соединения у системы уже нет.
-                val owners = stale.take(MAX_RESET_LOOKUPS).associateWith { ownerUidOf(it) }
+                val owners = stale.take(WarpVpnServiceCompanion.MAX_RESET_LOOKUPS).associateWith { ownerUidOf(it) }
                 val keep = if (netChanged) stale.filter { viaSecondExit(it, owners[it] ?: -1) } else emptyList()
                 val list = if (keep.isEmpty()) stale else stale.filter { it !in keep }
                 if (list.isEmpty()) return@Thread
-                val n = tcpGuard.reset(list)
+                val n = WarpVpnServiceCompanion.tcpGuard.reset(list)
                 if (n <= 0) return@Thread
                 val who = appCounts(list.mapNotNull { owners[it] })
                 TunnelDebug.stage(
@@ -2120,7 +2120,7 @@ class WarpVpnService : VpnService() {
         val name = if (uid >= 0) appCounts(listOf(uid)).substringBefore(" ×") else ""
         TunnelDebug.stage(
             "соединение ${if (name.isNotEmpty()) "$name " else ""}(${f.describe()}) молчит после переподключения " +
-                "${tcpGuard.staleMs / 1000} с, а туннель работает — сбросил, приложение откроет новое" +
+                "${WarpVpnServiceCompanion.tcpGuard.staleMs / 1000} с, а туннель работает — сбросил, приложение откроет новое" +
                 (if (n == REACTIVE_SAY_LIMIT) "; дальше такие сбросы не пишу по одному" else "")
         )
     }
@@ -4949,7 +4949,7 @@ class WarpVpnService : VpnService() {
         w?.let { if (it !== Thread.currentThread()) runCatching { it.join(1000) } }
         runCatching { s?.close() }
         // Сбросы соединений писать больше некуда — до следующей сессии (а уже начатую новую не трогаем).
-        if (g != 0L) tcpGuard.sessionEnd(g)
+        if (g != 0L) WarpVpnServiceCompanion.tcpGuard.sessionEnd(g)
         val old = t
         if (handover) {
             // Отложенный раньше (у прерванной попытки своего tun не было) остаётся ждать нового.

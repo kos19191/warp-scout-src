@@ -95,7 +95,7 @@ object WarpVpnServiceCompanion {
      * Соединения приложений через tun (с 1.10.50-beta1, см. TcpGuard): один на процесс — соединения
      * переживают и переподключение, и новый экземпляр сервиса.
      */
-    private val tcpGuard = TcpGuard()
+    internal val tcpGuard = TcpGuard()
 
     /** Сеть, на которой туннель последний раз поднялся (Network.networkHandle; 0 — не поднимался). */
     @Volatile
@@ -108,7 +108,7 @@ object WarpVpnServiceCompanion {
     private const val RESCUE_WAKE_MS = 120_000L
 
     /** Сколько соединений за раз спрашиваем у системы, чьи они (по ~1 мс каждое). */
-    private const val MAX_RESET_LOOKUPS = 64
+    internal const val MAX_RESET_LOOKUPS = 64
 
     /** Сбросы по ходу сессии — в журнал не больше стольких. */
     private const val REACTIVE_SAY_LIMIT = 5
