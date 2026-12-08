@@ -2065,7 +2065,7 @@ class WarpVpnService : VpnService() {
         )
         TunnelState.status = getString(R.string.notif_active, cfg.endpoint.render())
         postNotification(getString(R.string.notif_active, cfg.endpoint.render()))
-        if (!quietSession) scheduleWifiDiagnostic(WIFI_DIAGNOSTIC_FIRST_MS)
+        if (!quietSession) scheduleWifiDiagnostic(WarpVpnServiceCompanion.WIFI_DIAGNOSTIC_FIRST_MS)
         // Прежние соединения приложений: после смены сети — сбросить все, иначе — зависшие (с 1.10.50-beta1).
         if (!quietSession) resetStaleConnections(myEpoch)
         // Тихая проверка соседних точек: сессию не трогает, очередь держит свежей. Проверке подбора
@@ -2083,8 +2083,8 @@ class WarpVpnService : VpnService() {
      */
     private fun resetStaleConnections(myEpoch: Int) {
         val handle = baselineNetwork?.networkHandle ?: 0L
-        val prev = lastUpNetHandle
-        if (handle != 0L) lastUpNetHandle = handle
+        val prev = WarpVpnServiceCompanion.lastUpNetHandle
+        if (handle != 0L) WarpVpnServiceCompanion.lastUpNetHandle = handle
         val netChanged = prev != 0L && handle != 0L && handle != prev
         Thread({
             try {
