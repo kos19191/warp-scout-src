@@ -1090,9 +1090,9 @@ class WarpVpnService : VpnService() {
 
             // Освобождаем UDP-ресурсы этой попытку
             runCatching { plane?.stop() }
-            runCatching { socket?.close() }
+            runCatching { udpSocket?.close() }
             synchronized(life) {
-                if (udpSocket === socket) udpSocket = null
+                udpSocket = null
             }
 
             // whitelisted SNI: доноры гаджетов (selfsteal) — скорее всего в белом списке оператора
