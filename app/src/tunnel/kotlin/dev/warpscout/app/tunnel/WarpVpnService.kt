@@ -163,6 +163,9 @@ class WarpVpnService : VpnService() {
     @Volatile
     private var bootSnapshot: dev.warpscout.core.state.TunnelStatus? = null
 
+    /** TcpGuard для отслеживания соединений приложений через tun (с 1.10.50-beta1). */
+    private val tcpGuard = TcpGuard()
+
     private var plane: DataPlane? = null
     /** Второй выход (другой сервер): свой data plane и сокет, если включён. */
     private var plane2: DataPlane? = null
