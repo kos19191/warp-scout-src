@@ -2,25 +2,38 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Чтобы честно сказать «ByeDPI установлен/не установлен» на Android 11+ нужен <queries>. -->
+    <!-- Чтобы честно сказать «ByeDPI установлен/не установлен» на Android 11+ нужен <queries>.
+         Второй элемент — приложения с иконкой на рабочем столе: только их вкладка «Туннелирование»
+         и показывает (выбрать, что пускать через туннель). С 1.10.32 это вместо разрешения
+         QUERY_ALL_PACKAGES («видеть все приложения»): антивирусы (у Samsung — «Защита приложений»
+         на движке McAfee) считают его признаком шпионских программ, а нам весь список не нужен. -->
     <queries>
         <package android:name="io.github.dovecoteescapee.byedpi" />
+        <!-- С 1.10.37: приложение Google идёт в туннель вместе с Gemini (Gemini работает внутри
+             него). Туннель добавляет его по имени пакета, а Android 11+ даёт добавить только
+             видимое приложение; обычно оно видно и так (иконка на рабочем столе), но её можно
+             спрятать — поэтому называем пакет явно. Это не разрешение. -->
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Подбор точек для мобильной сети, не уходя с Wi-Fi: попросить у системы мобильную сеть
+         рядом с Wi-Fi (requestNetwork). Обычное разрешение, отдельного согласия не нужно. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
-    <!-- Android 11+ скрывает список приложений. Он нужен вкладке «Приложения»: выбрать, что
-         пускать через туннель, а что мимо (как в Amnezia). Для сайдлоада это нормально;
-         в Google Play такое разрешение требует отдельного обоснования. -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-
-    <!-- Расход по приложениям (NetworkStatsManager). Разрешение выдаётся вручную в настройках:
-         без него Android не отдаёт статистику ни одному приложению. -->
-    <uses-permission
-        android:name="android.permission.PACKAGE_USAGE_STATS"
-        tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Разрешения «Установка приложений» (REQUEST_INSTALL_PACKAGES) с 1.10.32 нет: с ним
+         1.10.31 «Защита приложений» Samsung назвала вредоносной — приложение, которое само
+         скачивает и ставит APK, для антивируса выглядит как «загрузчик». Обновление теперь
+         скачивает системная загрузка, а ставит его человек нажатием на файл (см. Updater). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Подбор занимает минуты: пока он идёт, процесс держится foreground-сервисом, иначе
          сворачивание экрана могло оборвать скан, ничего не сказав пользователю. -->
@@ -32,6 +45,7 @@
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
+        android:banner="@drawable/tv_banner"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.WarpScout"
@@ -49,6 +63,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
 

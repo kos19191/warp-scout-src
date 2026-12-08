@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WilyDiag</string>
+    <string name="subtitle">Диагностика Wi-Fi, DNS, Telegram, Meta, YouTube и VK</string>
+    <string name="btn_check">Проверка</string>
+    <string name="btn_stop">Остановить</string>
+    <string name="btn_open_vk_app">Открыть VK</string>
+    <string name="btn_open_vk_browser">VK в браузере</string>
+    <string name="vk_not_installed">Приложение VK не найдено (com.vkontakte.android)</string>
+    <string name="vk_browser_chooser">Выберите браузер для открытия VK</string>
+    <string name="vk_browser_missing">Браузер для VK не найден</string>
+    <string name="vk_open_failed">Не удалось открыть VK: %1$s</string>
+    <string name="vk_probe_note">Откройте VK нужным способом, проверьте загрузку и вернитесь: отметка попадёт в отчёт. Скан проверяет узлы из WilyDiag, но не перехватывает трафик VK.</string>
+    <string name="vk_test_result_title">VK загрузился?</string>
+    <string name="vk_test_result_prompt">Отметьте, что вы увидели. Это ваша оценка, не автоматическое измерение VK.</string>
+    <string name="vk_test_yes">Да, загрузился</string>
+    <string name="vk_test_no">Нет / зависает</string>
+    <string name="vk_test_skip">Не уверен</string>
+    <string name="btn_share">Отправить отчёт (.txt)</string>
+    <string name="status_idle">Нажмите «Проверка», чтобы просканировать сеть и сервисы.</string>
+    <string name="share_chooser_title">Отправить отчёт диагностики</string>
+</resources>

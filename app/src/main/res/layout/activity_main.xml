@@ -16,21 +16,40 @@
         android:layout_marginTop="@dimen/space_s"
         android:layout_marginEnd="@dimen/screen_pad">
 
-        <TextView
-            android:id="@+id/textConnStatus"
+        <!-- С 1.10.49-beta7 слева знак — только в дизайне «Премиум» (шапка расширенного вида). -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:padding="10dp"
-            android:text="@string/conn_off"
-            android:textAppearance="?attr/textAppearanceTitleSmall" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/connLogo"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="10dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_fox_logo"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/textConnStatus"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:padding="10dp"
+                android:text="@string/conn_off"
+                android:textAppearance="?attr/textAppearanceTitleSmall" />
+        </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
     <FrameLayout
+        android:id="@+id/pagesFrame"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <!-- ══════ вкладка «Старт» ══════ -->
+        <!-- ══════ вкладка «Главная» ══════ -->
         <ScrollView
             android:id="@+id/pageStart"
             android:layout_width="match_parent"
@@ -47,11 +66,11 @@
 
                 <!--
                   Порядок блоков — по частоте использования. Сверху то, что нужно каждый день
-                  (подключить/отключить), ниже итог последнего подбора, потом список замен, и только
-                  в конце то, что открывают редко: подбор и резервные копии.
+                  (подключить/отключить, где точка входа и выход), ниже итог последнего подбора, потом
+                  список замен и в конце подбор. Резервная копия и «Показать конфиг» с 1.10.49-beta5
+                  — в «Настройках».
                 -->
                 <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/cardConnect"
                     style="@style/Card.Panel"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -77,6 +96,69 @@
                             android:contentDescription="@string/shield_desc"
                             android:src="@drawable/ic_fox_shield" />
 
+                        <!--
+                          Дизайн «Премиум» (с 1.10.49-beta7): вместо щита — та же кнопка-кольцо, что на
+                          упрощённом экране, поменьше: значок питания, состояние и время. Подбор,
+                          подключение и вспышка щита видны и здесь. Нажатие — как у кнопки упрощённого
+                          экрана (включить, отключить, остановить подбор).
+                        -->
+                        <FrameLayout
+                            android:id="@+id/advOrb"
+                            android:layout_width="216dp"
+                            android:layout_height="216dp"
+                            android:layout_gravity="center_horizontal"
+                            android:layout_marginBottom="@dimen/space_s"
+                            android:clickable="true"
+                            android:contentDescription="@string/simple_orb_desc"
+                            android:focusable="true"
+                            android:foreground="@drawable/bg_orb_ripple"
+                            android:visibility="gone">
+
+                            <dev.warpscout.app.PowerOrbView
+                                android:id="@+id/advOrbView"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent" />
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="center"
+                                android:gravity="center_horizontal"
+                                android:orientation="vertical">
+
+                                <ImageView
+                                    android:id="@+id/advPower"
+                                    android:layout_width="44dp"
+                                    android:layout_height="44dp"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_power" />
+
+                                <TextView
+                                    android:id="@+id/advState"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:text="@string/simple_state_off"
+                                    android:textAppearance="?attr/textAppearanceTitleMedium"
+                                    android:textSize="19sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/advTimer"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:fontFamily="sans-serif-medium"
+                                    android:fontFeatureSettings="tnum"
+                                    android:gravity="center"
+                                    android:letterSpacing="0.06"
+                                    android:maxWidth="150dp"
+                                    android:textAppearance="?attr/textAppearanceBodyMedium"
+                                    android:textColor="?attr/colorOnSurfaceVariant"
+                                    android:visibility="gone" />
+                            </LinearLayout>
+                        </FrameLayout>
+
                         <TextView
                             android:id="@+id/textStatus"
                             android:layout_width="match_parent"
@@ -84,6 +166,16 @@
                             android:text="@string/status_idle"
                             android:textAppearance="?attr/textAppearanceBodyMedium"
                             android:textColor="?attr/colorOnSurfaceVariant" />
+
+                        <TextView
+                            android:id="@+id/textScanTimeEstimate"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="@string/scan_time_estimate"
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:textColor="?attr/colorOnSurfaceVariant"
+                            android:visibility="gone" />
 
                         <com.google.android.material.progressindicator.LinearProgressIndicator
                             android:id="@+id/progress"
@@ -94,12 +186,22 @@
                             android:visibility="gone" />
 
                         <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRun"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="@dimen/button_primary"
+                            android:layout_marginTop="@dimen/space_m"
+                            android:text="@string/btn_run" />
+
+                        <!-- В «Классическом» нет кольца-кнопки, поэтому сохраняем отдельный тумблер. -->
+                        <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnTunnel"
                             android:layout_width="match_parent"
                             android:layout_height="@dimen/button_primary"
                             android:layout_marginTop="@dimen/space_m"
                             android:text="@string/btn_tunnel_on"
-                            android:textSize="16sp" />
+                            android:textSize="16sp"
+                            android:visibility="gone" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnStop"
@@ -107,6 +209,15 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/btn_stop" />
+
+                        <!-- Где мы: точка входа и выход (с 1.10.49-beta5 здесь, а не в «Настройках»). -->
+                        <TextView
+                            android:id="@+id/textEndpointNow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="@dimen/space_s"
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:textColor="?attr/colorOnSurfaceVariant" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
@@ -128,7 +239,6 @@
                 </com.google.android.material.card.MaterialCardView>
 
                 <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/cardLastTune"
                     style="@style/Card.Section"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -180,18 +290,21 @@
                         android:padding="@dimen/space_l">
 
                         <TextView
-                            android:id="@+id/textTop3Title"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/top3_title"
                             android:textAppearance="?attr/textAppearanceTitleSmall" />
 
                         <TextView
-                            android:id="@+id/textTop3Hint"
                             style="@style/Text.Caption"
                             android:text="@string/top3_hint" />
 
-                        <RadioGroup
+                        <!--
+                          Части «Wi-Fi» и «Мобильная сеть» — та же сборка, что в шторке упрощённого
+                          экрана (fillPointGroups, с 1.10.30): кружок — резервная, «Перейти сейчас»,
+                          свой подбор у каждой сети.
+                        -->
+                        <LinearLayout
                             android:id="@+id/groupTop3"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -207,100 +320,42 @@
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <com.google.android.material.card.MaterialCardView
-                    style="@style/Card.Section"
-                    android:layout_width="match_parent"
+                <!--
+                  Тот же еле заметный тумблер «Расширенный режим», что внизу упрощённого экрана:
+                  здесь он включён, выключили — вернулся упрощённый вид (с 1.10.30; раньше здесь был
+                  «Упрощённый режим»). Подпись «· включено» ставится в коде. Выбор запоминается.
+                -->
+                <LinearLayout
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_m">
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="@dimen/space_l"
+                    android:alpha="0.6"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
+                    <TextView
+                        android:id="@+id/textModeLabel"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="@dimen/space_l">
+                        android:text="@string/mode_advanced"
+                        android:textAppearance="?attr/textAppearanceLabelMedium"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
 
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="@string/home_scan_title"
-                            android:textAppearance="?attr/textAppearanceLabelLarge"
-                            android:textColor="?attr/colorOnSurfaceVariant" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnRun"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="match_parent"
-                            android:layout_height="@dimen/button_secondary"
-                            android:layout_marginTop="@dimen/space_s"
-                            android:text="@string/btn_run" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnQuickConfig"
-                            style="@style/Widget.Material3.Button.TextButton"
-                            android:layout_width="match_parent"
-                            android:layout_height="@dimen/button_secondary"
-                            android:text="@string/btn_quick_config" />
-
-                        <TextView
-                            android:id="@+id/textQuickHint"
-                            style="@style/Text.Caption"
-                            android:text="@string/quick_hint" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    style="@style/Card.Section"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_m">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchSimpleMode"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="@dimen/space_l">
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="@string/home_backup_title"
-                            android:textAppearance="?attr/textAppearanceLabelLarge"
-                            android:textColor="?attr/colorOnSurfaceVariant" />
-
-                        <!--
-                          Обе кнопки — одного вида и во всю ширину, друг под другом: раньше
-                          «Восстановить последний» была текстовой кнопкой в половину строки,
-                          подпись не влезала и обрезалась, а рядом с рамкой выглядела как текст.
-                        -->
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnBackup"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="match_parent"
-                            android:layout_height="@dimen/button_secondary"
-                            android:layout_marginTop="@dimen/space_s"
-                            android:text="@string/btn_backup"
-                            android:textSize="14sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnRestore"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="match_parent"
-                            android:layout_height="@dimen/button_secondary"
-                            android:layout_marginTop="@dimen/space_xs"
-                            android:text="@string/btn_restore"
-                            android:textSize="14sp" />
-
-                        <TextView
-                            style="@style/Text.Caption"
-                            android:text="@string/backup_hint" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-
+                        android:layout_marginStart="4dp"
+                        android:checked="true"
+                        android:contentDescription="@string/mode_advanced"
+                        android:scaleX="0.75"
+                        android:scaleY="0.75" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 
-        <!-- ══════ вкладка «Скан» ══════ -->
+        <!-- ══════ вкладка «Подбор» ══════ -->
         <ScrollView
             android:id="@+id/pageScan"
             android:layout_width="match_parent"
@@ -316,62 +371,75 @@
                 android:paddingEnd="16dp"
                 android:paddingBottom="24dp">
 
-                <!-- ── эндпоинты ─────────────────────────────────────────── -->
-                <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_endpoints" />
-
-                <com.google.android.material.textfield.TextInputLayout
-                    android:id="@+id/tilHosts"
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                <!-- Эндпоинты сворачиваются так же, как остальные разделы меню. -->
+                <View style="@style/SettingsGroupDivider" />
+                <LinearLayout
+                    android:tag="endpointsAccordionHead"
+                    style="@style/SettingsGroupHead">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/section_endpoints"
+                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+                    <ImageView
+                        android:tag="endpointsAccordionArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+                <LinearLayout
+                    android:tag="endpointsAccordionBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:hint="@string/hint_hosts">
+                    android:orientation="vertical">
 
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/editHosts"
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:gravity="top"
-                        android:inputType="textMultiLine"
-                        android:minLines="2" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/tilPorts"
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="2"
-                        android:hint="@string/hint_ports">
+                        android:hint="@string/hint_hosts">
 
                         <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editPorts"
+                            android:id="@+id/editHosts"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:inputType="text" />
+                            android:gravity="top"
+                            android:inputType="textMultiLine"
+                            android:minLines="2" />
                     </com.google.android.material.textfield.TextInputLayout>
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/tilCount"
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="0dp"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:hint="@string/label_endpoint_count">
+                        android:orientation="horizontal">
 
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editCount"
-                            android:layout_width="match_parent"
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:inputType="number" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            android:layout_weight="2"
+                            android:hint="@string/hint_ports">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editPorts"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="text" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:hint="@string/label_endpoint_count">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editCount"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="number" />
+                        </com.google.android.material.textfield.TextInputLayout>
                 </LinearLayout>
 
                 <com.google.android.material.button.MaterialButtonToggleGroup
@@ -415,35 +483,82 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
                     android:textAppearance="?attr/textAppearanceBodySmall" />
+                </LinearLayout>
 
-                <!-- ── проверки ресурсов ──────────────────────────────────── -->
+                <View style="@style/SettingsGroupDivider" />
+                <!--
+                  ── что проверять (с 1.10.30) ──────────────────────────────
+                  Сервисы для списка «Доступность» в Журнале: отметки строятся в коде из
+                  Presets.SERVICE_CHECKS, ниже — свои сайты. Те же проверки идут при подборе (через
+                  туннель трёх лучших точек) и по кнопке «Проверить доступность».
+                -->
+                <LinearLayout
+                    android:id="@+id/checksAccordionHead"
+                    style="@style/SettingsGroupHead">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/section_checks"
+                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+                    <ImageView
+                        android:id="@+id/checksAccordionArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/checksAccordionBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/resources_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                <LinearLayout
+                    android:id="@+id/resourceBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="vertical" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="@string/avail_custom_hint">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/editAvailCustom"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="top"
+                        android:inputType="textMultiLine|textUri"
+                        android:minLines="2" />
+                </com.google.android.material.textfield.TextInputLayout>
+
                 <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_checks" />
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/avail_custom_note"
+                    android:textAppearance="?attr/textAppearanceBodySmall" />
+                </LinearLayout>
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchTunnelVerify"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/switch_tunnel_verify" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchResources"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/switch_resources" />
-
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/switchTunnelVerify"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/switch_tunnel_verify" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/resources_hint"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <LinearLayout
-                    android:id="@+id/resourceBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical" />
 
                 <TextView
                     android:layout_width="match_parent"
@@ -477,7 +592,16 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/check_auto_apply" />
-<com.google.android.material.button.MaterialButton
+
+                <!-- С 1.10.49-beta5 здесь, у фонового подбора (было в «Настройках» → «Автоматика»). -->
+                <!-- С 1.10.34: выход WARP в России (журнал 23.11 — медиа Telegram рывками) -->
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchFeatAbroad"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/feat_abroad" />
+
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSaveScan"
                     style="@style/Widget.Material3.Button"
                     android:layout_width="match_parent"
@@ -489,464 +613,14 @@
             </LinearLayout>
         </ScrollView>
 
-        <!-- ══════ вкладка «Конфиг» ══════ -->
-        <ScrollView
-            android:id="@+id/pageConfig"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:fillViewport="true"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:paddingStart="16dp"
-                android:paddingEnd="16dp"
-                android:paddingBottom="24dp">
-
-                <!-- ── что туннелируем и как (переехало из вкладки «Туннель») ── -->
-
-
-                <!-- ── сеть/DNS ───────────────────────────────────────────── -->
-                <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_network" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/label_dns" />
-
-                <Spinner
-                    android:id="@+id/dnsSpinner"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:hint="@string/label_keepalive">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editKeepalive"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:inputType="number" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:hint="@string/label_mtu">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editMtu"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:inputType="number" />
-                    </com.google.android.material.textfield.TextInputLayout>
-                </LinearLayout>
-
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/switchIpv6"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/switch_ipv6" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="@string/label_routes"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <Spinner
-                    android:id="@+id/spinnerRoutes"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/routes_dropdown_hint"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:hint="@string/hint_allowedips">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/editAllowedIps"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="top"
-                        android:inputType="textMultiLine"
-                        android:minLines="2" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnRefreshLists"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/btn_refresh_lists" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnBuildRoutes"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:text="@string/btn_build_routes" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="@string/label_lists_block"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <LinearLayout
-                    android:id="@+id/listsBlockBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="@string/label_lists_direct"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <LinearLayout
-                    android:id="@+id/listsDirectBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical" />
-
-                <com.google.android.material.checkbox.MaterialCheckBox
-                    android:id="@+id/checkListChecks"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/check_list_checks" />
-
-                <TextView
-                    android:id="@+id/textRoutesState"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <TextView
-                    android:id="@+id/textEndpointNow"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:textAppearance="?attr/textAppearanceBodyMedium" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnNextEndpoint"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/btn_next_endpoint" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="@string/endpoint_switch_hint"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-
-
-
-            
-                <!-- ── второй выход (регион) ──────────────────────────────── -->
-                <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_second_exit" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/second_hint"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/switchSecondExit"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="@string/second_switch" />
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:hint="@string/hint_second_conf">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/editSecondConf"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:fontFamily="monospace"
-                        android:gravity="top"
-                        android:inputType="textMultiLine"
-                        android:minLines="3" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <com.google.android.material.textfield.TextInputLayout
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:hint="@string/hint_second_domains">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/editSecondDomains"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="top"
-                        android:inputType="textMultiLine"
-                        android:minLines="2" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnSecondResolve"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/btn_second_resolve" />
-
-                <TextView
-                    android:id="@+id/textSecondState"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <!-- ── экспорт: под кого, какой сервер, какие каналы ──────── -->
-                <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_export" />
-
-                <com.google.android.material.button.MaterialButtonToggleGroup
-                    android:id="@+id/exportGroup"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    app:selectionRequired="true"
-                    app:singleSelection="true">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTargetAmnezia"
-                        style="?attr/materialButtonOutlinedStyle"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:textSize="11sp"
-                        android:text="@string/tgt_amnezia" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTargetWg"
-                        style="?attr/materialButtonOutlinedStyle"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:textSize="11sp"
-                        android:text="@string/tgt_wg" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTargetClash"
-                        style="?attr/materialButtonOutlinedStyle"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:textSize="11sp"
-                        android:text="@string/tgt_clash" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnTargetRoutes"
-                        style="?attr/materialButtonOutlinedStyle"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:textSize="11sp"
-                        android:text="@string/tgt_routes" />
-                </com.google.android.material.button.MaterialButtonToggleGroup>
-
-                <TextView
-                    android:id="@+id/textTargetNote"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:hint="@string/hint_server">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/editServer"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:inputType="textUri" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnPickServer"
-                        style="@style/Widget.Material3.Button.TextButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/btn_pick_server" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnExportAmnezia"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/btn_export_amnezia" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnCopy"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="@string/btn_copy" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSave"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/btn_save" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnShare"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="@string/btn_share" />
-                </LinearLayout>
-
-                                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSaveAndApply"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/btn_save_apply" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSaveAndSend"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="@string/btn_save_send" />
-                </LinearLayout>
-
-<TextView
-                    android:id="@+id/textConfig"
-                    style="@style/Text.Mono"
-                    android:layout_marginTop="@dimen/space_s" />
-
-
-                <!-- ── шум: маскировка handshake (перенесён из вкладки «Обход DPI») ── -->
-                <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_junk" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/junk_note"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <LinearLayout
-                    android:id="@+id/junkBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:orientation="vertical" />
-
-<com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnSaveDpi"
-                    style="@style/Widget.Material3.Button"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/btn_save_apply" />
-
-            </LinearLayout>
-        </ScrollView>
-
-        <!-- ══════ вкладка «Приложения» ══════ -->
+        <!--
+          ══════ вкладка «Маршруты» (с 1.10.49-beta5; с 1.10.31 — «Туннелирование», до того «Приложения») ══════
+          Что идёт через туннель: приложения, свои сайты или списки сайтов. Приложения и сайты
+          действуют вместе: через туннель идут выбранные приложения и только к выбранным сайтам.
+          «Что туннелировать» из «Настроек» переехало сюда — ids прежние, логика сохранения та же. В
+          бете 5 здесь же были второй выход и выход приложений; с 1.10.49-beta6 они на вкладке «Обход»,
+          а список приложений сворачивается. «Сохранить и применить» внизу — для этой вкладки.
+        -->
         <ScrollView
             android:id="@+id/pageApps"
             android:layout_width="match_parent"
@@ -964,111 +638,2029 @@
 
                 <TextView
                     style="@style/SectionHeader"
-                    android:text="@string/section_apps" />
+                    android:text="@string/section_tunneling" />
 
+                <com.google.android.material.button.MaterialButtonToggleGroup
+                    android:id="@+id/tunnelKindGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    app:selectionRequired="true"
+                    app:singleSelection="true">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnKindApps"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/tunnel_kind_apps"
+                        app:strokeColor="#FFFF8A00"
+                        app:strokeWidth="2dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnKindSites"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/tunnel_kind_sites"
+                        app:strokeColor="#FFFF8A00"
+                        app:strokeWidth="2dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnKindLists"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/tunnel_kind_lists"
+                        app:strokeColor="#FFFF8A00"
+                        app:strokeWidth="2dp" />
+                </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                <!-- Что сейчас идёт через туннель — и предупреждение, если выбор пустой. -->
                 <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/apps_note"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <!--
-                  Три режима списком, а не тесной группой из трёх кнопок: подписи вроде
-                  «Только выбранные» в треть ширины не влезали и обрезались. Здесь каждая
-                  строка во всю ширину и нажимается целиком.
-                -->
-                <RadioGroup
-                    android:id="@+id/appsGroup"
+                    android:id="@+id/textTunnelSummary"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:orientation="vertical">
-
-                    <com.google.android.material.radiobutton.MaterialRadioButton
-                        android:id="@+id/btnAppsAll"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/apps_all"
-                        android:textSize="15sp" />
-
-                    <com.google.android.material.radiobutton.MaterialRadioButton
-                        android:id="@+id/btnAppsOnly"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/apps_only"
-                        android:textSize="15sp" />
-
-                    <com.google.android.material.radiobutton.MaterialRadioButton
-                        android:id="@+id/btnAppsExcept"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:text="@string/apps_except"
-                        android:textSize="15sp" />
-                </RadioGroup>
-
-                <TextView
-                    android:id="@+id/textAppsState"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <com.google.android.material.textfield.TextInputLayout
-                    android:id="@+id/tilAppSearch"
-                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:hint="@string/apps_search">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/editAppSearch"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:inputType="text" />
-                </com.google.android.material.textfield.TextInputLayout>
-
-                <com.google.android.material.checkbox.MaterialCheckBox
-                    android:id="@+id/checkAppsSystem"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/apps_show_system" />
+                    android:textAppearance="?attr/textAppearanceBodyMedium" />
 
                 <LinearLayout
-                    android:id="@+id/appsBox"
+                    android:id="@+id/panelApps"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical" />
+                    android:orientation="vertical">
 
-                <TextView
-                    android:id="@+id/textAppsTraffic"
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/section_apps"
+                        android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/apps_mode_label"
+                        android:textAppearance="?attr/textAppearanceLabelLarge" />
+
+                    <Spinner
+                        android:id="@+id/appsModeSpinner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp" />
+
+                    <!-- С 1.10.35: браузер среди выбранных — только к нужным сайтам -->
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchBrowserSites"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/browser_sites_switch" />
+
+                    <TextView
+                        android:id="@+id/textBrowserSitesNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/browser_sites_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <TextView
+                        android:id="@+id/textAppsState"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <!--
+                      Список приложений сворачивается (с 1.10.49-beta6, человек попросил): виден заголовок
+                      с итогом — сколько отмечено и у скольких свой выход, нажатие раскрывает поиск и сам
+                      список. Раскрыт ли он, помнит Prefs.settingsOpen (ключ apps_list), как разделы
+                      «Настроек». Тело в разметке видно: не соберётся гармошка — список останется на виду.
+                      Группа целиком прячется там же, где раньше прятались поиск и список (updateAppsState).
+                    -->
+                    <LinearLayout
+                        android:id="@+id/appsListGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="vertical">
+
+                        <View style="@style/SettingsGroupDivider" />
+
+                        <LinearLayout
+                            android:id="@+id/appsListHead"
+                            style="@style/SettingsGroupHead">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    style="@style/SettingsGroupTitle"
+                                    android:text="@string/apps_list_title"
+                                    android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                                <TextView
+                                    android:id="@+id/textAppsListSummary"
+                                    style="@style/SettingsGroupSummary" />
+                            </LinearLayout>
+
+                            <ImageView
+                                android:id="@+id/appsListArrow"
+                                style="@style/SettingsGroupArrow" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/appsListBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical">
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                android:id="@+id/tilAppSearch"
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:hint="@string/apps_search">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/editAppSearch"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="text" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.checkbox.MaterialCheckBox
+                                android:id="@+id/checkAppsSystem"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="@string/apps_show_system" />
+
+                            <!-- С 1.10.39: что значит кнопка выхода в строке (видна, когда есть второй выход). -->
+                            <TextView
+                                android:id="@+id/textAppExitHint"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="@string/app_exit_hint"
+                                android:textAppearance="?attr/textAppearanceBodySmall"
+                                android:visibility="gone" />
+
+                            <androidx.core.widget.NestedScrollView
+                                android:id="@+id/appsRowsScroll"
+                                android:layout_width="match_parent"
+                                android:layout_height="320dp"
+                                android:fillViewport="true"
+                                android:overScrollMode="ifContentScrolls"
+                                android:scrollbars="vertical">
+
+                                <LinearLayout
+                                    android:id="@+id/appsBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:orientation="vertical" />
+                            </androidx.core.widget.NestedScrollView>
+                        </LinearLayout>
+
+                        <View style="@style/SettingsGroupDivider" />
+                    </LinearLayout>
+
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/panelRoutes"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/label_routes"
+                        android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                    <Spinner
+                        android:id="@+id/spinnerRoutes"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp" />
+
+                    <!-- «Сайты»: свои домены, адреса и подсети. -->
+                    <LinearLayout
+                        android:id="@+id/panelSites"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <View style="@style/SettingsGroupDivider" />
+                        <LinearLayout
+                            android:tag="sitesAccordionHead"
+                            style="@style/SettingsGroupHead">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/route_sites_group"
+                                android:textAppearance="?attr/textAppearanceTitleMedium" />
+                            <ImageView
+                                android:tag="sitesAccordionArrow"
+                                style="@style/SettingsGroupArrow" />
+                        </LinearLayout>
+                        <LinearLayout
+                            android:tag="sitesAccordionBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:text="@string/sites_first_exit_label"
+                                android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:hint="@string/hint_tunnel_sites">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/editTunnelSites"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="top"
+                                    android:inputType="textMultiLine|textNoSuggestions"
+                                    android:minLines="4" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnBuildSites"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="@string/btn_build_sites" />
+
+                            <TextView
+                                android:id="@+id/textSitesState"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="12dp"
+                                android:text="@string/sites_second_exit_label"
+                                android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="@string/hint_second_domains">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/editSecondDomains"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="top"
+                                    android:inputType="textMultiLine|textNoSuggestions"
+                                    android:minLines="3" />
+                            </com.google.android.material.textfield.TextInputLayout>
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- «Списки» — раскрывающийся раздел категорий и источников. -->
+                    <LinearLayout
+                        android:id="@+id/panelLists"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <View style="@style/SettingsGroupDivider" />
+                        <LinearLayout
+                            android:id="@+id/listsAccordionHead"
+                            style="@style/SettingsGroupHead">
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Списки"
+                                android:textAppearance="?attr/textAppearanceTitleMedium" />
+                            <ImageView
+                                android:id="@+id/listsAccordionArrow"
+                                style="@style/SettingsGroupArrow" />
+                        </LinearLayout>
+                        <LinearLayout
+                            android:id="@+id/listsAccordionBody"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical">
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:hint="Базовый адрес списков (HTTPS)">
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/editListBaseUrl"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="textUri"
+                                    android:maxLines="2" />
+                            </com.google.android.material.textfield.TextInputLayout>
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="Свои URL: id=URL, id:v4=URL, id:v6=URL">
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/editListOverrides"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="top"
+                                    android:inputType="textMultiLine|textUri|textNoSuggestions"
+                                    android:minLines="2"
+                                    android:maxLines="5" />
+                            </com.google.android.material.textfield.TextInputLayout>
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="Пустой базовый адрес использует стандартный источник. Индивидуальный URL заменяет файл доменов; для подсетей можно задать id:v4 и id:v6."
+                                android:textAppearance="?attr/textAppearanceBodySmall" />
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/label_lists_block"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <LinearLayout
+                        android:id="@+id/listsBlockBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/label_lists_direct"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <LinearLayout
+                        android:id="@+id/listsDirectBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <com.google.android.material.checkbox.MaterialCheckBox
+                        android:id="@+id/checkListChecks"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/check_list_checks" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRefreshLists"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/btn_refresh_lists" />
+                    </LinearLayout>
+
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/textRoutesState"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+                </LinearLayout>
+
+                <!-- С 1.10.49-beta5 здесь (было в «Настройках» → «Автоматика»): DNS при раздельных маршрутах. -->
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchFeatDns"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/feat_dns" />
 
                 <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnAppTraffic"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/apps_traffic_button" />
-<com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSaveApps"
                     style="@style/Widget.Material3.Button"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="12dp"
                     android:text="@string/btn_save_apply" />
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <!-- Второй выход и назначение его приложениям — часть «Маршрутов». -->
+                <LinearLayout
+                    android:id="@+id/bypassSecondHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/group_second_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/section_second_exit" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/bypassSecondArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/bypassSecondBody"
+                    style="@style/SettingsGroupBody">
+
+                    <!-- С 1.10.44 (в бете — с 1.10.44-beta5): ключ Proton кнопкой, без сайта — вход в аккаунт,
+                         без аккаунта или сторонний сервис (ProtonConnect). -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnProtonConnect"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/btn_proton_connect" />
+
+                    <!-- С 1.10.39: шаги Proton внутри приложения и конфиг из скачанного файла — без
+                         копирования текста. -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnProtonGuide"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/btn_proton_guide" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSecondFile"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/btn_second_file" />
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchSecondExit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/second_switch" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/primary_exit_label"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <LinearLayout
+                        android:tag="primaryExitChoices"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnPrimaryWarp"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/primary_exit_warp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnPrimaryProton"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/primary_exit_proton" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:tag="primaryExitNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/second_profile_label"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <LinearLayout
+                        android:tag="secondProfileChoices"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnSecondProtonProfile"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/second_profile_proton" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnSecondOwnProfile"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:checkable="true"
+                            android:text="@string/second_profile_own" />
+                    </LinearLayout>
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:hint="@string/hint_second_conf">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/editSecondConf"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:gravity="top"
+                            android:inputType="textMultiLine"
+                            android:minLines="3" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <!-- Proton VPN Free (с 1.10.31): конфиг узнаётся сам, сервер выбирает приложение —
+                         здесь только страна. Видно, только когда вставлен конфиг Proton. -->
+                    <LinearLayout
+                        android:id="@+id/panelSecondProton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/textSecondProton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:textColor="?attr/colorOnSurfaceVariant" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="@string/second_country_label"
+                            android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                        <Spinner
+                            android:id="@+id/spinnerSecondCountry"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchSecondViaWarp"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/second_via_warp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSecondResolve"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/btn_second_resolve" />
+
+                    <!-- Ход и итог кнопки выше (с 1.10.32): шаг 1–3 с полосой, потом цветная строка —
+                         работает ли второй выход и что делать. Раньше итог уходил в плашку на «Главной»,
+                         а отсюда её не видно. -->
+                    <com.google.android.material.progressindicator.LinearProgressIndicator
+                        android:id="@+id/progressSecond"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_s"
+                        android:indeterminate="true"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/textSecondResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/textSecondState"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <!-- ── выход для приложений — часть второго выхода (с 1.10.49-beta6 здесь; в бете 5 — в
+                         «Маршрутах», раньше — в «Настройках» → «Автоматика») ── -->
+                    <TextView
+                        style="@style/SettingsSubHeader"
+                        android:text="@string/routes_app_exit_title" />
+
+                    <!-- Автоматическая проверка пути для приложений с выходом «Само». -->
+                    <TextView
+                        android:id="@+id/textAppAuto"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:layout_marginBottom="6dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:visibility="gone" />
+
+                    <!-- Своя кнопка у второго выхода (с 1.10.49-beta6): его правки, как и раньше, применяет
+                         «Сохранить и применить» — сначала соберёт адреса, потом переподключит туннель. -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSaveSecond"
+                        style="@style/Widget.Material3.Button"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/btn_save_apply" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <!--
+          ══════ вкладка «Обход» (с 1.10.49-beta5) ══════
+          Что открывается, что режет провайдер и чем это обойти: «Доступность», «Режут DPI или адрес?»
+          со стратегиями, «Прокси для Telegram» и «Подбор и автоматика». Меню второго выхода и назначение
+          выхода приложениям находятся в «Маршрутах».
+          С 1.10.49-beta8 — гармошкой, как
+          «Настройки» (SettingsAccordion): видны заголовки четырёх разделов, раскрытые запоминаются.
+        -->
+        <ScrollView
+            android:id="@+id/pageBypass"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="24dp">
+
+                <TextView
+                    style="@style/Text.Caption"
+                    android:layout_marginTop="@dimen/space_s"
+                    android:text="@string/bypass_intro" />
+
+                <!--
+                  ── доступность (с 1.10.30): что открылось через туннель и что без VPN ──
+                  Раньше здесь был один список «Что реально открылось» — итог без VPN и без
+                  подписи. Теперь у каждого списка написано, откуда проверяли, через какую точку
+                  и когда; через туннель можно проверить сразу — кнопкой.
+                -->
+                <View style="@style/SettingsGroupDivider" />
+                <LinearLayout
+                    android:id="@+id/bypassAvailHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/section_resource_results" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_avail_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/bypassAvailArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/bypassAvailBody"
+                    style="@style/SettingsGroupBody">
+
+                    <TextView
+                        android:id="@+id/textAvailTunnelHead"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textAppearance="?attr/textAppearanceLabelLarge" />
+
+                    <LinearLayout
+                        android:id="@+id/availTunnelBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnAvailCheck"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/avail_check_now" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnGlobalNetworkDiagnostic"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/network_diag_global_button" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/network_diag_global_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <TextView
+                        android:id="@+id/textGlobalNetworkDiagnostic"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textIsSelectable="true"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/textAvailRoutesNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/avail_routes_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/textAvailDirectHead"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:textAppearance="?attr/textAppearanceLabelLarge" />
+
+                    <LinearLayout
+                        android:id="@+id/resourceResultsBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/services_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                </LinearLayout>
+
+                <!--
+                  ── режут DPI или адрес (с 1.10.49-beta2, бета) ──
+                  YouTube, Discord и др. напрямую через провайдера: как есть и с приёмами обхода DPI
+                  (как у ByeDPI). Итог — по каждой сети: подробно по текущей, по остальным строкой.
+                -->
+                <LinearLayout
+                    android:id="@+id/bypassDpiHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/section_dpi" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_dpi_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/bypassDpiArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/bypassDpiBody"
+                    style="@style/SettingsGroupBody">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/dpi_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnDpiCheck"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/dpi_check_now" />
+
+                    <TextView
+                        android:id="@+id/textDpiProgress"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:visibility="gone" />
+
+                    <!--
+                      1.10.49-beta3: обход DPI в туннеле — YouTube и X напрямую с приёмом, где проверка этой
+                      сети нашла, что приём помогает. Под переключателем — что включится на текущей сети.
+                    -->
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchDpiBypass"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/dpi_bypass_switch" />
+
+                    <TextView
+                        android:id="@+id/textDpiBypass"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textIsSelectable="true" />
+
+                    <!--
+                      1.10.49-beta4: стратегия обхода — общая (по проверке сети, не обходить, встроенный приём
+                      или своя), выбор по сервисам (YouTube, X, Discord), своя строка ByeDPI с разбором на лету
+                      и «Проверить стратегию» (одна стратегия на YouTube, его видео, X и Discord).
+                    -->
+                    <LinearLayout
+                        android:id="@+id/dpiStrategyAccordionHead"
+                        style="@style/SettingsGroupHead">
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/dpi_strategy_head"
+                            android:textAppearance="?attr/textAppearanceTitleMedium" />
+                        <ImageView
+                            android:id="@+id/dpiStrategyAccordionArrow"
+                            style="@style/SettingsGroupArrow" />
+                    </LinearLayout>
+                    <LinearLayout
+                        android:id="@+id/dpiStrategyAccordionBody"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/textDpiStrategyHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/dpi_strategy_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnDpiStrategy"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="start|center_vertical"
+                        android:textAllCaps="false" />
+
+                    <LinearLayout
+                        android:id="@+id/dpiServicesBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:hint="@string/dpi_custom_hint">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/editDpiCustom"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:imeOptions="actionDone"
+                            android:inputType="text|textNoSuggestions"
+                            android:maxLines="4" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <TextView
+                        android:id="@+id/textDpiCustomParse"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textIsSelectable="true" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnDpiCustomSave"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/dpi_custom_save" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnDpiStrategyTest"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:text="@string/dpi_strategy_test" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/textDpiStrategyProgress"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/textDpiStrategyResultHead"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:textAppearance="?attr/textAppearanceLabelMedium"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:id="@+id/dpiStrategyBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:id="@+id/textDpiStrategySummary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textIsSelectable="true"
+                        android:visibility="gone" />
+
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/textDpiHead"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="?attr/textAppearanceLabelLarge"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:id="@+id/dpiResultsBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:id="@+id/textDpiSummary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodyMedium"
+                        android:textIsSelectable="true"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/textDpiOther"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:visibility="gone" />
+
+                </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <!--
+                  ── прокси для Telegram (с 1.10.49-beta4, бета) ──
+                  Публичные прокси MTProto: найти, проверить до ответа Telegram (мимо туннеля) и одной
+                  кнопкой добавить в Telegram. Последний список хранится.
+                -->
+                <LinearLayout
+                    android:id="@+id/bypassTgHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/section_tg_proxy" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_tg_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/bypassTgArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/bypassTgBody"
+                    style="@style/SettingsGroupBody">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/tg_proxy_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTgProxyFind"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/tg_proxy_find" />
+
+                    <TextView
+                        android:id="@+id/textTgProxyProgress"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/textTgProxyHead"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="?attr/textAppearanceLabelLarge"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:id="@+id/tgProxyBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:id="@+id/textTgProxyNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textIsSelectable="true"
+                        android:visibility="gone" />
+
+                </LinearLayout>
+
+                <!-- Автоматика перенесена сюда из «Настроек»: подбор и автоматические правила рядом. -->
+                <View style="@style/SettingsGroupDivider" />
+
+                <LinearLayout
+                    android:id="@+id/groupAutoHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/feat_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_auto_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/groupAutoArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupAutoBody"
+                    style="@style/SettingsGroupBody">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/tunnel_priority_summary"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <RadioGroup
+                        android:tag="tunnelPriorityGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPriorityLegacy"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_legacy" />
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPrioritySpeed"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_speed" />
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPriorityAvailability"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_availability" />
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPriorityAbroad"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_abroad" />
+
+                        <com.google.android.material.radiobutton.MaterialRadioButton
+                            android:id="@+id/radioTunnelPriorityStability"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/tunnel_priority_stability" />
+                    </RadioGroup>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/feat_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchConsiderWhitelist"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/consider_whitelist_title" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchFeatAutoStart"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feat_autostart" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:tag="autoStartAfterManualStop"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feat_autostart_after_manual_stop" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchFeatLink"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feat_link" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchFeatProbe"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feat_probe" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchFeatSpeed"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feat_speed" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchFeatFreeze"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feat_freeze" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/speed_tuning_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/automation_apply_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:tag="applyAutomationScan"
+                        style="@style/Widget.Material3.Button"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/btn_apply_automation" />
+                </LinearLayout>
+
+                <!--
+                  ── второй выход (вкладка «Маршруты») ──
+                  Свой сервер в другой стране для сайтов и приложений, закрытых для России: Proton, свой
+                  WireGuard/AmneziaWG или ключ vpn://, какие сайты идут через него, и «Выход для
+                  приложений». В бете 5 раздел был в «Маршрутах», раньше — в «Настройках»; кнопка выхода в
+                  строке приложения осталась в списке приложений «Маршрутов». ids прежние.
+                -->
+
+
+
+            </LinearLayout>
+        </ScrollView>
+
+        <!--
+          ══════ вкладка «Настройки» ══════
+          С 1.10.49-beta5 — гармошкой: видны только заголовки разделов, нажатие раскрывает раздел
+          (SettingsAccordion), раскрытые запоминаются. Поиск выхода за рубежом — в «Подбор», Telegram — в
+          «Обход»; резервная копия пришла с «Главной», версия и обновления — из «Журнала». ids прежние.
+        -->
+        <ScrollView
+            android:id="@+id/pageConfig"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="24dp">
+
+                <LinearLayout
+                    android:id="@+id/groupConnHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/group_conn_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_conn_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/groupConnArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupConnBody"
+                    style="@style/SettingsGroupBody">
+
+                    <TextView
+                        style="@style/SettingsSubHeader"
+                        android:text="@string/section_network" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/label_dns" />
+
+                    <Spinner
+                        android:id="@+id/dnsSpinner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:id="@+id/customDnsInput"
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="@string/dns_custom_hint"
+                        android:visibility="gone">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/editCustomDns"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="textMultiLine|textNoSuggestions"
+                            android:minLines="1"
+                            android:maxLines="3"
+                            android:imeOptions="actionDone" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <!-- Что сейчас пойдёт в конфиг: адреса по имени или запасные (см. DnsBook). -->
+                    <TextView
+                        android:id="@+id/textDnsNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant"
+                        android:visibility="gone" />
+
+                    <!--
+                      Кнопки «Проверить: откроется ли ChatGPT» больше нет (с 1.10.30): какую страну видит
+                      ChatGPT, показывает строка в списке «Доступность» (с 1.10.49-beta5 — вкладка «Обход»).
+                    -->
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:hint="@string/label_keepalive">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editKeepalive"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="number" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:hint="@string/label_mtu">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editMtu"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="number" />
+                        </com.google.android.material.textfield.TextInputLayout>
+                    </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchIpv6"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/switch_ipv6" />
+
+                    <TextView
+                        style="@style/SettingsSubHeader"
+                        android:text="@string/section_junk" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/junk_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <LinearLayout
+                        android:id="@+id/junkBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="vertical" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSaveDpi"
+                        style="@style/Widget.Material3.Button"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/btn_save_apply" />
+                </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <LinearLayout
+                    android:id="@+id/groupExportHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/group_export_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_export_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/groupExportArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupExportBody"
+                    style="@style/SettingsGroupBody">
+
+                    <com.google.android.material.button.MaterialButtonToggleGroup
+                        android:id="@+id/exportGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTargetAmnezia"
+                            style="?attr/materialButtonOutlinedStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:textSize="11sp"
+                            android:text="@string/tgt_amnezia" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTargetWg"
+                            style="?attr/materialButtonOutlinedStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:textSize="11sp"
+                            android:text="@string/tgt_wg" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTargetClash"
+                            style="?attr/materialButtonOutlinedStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:textSize="11sp"
+                            android:text="@string/tgt_clash" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTargetRoutes"
+                            style="?attr/materialButtonOutlinedStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:textSize="11sp"
+                            android:text="@string/tgt_routes" />
+                    </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                    <TextView
+                        android:id="@+id/textTargetNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:hint="@string/hint_server">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/editServer"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="textUri" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnPickServer"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/btn_pick_server" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnExportAmnezia"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/btn_export_amnezia" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnCopy"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:text="@string/btn_copy" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSave"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/btn_save" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnShare"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:text="@string/btn_share" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSaveAndApply"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/btn_save_apply" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSaveAndSend"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:text="@string/btn_save_send" />
+                    </LinearLayout>
+
+                    <!-- «Показать конфиг» (с 1.10.49-beta5 здесь, а не на «Главной»): конфиг — в окне ниже. -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnQuickConfig"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/button_secondary"
+                        android:layout_marginTop="@dimen/space_s"
+                        android:text="@string/btn_quick_config" />
+
+                    <TextView
+                        android:id="@+id/textConfig"
+                        style="@style/Text.Mono"
+                        android:layout_marginTop="@dimen/space_s" />
+
+                    <LinearLayout
+                        android:tag="configEditActions"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnEditConfig"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/btn_config_edit" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:tag="btnImportConfig"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:text="@string/btn_config_import" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <LinearLayout
+                    android:id="@+id/groupBackupHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/home_backup_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_backup_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/groupBackupArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupBackupBody"
+                    style="@style/SettingsGroupBody">
+
+                    <!--
+                      Обе кнопки — одного вида и во всю ширину, друг под другом: раньше
+                      «Восстановить последний» была текстовой кнопкой в половину строки,
+                      подпись не влезала и обрезалась, а рядом с рамкой выглядела как текст.
+                    -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnBackup"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/button_secondary"
+                        android:layout_marginTop="@dimen/space_s"
+                        android:text="@string/btn_backup"
+                        android:textSize="14sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnRestore"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/button_secondary"
+                        android:layout_marginTop="@dimen/space_xs"
+                        android:text="@string/btn_restore"
+                        android:textSize="14sp" />
+
+                    <TextView
+                        style="@style/Text.Caption"
+                        android:text="@string/backup_hint" />
+                </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <LinearLayout
+                    android:id="@+id/groupUpdatesHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/group_updates_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_updates_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/groupUpdatesArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupUpdatesBody"
+                    style="@style/SettingsGroupBody">
+
+                    <TextView
+                        android:id="@+id/textVersion"
+                        style="@style/Text.Caption" />
+
+                    <!-- Обновление (с 1.10.31): только по нажатию — проверить релиз, скачать, поставить поверх. -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCheckUpdate"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/button_secondary"
+                        android:layout_marginTop="@dimen/space_s"
+                        android:text="@string/btn_check_update"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <LinearLayout
+                    android:id="@+id/groupThemeHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/group_theme_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_theme_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/groupThemeArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupThemeBody"
+                    style="@style/SettingsGroupBody">
+
+                    <!--
+                      Дизайн (с 1.10.49-beta7): «Премиум» по умолчанию или прежний «Классический»; с 1.10.49-beta8
+                      ещё «Нежный» и «Стекло» — списком, четыре названия в ряд не помещаются.
+                    -->
+                    <TextView
+                        style="@style/SettingsSubHeader"
+                        android:layout_marginTop="@dimen/space_xs"
+                        android:text="@string/design_label" />
+
+                    <Spinner
+                        android:id="@+id/designSpinner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp" />
+
+                    <TextView
+                        style="@style/Text.Caption"
+                        android:text="@string/design_note" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchStatusIcon"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/switch_status_icon" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginBottom="6dp"
+                        android:text="@string/switch_status_icon_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <!--
+                      Цвет (с 1.10.49-beta8): только у «Нежного» (6 пастельных) и «Стекла» (5 неоновых сочетаний).
+                      Кружки строит код (setupDesignToggle); у «Премиума» и «Классического» строки нет.
+                    -->
+                    <LinearLayout
+                        android:id="@+id/toneBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            style="@style/SettingsSubHeader"
+                            android:text="@string/tone_label" />
+
+                        <LinearLayout
+                            android:id="@+id/toneRow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp" />
+
+                        <TextView
+                            android:id="@+id/textToneName"
+                            style="@style/Text.Caption" />
+                    </LinearLayout>
+
+                    <TextView
+                        style="@style/SettingsSubHeader"
+                        android:text="@string/theme_label" />
+
+                    <com.google.android.material.button.MaterialButtonToggleGroup
+                        android:id="@+id/themeGroup"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnThemeSystem"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/theme_system" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnThemeLight"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/theme_light" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnThemeDark"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/theme_dark" />
+                    </com.google.android.material.button.MaterialButtonToggleGroup>
+                </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <LinearLayout
+                    android:id="@+id/groupResetHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/section_reset" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/group_reset_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/groupResetArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/groupResetBody"
+                    style="@style/SettingsGroupBody">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/reset_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnResetAll"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:layout_marginBottom="16dp"
+                        android:text="@string/btn_reset_all"
+                        android:textColor="?attr/colorError"
+                        app:strokeColor="?attr/colorError" />
+                </LinearLayout>
+
+                <View style="@style/SettingsGroupDivider" />
+
+                <LinearLayout
+                    android:tag="groupAboutHead"
+                    style="@style/SettingsGroupHead">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/SettingsGroupTitle"
+                            android:text="@string/about_title" />
+
+                        <TextView
+                            style="@style/SettingsGroupSummary"
+                            android:text="@string/about_summary" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:tag="groupAboutArrow"
+                        style="@style/SettingsGroupArrow" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:tag="groupAboutBody"
+                    style="@style/SettingsGroupBody">
+
+                    <LinearLayout
+                        android:tag="aboutSections"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 
         <!-- ══════ вкладка «Журнал» ══════ -->
-        <ScrollView
+        <androidx.core.widget.NestedScrollView
             android:id="@+id/pageLog"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
@@ -1096,10 +2688,10 @@
                   растягивают страницу на несколько экранов. Так до карточек ниже (диагностика,
                   копирование) можно добраться одним движением, не проезжая весь лог.
                 -->
-                <ScrollView
+                <androidx.core.widget.NestedScrollView
                     android:id="@+id/logBox"
                     android:layout_width="match_parent"
-                    android:layout_height="260dp"
+                    android:layout_height="300dp"
                     android:layout_marginTop="8dp"
                     android:background="?attr/colorSurfaceContainerLow"
                     android:fillViewport="true"
@@ -1112,9 +2704,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textIsSelectable="true" />
-                </ScrollView>
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+                </androidx.core.widget.NestedScrollView>
 
                 <!--
                   Очистка журнала. Нужна не «для чистоты»: после обновления человек собирает
@@ -1151,10 +2742,10 @@
                       Диагностика — тоже в своём окне: раньше она шла простынёй вниз страницы,
                       и «Скопировать журнал» уезжала за несколько экранов.
                     -->
-                    <ScrollView
+                    <androidx.core.widget.NestedScrollView
                         android:id="@+id/diagBox"
                         android:layout_width="match_parent"
-                        android:layout_height="220dp"
+                        android:layout_height="240dp"
                         android:layout_marginTop="4dp"
                         android:background="?attr/colorSurfaceContainerLow"
                         android:fillViewport="true"
@@ -1172,8 +2763,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:fontFamily="monospace"
-                                android:textAppearance="?attr/textAppearanceBodySmall"
-                                android:textIsSelectable="true" />
+                                android:textAppearance="?attr/textAppearanceBodySmall" />
 
                             <LinearLayout
                                 android:id="@+id/tunnelAdviceBox"
@@ -1182,7 +2772,41 @@
                                 android:layout_marginTop="4dp"
                                 android:orientation="vertical" />
                         </LinearLayout>
-                    </ScrollView>
+                    </androidx.core.widget.NestedScrollView>
+
+                    <TextView
+                        android:id="@+id/textSpeedTestResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/speed_test_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSpeedTest"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/btn_speed_test" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnGuidedSpeedDiagnostic"
+                        style="@style/Widget.Material3.Button"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/speed_compare_start" />
+
+                    <TextView
+                        android:id="@+id/textGuidedSpeedDiagnostic"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/speed_compare_hint"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textIsSelectable="true" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -1205,6 +2829,17 @@
                             android:layout_weight="1"
                             android:text="@string/btn_tunnel_copy" />
                     </LinearLayout>
+
+                    <!--
+                      Журнал файлом .txt: в буфер обмена идёт только хвост, а файл несёт журнал
+                      целиком — его удобнее отправить.
+                    -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTunnelExport"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/btn_log_export" />
                 </LinearLayout>
 
                 <TextView
@@ -1224,41 +2859,29 @@
                     style="@style/SectionHeader"
                     android:text="@string/section_report" />
 
-                <!-- ── что реально открылось: проверки ресурсов с ✓/✗ ── -->
-                <TextView
-                    style="@style/SectionHeader"
-                    android:text="@string/section_resource_results" />
-
-                <LinearLayout
-                    android:id="@+id/resourceResultsBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical" />
-
-                <TextView
-                    android:id="@+id/textServicesHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="@string/services_hint"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
                 <TextView
                     android:id="@+id/textReport"
                     style="@style/Text.Mono" />
-
-
-                <TextView
-                    android:id="@+id/textVersion"
-                    style="@style/Text.Caption"
-                    android:layout_marginTop="@dimen/space_xl"
-                    android:gravity="center" />
             </LinearLayout>
-        </ScrollView>
+        </androidx.core.widget.NestedScrollView>
     </FrameLayout>
 
     <!--
+      Упрощённый экран. Отдельная разметка (layout_simple), но та же активность: кнопка, статус и
+      переключение точек работают через тот же код, что и в расширенном виде, — двух разных логик
+      подключения нет. В упрощённом виде скрыты вкладки, их панель и строка статуса сверху.
+    -->
+    <include
+        android:id="@+id/simple"
+        layout="@layout/layout_simple"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:visibility="gone" />
+
+    <!--
       Навигация внизу: до неё дотягивается большой палец, и она не уезжает, когда содержимое
-      раздела длинное. Внутри — пять обычных кнопок, а не BottomNavigationView: у него слишком
+      раздела длинное. Внутри — шесть обычных кнопок, а не BottomNavigationView: у него слишком
       много собственной механики (меню, иконки, презентер, состояние выбора), и ошибка в ней
       роняет экран целиком. Здесь ломаться нечему.
     -->
@@ -1266,7 +2889,7 @@
         android:id="@+id/navBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="?attr/colorSurfaceContainerLow"
+        android:background="?attr/wsNavBg"
         android:orientation="horizontal"
         android:paddingStart="4dp"
         android:paddingEnd="4dp">
@@ -1284,16 +2907,22 @@
             android:text="@string/tab_scan" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/nav_settings"
-            style="@style/Widget.WarpScout.NavButton"
-            android:layout_weight="1"
-            android:text="@string/tab_config" />
-
-        <com.google.android.material.button.MaterialButton
             android:id="@+id/nav_apps"
             style="@style/Widget.WarpScout.NavButton"
             android:layout_weight="1"
             android:text="@string/tab_apps" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/nav_bypass"
+            style="@style/Widget.WarpScout.NavButton"
+            android:layout_weight="1"
+            android:text="@string/tab_bypass" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/nav_settings"
+            style="@style/Widget.WarpScout.NavButton"
+            android:layout_weight="1"
+            android:text="@string/tab_config" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/nav_log"

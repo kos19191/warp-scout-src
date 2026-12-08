@@ -2,6 +2,8 @@ package dev.warpscout.app
 
 import android.content.Context
 import dev.warpscout.core.junk.JunkLibrary
+import dev.warpscout.core.junk.SniSettings
+import dev.warpscout.core.lists.ProtonFree
 import dev.warpscout.core.model.JunkProfile
 import dev.warpscout.core.net.EndpointPool
 import dev.warpscout.core.net.EndpointSpec
@@ -10,6 +12,7 @@ import dev.warpscout.core.net.PoolMode
 import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.presets.RoutePresets
 import dev.warpscout.core.state.ServiceSettings
+import dev.warpscout.core.tune.TuningPriority
 import dev.warpscout.core.tune.TuningSpec
 
 /**
@@ -20,7 +23,57 @@ class Prefs(private val context: Context) {
 
     private val sp = context.getSharedPreferences("warpscout", Context.MODE_PRIVATE)
 
+    /** Начальные адресные настройки — одинаковые при первой установке и общем сбросе. */
+    private fun applyFirstInstallRouteDefaults() {
+        sp.edit()
+            .putInt("routesMode", 2)
+            .putStringSet("allowBlock", setOf("all-blocked"))
+            .putStringSet("secondSources", emptySet())
+            // Регистрация Cloudflare MASQUE запускается только после явного включения пользователем.
+            .putBoolean("considerWhitelist", false)
+            .apply()
+    }
+
     init {
+        val freshInstall = sp.all.isEmpty()
+        // Начальные экраны (с 1.10.44, в бете — с 1.10.44-beta6) — только после новой установки. Решаем
+        // один раз, при первом создании Prefs и до переносов ниже (они пишут свои отметки): настроек ещё
+        // нет — приложение только что поставили, экраны покажем; есть — оно обновилось (в том числе с
+        // 1.10.43.1 на 1.10.44), им уже пользуются, не показываем.
+        // Отметка — в своём файле: «Сброс по умолчанию» и восстановление из копии стирают настройки
+        // целиком, а показывать экраны после них не нужно; в резервную копию этот файл не входит.
+        val welcome = context.getSharedPreferences(WELCOME_FILE, Context.MODE_PRIVATE)
+        if (!welcome.contains(WELCOME_PENDING)) {
+            welcome.edit().putBoolean(WELCOME_PENDING, sp.all.isEmpty()).apply()
+        }
+        // Ранее резервная точка была только ручной. Сохраняем имеющиеся значения как ручной выбор,
+        // чтобы автоматический резерв из нового подбора не перезаписал настройки человека.
+        if (!sp.getBoolean("backupManualMigrated", false)) {
+            sp.edit()
+                .putBoolean("backupManualMigrated", true)
+                .putBoolean("backupManualWifi", sp.getString("backupEndpoint", "").orEmpty().isNotBlank())
+                .putBoolean("backupManualMobile", sp.getString("backupMobile", "").orEmpty().isNotBlank())
+                .apply()
+        }
+        // 1.10.51-beta3: ежедневный подбор и авто-применение — поведение по умолчанию для туннельной
+        // сборки. Однократно обновляем старые значения, которые прежние версии записывали как false/6ч;
+        // после миграции пользовательские переключатели и период сохраняются как выбраны.
+        if (!sp.getBoolean("tuningDefaultsMigrated", false)) {
+            sp.edit()
+                .putBoolean("tuningDefaultsMigrated", true)
+                .putBoolean("autoApply", true)
+                .putBoolean("schedule", true)
+                .putInt("scheduleHours", Schedule.DEFAULT_PERIOD_HOURS)
+                .apply()
+        }
+        // The old whitelist toggle did not disclose Cloudflare registration. Reset it once so
+        // installing this version never enrolls a device based on a pre-disclosure preference.
+        if (!sp.getBoolean("masqueWhitelistOptInMigrated", false)) {
+            sp.edit()
+                .putBoolean("masqueWhitelistOptInMigrated", true)
+                .putBoolean("considerWhitelist", false)
+                .apply()
+        }
         // Раньше был один переключатель «split-tunnel: whitelist» (ключ «whitelist», по умолчанию
         // включён). Он стал 4-позиционным режимом + списочным режимом — мигрируем молча, чтобы у
         // обновившихся людей поведение не поменялось: включённый whitelist = пресет маршрутов.
@@ -29,6 +82,83 @@ class Prefs(private val context: Context) {
             val wasWhitelist = if (sp.contains("whitelist")) sp.getBoolean("whitelist", true) else true
             if (wasWhitelist && sp.getInt("routesMode", 0) == 0) edit.putInt("routesMode", 1)
             edit.remove("whitelist").apply()
+        }
+        // 1.10.30: проверка доступности через туннель при подборе включается один раз для всех —
+        // так решил человек («по кнопке и при подборе»). Раньше переключатель сохранялся
+        // выключенным при каждом подборе, и одна смена умолчания до обновившихся не дошла бы.
+        if (!sp.getBoolean("availMigrated", false)) {
+            sp.edit().putBoolean("availMigrated", true).putBoolean("tunnel_verify", true).apply()
+        }
+        // 1.10.40: шум «как Chrome» (JunkLibrary.chrome) — новый профиль. Набор включённых профилей
+        // хранится, как только настройки сохранили хоть раз, и новое имя в него само не попадёт: подбор
+        // его бы не проверял. Добавляем один раз; снять галочку можно, как с любого профиля.
+        if (!sp.getBoolean("junkChromeAdded", false)) {
+            val edit = sp.edit().putBoolean("junkChromeAdded", true)
+            sp.getStringSet("junk", null)?.let { stored ->
+                edit.putStringSet("junk", HashSet(stored).apply { add(JunkLibrary.chrome().name) })
+            }
+            edit.apply()
+        }
+        // Beta3-8: стартуем с режима «только сайты из списков» и единственного большого списка
+        // Russia all. Список уже поставляется источником allow-domains — встроенную копию не создаём.
+        if (freshInstall) applyFirstInstallRouteDefaults()
+        // Даже если ранняя версия/путь создания Prefs успели заполнить другие ключи до экрана,
+        // отсутствие именно выбора списков означает, что пользователь его ещё не задавал.
+        // Не подменяем пустой сохранённый выбор: проверяем contains(), а не ifEmpty().
+        if (!sp.contains("allowBlock")) {
+            sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
+        }
+        // Переводим именно прежний стартовый набор beta3-6/7 на Russia all; любые ручные
+        // настройки пользователя (включая другой режим или список) не перезаписываем.
+        if (!sp.getBoolean("russiaAllDefaultMigrated", false)) {
+            val previousDefault = (dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS + "ru-ip-blocked").toSet()
+            val oldSelection = sp.getStringSet("allowBlock", null)?.toSet()
+            if (sp.getInt("routesMode", 0) == 2 && oldSelection == previousDefault) {
+                sp.edit().putStringSet("allowBlock", setOf("all-blocked")).putStringSet("secondSources", emptySet()).apply()
+            }
+            sp.edit().putBoolean("russiaAllDefaultMigrated", true).apply()
+        }
+        // The former built-in routing preset is removed from the advanced selector. Its closest
+        // replacement is list routing with the user's selections plus the Russia All list enabled.
+        if (!sp.getBoolean("routeBuiltinRemovedMigrated", false)) {
+            if (sp.getInt("routesMode", 0) == 1) {
+                val selected = sp.getStringSet("allowBlock", null)?.toSet().orEmpty() + "all-blocked"
+                sp.edit()
+                    .putInt("routesMode", 2)
+                    .putStringSet("allowBlock", selected)
+                    .apply()
+            }
+            sp.edit().putBoolean("routeBuiltinRemovedMigrated", true).apply()
+        }
+        // Previous builds could persist an empty selection. Seed Russia All once so the first
+        // list-routing screen after upgrade has the requested checkbox checked.
+        if (!sp.getBoolean("russiaAllEmptySelectionMigrated", false)) {
+            val selected = sp.getStringSet("allowBlock", null)?.toSet()
+            if (sp.getInt("routesMode", 2) == 2 && selected.isNullOrEmpty()) {
+                sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
+            }
+            sp.edit().putBoolean("russiaAllEmptySelectionMigrated", true).apply()
+        }
+        // A backup from beta3-6/7 can carry the older seven-list preset and its migration marker.
+        // Convert that exact preset too; later custom selections are left untouched.
+        if (!sp.getBoolean("russiaAllLegacySelectionMigrated", false)) {
+            val selected = sp.getStringSet("allowBlock", null)?.toSet()
+            val legacyDefaults = listOf(
+                dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS.toSet(),
+                (dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS + "ru-ip-blocked").toSet(),
+            )
+            if (sp.getInt("routesMode", 2) == 2 && selected != null && selected in legacyDefaults) {
+                sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
+            }
+            sp.edit().putBoolean("russiaAllLegacySelectionMigrated", true).apply()
+        }
+        // Keep the visible selection consistent with the planner: list routing historically treated
+        // an empty/absent selection as the seven-list default, so an empty checkbox state did not
+        // mean "no lists". Russia All is now the explicit default. Do this on every startup rather
+        // than behind a one-shot migration marker (which may have been set while another route mode
+        // was active, before the user later switched to list routing).
+        if (sp.getInt("routesMode", 2) == 2 && sp.getStringSet("allowBlock", null).isNullOrEmpty()) {
+            sp.edit().putStringSet("allowBlock", setOf("all-blocked")).apply()
         }
     }
     private val junkNames = JunkLibrary.defaultPool().map { it.name }
@@ -50,6 +180,13 @@ class Prefs(private val context: Context) {
         get() = sp.getInt("dns", 0)
         set(v) = sp.edit().putInt("dns", v).apply()
 
+    var customDnsText: String
+        get() = sp.getString("customDns", "") ?: ""
+        set(v) = sp.edit().putString("customDns", v).apply()
+
+    /** Адреса выбранного DNS для конфига: пресет или введённые вручную IP-адреса. */
+    fun dnsServers(): List<String> = DnsBook.servers(context, dnsIndex, customDnsText)
+
     var keepalive: Int
         get() = sp.getInt("keepalive", 25)
         set(v) = sp.edit().putInt("keepalive", v.coerceIn(0, 120)).apply()
@@ -60,23 +197,134 @@ class Prefs(private val context: Context) {
 
     var enableIpv6: Boolean
         get() = sp.getBoolean("ipv6", true)
-        set(v) = sp.edit().putBoolean("ipv6", v).apply()
+        set(v) {
+            sp.edit().putBoolean("ipv6", v).apply()
+            // Маршруты сервис берёт из снимка (с 1.10.33) — снимок следует за настройкой.
+            pushToService()
+        }
+
+    /** Показывать ли значок WilyScout в строке состояния, пока туннель активен (по умолчанию скрыт). */
+    var showStatusIcon: Boolean
+        get() = sp.getBoolean("showStatusIcon", true)
+        set(v) {
+            sp.edit().putBoolean("showStatusIcon", v).apply()
+            pushToService()
+        }
 
     var checkResources: Boolean
         get() = sp.getBoolean("resources", true)
         set(v) = sp.edit().putBoolean("resources", v).apply()
 
+    /**
+     * При подборе проверять доступность через туннель у трёх лучших точек. С 1.10.30 включено по
+     * умолчанию: так выбрал человек («по кнопке и при подборе»), и только так список «Доступность»
+     * показывает то, что откроется через туннель, а не без VPN.
+     */
     var verifyInTunnel: Boolean
-        get() = sp.getBoolean("tunnel_verify", false)
+        get() = sp.getBoolean("tunnel_verify", true)
         set(v) = sp.edit().putBoolean("tunnel_verify", v).apply()
+
+    /** Какие сервисы проверять (коды из Presets.SERVICE_CHECKS, с 1.10.30). По умолчанию — все. */
+    var availServices: Set<String>
+        get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
+        set(v) = sp.edit().putStringSet("availServices", v.toSet()).apply()
+
+    /** Свои сайты для проверки доступности: по одному в строке (с 1.10.30). */
+    var availCustom: String
+        get() = sp.getString("availCustom", "").orEmpty()
+        set(v) = sp.edit().putString("availCustom", v).apply()
+
+    /** Профили шума: встроенные плюс добавленные пользователем SNI-профили. */
+    val availableJunkProfiles: List<JunkProfile>
+        get() {
+            val settings = SniSettings(remoteUrl = sniUrl.takeIf { it.isNotEmpty() })
+            val custom = customNoiseSnis.mapNotNull { sni ->
+                runCatching { JunkLibrary.quic(sni, seed = sni.hashCode().toLong()) }.getOrNull()
+            }
+            return (JunkLibrary.defaultPoolRemote(settings) + custom)
+                .distinctBy { it.name }
+                .filterNot { it.name in hiddenJunk }
+        }
 
     /** Включённые профили шума (по именам из [JunkLibrary]). */
     var enabledJunk: Set<String>
-        get() = sp.getStringSet("junk", junkNames.toSet()) ?: junkNames.toSet()
-        set(v) = sp.edit().putStringSet("junk", v).apply()
+        get() = sp.getStringSet("junk", junkNames.toSet())?.toSet().orEmpty() - hiddenJunk
+        set(v) = sp.edit().putStringSet("junk", v - hiddenJunk).apply()
 
+    /** SNI пользовательских шумов; при переносе в другой список приложению достаточно домена. */
+    var customNoiseSnis: Set<String>
+        get() = sp.getStringSet("customNoiseSnis", emptySet())?.toSet().orEmpty()
+        set(v) = sp.edit().putStringSet("customNoiseSnis", v).apply()
+
+    /** Имена скрытых из пользовательского списка шумов (встроенные всегда можно восстановить). */
+    var hiddenJunk: Set<String>
+        get() = sp.getStringSet("hiddenJunk", emptySet())?.toSet().orEmpty()
+        set(v) = sp.edit().putStringSet("hiddenJunk", v).apply()
+
+    /** Добавить QUIC-шум под заданный SNI; false — некорректный или уже существующий домен. */
+    fun addCustomNoise(sni: String): Boolean {
+        val host = sni.trim().lowercase()
+        val valid = host.length in 3..253 && host.contains('.') &&
+            host.split('.').all { label -> label.length in 1..63 && label.firstOrNull()?.isLetterOrDigit() == true &&
+                label.lastOrNull()?.isLetterOrDigit() == true && label.all { it.isLetterOrDigit() || it == '-' } }
+        if (!valid) return false
+        val name = "quic:$host"
+        if (availableJunkProfiles.any { it.name == name }) return false
+        customNoiseSnis = customNoiseSnis + host
+        enabledJunk = enabledJunk + name
+        return true
+    }
+
+    /** Удалить профиль из пользовательского списка и пула текущего подбора. */
+    fun deleteNoise(name: String) {
+        hiddenJunk = hiddenJunk + name
+        enabledJunk = enabledJunk - name
+        if (name.startsWith("quic:")) customNoiseSnis = customNoiseSnis - name.removePrefix("quic:")
+    }
+
+    /** Восстановить все встроенные шумы, не удаляя пользовательские добавления. */
+    fun restoreDefaultNoises() {
+        hiddenJunk = emptySet()
+        enabledJunk = availableJunkProfiles.map { it.name }.toSet()
+    }
+
+    /** Базовый HTTPS-каталог репозитория списков (пусто — встроенный источник allow-domains). */
+    var allowListsBaseUrl: String
+        get() = sp.getString("allowListsBaseUrl", dev.warpscout.core.lists.AllowLists.RAW).orEmpty()
+        set(v) = sp.edit().putString("allowListsBaseUrl", v.trim()).apply()
+
+    /** Точечные URL, по одному на строку: id=url или id:v4/id:v6=url. */
+    var allowListsOverrides: String
+        get() = sp.getString("allowListsOverrides", "").orEmpty()
+        set(v) = sp.edit().putString("allowListsOverrides", v.trim()).apply()
+
+    fun allowListUrl(id: String, part: String, path: String): String {
+        val overrides = allowListsOverrides.lineSequence().mapNotNull { line ->
+            val clean = line.substringBefore('#').trim()
+            val key = clean.substringBefore('=', "").trim()
+            val value = clean.substringAfter('=', "").trim()
+            if (key.isBlank() || value.isBlank()) null else key to value
+        }.toMap()
+        val override = overrides["$id:$part"] ?: if (part == "domains") overrides[id] else null
+        val base = allowListsBaseUrl.trim().ifBlank { dev.warpscout.core.lists.AllowLists.RAW }
+        val candidate = override ?: base.trimEnd('/') + "/" + path.trimStart('/')
+        return candidate.takeIf { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+            ?: dev.warpscout.core.lists.AllowLists.RAW + path
+    }
+
+    /** URL удалённого источника SNI-доменов (plain-text, один домен в строке, # — комментарии). Пусто = локальный список. */
+    var sniUrl: String
+        get() = sp.getString("sniUrl", "") ?: ""
+        set(v) = sp.edit().putString("sniUrl", v).apply()
+
+    /** Принудительно включать режим белых списков (MASQUE TCP 443), игнорируя детект сети. */
+    var whitelistForce: Boolean
+        get() = sp.getBoolean("whitelistForce", false)
+        set(v) = sp.edit().putBoolean("whitelistForce", v).apply()
+
+    /** Ежедневный фоновый подбор включён по умолчанию; явный выбор пользователя сохраняется. */
     var scheduleOn: Boolean
-        get() = sp.getBoolean("schedule", false)
+        get() = sp.getBoolean("schedule", true)
         set(v) = sp.edit().putBoolean("schedule", v).apply()
 
     /** С какой пары «адрес:порт» начинать перебор: ротация между попытками подключения. */
@@ -100,6 +348,20 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    /** Отдельные сохранённые профили: ручной «Свой» и Proton, независимо от выбранного сейчас выхода. */
+    var secondOwnConf: String
+        get() = sp.getString("secondOwnConf", "").orEmpty()
+        set(v) = sp.edit().putString("secondOwnConf", v).apply()
+
+    var secondProtonConf: String
+        get() = sp.getString("secondProtonConf", "").orEmpty()
+        set(v) = sp.edit().putString("secondProtonConf", v).apply()
+
+    /** 0 — «Свой», 1 — Proton; выбранный профиль задаёт содержимое [secondConf]. */
+    var secondProfile: Int
+        get() = sp.getInt("secondProfile", 0).coerceIn(0, 1)
+        set(v) = sp.edit().putInt("secondProfile", v.coerceIn(0, 1)).apply()
+
     /** Домены, которые должны идти через второй выход (для человека и для повторного сбора IP). */
     var secondDomains: String
         get() = sp.getString("secondDomains", "").orEmpty()
@@ -113,21 +375,162 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
-    /** Период фонового подбора в часах: 0 — выключено. */
+    /** Списки, которым назначен второй выход; остальные выбранные списки идут через WARP. */
+    var secondSources: Set<String>
+        get() = sp.getStringSet("secondSources", null) ?: SecondRoutes.DEFAULT_SOURCES
+        set(v) = sp.edit().putStringSet("secondSources", v).apply()
+
+    /** Когда адреса второго выхода собраны в последний раз (мс; 0 — ещё ни разу). */
+    var secondRoutesAt: Long
+        get() = sp.getLong("secondRoutesAt", 0L)
+        set(v) = sp.edit().putLong("secondRoutesAt", v).apply()
+
+    /** Сводка последней сборки для экрана: «сайтов 489 → адресов 1520». */
+    var secondRoutesNote: String
+        get() = sp.getString("secondRoutesNote", "").orEmpty()
+        set(v) = sp.edit().putString("secondRoutesNote", v).apply()
+
+    /** Что собирали: списки и свои сайты. Изменились — адреса пора собрать заново. */
+    var secondBuiltSig: String
+        get() = sp.getString("secondBuiltSig", "").orEmpty()
+        set(v) = sp.edit().putString("secondBuiltSig", v).apply()
+
+    /** Какими правилами собраны адреса второго выхода (см. SecondRoutes.RULES; 0 — до 1.10.35). */
+    var secondRules: Int
+        get() = sp.getInt("secondRules", 0)
+        set(v) = sp.edit().putInt("secondRules", v).apply()
+
+    /** Основной egress: false — WARP, true — весь трафик напрямую через профиль Proton. */
+    var primaryProton: Boolean
+        get() = sp.getBoolean("primaryProton", false)
+        set(v) {
+            sp.edit().putBoolean("primaryProton", v).apply()
+            pushToService()
+        }
+
+    /** Второй выход внутри WARP (по умолчанию) или напрямую — см. ServiceSettings.secondViaWarp. */
+    var secondViaWarp: Boolean
+        get() = sp.getBoolean("secondViaWarp", true)
+        set(v) {
+            sp.edit().putBoolean("secondViaWarp", v).apply()
+            pushToService()
+        }
+
+    /** Последняя проверка выхода: «DE|1.2.3.4|время» или «!|причина|время». */
+    var secondCheck: String
+        get() = sp.getString("secondCheck", "").orEmpty()
+        set(v) = sp.edit().putString("secondCheck", v).apply()
+
+    /**
+     * Proton VPN Free (с 1.10.31): страна второго выхода — код («NL»), пусто — любая, ближние
+     * первыми. Сервер в этой стране приложение выбирает само (см. SecondProton).
+     */
+    var secondProtonCountry: String
+        get() = sp.getString("secondProtonCountry", "").orEmpty()
+        set(v) {
+            sp.edit().putString("secondProtonCountry", v).apply()
+            pushToService()
+        }
+
+    /** Сервер Proton, на котором второй выход работал последним: с него и начинается перебор. */
+    var secondProtonLast: String
+        get() = sp.getString("secondProtonLast", "").orEmpty()
+        set(v) {
+            if (v == secondProtonLast) return
+            sp.edit().putString("secondProtonLast", v).apply()
+            pushToService()
+        }
+
+    /**
+     * Ключ второго выхода, полученный кнопкой «Подключить второй выход (Proton)» (с 1.10.44-beta5):
+     * откуда он («account» — вход в аккаунт, «anonymous» — без аккаунта у Proton, «service» —
+     * сторонний сервис), для какого аккаунта, до какого числа (мс, 0 — срок неизвестен) и открытый
+     * ключ WireGuard — срок показываем, только пока в поле конфиг с этим же ключом. Пароль и токены
+     * Proton не храним вовсе.
+     */
+    var protonKeySource: String
+        get() = sp.getString("protonKeySource", "").orEmpty()
+        set(v) = sp.edit().putString("protonKeySource", v).apply()
+
+    var protonKeyAccount: String
+        get() = sp.getString("protonKeyAccount", "").orEmpty()
+        set(v) = sp.edit().putString("protonKeyAccount", v).apply()
+
+    var protonKeyExpires: Long
+        get() = sp.getLong("protonKeyExpires", 0L)
+        set(v) = sp.edit().putLong("protonKeyExpires", v).apply()
+
+    /** Последний ключ, для которого уже показали напоминание об окончании срока. */
+    var protonExpiryNoticeSent: String
+        get() = sp.getString("protonExpiryNoticeSent", "").orEmpty()
+        set(v) = sp.edit().putString("protonExpiryNoticeSent", v).apply()
+
+    /** Ключ, для которого поставлена отложенная задача напоминания. */
+    var protonExpiryNoticeScheduled: String
+        get() = sp.getString("protonExpiryNoticeScheduled", "").orEmpty()
+        set(v) = sp.edit().putString("protonExpiryNoticeScheduled", v).apply()
+
+    var protonKeyPublic: String
+        get() = sp.getString("protonKeyPublic", "").orEmpty()
+        set(v) = sp.edit().putString("protonKeyPublic", v).apply()
+
+    /** Версия приложения Proton, с которой API согласился в последний раз (см. ProtonApi.newerVersion). */
+    var protonAppVersion: String
+        get() = sp.getString("protonAppVersion", "").orEmpty()
+        set(v) = sp.edit().putString("protonAppVersion", v).apply()
+
+    /** Однократная автоматическая настройка Proton Free после первого рабочего WARP-подбора. */
+    var protonAutoSetupCompleted: Boolean
+        get() = sp.getBoolean("protonAutoSetupCompleted", false)
+        set(v) = sp.edit().putBoolean("protonAutoSetupCompleted", v).apply()
+
+    /** Явный отказ на экране первого запуска: не запускать Proton автоматически после поиска. */
+    var protonAutoSetupDisabled: Boolean
+        get() = sp.getBoolean("protonAutoSetupDisabled", false)
+        set(v) = sp.edit().putBoolean("protonAutoSetupDisabled", v).apply()
+
+    /** Последняя попытка автоматической регистрации Proton (мс), чтобы не повторять её на каждом скане. */
+    var protonAutoSetupAttemptAt: Long
+        get() = sp.getLong("protonAutoSetupAttemptAt", 0L)
+        set(v) = sp.edit().putLong("protonAutoSetupAttemptAt", v).apply()
+
+    /** Период фонового подбора в часах: 0 — выключено; по умолчанию — сутки. */
     var scheduleHours: Int
-        get() = sp.getInt("scheduleHours", 6).coerceIn(0, 24)
+        get() = sp.getInt("scheduleHours", Schedule.DEFAULT_PERIOD_HOURS).coerceIn(0, 24)
         set(v) = sp.edit().putInt("scheduleHours", v.coerceIn(0, 24)).apply()
 
     /**
-     * Все настройки разом — для бекапа. Приватный ключ из [KeyVault] сюда не входит (он в
-     * AndroidKeyStore), но текст рабочего конфига содержит свой ключ, поэтому поднять туннель
-     * из восстановленного бекапа можно и на другом устройстве.
+     * Все настройки разом — для бекапа. Ключ аккаунта из [KeyVault] сюда не входит (его, файлы точек,
+     * память и списки добавляет Backup.collect), а текст рабочего конфига содержит свой ключ, поэтому
+     * поднять туннель из восстановленного бекапа можно и на другом устройстве.
      */
     fun snapshot(): Map<String, *> = sp.all
 
-    /** Восстановление из бекапа: пишем только известные типы, мусор игнорируем. */
+    /**
+     * Сброс по умолчанию (с 1.10.32): все настройки — как после установки. commit, а не apply: сразу
+     * после сброса экран создаётся заново и должен прочитать уже пустые настройки. Разовые переносы
+     * из init (маршруты, проверка через туннель) отработают снова при следующем создании Prefs —
+     * ровно как при первом запуске.
+     */
+    fun clearAll() {
+        // Не полагаемся на следующий экземпляр Prefs для повторного применения defaults: сервис
+        // синхронизируется сразу после очистки, а экран может быть пересоздан позже. Записываем
+        // исходный выбор Russia all и режим списков прямо здесь — как на чистой установке.
+        sp.edit().clear().commit()
+        applyFirstInstallRouteDefaults()
+        pushToService()
+    }
+
+    /**
+     * Восстановление из бекапа: настройки становятся такими, как в копии («будут заменены» — так и
+     * написано в вопросе). До 1.10.40 значения дописывались поверх текущих, и на свежей установке её
+     * отметки разовых переносов (init) оставались: копия из прошлой версии не получала, например, шум
+     * «как Chrome». Теперь сначала всё стирается, а переносы отрабатывают при следующем создании Prefs
+     * (Backup.restoreText создаёт его сразу). commit, а не apply: экран тут же читает настройки заново.
+     * Пишем только известные типы, мусор игнорируем.
+     */
     fun restoreAll(values: Map<String, Any?>) {
-        val edit = sp.edit()
+        val edit = sp.edit().clear()
         values.forEach { (key, value) ->
             when (value) {
                 is String -> edit.putString(key, value)
@@ -138,7 +541,7 @@ class Prefs(private val context: Context) {
                 is Set<*> -> edit.putStringSet(key, value.map { it.toString() }.toSet())
             }
         }
-        edit.apply()
+        edit.commit()
         pushToService()
     }
 
@@ -182,19 +585,87 @@ class Prefs(private val context: Context) {
         get() = sp.getString("pinnedJunk", "").orEmpty().trim()
         set(v) = sp.edit().putString("pinnedJunk", v.trim()).apply()
 
-    /** 0 = весь трафик, 1 = встроенный whitelist-пресет, 2 = по спискам allow-domains, 3 = вручную. */
+    /** 0 = весь трафик, 2 = по спискам allow-domains, 3 = вручную; 1 мигрируется в списки. */
     var routesMode: Int
-        get() = sp.getInt("routesMode", 0)
-        set(v) = sp.edit().putInt("routesMode", v.coerceIn(0, 3)).apply()
+        get() {
+            val stored = sp.getInt("routesMode", 2).coerceIn(0, 3)
+            if (stored == 1) {
+                // Backups may restore the removed preset even after the one-time migration ran.
+                val selected = sp.getStringSet("allowBlock", null)?.toSet().orEmpty() + "all-blocked"
+                sp.edit().putInt("routesMode", 2).putStringSet("allowBlock", selected).apply()
+                return 2
+            }
+            return stored
+        }
+        set(v) {
+            val normalized = if (v == 1) 2 else v.coerceIn(0, 3)
+            val edit = sp.edit().putInt("routesMode", normalized)
+            if (normalized == 2 && sp.getStringSet("allowBlock", null).isNullOrEmpty()) {
+                edit.putStringSet("allowBlock", setOf("all-blocked"))
+            }
+            edit.apply()
+            // Маршруты сервис берёт из снимка (с 1.10.33) — снимок следует за настройкой.
+            pushToService()
+        }
 
     /** Готовый AllowedIPs: сгенерированный из списков или вписанный руками (режимы 2 и 3). */
     var allowedIpsText: String
         get() = sp.getString("allowedIps", "").orEmpty()
-        set(v) = sp.edit().putString("allowedIps", v.trim()).apply()
+        set(v) {
+            sp.edit().putString("allowedIps", v.trim()).apply()
+            // Маршруты сервис берёт из снимка (с 1.10.33) — снимок следует за настройкой.
+            pushToService()
+        }
+
+    /**
+     * «Сайты» вкладки «Туннелирование» (с 1.10.31): домены, адреса и подсети — как вписаны.
+     * Режим маршрутов 3 («только мои сайты») пускает через туннель ровно их.
+     */
+    var tunnelSites: String
+        get() = sp.getString("tunnelSites", "").orEmpty()
+        set(v) {
+            sp.edit().putString("tunnelSites", v).apply()
+            // Маршруты сервис берёт из снимка (с 1.10.33) — снимок следует за настройкой.
+            pushToService()
+        }
+
+    /** Адреса этих сайтов (CIDR через запятую), развёрнутые через DoH. */
+    var tunnelSitesCidrs: String
+        get() = sp.getString("tunnelSitesCidrs", "").orEmpty()
+        set(v) {
+            sp.edit().putString("tunnelSitesCidrs", v.trim()).apply()
+            // Маршруты сервис берёт из снимка (с 1.10.33) — снимок следует за настройкой.
+            pushToService()
+        }
+
+    /** Текст поля на момент сборки: поле правили — адреса пора собрать заново. */
+    var tunnelSitesSig: String
+        get() = sp.getString("tunnelSitesSig", "").orEmpty()
+        set(v) = sp.edit().putString("tunnelSitesSig", v).apply()
+
+    var tunnelSitesAt: Long
+        get() = sp.getLong("tunnelSitesAt", 0L)
+        set(v) = sp.edit().putLong("tunnelSitesAt", v).apply()
 
     var routesGeneratedAt: Long
         get() = sp.getLong("routesGeneratedAt", 0L)
         set(v) = sp.edit().putLong("routesGeneratedAt", v).apply()
+
+    /** Какие списки были отмечены, когда собирались маршруты (с 1.10.31): поменяли — собрать заново. */
+    var listsBuiltSig: String
+        get() = sp.getString("listsBuiltSig", "").orEmpty()
+        set(v) = sp.edit().putString("listsBuiltSig", v).apply()
+
+    /**
+     * Какие списки отмечены и по каким правилам собраны маршруты — по подписи видно, что выбор
+     * или правила поменялись после сборки ([listsBuiltSig] — подпись на момент сборки). Версия
+     * правил — с 1.10.33: сети Google для видео YouTube из 1.10.31 не дошли до телефона, потому что
+     * маршруты пересобирались только при смене отметок.
+     */
+    fun listsSignature(): String =
+        "v${dev.warpscout.core.lists.AllowListPlanner.VERSION};" +
+            (allowBlockIds.sorted() + listOf("|") + allowDirectIds.sorted()).joinToString(",") +
+            ";src=${allowListsBaseUrl.trimEnd('/')};${allowListsOverrides.trim()}"
 
     /** Категории allow-domains: что туннелируем и что сознательно оставляем снаружи. */
     /**
@@ -209,6 +680,55 @@ class Prefs(private val context: Context) {
         }
 
     /** Пакеты, выбранные в режимах «только» и «кроме» (один список на оба режима). */
+    /**
+     * Набор по умолчанию (Telegram, Instagram, YouTube, Facebook, X — см. DefaultApps) уже
+     * применён: «только выбранные» включаются один раз, а не при каждом запуске (с 1.10.31).
+     */
+    var appsDefaultsDone: Boolean
+        get() = sp.getBoolean("appsDefaultsV1", false)
+        set(v) = sp.edit().putBoolean("appsDefaultsV1", v).apply()
+
+    /**
+     * Начальные экраны (с 1.10.44, в бете — с 1.10.44-beta6) ещё не пройдены: приложение только что
+     * поставили. Закрыли экраны любой кнопкой — false, больше не показываются (см. init).
+     */
+    var welcomePending: Boolean
+        get() = context.getSharedPreferences(WELCOME_FILE, Context.MODE_PRIVATE).getBoolean(WELCOME_PENDING, false)
+        set(v) = context.getSharedPreferences(WELCOME_FILE, Context.MODE_PRIVATE).edit().putBoolean(WELCOME_PENDING, v).apply()
+
+    /** Приложения из набора по умолчанию, с которых человек сам снял галочку: обратно не ставим. */
+    var appsUnticked: Set<String>
+        get() = sp.getStringSet("appsUnticked", emptySet()).orEmpty()
+        set(v) = sp.edit().putStringSet("appsUnticked", v.toSet()).apply()
+
+    /** Приложения, которые добавлены автоматически из выбранных списков, а не вручную. */
+    var appsListAuto: Set<String>
+        get() = sp.getStringSet("appsListAuto", emptySet()).orEmpty()
+        set(v) = sp.edit().putStringSet("appsListAuto", v.toSet()).apply()
+
+    /** Установленные браузеры, найденные на экране приложений; сохраняем для VPN-процесса. */
+    var browserPackages: Set<String>
+        get() = sp.getStringSet("browserPackages", emptySet()).orEmpty()
+        set(v) {
+            sp.edit().putStringSet("browserPackages", v.toSet()).apply()
+            pushToService()
+        }
+
+    /** Установленные приложения, связанные с включёнными списками; используется для маршрутизации по UID. */
+    var appsListRouteScope: Set<String>
+        get() = sp.getStringSet("appsListRouteScope", emptySet()).orEmpty()
+        set(v) = sp.edit().putStringSet("appsListRouteScope", v.toSet()).apply()
+
+    /**
+     * С 1.10.44 (в бете — с 1.10.44-beta4): приложения, которым «второй выход по умолчанию» уже поставлен
+     * или решено не ставить (см. SecondDefaults) — больше их не трогаем: выбрал человек потом «Само» —
+     * так и останется. Попадает в резервную копию; в копиях до 1.10.44 (и бет до beta4) этой отметки нет,
+     * и после восстановления такой копии правило поставится тем, у кого в копии выход «Само».
+     */
+    var secondDefaultsSeen: Set<String>
+        get() = sp.getStringSet("secondDefaultsSeen", emptySet()).orEmpty()
+        set(v) = sp.edit().putStringSet("secondDefaultsSeen", v.toSet()).apply()
+
     var appsSelected: Set<String>
         get() = sp.getStringSet("appsSelected", emptySet()).orEmpty()
         set(v) {
@@ -216,9 +736,36 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    /**
+     * Выход по приложениям (с 1.10.39, см. AppExit): пакет → «Всегда WARP» или «Второй выход».
+     * Приложения без записи — «Само», по адресам. Хранится строками «пакет|правило».
+     */
+    var appExits: Map<String, Int>
+        get() = dev.warpscout.core.tunnel.AppExit.decodeAll(sp.getStringSet("appExits", emptySet()).orEmpty())
+        set(v) {
+            sp.edit().putStringSet("appExits", dev.warpscout.core.tunnel.AppExit.encodeAll(v).toSet()).apply()
+            pushToService()
+        }
+
+    /**
+     * Правила, которые действуют сейчас: второй выход включён и Android 10+ (раньше система не
+     * говорит VPN, чьё соединение). Выключили второй выход — правила хранятся, но не действуют: иначе
+     * приложение со «Вторым выходом» шло бы через туннель, а кнопки в его строке не видно.
+     */
+    fun appExitsActive(): Map<String, Int> =
+        if (secondExitOn && android.os.Build.VERSION.SDK_INT >= 29) appExits else emptyMap()
+
+    /** Приложения с выходом «Второй выход» — целиком через второй выход. */
+    fun secondExitApps(): Set<String> =
+        appExitsActive().filterValues { it == dev.warpscout.core.tunnel.AppExit.SECOND }.keys
+
     var allowBlockIds: Set<String>
-        get() = sp.getStringSet("allowBlock", null) ?: dev.warpscout.core.lists.AllowLists.DEFAULT_BLOCK_IDS.toSet()
-        set(v) = sp.edit().putStringSet("allowBlock", v).apply()
+        get() = sp.getStringSet("allowBlock", null)?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf("all-blocked")
+        set(v) {
+            sp.edit().putStringSet("allowBlock", v.ifEmpty { setOf("all-blocked") }).apply()
+            // Список YouTube решает, добавлять ли сети Google для видео (с 1.10.33, см. youtubeTunneled).
+            pushToService()
+        }
 
     var allowDirectIds: Set<String>
         get() = sp.getStringSet("allowDirect", null)
@@ -237,7 +784,7 @@ class Prefs(private val context: Context) {
         set(v) = sp.edit().putBoolean("checkByLists", v).apply()
 
     var autoApply: Boolean
-        get() = sp.getBoolean("autoApply", false)
+        get() = sp.getBoolean("autoApply", true)
         set(v) = sp.edit().putBoolean("autoApply", v).apply()
 
     /** Когда последний раз заканчивался подбор — чтобы на экране было видно «это свежий конфиг». */
@@ -260,6 +807,270 @@ class Prefs(private val context: Context) {
     var lastEndpoint: String
         get() = sp.getString("lastEndpoint", "").orEmpty()
         set(v) = sp.edit().putString("lastEndpoint", v).apply()
+
+    /**
+     * Резервная точка, выбранная человеком в «Резервном» (host:port; пусто — не выбрана). Её же
+     * получает сервис: если текущая точка замолчит, он перейдёт на неё первой.
+     *
+     * С 1.10.28 это резервная для Wi-Fi (и любой немобильной сети), а для мобильной — своя,
+     * [backupMobile]. Прежнее единственное значение остаётся здесь: выбирали его чаще всего дома.
+     */
+    var backupEndpoint: String
+        get() = sp.getString("backupEndpoint", "").orEmpty()
+        set(v) {
+            sp.edit().putString("backupEndpoint", v.trim()).apply()
+            pushToService()
+        }
+
+    /** Резервная точка для мобильной сети (см. [backupEndpoint]). */
+    var backupMobile: String
+        get() = sp.getString("backupMobile", "").orEmpty()
+        set(v) {
+            sp.edit().putString("backupMobile", v.trim()).apply()
+            pushToService()
+        }
+
+    /** Резервная точка группы сетей (`ConfigShortlist.GROUP_WIFI` / `GROUP_MOBILE`). */
+    fun backupFor(group: String): String =
+        if (group == ConfigShortlist.GROUP_MOBILE) backupMobile else backupEndpoint
+
+    /**
+     * Отметить резервную для группы сетей. Только запоминает: туннель не трогается — переход
+     * сейчас делает отдельная кнопка «Перейти сейчас».
+     */
+    fun setBackupFor(group: String, endpoint: String) {
+        val mobile = group == ConfigShortlist.GROUP_MOBILE
+        if (mobile) {
+            backupMobile = endpoint
+            sp.edit().putBoolean("backupManualMobile", endpoint.isNotBlank()).apply()
+        } else {
+            backupEndpoint = endpoint
+            sp.edit().putBoolean("backupManualWifi", endpoint.isNotBlank()).apply()
+        }
+    }
+
+    /** Автоматически поставить вторую лучшую проверенную точку, но не трогать ручной выбор. */
+    fun updateAutomaticBackup(group: String, endpoint: String): Boolean {
+        if (endpoint.isBlank()) return false
+        val mobile = group == ConfigShortlist.GROUP_MOBILE
+        if (sp.getBoolean(if (mobile) "backupManualMobile" else "backupManualWifi", false)) return false
+        if (mobile) backupMobile = endpoint else backupEndpoint = endpoint
+        return true
+    }
+
+    // ---------------------------------------------- переключатели новых функций
+    //
+    // Каждую новую автоматику можно выключить, не дожидаясь новой версии: если на каком-то
+    // телефоне или сети она ведёт себя плохо, человек сам решает, без неё лучше или с ней.
+    // По умолчанию всё включено. Читает их сервис — поэтому каждая запись уходит в его снимок.
+
+    /** Поднимать туннель самому после перезагрузки телефона и обновления приложения. */
+    var featAutoStart: Boolean
+        get() = sp.getBoolean("featAutoStart", true)
+        set(v) {
+            sp.edit().putBoolean("featAutoStart", v).apply()
+            pushToService()
+        }
+
+    /** Разрешить автозапуск после загрузки/обновления, даже если туннель выключили вручную. */
+    var featAutoStartAfterManualStop: Boolean
+        get() = sp.getBoolean("featAutoStartAfterManualStop", false)
+        set(v) {
+            sp.edit().putBoolean("featAutoStartAfterManualStop", v).apply()
+            pushToService()
+        }
+
+    /** Проверка связи дважды не прошла — переподключаться. */
+    var featLinkReconnect: Boolean
+        get() = sp.getBoolean("featLinkReconnect", true)
+        set(v) {
+            sp.edit().putBoolean("featLinkReconnect", v).apply()
+            pushToService()
+        }
+
+    /** Короткий замер скорости после подключения (он же ловит «заморозку»). */
+    var featSpeedAuto: Boolean
+        get() = sp.getBoolean("featSpeedAuto", true)
+        set(v) {
+            sp.edit().putBoolean("featSpeedAuto", v).apply()
+            pushToService()
+        }
+
+    /** Загрузка дважды «замёрзла» — переходить на другую точку. */
+    var featFreezeReconnect: Boolean
+        get() = sp.getBoolean("featFreezeReconnect", true)
+        set(v) {
+            sp.edit().putBoolean("featFreezeReconnect", v).apply()
+            pushToService()
+        }
+
+    /** В раздельном режиме отправлять DNS-запросы через туннель. */
+    var featDnsInTunnel: Boolean
+        get() = sp.getBoolean("featDnsInTunnel", true)
+        set(v) {
+            sp.edit().putBoolean("featDnsInTunnel", v).apply()
+            pushToService()
+        }
+
+    /**
+     * Искать точку с выходом за рубежом, если выход WARP на этой сети — в России (с 1.10.34): на
+     * зарядке с погашенным экраном, не чаще раза в сутки на сеть, туннель гаснет примерно на минуту.
+     */
+    var featAbroadSearch: Boolean
+        get() = sp.getBoolean("featAbroadSearch", true)
+        set(v) {
+            sp.edit().putBoolean("featAbroadSearch", v).apply()
+            pushToService()
+        }
+
+    /** Главная цель подбора; без явного выбора повторяем порядок 1.10.50. */
+    var tunnelPriority: TuningPriority
+        get() = runCatching {
+            TuningPriority.valueOf(sp.getString("tunnelPriority", TuningPriority.LEGACY.name) ?: TuningPriority.LEGACY.name)
+        }.getOrDefault(TuningPriority.LEGACY)
+        set(v) = sp.edit().putString("tunnelPriority", v.name).apply()
+
+    /** Перед UDP-подбором проверять признаки белых списков; не заменяет рабочий UDP-транспорт. */
+    var considerWhitelist: Boolean
+        get() = sp.getBoolean("considerWhitelist", false)
+        set(v) = sp.edit().putBoolean("considerWhitelist", v).apply()
+
+    /**
+     * «Браузер — только к нужным сайтам» (с 1.10.35, так решил человек 23.11): браузер среди
+     * выбранных приложений идёт через туннель только к сайтам второго выхода, своим сайтам и
+     * отмеченным спискам; выбранные приложения известных сервисов — целиком (см. [routeParts]).
+     */
+    var featBrowserSites: Boolean
+        get() = sp.getBoolean("featBrowserSites", true)
+        set(v) {
+            sp.edit().putBoolean("featBrowserSites", v).apply()
+            pushToService()
+        }
+
+    /**
+     * Сети выбранных приложений (с 1.10.35): списки их сервисов (AppServices), собранные в адреса —
+     * подсети из списков и адреса доменов через DoH. Собираются при «Сохранить и применить»
+     * (см. [appNetsReady]), подпись — [appNetsSignature].
+     */
+    var appNetsText: String
+        get() = sp.getString("appNetsText", "").orEmpty()
+        set(v) = sp.edit().putString("appNetsText", v.trim()).apply()
+
+    var appNetsSig: String
+        get() = sp.getString("appNetsSig", "").orEmpty()
+        set(v) = sp.edit().putString("appNetsSig", v).apply()
+
+    var appNetsAt: Long
+        get() = sp.getLong("appNetsAt", 0L)
+        set(v) = sp.edit().putLong("appNetsAt", v).apply()
+
+    /**
+     * Обход DPI в туннеле (с 1.10.49-beta3, см. DpiRelay): YouTube и X — напрямую с приёмом, где
+     * «Проверить DPI» нашла, что приём помогает. По умолчанию включён: без проверки сети он ничего не меняет.
+     */
+    var featDpiBypass: Boolean
+        get() = sp.getBoolean("featDpiBypass", true)
+        set(v) {
+            sp.edit().putBoolean("featDpiBypass", v).apply()
+            pushToService()
+        }
+
+    /**
+     * Стратегия обхода DPI для всех сервисов (с 1.10.49-beta4): «auto» — по проверке этой сети,
+     * «off» — не обходить, id встроенного приёма (DpiTrick) или «custom» — своя строка ByeDPI.
+     */
+    var dpiStrategy: String
+        get() = sp.getString("dpiStrategy", null)?.takeIf { it.isNotBlank() } ?: dev.warpscout.core.dpi.DpiPlan.AUTO
+        set(v) {
+            sp.edit().putString("dpiStrategy", v.trim().ifBlank { dev.warpscout.core.dpi.DpiPlan.AUTO }).apply()
+            pushToService()
+        }
+
+    /** Выбор по сервисам (с beta4): «youtube=oob», «discord=off»; нет строки — как для всех. */
+    var dpiOverrides: List<String>
+        get() = sp.getString("dpiOverrides", "").orEmpty().split(',').map { it.trim() }.filter { it.contains('=') && !it.endsWith("=") }
+        set(v) {
+            sp.edit().putString("dpiOverrides", v.map { it.trim() }.filter { it.contains('=') && !it.endsWith("=") }.joinToString(",")).apply()
+            pushToService()
+        }
+
+    /** Выбор сервиса [service] (с beta4); пусто — как для всех. */
+    fun dpiOverride(service: String): String = dev.warpscout.core.dpi.DpiPlan.parseOverrides(dpiOverrides)[service].orEmpty()
+
+    fun setDpiOverride(service: String, choice: String) {
+        val map = LinkedHashMap(dev.warpscout.core.dpi.DpiPlan.parseOverrides(dpiOverrides))
+        if (choice.isBlank()) map.remove(service) else map[service] = choice.trim()
+        dpiOverrides = map.map { (k, v) -> "$k=$v" }
+    }
+
+    /** Своя стратегия — строка ByeDPI (с beta4), например «--split 1+s --disorder 3+s». */
+    var dpiCustom: String
+        get() = sp.getString("dpiCustom", "").orEmpty()
+        set(v) {
+            sp.edit().putString("dpiCustom", v.replace('\n', ' ').replace('\t', ' ').trim()).apply()
+            pushToService()
+        }
+
+    /** Перед переключением на выбранную точку спрашивать её пробой (рабочий туннель не трогая). */
+    var featProbeBeforeSwitch: Boolean
+        get() = sp.getBoolean("featProbeBeforeSwitch", true)
+        set(v) = sp.edit().putBoolean("featProbeBeforeSwitch", v).apply()
+
+    /**
+     * Вид главного экрана: [UI_SIMPLE] — одна кнопка, запасная точка и проверка связи;
+     * [UI_ADVANCED] — все вкладки, как раньше; [UI_DEFAULT] — ещё не выбирали, решает сборка
+     * (tunnel открывается упрощённым, scout — расширенным).
+     */
+    var uiMode: Int
+        get() = sp.getInt("uiMode", UI_DEFAULT)
+        set(v) = sp.edit().putInt("uiMode", v).apply()
+
+    /** Упрощённый ли экран сейчас: выбор человека, а без него — то, что задано сборкой. */
+    fun simpleUi(): Boolean = when (uiMode) {
+        UI_SIMPLE -> true
+        UI_ADVANCED -> false
+        else -> BuildConfig.DEFAULT_SIMPLE
+    }
+
+    /** Тема: [THEME_SYSTEM] — как в системе, [THEME_LIGHT] — светлая, [THEME_DARK] — тёмная. */
+    var themeMode: Int
+        get() = sp.getInt("themeMode", THEME_SYSTEM).coerceIn(THEME_SYSTEM, THEME_DARK)
+        set(v) = sp.edit().putInt("themeMode", v.coerceIn(THEME_SYSTEM, THEME_DARK)).apply()
+
+    /**
+     * Дизайн (с 1.10.49-beta7): [DESIGN_PREMIUM] — по умолчанию (так решил человек: «по умолчанию новую
+     * поставь»), [DESIGN_CLASSIC] — прежний вид; с 1.10.49-beta8 ещё [DESIGN_SOFT] («Нежный») и
+     * [DESIGN_GLASS] («Стекло»). Тема (светлая/тёмная) — отдельно, [themeMode]. Неизвестное значение
+     * (например, после отката на старую версию и обратно) — «Премиум».
+     */
+    var design: Int
+        get() = sp.getInt("design", DESIGN_PREMIUM).let { if (it in DESIGN_CLASSIC..DESIGN_GLASS) it else DESIGN_PREMIUM }
+        set(v) = sp.edit().putInt("design", if (v in DESIGN_CLASSIC..DESIGN_GLASS) v else DESIGN_PREMIUM).apply()
+
+    /** Цвет «Нежного» (с 1.10.49-beta8): номер из [Design.SOFT_TONES], по умолчанию лаванда. */
+    var softTone: Int
+        get() = sp.getInt("softTone", 0).coerceIn(0, SOFT_TONES - 1)
+        set(v) = sp.edit().putInt("softTone", v.coerceIn(0, SOFT_TONES - 1)).apply()
+
+    /** Сочетание «Стекла» (с 1.10.49-beta8): номер из [Design.GLASS_TONES], по умолчанию «Киберпанк». */
+    var glassTone: Int
+        get() = sp.getInt("glassTone", 0).coerceIn(0, GLASS_TONES - 1)
+        set(v) = sp.edit().putInt("glassTone", v.coerceIn(0, GLASS_TONES - 1)).apply()
+
+    /**
+     * Какие разделы «Настроек» раскрыты (с 1.10.49-beta5, см. [SettingsAccordion]): ключи через
+     * запятую. Пусто — все свёрнуты, видны только заголовки. С 1.10.49-beta6 здесь же ключ
+     * `apps_list` — раскрыт ли список приложений в «Маршрутах».
+     */
+    var settingsOpen: Set<String>
+        get() = sp.getString("settingsOpen", "").orEmpty()
+            .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        set(v) = sp.edit().putString("settingsOpen", v.sorted().joinToString(",")).apply()
+
+    /** Историческая отметка старого поведения; секция стратегии теперь всегда свёрнута при входе. */
+    var priorityStrategySeen: Boolean
+        get() = sp.getBoolean("priorityStrategySeen", false)
+        set(v) = sp.edit().putBoolean("priorityStrategySeen", v).apply()
 
     /** Регион выхода, определённый последним подключением (colo · страна · адрес). */
     var lastExitRegion: String
@@ -297,7 +1108,7 @@ class Prefs(private val context: Context) {
         set(v) = sp.edit().putLong("lastChangedAt", v).apply()
 
     val junkPool: List<JunkProfile>
-        get() = JunkLibrary.defaultPool().filter { it.name in enabledJunk }
+        get() = availableJunkProfiles.filter { it.name in enabledJunk }
             .ifEmpty { listOf(JunkLibrary.none()) }
 
     /**
@@ -348,35 +1159,274 @@ class Prefs(private val context: Context) {
         dev.warpscout.core.config.ConfTarget.values()[confTarget.coerceIn(0, 3)]
 
     fun routesModeName(): String = context.getString(
-        when (routesMode) {
-            1 -> R.string.routes_mode_preset
-            2 -> R.string.routes_mode_lists
-            3 -> R.string.routes_mode_manual
+        when {
+            runCatching { browserSitesActive() }.getOrDefault(false) -> R.string.routes_mode_browser
+            routesMode == 2 -> R.string.routes_mode_lists
+            routesMode == 3 -> R.string.routes_mode_manual
             else -> R.string.routes_mode_all
         }
     )
 
+    // ------------------------------------------------ браузер — только к нужным сайтам (с 1.10.35)
+    //
+    // Android решает сначала по приложению, потом по адресам, и адреса у туннеля общие для всех
+    // выбранных приложений. Поэтому «браузер — только к сайтам, Telegram — целиком» выражается так:
+    // маршруты = нужные сайты + сети выбранных приложений. Telegram, Instagram, YouTube ходят только в
+    // свои сети и идут целиком; браузеру из этих маршрутов достаются только сайты (и сайты тех же
+    // сервисов: youtube.com, instagram.com — маршруты общие). Сайты второго выхода сервис добавляет
+    // в маршруты сам. Приложения без известного сервиса при неполных маршрутах идут только к сайтам —
+    // экран об этом предупреждает (так решил человек 23.11).
+
+    /**
+     * Чьи сети нужны маршрутам: выбранные приложения в режиме «только выбранные» и (с 1.10.39)
+     * приложения с выходом «Второй выход» в любом режиме — они идут через туннель целиком.
+     */
+    fun appsForNets(): Set<String> = (if (appsMode == APPS_ONLY) appsSelected else emptySet()) + secondExitApps()
+
+    /** Списки сервисов этих приложений. */
+    fun appNetsLists(): List<String> = dev.warpscout.core.lists.AppServices.listsFor(appsForNets())
+
+    /** Подпись сетей приложений: правила сборки и списки. Изменилась — собрать заново. */
+    fun appNetsSignature(): String =
+        "v${dev.warpscout.core.lists.AllowListPlanner.VERSION};" + appNetsLists().sorted().joinToString(",")
+
+    /** Сети выбранных приложений собраны под нынешний выбор (или собирать нечего). */
+    fun appNetsReady(): Boolean = appNetsLists().isEmpty() || (appNetsText.isNotBlank() && appNetsSig == appNetsSignature())
+
+    /** Браузеры, которые реально включены в туннель при текущем режиме приложений. */
+    fun selectedBrowsers(): List<String> = when (appsMode) {
+        APPS_ONLY -> browserPackages.filter { it in appsSelected }
+        APPS_EXCEPT -> browserPackages.filter { it !in appsSelected }
+        else -> browserPackages.toList()
+    }
+
+    /** Пакеты, для которых адреса могут выбирать WARP/второй выход: браузеры плюс связанные приложения. */
+    fun addressScopedApps(): Set<String> {
+        val browserRulesOn = featBrowserSites || routesMode == 2 || routesMode == 3
+        val browsers = if (browserRulesOn) selectedBrowsers().toSet() else emptySet()
+        val includedListApps = when (appsMode) {
+            APPS_ONLY -> appsListRouteScope.intersect(appsSelected)
+            APPS_EXCEPT -> appsListRouteScope - appsSelected
+            else -> appsListRouteScope
+        }
+        return browsers + includedListApps
+    }
+
+    /** Выбранные приложения, сетей которых мы не знаем (не браузеры и не известные сервисы). */
+    fun unknownSelectedApps(): List<String> {
+        if (appsMode != APPS_ONLY) return emptyList()
+        return appsSelected.filter { pkg ->
+            dev.warpscout.core.lists.AppServices.serviceOf(pkg) == null && !Browsers.isBrowser(context, pkg)
+        }.sorted()
+    }
+
+    /** Если включён адресный режим браузеров и в «только выбранные» отмечен хотя бы один браузер,
+     * для него объединяем отмеченные списки и свои сайты независимо от основного режима адресов. */
+    fun browserSitesWanted(): Boolean =
+        selectedBrowsers().isNotEmpty() && (featBrowserSites || routesMode == 2 || routesMode == 3)
+
+    /**
+     * То же, и сети выбранных приложений собраны. Пока не собраны — по-старому (браузер целиком):
+     * иначе Telegram и YouTube остались бы без своих сетей.
+     */
+    fun browserSitesActive(): Boolean = browserSitesWanted() && appNetsReady()
+
+    /**
+     * Полный маршрут в режиме «только выбранные» включаем автоматически, если ручной или аварийный
+     * выбор может отправить приложение во второй выход. Иначе Android пропустил бы к диспетчеру только
+     * адреса из списков, а неизвестные адреса того же приложения утекали бы мимо туннеля.
+     * В режимах «все приложения» и «все, кроме» не расширяем частичные маршруты для всего набора.
+     *
+     * «Всё, кроме российских сетей» (журнал 24.11, 14:44–15:24): TikTok шёл через второй выход (Румыния),
+     * но соединения к серверам в российских сетях — кешам CDN у операторов, которые подсказывает DNS через
+     * московскую площадку WARP, — шли мимо туннеля, с российского адреса оператора.
+     */
+    fun secondWholeActive(): Boolean {
+        if (appsMode != APPS_ONLY || !secondExitOn || android.os.Build.VERSION.SDK_INT < 29) return false
+        val autoCandidate = appsSelected.any { pkg ->
+            val rule = appExits[pkg]
+            if (rule == dev.warpscout.core.tunnel.AppExit.WARP || rule == dev.warpscout.core.tunnel.AppExit.SECOND) {
+                false
+            } else {
+                val service = dev.warpscout.core.lists.AppServices.serviceOf(pkg)?.title
+                service == "Telegram" || (service != null && dev.warpscout.core.tunnel.AppAuto.covers(service))
+            }
+        }
+        if (secondExitApps().isEmpty() && !autoCandidate) return false
+        val browser = runCatching { browserSitesWanted() }.getOrDefault(false)
+        return routesMode == 1 || routesMode == 2 || routesMode == 3 || browser
+    }
+
+    /** Приложения «Второй выход» по названиям — для строки маршрутов и экрана. */
+    fun secondWholeTitles(): String {
+        val pm = context.packageManager
+        return secondExitApps().map { pkg ->
+            runCatching {
+                @Suppress("DEPRECATION")
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            }.getOrDefault(pkg)
+        }.sorted().joinToString(", ")
+    }
+
+    /** Маршруты по спискам собраны под нынешние отметки. */
+    fun listsReady(): Boolean = allowedIpsText.isNotBlank() && listsBuiltSig == listsSignature()
+
     /**
      * Что реально попадёт в `AllowedIPs`.
      *
-     * Режим 2 берёт уже собранный план (его генерирует кнопка «Собрать маршруты»: домены
-     * разворачиваются в /32 и /128 через DoH, потому что WireGuard не умеет правила по именам).
+     * Режим 2 берёт уже собранный план (его собирают «Сохранить и применить» и «Обновить списки»:
+     * домены разворачиваются в /32 и /128 через DoH, потому что WireGuard не умеет правила по именам).
      * Если плана нет — честно возвращаем «весь трафик», а не пустой конфиг, в котором ничего не едет.
      */
-    fun allowedIps(): String {
-        val plan = allowedIpsText
-        val raw = when (routesMode) {
-            1 -> dev.warpscout.core.presets.RoutePresets.BYPASS_WHITELIST_CSV
-            2 -> plan.ifBlank { "0.0.0.0/0, ::/0" }
-            3 -> plan.ifBlank { "0.0.0.0/0, ::/0" }
-            else -> "0.0.0.0/0, ::/0"
+    /**
+     * До 1.10.31 режим «вручную» брал AllowedIPs из поля CIDR (allowedIpsText). Теперь это «мои
+     * сайты»: прежний список переносится туда один раз. В нём были только адреса и подсети —
+     * маршруты готовы без сети, и туннель после обновления ведёт себя как раньше.
+     */
+    fun migrateManualRoutes() {
+        if (routesMode != 3 || tunnelSites.isNotBlank() || allowedIpsText.isBlank()) return
+        val text = allowedIpsText.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+        tunnelSites = text
+        val parsed = dev.warpscout.core.lists.SiteList.parse(text)
+        if (parsed.hosts.isEmpty() && parsed.prefixes.isNotEmpty()) {
+            tunnelSitesCidrs = dev.warpscout.core.lists.SiteList.cidrs(parsed, emptyMap()).joinToString(", ")
+            tunnelSitesSig = text.trim()
+            tunnelSitesAt = System.currentTimeMillis()
         }
-        if (enableIpv6) return raw
-        // Без IPv6-адреса в туннеле маршрут ::/0 — чёрная дыра: браузер радостно выбирает IPv6
-        // и половина сайтов «не открывается», хотя туннель поднят. Поэтому при выключенном IPv6
-        // v6-маршруты не выпускаем вовсе.
-        val v4 = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() && !it.contains(':') }
+    }
+
+    fun allowedIps(): String {
+        // Основной выход Proton: весь захваченный Android VPN-трафик должен попасть в tun,
+        // после чего сервис отправит его напрямую во второй WireGuard data plane.
+        if (primaryProton && ProtonFree.isProton(secondProtonConf)) return "0.0.0.0/0, ::/0"
+        // Полный захват выбранных приложений включается автоматически, когда нужен для второго выхода.
+        if (runCatching { secondWholeActive() }.getOrDefault(false)) return onlyUsable("0.0.0.0/0, ::/0")
+        val parts = routeParts()
+        return onlyUsable(parts.all())
+    }
+
+    /** Маршруты, которые нужны именно VpnService: плюс адреса второго выхода, чтобы браузерные
+     * соединения из выбранных списков/сайтов действительно дошли до диспетчера и выбрали выход. */
+    fun allowedIpsForTunnel(): String {
+        val base = allowedIps()
+        if (primaryProton || !secondExitOn || secondCidrs.isBlank() || addressScopedApps().isEmpty()) return base
+        return onlyUsable(dev.warpscout.core.config.SplitRoutes.union(base, secondCidrs))
+    }
+
+    /**
+     * Маршруты по режиму «Туннелирования» и сети Google для видео YouTube, которых в них нет.
+     *
+     * Сети Google (с 1.10.33) добавляются здесь, при подключении, а не только при сборке маршрутов:
+     * маршруты, собранные прежней версией, их не содержали, а пересобираются они только по
+     * «Сохранить и применить». Журнал 23.11: в режиме «сайты из списков» страница и превью YouTube
+     * грузились, а видео шло мимо туннеля — по LTE, где его замедляет оператор, — и вставало.
+     */
+    private fun routeParts(): dev.warpscout.core.config.TunnelRoutes.Parts {
+        val browser = runCatching { browserSitesActive() }.getOrDefault(false)
+        // «Мои сайты» (с 1.10.31) — их адреса; до первой сборки — весь трафик. Прежний ручной
+        // список переносится сам (см. migrateManualRoutes) — и здесь тоже: туннель может
+        // подняться после обновления раньше, чем откроют экран (автозапуск, плитка).
+        val own = when {
+            browser && tunnelSites.isNotBlank() && tunnelSitesSig != tunnelSites.trim() -> ""
+            browser -> tunnelSitesCidrs
+            routesMode == 3 -> tunnelSitesCidrs.ifBlank { migrateManualRoutes(); tunnelSitesCidrs }
+            else -> tunnelSitesCidrs
+        }
+        // Для браузера — только списки, собранные под нынешние отметки: устаревшие могли включать
+        // то, с чего галочку уже сняли.
+        val lists = if (browser && !listsReady()) "" else allowedIpsText
+        // Сети выбранных приложений (с 1.10.35): Telegram, Instagram, YouTube идут целиком, даже
+        // когда сайты выбраны не все. С 1.10.39 — и приложений с выходом «Второй выход».
+        val appNets = if (appNetsLists().isNotEmpty() && appNetsReady()) appNetsText else ""
+        return dev.warpscout.core.config.TunnelRoutes.compose(
+            mode = routesMode,
+            browser = browser,
+            lists = lists,
+            own = own,
+            preset = dev.warpscout.core.presets.RoutePresets.BYPASS_WHITELIST_CSV,
+            appNets = appNets,
+            youtube = youtubeTunneled(),
+        )
+    }
+
+    /**
+     * Без IPv6-адреса в туннеле маршрут ::/0 — чёрная дыра: браузер радостно выбирает IPv6 и
+     * половина сайтов «не открывается», хотя туннель поднят. Поэтому при выключенном IPv6
+     * v6-маршруты не выпускаем вовсе.
+     */
+    private fun onlyUsable(routes: String): String {
+        if (enableIpv6) return routes
+        val v4 = routes.split(',').map { it.trim() }.filter { it.isNotEmpty() && !it.contains(':') }
         return if (v4.isEmpty()) "0.0.0.0/0" else v4.joinToString(", ")
+    }
+
+    /**
+     * Идёт ли YouTube через туннель при маршрутах «только часть сайтов» (с 1.10.33): отмечен список
+     * YouTube, среди выбранных приложений есть YouTube или его клиент, или он есть в «моих сайтах».
+     * Тогда к маршрутам добавляются сети Google, откуда идёт видео: адреса видеосерверов выдаются
+     * под каждое видео, и заранее в список их не внести.
+     */
+    fun youtubeTunneled(): Boolean {
+        val lists = dev.warpscout.core.lists.AllowLists
+        if (routesMode == 2 || runCatching { browserSitesActive() }.getOrDefault(false)) {
+            // Пустой выбор списков сборка понимает как набор по умолчанию (см. ConfigComposer.buildPlan).
+            val block = allowBlockIds.filter { lists.byId.containsKey(it) }.ifEmpty { lists.DEFAULT_BLOCK_IDS }
+            if ("youtube" in block) return true
+        }
+        if (appsMode == APPS_ONLY && appsSelected.any { DefaultApps.isYoutube(it) }) return true
+        if (routesMode == 3 && YOUTUBE_SITE.containsMatchIn(tunnelSites)) return true
+        return false
+    }
+
+    /**
+     * Маршруты словами — строка в журнал сервиса при каждом подъёме (с 1.10.33): по ней видно, в
+     * каком режиме поднялся туннель и добавились ли сети Google для видео YouTube.
+     */
+    fun routesNote(): String {
+        if (primaryProton) return "основной выход Proton VPN: весь трафик напрямую"
+        if (runCatching { secondWholeActive() }.getOrDefault(false)) {
+            val rest = "сайты не из списков"
+            return "весь трафик выбранных приложений вместо «${routesModeName()}»: на «Второй выход» стоят " +
+                "${secondWholeTitles()} — они идут целиком; у остальных выбранных $rest идут через WARP, " +
+                "а не мимо туннеля"
+        }
+        val parts = routeParts()
+        val split = dev.warpscout.core.config.SplitRoutes
+        val name = routesModeName()
+        val full = split.prefixesOf(parts.base).any { it == "0.0.0.0/0" }
+        val usable = { list: List<String> -> list.count { enableIpv6 || !it.contains(':') } }
+        val base = when {
+            parts.browser -> name + ": " + usable(split.prefixesOf(parts.base))
+            routesMode == 0 && browserSitesWanted() -> "$name — браузер пока целиком: сети выбранных приложений ещё не собраны"
+            routesMode == 0 -> name
+            full && (routesMode == 2 || routesMode == 3) -> "$name — адреса ещё не собраны, пока весь трафик"
+            else -> name + ": " + usable(split.prefixesOf(parts.base))
+        }
+        val apps = usable(parts.apps)
+        val withApps = if (apps > 0) {
+            val titles = dev.warpscout.core.lists.AppServices.titlesFor(appsSelected).joinToString(", ")
+            "$base + сети выбранных приложений ($titles): $apps"
+        } else {
+            base
+        }
+        val added = usable(parts.video)
+        val withVideo = if (added > 0) "$withApps + сети Google для видео YouTube: $added" else withApps
+        val second = if (secondExitOn && secondCidrs.isNotBlank() && addressScopedApps().isNotEmpty()) {
+            " + адреса второго выхода для браузеров и связанных приложений: ${usable(split.prefixesOf(secondCidrs))}"
+        } else ""
+        return withVideo + second
+    }
+
+    /**
+     * Что проверять (с 1.10.30): отмеченные сервисы, свои сайты и, если включено, проверки по
+     * скачанным спискам. Один и тот же список — для подбора и для «Проверить сейчас».
+     */
+    fun availabilityChecks(): List<dev.warpscout.core.model.ResourceCheck> {
+        val chosen = availServices
+        val services = Presets.SERVICE_CHECKS.filter { it.id in chosen }
+        return services +
+            Presets.customChecks(availCustom) +
+            runCatching { listChecks() }.getOrDefault(emptyList())
     }
 
     /** Проверки по спискам: берём кеш `.lst` и превращаем в canary-запросы. */
@@ -400,16 +1450,80 @@ class Prefs(private val context: Context) {
      * который переписывается здесь при каждом изменении.
      */
     private fun pushToService() {
-        dev.warpscout.app.status.ServiceSettingsStore.write(
-            context,
-            ServiceSettings(
-                secondExitOn = secondExitOn,
-                secondConf = secondConf,
-                secondCidrs = secondCidrs,
-                appsMode = appsMode,
-                appsSelected = appsSelected.toList().sorted(),
-                failover = failoverQueue,
-            )
+        // Снимок собирается из настроек, и сборка маршрутов сама может записать настройку (перенос
+        // ручного списка, см. migrateManualRoutes) — повторный вход пропускаем: внешний вызов
+        // запишет снимок уже с перенесёнными значениями.
+        if (pushing) return
+        pushing = true
+        try {
+            dev.warpscout.app.status.ServiceSettingsStore.write(context, serviceSettings())
+        } finally {
+            pushing = false
+        }
+    }
+
+    /** Идёт запись снимка для сервиса (см. pushToService). */
+    private var pushing = false
+
+    /**
+     * Снимок для сервиса — в одном месте. Раньше он собирался здесь и ещё раз в
+     * `ServiceSettingsStore.syncFromPrefs`, и новое поле легко было добавить только в одну копию.
+     */
+    fun serviceSettings(): ServiceSettings {
+        val primaryProtonNow = primaryProton && ProtonFree.isProton(secondProtonConf)
+        val effectiveSecondConf = if (primaryProtonNow) secondProtonConf else secondConf
+        // Тройки подбора для каждой сети — сервис перебирает их сам, когда текущая точка замолчит.
+        val shortlist = runCatching { ConfigShortlist.load(context) }.getOrDefault(emptyList())
+        fun endpointsOf(group: String): List<String> = shortlist
+            .filter { ConfigShortlist.group(it.network) == group }
+            .map { it.endpoint.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        return ServiceSettings(
+            secondExitOn = secondExitOn || primaryProtonNow,
+            secondConf = effectiveSecondConf,
+            secondCidrs = if (primaryProtonNow) "0.0.0.0/0, ::/0" else secondCidrs,
+            appsMode = if (primaryProtonNow) ServiceSettings.APPS_ALL else appsMode,
+            appsSelected = if (primaryProtonNow) emptyList() else appsSelected.toList().sorted(),
+            primaryProton = primaryProtonNow,
+            failover = failoverQueue,
+            backup = backupEndpoint,
+            backupMobile = backupMobile,
+            listWifi = endpointsOf(ConfigShortlist.GROUP_WIFI),
+            listMobile = endpointsOf(ConfigShortlist.GROUP_MOBILE),
+            autoStart = featAutoStart,
+            autoStartAfterManualStop = featAutoStartAfterManualStop,
+            linkReconnect = featLinkReconnect,
+            speedAuto = featSpeedAuto,
+            freezeReconnect = featFreezeReconnect,
+            dnsInTunnel = featDnsInTunnel,
+            secondViaWarp = if (primaryProtonNow) false else secondViaWarp,
+            // Proton Free: серверы по порядку перебора; пусто — один сервер из конфига.
+            secondPeers = runCatching { SecondProton.candidates(context, this) }.getOrDefault(emptyList()),
+            // Маршруты «Туннелирования» (с 1.10.33): сервис ставит их любому конфигу при подъёме —
+            // и точке из подбора, и сохранённому для автоподъёма.
+            routes = if (primaryProtonNow) "0.0.0.0/0, ::/0" else runCatching { allowedIpsForTunnel() }.getOrDefault(""),
+            routesConfigured = true,
+            routesNote = if (primaryProtonNow) "основной выход Proton VPN — весь трафик напрямую" else runCatching { routesNote() }.getOrDefault(""),
+            abroadSearch = featAbroadSearch,
+            // «Само» у Telegram автоматически проверяет медиа и использует второй выход при отказе WARP.
+            tgSecond = secondExitOn && !primaryProtonNow,
+            // Выход по приложениям (с 1.10.39): сервис читает его при подъёме туннеля. Только
+            // действующие правила — при выключенном втором выходе их нет.
+            appExits = if (primaryProtonNow) emptyList() else dev.warpscout.core.tunnel.AppExit.encodeAll(appExitsActive()),
+            addressScopedApps = if (primaryProtonNow) emptyList() else addressScopedApps().sorted(),
+            addressScopedRouting = !primaryProtonNow,
+            // «Само» автоматически уводит новое соединение на второй выход только при отказе WARP.
+            appAuto = secondExitOn && !primaryProtonNow,
+            // Обход DPI в туннеле (с 1.10.49-beta3) рассчитан на WARP; в режиме Proton-direct его отключаем.
+            dpiBypass = featDpiBypass && !primaryProtonNow,
+            dpiPlans = if (primaryProtonNow) emptyList() else runCatching { DpiCheck.servicePlans(context) }.getOrDefault(emptyList()),
+
+            // Выбор стратегии (с 1.10.49-beta4): общая, по сервисам и своя строка ByeDPI.
+            dpiStrategy = dpiStrategy,
+            dpiOverrides = dpiOverrides,
+            dpiCustom = dpiCustom,
+            showStatusIcon = showStatusIcon,
         )
     }
 
@@ -429,16 +1543,24 @@ class Prefs(private val context: Context) {
     fun tuningSpec(): TuningSpec = TuningSpec(
         endpointSpec = endpointSpec(),
         junkProfiles = junkPool,
+        considerWhitelist = considerWhitelist,
+        whitelistForce = whitelistForce,
         net = NetSettings(attempts = attempts, timeoutMs = timeoutMs, concurrency = concurrency),
-        resources = if (checkResources) Presets.RESOURCE_CHECKS + listChecks() else emptyList(),
-        dns = Presets.DNS[dnsIndex.coerceIn(0, Presets.DNS.size - 1)].servers,
+        // С 1.10.30 — отмеченное в «Что проверять». Проверки без VPN и через туннель включаются
+        // отдельно, поэтому список нужен, если включена хоть одна из них.
+        resources = if (checkResources || verifyInTunnel) availabilityChecks() else emptyList(),
+        // Адреса выбранного DNS — с учётом найденных по имени (см. DnsBook): у «умных» DNS они
+        // меняются, а без адресов набор подставил бы пустой список.
+        dns = dnsServers(),
         mtu = mtu,
         allowedIps = allowedIps(),
         keepalive = keepalive.takeIf { it > 0 },
         enableIpv6Address = enableIpv6,
         checkBaselineResources = checkResources,
         verifyThroughTunnel = verifyInTunnel,
-        tunnelSettleMs = 8000
+        tunnelSettleMs = 8000,
+        seekAbroad = featAbroadSearch,
+        tunnelPriority = tunnelPriority
     )
 
     companion object {
@@ -451,6 +1573,28 @@ class Prefs(private val context: Context) {
         const val POOL_MASQUE = 1
         const val POOL_FULL = 2
 
+        /** Вид экрана ещё не выбирали — решает сборка (BuildConfig.DEFAULT_SIMPLE). */
+        const val UI_DEFAULT = 0
+        const val UI_SIMPLE = 1
+        const val UI_ADVANCED = 2
+
+        const val DESIGN_CLASSIC = 0
+        const val DESIGN_PREMIUM = 1
+        const val DESIGN_SOFT = 2
+        const val DESIGN_GLASS = 3
+        const val SOFT_TONES = 6
+        const val GLASS_TONES = 5
+        const val THEME_SYSTEM = 0
+        const val THEME_LIGHT = 1
+        const val THEME_DARK = 2
+
+        /** Файл отметки начальных экранов (с 1.10.44-beta6): не настройки — сброс и копия его не трогают. */
+        const val WELCOME_FILE = "warpscout_welcome"
+        private const val WELCOME_PENDING = "pending"
+
         const val MIRROR_NOTE = "Ключи берутся из публичного генератора (warp-api.cfd); вводить PrivateKey не нужно."
+
+        /** YouTube среди «моих сайтов» (с 1.10.33, см. youtubeTunneled). */
+        private val YOUTUBE_SITE = Regex("(?i)youtube|youtu\\.be|googlevideo|ytimg")
     }
 }

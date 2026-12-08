@@ -1,0 +1,92 @@
+name: stable50-vpnfix
+
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-append:
+    name: "Stable 1.10.50 VPN consent fix"
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Stable v1.10.50 source"
+        uses: actions/checkout@v5
+        with:
+          ref: v1.10.50
+          fetch-depth: 0
+
+      - name: "Patch helper from the active branch"
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+          path: patch-source
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: "Android SDK 35"
+        run: |
+          set -x
+          command -v sdkmanager || echo "sdkmanager not found in PATH"
+          sdkmanager --version || true
+          yes | sdkmanager --licenses >/tmp/sdk-licenses.log 2>&1 || echo "licenses rc=$?"
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/tmp/sdk-install.log 2>&1 || echo "install rc=$?"
+          tail -5 /tmp/sdk-install.log || true
+          ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms" || true
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: "Backport permission flow; bump install code"
+        run: python3 patch-source/tools/patch_stable50_vpn.py .
+
+      - name: "Build stable APK"
+        run: ./gradlew --no-daemon :app:assembleTunnelDebug
+
+      - name: "Verify signature and required APK"
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk -name '*tunnel*.apk' | head -1)"
+          [ -n "$APK" ] || { echo '::error::tunnel APK not found'; exit 1; }
+          APKSIGNER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
+          [ -x "$APKSIGNER" ] || APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name apksigner -type f | sort | tail -1)
+          OUT=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$OUT" | grep -qi '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' \
+            || { echo '::error::APK signing certificate mismatch'; exit 1; }
+          mkdir -p out
+          cp "$APK" out/WilyScout-1.10.50-vpnfix2.apk
+          (cd out && sha256sum WilyScout-1.10.50-vpnfix2.apk > SHA256SUMS-vpnfix2.txt)
+
+      - name: "Append without replacing existing stable assets"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          RELEASE="repos/${GITHUB_REPOSITORY}/releases/tags/v1.10.50"
+          gh api "$RELEASE" >/dev/null
+          EXISTING=$(gh api "$RELEASE" --jq '[.assets[].name] | .[]')
+          for name in WilyScout-1.10.50-vpnfix2.apk SHA256SUMS-vpnfix2.txt; do
+            if printf '%s\n' "$EXISTING" | grep -Fxq "$name"; then
+              echo "::error title=asset collision::$name already exists; refusing to overwrite it"
+              exit 1
+            fi
+          done
+          gh release upload v1.10.50 out/WilyScout-1.10.50-vpnfix2.apk out/SHA256SUMS-vpnfix2.txt
+          gh api "$RELEASE" --jq '.body' > out/release-notes.md
+          if ! grep -Fq 'WilyScout-1.10.50-vpnfix2.apk' out/release-notes.md; then
+            cat >> out/release-notes.md <<'NOTES'
+
+          **Исправленная сборка для ручной установки:** `WilyScout-1.10.50-vpnfix2.apk` (versionCode 99) включает явный запрос разрешения VPN и продолжает действие после ответа Android. Исходные APK сохранены; устанавливайте этот файл поверх. В этой сборке также отключена проверка обновления по неизменённому тегу, чтобы приложение не предлагало старый APK повторно.
+          NOTES
+            gh release edit v1.10.50 --notes-file out/release-notes.md
+          fi
+          gh release view v1.10.50 --json url,assets --jq '{url, assets: [.assets[].name]}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable50-vpnfix
+          path: out/WilyScout-1.10.50-vpnfix2.apk
+          if-no-files-found: error
