@@ -11464,6 +11464,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     )
                     refreshRouteScreen()
                     updateSimple()
+                    Toast.makeText(
+                        this,
+                        if (next) "Второй выход включён — настройки применены"
+                        else "Второй выход отключён — настройки применены",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 },
                 onGroupClick = { pkgs ->
                     routeScreen?.dismiss()
