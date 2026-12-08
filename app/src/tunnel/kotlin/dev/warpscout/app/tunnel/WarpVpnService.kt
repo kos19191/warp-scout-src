@@ -1089,7 +1089,7 @@ class WarpVpnService : VpnService() {
             TunnelDebug.stage("UDP handshake не прошёл — пробую MASQUE TCP fallback (TCP 443, whitelisted SNI)…")
 
             // Освобождаем UDP-ресурсы этой попытку
-            runCatching { tunnelPlane?.stop() }
+            runCatching<Unit> { tunnelPlane?.stop() }
             runCatching { udpSocket?.close() }
             synchronized(life) {
                 udpSocket = null
@@ -1598,7 +1598,7 @@ class WarpVpnService : VpnService() {
         if (!committed) {
             // Пока собирали data tunnelPlane, попытку закрыли или сменили. Всё созданное здесь — наше, и
             // закрыть его должны мы: closeAll() другого потока этих объектов уже не увидит.
-            runCatching { tunnelPlane.stop() }
+            runCatching<Unit> { tunnelPlane.stop() }
             synchronized(life) {
                 if (tun === pfd) tun = null
                 if (udpSocket === socket) udpSocket = null
