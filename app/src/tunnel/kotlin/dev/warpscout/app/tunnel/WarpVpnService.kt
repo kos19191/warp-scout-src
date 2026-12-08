@@ -843,7 +843,7 @@ class WarpVpnService : VpnService() {
             // «Выключить» нажал человек (кнопка, плитка, «Отключить» в уведомлении) — запоминаем:
             // после этого ничто не включает туннель само. Остановки перебора точек и подбора
             // приходят без этой отметки: за ними сразу следует новый старт.
-            if (intent?.getBooleanExtra(EXTRA_BY_USER, false) == true) {
+            if (intent?.getBooleanExtra(WarpVpnServiceCompanion.EXTRA_BY_USER, false) == true) {
                 // Повторное «Выключить» по уже выключенному (перебор точек в интерфейсе страхуется
                 // им после отмены) в журнал вторую одинаковую строку не пишет.
                 val already = TunnelState.stoppedByUser && !TunnelState.wanted && !TunnelState.up && !TunnelState.busy
@@ -869,7 +869,7 @@ class WarpVpnService : VpnService() {
         // Старт из перебора точек, а туннель уже после начала подключения выключили вручную
         // (плитка, «Отключить» в уведомлении): старт разминулся с выключением и опоздал. Раньше он
         // проходил и снимал отметку «выключил сам» — туннель включался вопреки человеку.
-        val requestedAt = intent?.getLongExtra(EXTRA_REQUESTED_AT, 0L) ?: 0L
+        val requestedAt = intent?.getLongExtra(WarpVpnServiceCompanion.EXTRA_REQUESTED_AT, 0L) ?: 0L
         if (intent?.action == WarpVpnServiceCompanion.ACTION_START && requestedAt > 0L && TunnelState.stoppedByUserAt >= requestedAt) {
             TunnelDebug.stage("старт пропущен: туннель выключили вручную уже после начала подключения")
             if (plane == null && !starting) runCatching { stopSelf(startId) }
@@ -909,7 +909,7 @@ class WarpVpnService : VpnService() {
                 "система перезапустила сервис — поднимаю последнюю рабочую конфигурацию (${endpointOf(lastWorking) ?: "точка не указана"})"
             )
         }
-        val explicit = lastWorking ?: intent?.getStringExtra(EXTRA_CONF)?.takeIf { it.isNotBlank() }
+        val explicit = lastWorking ?: intent?.getStringExtra(WarpVpnServiceCompanion.EXTRA_CONF)?.takeIf { it.isNotBlank() }
         // Без конфига приходят перезапуск системой (null), «Постоянный VPN» из настроек Android и
         // автоподъём после загрузки/обновления. Раньше всё это кончалось «нет конфигурации —
         // запуск пропущен», и туннель не возвращался. Теперь поднимаем последнюю рабочую
@@ -939,7 +939,7 @@ class WarpVpnService : VpnService() {
         lastStartId = startId
         // Проверочный подъём подбора (см. startAndWait): ему не нужен автозамер скорости — он
         // мерит сам, и два замера разом мешали бы друг другу.
-        quietSession = explicit != null && intent?.getBooleanExtra(EXTRA_QUIET, false) == true
+        quietSession = explicit != null && intent?.getBooleanExtra(WarpVpnServiceCompanion.EXTRA_QUIET, false) == true
         // Подключение по кнопке/плитке — не автопереподъём: при неудаче сервис снимает себя, как
         // и раньше, иначе следующее ручное нажатие упрётся в «уже поднимается». Исключение —
         // старт без перебора в интерфейсе: мёртвую точку там меняет сам сервис (см. superviseStart).
@@ -3402,7 +3402,7 @@ class WarpVpnService : VpnService() {
             this, code,
             Intent(this, WarpVpnService::class.java).apply {
                 action = act
-                putExtra(EXTRA_NET, net)
+                putExtra(WarpVpnServiceCompanion.EXTRA_NET, net)
             },
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
@@ -3440,7 +3440,7 @@ class WarpVpnService : VpnService() {
      */
     private fun handleTelegramAnswer(intent: Intent, startId: Int) {
         val switch = intent.action == WarpVpnServiceCompanion.ACTION_TG_SWITCH
-        val net = intent.getStringExtra(EXTRA_NET).orEmpty().ifBlank { tgAskNet }.ifBlank { memoryNetKind() }
+        val net = intent.getStringExtra(WarpVpnServiceCompanion.EXTRA_NET).orEmpty().ifBlank { tgAskNet }.ifBlank { memoryNetKind() }
         runCatching { TelegramChoiceMemory.note(this, net, if (switch) TelegramChoice.SECOND else TelegramChoice.STAY) }
         clearTelegramAsk()
         val running = plane != null && worker?.isAlive == true && TunnelState.up
@@ -4363,8 +4363,8 @@ class WarpVpnService : VpnService() {
      * (`TunnelStatus.probe`) с номером запроса.
      */
     private fun handleProbe(intent: Intent, startId: Int) {
-        val id = intent.getLongExtra(EXTRA_PROBE_ID, 0L)
-        val line = intent.getStringExtra(EXTRA_ENDPOINT).orEmpty().trim()
+        val id = intent.getLongExtra(WarpVpnServiceCompanion.EXTRA_PROBE_ID, 0L)
+        val line = intent.getStringExtra(WarpVpnServiceCompanion.EXTRA_ENDPOINT).orEmpty().trim()
         val target = parseEndpoint(line)
         val cfg = lastConfigText?.let { text -> runCatching { WgConf.toWarpConfig("WARP", text) }.getOrNull() }
         val peer = cfg?.let { c -> runCatching { Crypto.unBase64(c.account.peerPublicB64) }.getOrNull() }
@@ -4831,7 +4831,7 @@ class WarpVpnService : VpnService() {
             this, 1,
             Intent(this, WarpVpnService::class.java).apply {
                 action = WarpVpnServiceCompanion.ACTION_STOP
-                putExtra(EXTRA_BY_USER, true)
+                putExtra(WarpVpnServiceCompanion.EXTRA_BY_USER, true)
             },
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
