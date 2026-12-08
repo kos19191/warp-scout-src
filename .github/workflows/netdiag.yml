@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-netdiag:
@@ -57,3 +57,18 @@ jobs:
           name: WilyDiag-1.0.1-APK
           path: out-netdiag/*
           retention-days: 30
+
+      - name: "Обновить черновик GitHub Release"
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release edit netdiag-android \
+            --draft \
+            --prerelease \
+            --title "WilyDiag 1.0.1 (Android — диагностика VK, Wi-Fi и сервисов)" \
+            --notes-file netdiag/RELEASE_NOTES.md
+          gh release upload netdiag-android \
+            out-netdiag/WilyDiag-1.0.1.apk \
+            out-netdiag/SHA256SUMS.txt \
+            --clobber
