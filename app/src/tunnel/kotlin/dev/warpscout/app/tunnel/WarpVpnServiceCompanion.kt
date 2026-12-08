@@ -99,7 +99,7 @@ object WarpVpnServiceCompanion {
 
     /** Сеть, на которой туннель последний раз поднялся (Network.networkHandle; 0 — не поднимался). */
     @Volatile
-    private var lastUpNetHandle = 0L
+    internal var lastUpNetHandle = 0L
 
     /** Сколько держать прежний tun, если новый так и не поднялся (см. parkTun). */
     private const val PARK_MAX_MS = 20_000L
@@ -182,7 +182,7 @@ object WarpVpnServiceCompanion {
     private const val BYPASS_WARP_NOTE = "ответ пришёл мимо WARP"
 
     /** Ночная диагностика: первые 10 минут после подъёма, затем раз в полчаса. */
-    private const val WIFI_DIAGNOSTIC_FIRST_MS = 10 * 60_000L
+    internal const val WIFI_DIAGNOSTIC_FIRST_MS = 10 * 60_000L
     private const val WIFI_DIAGNOSTIC_INTERVAL_MS = 30 * 60_000L
     private const val WIFI_DIAGNOSTIC_WAKE_MS = 45_000L
     private const val WIFI_DIAGNOSTIC_BYTES = 128 * 1024
