@@ -56,4 +56,41 @@ class DesktopStoreAndBackupTest {
         assertEquals(shortlist, restored.shortlist)
         assertEquals(shortlist.first().confText, storeB.loadActiveConfigText())
     }
+
+    /**
+     * «Сбросить всё» (1.10.72): после сброса приложение выглядит как после установки, но скачанный
+     * кеш списков и резервные копии остаются — их повторная загрузка стоит минут.
+     */
+    @Test
+    fun `reset returns every setting to defaults and keeps cached data`(@TempDir tmp: File) {
+        val store = DesktopStore(DesktopPaths(File(tmp, "app")))
+        store.saveSettings(
+            DesktopSettings(
+                theme = ThemeMode.LIGHT,
+                routeMode = RouteMode.LISTS,
+                selectedBlockListIds = listOf("youtube"),
+                secondExitEnabled = true,
+                secondExitConf = "[Interface]\nPrivateKey = A\n",
+                secondExitDomains = "chatgpt.com",
+                secondExitListIds = listOf("openai"),
+                ownSitesTunnel = "rutracker.org",
+                ownSitesTrackers = true
+            )
+        )
+        store.saveShortlist(
+            listOf(ShortlistEntry("162.159.192.1:2408", "tls-fixed", 95, 8, 9, 1700000000000L, "[Interface]\n"))
+        )
+        store.saveActiveConfigText("[Interface]\nPrivateKey = A\n")
+        // «Данные»: кеш списков и резервная копия — их сброс не должен удалять.
+        dev.warpscout.core.lists.FileListStore(store.paths.listsDir).write("youtube", "youtube.com")
+        val backup = File(tmp, "backup.json").also { it.writeText("{}") }
+
+        store.resetToDefaults()
+
+        assertEquals(DesktopSettings(), store.loadSettings(), "все настройки должны вернуться к значениям по умолчанию")
+        assertTrue(store.loadShortlist().isEmpty(), "Топ-3 очищается")
+        assertEquals(null, store.loadActiveConfigText(), "активный конфиг удаляется")
+        assertEquals("youtube.com", dev.warpscout.core.lists.FileListStore(store.paths.listsDir).read("youtube"), "кеш списков остаётся")
+        assertTrue(backup.exists(), "резервные копии остаются")
+    }
 }

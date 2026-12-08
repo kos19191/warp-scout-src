@@ -52,6 +52,7 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
     val s = state.settings
     var showImportDialog by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
+    var showResetDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -779,6 +780,72 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
                 }
             }
         }
+
+        // --- 6. Сброс всего (1.10.72) ---
+        // Раньше, чтобы вернуть приложение в рабочее состояние после экспериментов, приходилось по
+        // одному выключать второй выход, стирать свои сайты, менять маршруты и тему — и легко было
+        // забыть что-то одно, а потом искать, почему «опять не работает».
+        WarpCard(borderColor = warp.error.copy(alpha = 0.45f)) {
+            SectionHeader(
+                title = "Сброс к настройкам по умолчанию",
+                subtitle = "Настройки, выходы, списки и свои сайты — как после установки."
+            )
+            Text(
+                "Журналы, скачанные списки allow-domains и резервные копии не удаляются.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = { showResetDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, warp.error.copy(alpha = 0.6f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = warp.error)
+            ) {
+                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Сбросить всё", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            icon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = warp.error) },
+            title = { Text("Сбросить всё к настройкам по умолчанию?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Вернётся как после установки:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    Text(
+                        "• пресет «Обход РФ» и маршруты;\n" +
+                            "• второй выход: выключен, .conf и выбранные категории стёрты;\n" +
+                            "• свои сайты и встроенный список трекеров;\n" +
+                            "• выбранные списки категорий;\n" +
+                            "• тема, оформление, размер интерфейса, трей, автозапуск, расписание;\n" +
+                            "• DNS, MTU, keepalive, IPv6, ByeDPI и прочее;\n" +
+                            "• Топ-3 и активный конфиг.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Не удаляются: журналы, скачанные списки и резервные копии. Туннель будет выключен.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        controller.resetToDefaults()
+                        showResetDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = warp.error, contentColor = Color.White)
+                ) { Text("Сбросить всё") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetDialog = false }) { Text("Отмена") }
+            }
+        )
     }
 
     if (showImportDialog) {

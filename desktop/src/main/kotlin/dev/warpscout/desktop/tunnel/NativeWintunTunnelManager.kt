@@ -1327,7 +1327,9 @@ class NativeWintunTunnelManager(
             val probes = listOf(
                 "YouTube" to "https://www.youtube.com/",
                 "Telegram" to "https://web.telegram.org/a/",
-                "Discord" to "https://discord.com/api/v9/gateway"
+                // discord.com/api/... отвечает 403 без авторизации — это не блокировка, а норма,
+                // и в журнале 12 выглядело как «Discord не открылся». Берём главную страницу.
+                "Discord" to "https://discord.com/"
             )
             val parts = ArrayList<String>(probes.size)
             val failed = ArrayList<String>(2)

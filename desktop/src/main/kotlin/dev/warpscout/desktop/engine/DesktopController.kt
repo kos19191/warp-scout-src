@@ -906,6 +906,49 @@ class DesktopController(
         appendLog("Список Топ-3 очищен")
     }
 
+    /**
+     * «Сбросить всё» из настроек: настройки, выходы, списки и свои сайты — к значениям после установки.
+     *
+     * Повод: чтобы вернуть приложение в рабочее состояние после экспериментов, приходилось по
+     * одному выключать второй выход, чистить свои сайты, менять маршруты и темы — и легко забыть
+     * что-то одно, а потом искать, почему «опять не работает».
+     *
+     * Туннель гасим: после сброса маршруты другие, и оставлять старое подключение — значит
+     * показывать на экране одно, а применять другое. Журналы, скачанные списки и резервные
+     * копии не трогаем — это данные, а не настройки.
+     */
+    fun resetToDefaults() {
+        if (currentTunnelBusy) {
+            showBanner("Идёт подключение — дождитесь его окончания и повторите", isError = true)
+            return
+        }
+        val wasUp = currentTunnelUp
+        if (wasUp) disconnect()
+        runCatching { store.resetToDefaults() }
+        _state.update {
+            it.copy(
+                settings = DesktopSettings(),
+                shortlist = emptyList(),
+                activeConfText = null,
+                resourceResults = emptyList(),
+                dnsChecks = emptyList(),
+                cachedListStamps = emptyMap(),
+                listsStatus = "",
+                secondExitStatus = "",
+                ownSitesStatus = "",
+                protonStatus = "",
+                protonNeedsTwoFactor = false,
+                scanStep = ""
+            )
+        }
+        appendLog(
+            "[сброс] Все настройки, выходы (второй выход, .conf, свои сайты) и списки возвращены " +
+                "к значениям по умолчанию" + if (wasUp) " · туннель выключен" else "",
+            LogLevel.OK
+        )
+        showBanner("Всё сброшено: настройки, выходы и списки — по умолчанию")
+    }
+
     fun cancelScan() {
         scanCancel.set(true)
         appendLog("Останавливаю подбор по запросу пользователя…", LogLevel.WARN)

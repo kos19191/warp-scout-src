@@ -55,6 +55,20 @@ class DesktopStore(val paths: DesktopPaths) {
         writeAtomic(paths.activeConfFile, confText)
     }
 
+    /**
+     * Сброс к состоянию «как после установки»: настройки, Топ-3 и активный конфиг.
+     *
+     * Что остаётся: скачанный кеш списков allow-domains (это данные, а не настройки — иначе после
+     * сброса пришлось бы минутами ждать загрузки десятков списков), журналы, резервные копии и
+     * кеш аккаунта WARP (иначе пришлось бы регистрировать новое устройство).
+     */
+    fun resetToDefaults() {
+        paths.ensureDirs()
+        saveSettings(DesktopSettings())
+        saveShortlist(emptyList())
+        runCatching { paths.activeConfFile.delete() }
+    }
+
     fun exportBackup(targetFile: File): BackupSummary {
         val settings = loadSettings()
         val shortlist = loadShortlist()
