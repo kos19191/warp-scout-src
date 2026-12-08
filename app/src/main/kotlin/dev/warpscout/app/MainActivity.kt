@@ -11173,9 +11173,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.textEndpointNow.setBackgroundResource(ripple.resourceId)
         s.simpleRouteCard.setOnClickListener { showRouteScreen() }
         s.simpleSecondOff.setOnClickListener {
+            binding.switchSecondExit.isChecked = false
             prefs.secondExitOn = false
             TunnelDebug.stage("второй выход: отключён пользователем с главного экрана")
-            applySettingsToService()
             updateSimple()
         }
         binding.btnTunnel.visibility = if (premium) View.GONE else View.VISIBLE
