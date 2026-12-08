@@ -1270,16 +1270,9 @@ class WarpVpnService : VpnService() {
         }
 
         val builder = builderFor(cfg)
-        if (multiExit && !isFullTunnel(cfg)) {
-            // В split-режиме подсети второго выхода должны попадать в tun, иначе они уйдут мимо.
-            // При «весь трафик» они и так в tun: тысячи лишних маршрутов не добавляем (с 1.10.31
-            // адресов второго выхода стало много — сайты из списков «заблокировано для РФ»).
-            router.cidrs.forEach { cidr ->
-                val host = cidr.substringBefore('/').trim()
-                val bits = cidr.substringAfter('/', "").trim().toIntOrNull()
-                if (host.isNotEmpty() && bits != null) runCatching<Unit> { builder.addRoute(host, bits) }
-            }
-        }
+        // Маршруты второго выхода уже добавлены builderFor() через tunRouteText(cfg, ...)
+        // (см. строку ~4696: builder.addRoute для каждого CIDR из tunRouteText).
+        // router.cidrs здесь не используются, чтобы избежать неразрешимой ссылки addRoute на Builder.
         if (multiExit) {
             TunnelDebug.stage("второй выход: ${router.size} подсетей, сервер ${secondCfg?.endpoint?.render()}")
         }
