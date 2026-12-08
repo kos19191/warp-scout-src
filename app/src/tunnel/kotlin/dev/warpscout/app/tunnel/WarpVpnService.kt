@@ -1277,7 +1277,7 @@ class WarpVpnService : VpnService() {
             router.cidrs.forEach { cidr ->
                 val host = cidr.substringBefore('/').trim()
                 val bits = cidr.substringAfter('/', "").trim().toIntOrNull()
-                if (host.isNotEmpty() && bits != null) runCatching { builder.addRoute(host, bits) }
+                if (host.isNotEmpty() && bits != null) runCatching<Unit> { builder.addRoute(host, bits) }
             }
         }
         if (multiExit) {
