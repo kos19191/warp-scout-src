@@ -918,6 +918,20 @@ class NativeWintunTunnelManager(
                     if (info.isRussianColo) {
                         onLog("Внимание: трафик выходит через российский узел Cloudflare (${info.colo}) — часть сервисов (Telegram и др.) может ограничиваться. Попробуйте переключить точку (Топ-3) на зарубежный узел (ARN/HEL/FRA).")
                     }
+                    // 1.10.71: Cloudflare определяет страну по адресу выхода. Если сайт видит
+                    // российский адрес, Google/Cloudflare отдают российские кэши — такие адреса
+                    // в наши таблицы не попадают и уходят напрямую, где провайдер их и режет.
+                    // Именно так «YouTube не открывается» при формально поднятом туннеле.
+                    // Только для второго выхода и только когда запрос шёл мимо WARP: у самого WARP
+                    // loc — всегда страна пользователя, и предупреждение было бы шумом на каждом
+                    // подключении.
+                    if (info.loc.equals("RU", ignoreCase = true) && !info.warpOn && snapshot.secondExitActive) {
+                        onLog(
+                            "Внимание: сайты видят выход как российский (loc=RU${if (info.colo.isNotBlank()) ", ${info.colo}" else ""}) — " +
+                                "YouTube, Telegram и подобные через него могут не открываться. " +
+                                "Верните их категории в WARP или возьмите другой сервер второго выхода."
+                        )
+                    }
                     update { cur ->
                         cur.copy(
                             exitInfo = info,
@@ -1264,6 +1278,10 @@ class NativeWintunTunnelManager(
                         secondExitCheckText = text
                     )
                 }
+                // 1.10.71: chatgpt.com — ещё не доказательство, что через выход открываются
+                // YouTube и Telegram. Раньше проверялся только он, поэтому «ОК» в интерфейсе
+                // стояло и тогда, когда у пользователя не открывалось ничего.
+                probeSecondExitSites()
                 return true
             }
 
@@ -1293,5 +1311,60 @@ class NativeWintunTunnelManager(
             return false
         }
         return false
+    }
+
+    /**
+     * Проверяет через второй выход то, ради чего его обычно и включают: YouTube, Telegram, Discord.
+     *
+     * Зачем отдельно. Проверка выхода смотрит только `chatgpt.com`: он открывается и тогда, когда
+     * выход виден российским, — а YouTube с Telegram в этом случае не открываются вовсе, и в
+     * журнале не остаётся ни строчки о причине. Здесь каждый сайт получает вердикт: ок, HTTP-код,
+     * молчание или «идёт мимо выхода» (значит, его адреса не попали в таблицу).
+     */
+    private fun probeSecondExitSites() {
+        if (cancelRequested.get() || !snapshot.secondExitActive) return
+        scheduler.execute {
+            val probes = listOf(
+                "YouTube" to "https://www.youtube.com/",
+                "Telegram" to "https://web.telegram.org/a/",
+                "Discord" to "https://discord.com/api/v9/gateway"
+            )
+            val parts = ArrayList<String>(probes.size)
+            val failed = ArrayList<String>(2)
+            for ((name, url) in probes) {
+                if (cancelRequested.get() || !snapshot.secondExitActive) return@execute
+                val host = runCatching { java.net.URI(url).host }.getOrNull() ?: continue
+                // Резолвим только DoH: системный DNS в РФ отдаёт подменённые адреса, и вердикт
+                // «мимо выхода» тогда был бы про подмену, а не про маршрут.
+                val ips = runCatching {
+                    SecondExitCatalog.resolveMultiSource(host, includeIpv6 = false, includeSystemDns = false)
+                }.getOrDefault(emptyList())
+                val router = activeExitRouterRef.get()
+                val toExit = ips.count { ip -> ExitRouter.ipBytes(ip)?.let { router.route(it) == 1 } == true }
+                if (ips.isNotEmpty() && toExit == 0) {
+                    parts += "$name: адреса ${ips.take(2).joinToString(", ")} идут мимо выхода"
+                    continue
+                }
+                val t0 = System.currentTimeMillis()
+                val resp = runCatching { HttpClient(timeoutMs = 6000).get(url) }.getOrNull()
+                val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                val ok = resp != null && resp.status in 200..399
+                if (ok) {
+                    parts += "$name: ок ($ms мс)"
+                } else {
+                    parts += "$name: не открылся (" + (resp?.let { "HTTP ${it.status}" } ?: "нет ответа") + ")"
+                    failed += name
+                }
+            }
+            if (parts.isEmpty()) return@execute
+            onLog("[Второй выход] Сайты через выход: ${parts.joinToString(" · ")}")
+            if (failed.isNotEmpty()) {
+                onLog(
+                    "[Второй выход] ${failed.joinToString(", ")} не открываются через этот выход — " +
+                        "верните их категории в WARP (Маршруты → списки для WARP) или возьмите другой сервер: " +
+                        "сайт видит адрес этого выхода, и часть сервисов на нём не работает"
+                )
+            }
+        }
     }
 }

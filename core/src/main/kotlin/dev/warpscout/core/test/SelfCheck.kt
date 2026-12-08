@@ -133,6 +133,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("скорость через туннель, DNS и две тройки (1.10.28)") {
             speedAndDns()
         }
+        section("проверка сайтов: что именно не открылось (1.10.71)") {
+            siteCheckReportChecks()
+        }
         section("данные после рукопожатия и очередь (1.10.29)") {
             dataProbeChecks()
         }
@@ -3328,6 +3331,37 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val rr = resources.checkAll(dev.warpscout.core.presets.Presets.RESOURCE_CHECKS.take(4), 4)
         rr.forEach { println("    ${it.check.name}: ok=${it.ok} status=${it.status} err=${it.errorClass} ${it.elapsedMs}мс") }
         check("ресурсы: контроль-точка доступна", rr.firstOrNull()?.ok == true, "даже базовый сайт недоступен из этой сети")
+    }
+
+    /**
+     * Проверка сайтов: «не открылось 8 из 10» — не ответ. Строка должна называть сайт и причину
+     * (таймаут, HTTP-код, отравленный DNS) — иначе на вопрос «почему не работает YouTube»
+     * приложение отвечает цифрой (1.10.71).
+     */
+    private fun siteCheckReportChecks() {
+        val siteChecks = dev.warpscout.core.presets.Presets.RESOURCE_CHECKS
+        val youtube = siteChecks.first { it.name == "YouTube" }
+        val timeout = dev.warpscout.core.model.ResourceResult(youtube, ok = false, errorClass = "SocketTimeoutException")
+        val forbidden = dev.warpscout.core.model.ResourceResult(youtube, ok = false, status = 403)
+        val fine = dev.warpscout.core.model.ResourceResult(youtube, ok = true, status = 200)
+        val report = dev.warpscout.core.net.SiteCheckReport
+        expect("проверка сайтов: таймаут назван таймаутом", report.reason(timeout), "таймаут")
+        expect("проверка сайтов: HTTP-код попадает в причину", report.reason(forbidden), "HTTP 403")
+        expect("проверка сайтов: у открывшегося сайта причина «ок»", report.reason(fine), "ок")
+        val line = report.line(listOf(fine, timeout, forbidden))
+        check("проверка сайтов: в строке есть счёт и виновники",
+            line.contains("открылось 1 из 3") && line.contains("YouTube — таймаут"))
+        val poisonedDns = dev.warpscout.core.net.DnsCheck(
+            domain = "youtube.com",
+            system = listOf("82.112.1.1"),
+            cloudflareDoH = listOf("142.250.1.1"),
+            googleDoH = emptyList(),
+            verdict = dev.warpscout.core.net.DnsVerdict.DIFFERENT
+        )
+        check("проверка сайтов: подмена DNS видна в строке про домен",
+            report.dnsLine(poisonedDns).contains("youtube.com") && report.dnsLine(poisonedDns).contains("подмена"))
+        val clean = poisonedDns.copy(verdict = dev.warpscout.core.net.DnsVerdict.SAME)
+        check("проверка сайтов: чистый DNS так и назван", report.dnsLine(clean).contains("совпадает"))
     }
 
     /**
