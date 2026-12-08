@@ -3614,7 +3614,7 @@ class WarpVpnService : VpnService() {
     private fun wifiDiagnosticPendingIntent(): android.app.PendingIntent? = runCatching {
         android.app.PendingIntent.getService(
             this,
-            WIFI_DIAGNOSTIC_REQUEST,
+            WarpVpnServiceCompanion.WIFI_DIAGNOSTIC_REQUEST,
             Intent(this, WarpVpnService::class.java).apply { action = WarpVpnServiceCompanion.ACTION_WIFI_DIAGNOSTIC },
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
@@ -4404,7 +4404,7 @@ class WarpVpnService : VpnService() {
         val why = when {
             intent == null -> "система перезапустила сервис"
             action == VpnService.SERVICE_INTERFACE -> "постоянный VPN (настройки Android)"
-            action == WarpVpnServiceCompanion.ACTION_AUTOSTART -> intent?.getStringExtra(EXTRA_REASON) ?: "автоподъём"
+            action == WarpVpnServiceCompanion.ACTION_AUTOSTART -> intent?.getStringExtra(WarpVpnServiceCompanion.EXTRA_REASON) ?: "автоподъём"
             else -> return null
         }
         if (TunnelState.stoppedByUser) {
