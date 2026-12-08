@@ -20,7 +20,11 @@ import dev.warpscout.app.databinding.ScreenRouteBinding
  * маршрута и какие приложения через какой выход идут. Кнопка на схеме запускает новый подбор;
  * состояние маршрута считает главный экран ([Info]) — тем же кодом, что и строку «где мы».
  */
-class RouteScreen(private val activity: Activity, private val onScan: () -> Unit) {
+class RouteScreen(
+    private val activity: Activity,
+    private val onScan: () -> Unit,
+    private val onGroupClick: (Int) -> Unit = {}
+) {
 
     /** Группа приложений у одного выхода. [kind] — [KIND_SECOND], [KIND_WARP] или [KIND_DIRECT]. */
     class Group(val kind: Int, val title: String, val sub: String, val pkgs: List<String>)
@@ -243,6 +247,7 @@ class RouteScreen(private val activity: Activity, private val onScan: () -> Unit
         val row = LinearLayout(ctx)
         row.orientation = LinearLayout.HORIZONTAL
         row.setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
+        row.setOnClickListener { onGroupClick(g.kind) }
         val tag = TextView(ctx)
         val color = when (g.kind) {
             KIND_SECOND -> pal.accent

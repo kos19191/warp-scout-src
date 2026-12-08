@@ -11172,6 +11172,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.textEndpointNow.setOnClickListener { showRouteScreen() }
         binding.textEndpointNow.setBackgroundResource(ripple.resourceId)
         s.simpleRouteCard.setOnClickListener { showRouteScreen() }
+        s.simpleSecondOff.setOnClickListener {
+            prefs.secondExitOn = false
+            TunnelDebug.stage("второй выход: отключён пользователем с главного экрана")
+            applySettingsToService()
+            updateSimple()
+        }
         binding.btnTunnel.visibility = if (premium) View.GONE else View.VISIBLE
         if (!premium) return
 
@@ -11202,6 +11208,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         s.simpleRate.setTextSize(sp, 14f)
         s.simpleWhere.visibility = View.GONE
         s.simpleRouteCard.visibility = View.VISIBLE
+        s.simpleSecondOff.visibility = if (prefs.secondExitOn && !engine.running) View.VISIBLE else View.GONE
         s.simpleTunnelIcon.visibility = View.VISIBLE
         s.simpleBackupIcon.visibility = View.VISIBLE
         for (title in listOf(s.simpleTunnelTitle, s.simpleBackupTitle)) {
@@ -11443,10 +11450,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun showRouteScreen() {
         runCatching {
             routeScreen?.dismiss()
-            val screen = RouteScreen(this) {
-                showPage(TAB_START)
-                startScan(autoConnect = true)
-            }
+            val screen = RouteScreen(
+                this,
+                onScan = {
+                    showPage(TAB_START)
+                    startScan(autoConnect = true)
+                },
+                onGroupClick = {
+                    routeScreen?.dismiss()
+                    showAppsSheet()
+                }
+            )
             routeScreen = screen
             screen.show(routeInfo())
         }.onFailure { t ->
