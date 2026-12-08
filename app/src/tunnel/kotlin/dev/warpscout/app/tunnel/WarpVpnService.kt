@@ -2674,7 +2674,7 @@ class WarpVpnService : VpnService() {
                 if (!quietSession && result.web == TunnelStatus.LINK_OK && linkAlive(myEpoch)) {
                     runCatching { appAutoAfterLink(myEpoch, site) }
                 }
-                if (!quietSession && why == "открыт экран" && linkAlive(myEpoch)) {
+                if (!quietSession && reason == "открыт экран" && linkAlive(myEpoch)) {
                     runCatching {
                         val vkMain = probeVkUrl("https://vk.ru/")
                         val vkApi = probeVkUrl("https://api.vk.com/method/utils.getServerTime")
