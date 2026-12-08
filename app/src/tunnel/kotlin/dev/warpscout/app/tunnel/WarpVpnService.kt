@@ -1269,7 +1269,7 @@ class WarpVpnService : VpnService() {
             TunnelDebug.stage("Telegram: выбран «Второй выход», но второго выхода в этой сессии нет — Telegram идёт через WARP")
         }
 
-        val builder = builderFor(cfg)
+        val builder: android.net.VpnService.Builder = builderFor(cfg)
         // Маршруты второго выхода уже добавлены builderFor() через tunRouteText(cfg, ...)
         // (см. строку ~4696: builder.addRoute для каждого CIDR из tunRouteText).
         // router.cidrs здесь не используются, чтобы избежать неразрешимой ссылки addRoute на Builder.
