@@ -1078,7 +1078,7 @@ class WarpVpnService : VpnService() {
          * Переключается на MASQUE TCP 443 (WireGuard-over-TLS с whitelisted SNI).
          * Вызывается либо сразу при старте (whitelistForce или whitelistConsider + UNCLEAR),
          * либо после неудачного UDP-handshake на мёртвой точке.
-         * Возвращает true — новый plane уже поднят, false — fallback не удался, идем в fail().
+         * Возвращает true — новый tunnelPlane уже поднят, false — fallback не удался, идем в fail().
          *
          * TCP-канал считается рабочим только после настоящего handshake и проверки данных
          * (dataGate сработает через watch-поток, т.к. onTunnelUp считает тот же handshake latch).
@@ -1089,7 +1089,7 @@ class WarpVpnService : VpnService() {
             TunnelDebug.stage("UDP handshake не прошёл — пробую MASQUE TCP fallback (TCP 443, whitelisted SNI)…")
 
             // Освобождаем UDP-ресурсы этой попытку
-            runCatching { plane?.stop() }
+            runCatching { tunnelPlane?.stop() }
             runCatching { udpSocket?.close() }
             synchronized(life) {
                 udpSocket = null
@@ -1115,11 +1115,11 @@ class WarpVpnService : VpnService() {
             TunnelDebug.stage("MASQUE: TCP fallback не поддерживается в этой сборке — возвращаемся к обычному режиму")
             return false
         }
-        // Остатки прошлой попытки (plane, сокет, tun) закрываем до новой. startVpn не должен
-        // поднимать второй data plane рядом с первым: в журнале 23:14:01 два переподъёма подряд
-        // оставили в одном экземпляре два plane (эпохи 73 и 74), и первый, никому не нужный, ещё
+        // Остатки прошлой попытки (tunnelPlane, сокет, tun) закрываем до новой. startVpn не должен
+        // поднимать второй data tunnelPlane рядом с первым: в журнале 23:14:01 два переподъёма подряд
+        // оставили в одном экземпляре два tunnelPlane (эпохи 73 и 74), и первый, никому не нужный, ещё
         // долго слал свои rekey на том же ключе.
-        if (plane != null || tun != null || udpSocket != null) closeAll(handover = true)
+        if (tunnelPlane != null || tun != null || udpSocket != null) closeAll(handover = true)
         starting = true
         // Экземпляр сервиса переиспользуется: без сброса флага «остановлен» второй подъём после
         // «Отключить» жил бы с чужим состоянием (watchdog и статусы считали бы себя остановленными).
@@ -1318,7 +1318,7 @@ class WarpVpnService : VpnService() {
 
         val handshake = CountDownLatch(1)
 
-        // Со вторым выходом tun читает диспетчер, а каждый data plane читает свою очередь.
+        // Со вторым выходом tun читает диспетчер, а каждый data tunnelPlane читает свою очередь.
         // Без второго выхода — ровно прежнее поведение (прямые потоки), регрессии быть не должно.
         // С 1.10.31 второй выход по умолчанию идёт внутри WARP (см. planSecondExit), тогда своего
         // сокета у него нет: его датаграммы уходят пакетами в основной туннель.
@@ -1424,7 +1424,7 @@ class WarpVpnService : VpnService() {
             TunnelDebug.stage("выход по приложениям: второго выхода в этой сессии нет — приложения с «Второй выход» идут через WARP")
         }
 
-        // Канал — до data plane и под присмотром (с 1.10.42). С той минуты, как сокет стал «нашим»
+        // Канал — до data tunnelPlane и под присмотром (с 1.10.42). С той минуты, как сокет стал «нашим»
         // (udpSocket = socket выше), его может закрыть closeAll() другого потока: новая смена сети,
         // «Отключить». Настройка закрытого сокета бросает «Socket is closed», и раньше это роняло
         // весь процесс туннеля (журнал 24.11, 08:23:22, поток warpscout-net-restart). Теперь
@@ -1475,12 +1475,12 @@ class WarpVpnService : VpnService() {
                     }
                 }
             },
-            // Читает tun сам data plane — ему и ждать данных. Со вторым выходом tun читает
-            // диспетчер (ему передано то же ожидание), а plane читает свою очередь.
+            // Читает tun сам data tunnelPlane — ему и ждать данных. Со вторым выходом tun читает
+            // диспетчер (ему передано то же ожидание), а tunnelPlane читает свою очередь.
             tunReady = if (lanes.isEmpty()) tunWait else null,
             // Сокет перестал отправлять — сеть ушла без уведомления от системы. Переподнимаем.
             onFatal = fatal@{ reason ->
-                // Отчёт о смерти принимаем только от текущего plane и только один раз. DataPlane шлёт
+                // Отчёт о смерти принимаем только от текущего tunnelPlane и только один раз. DataPlane шлёт
                 // его на каждые пять неудачных отправок: в журнале 20:06:48 «сокет не отправляет
                 // пакеты» пришёл четыре раза за 200 мс, и каждый следующий заводил ещё один
                 // переподъём поверх уже идущего.
@@ -1537,12 +1537,12 @@ class WarpVpnService : VpnService() {
                 TunnelDebug.bytesUp = planeBytesUp()
             }
         }
-        val plane = createTunnelPlane(udpChannel)
+        val tunnelPlane = createTunnelPlane(udpChannel)
 
 
         val planeThread = Thread {
-            val ok = runCatching { plane.run() }.getOrDefault(false)
-            // Пока этот data plane работал, попытку могли уже заменить следующей (перебор точек,
+            val ok = runCatching { tunnelPlane.run() }.getOrDefault(false)
+            // Пока этот data tunnelPlane работал, попытку могли уже заменить следующей (перебор точек,
             // «Отключить → Подключить», смена сети). Тогда всё, что ниже, — не новость о живом
             // туннеле, а эхо прошлого: без этой проверки старая сессия снимала up/phase у новой и
             // могла её же и погасить через stopSelf — ровно то, что видно в журнале как «туннель
@@ -1551,30 +1551,30 @@ class WarpVpnService : VpnService() {
                 TunnelDebug.stage("старая сессия освободилась (эпоха $myEpoch) — не трогаю текущую")
                 return@Thread
             }
-            TunnelDebug.bytesUp = plane.bytesUp
-            TunnelDebug.bytesDown = plane.bytesDown
+            TunnelDebug.bytesUp = tunnelPlane.bytesUp
+            TunnelDebug.bytesDown = tunnelPlane.bytesDown
             TunnelState.up = false
             TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_IDLE
             when {
                 stopped.get() -> TunnelState.status = "туннель остановлен"
                 !ok -> {
-                    val why = plane.failureReason ?: "endpoint молчит"
+                    val why = tunnelPlane.failureReason ?: "endpoint молчит"
                     // MASQUE TCP fallback: только после реального молчания handshake на UDP,
                     // не на UNCLEAR — и только один раз за попытку.
-                    if (!plane.handshakeOk && isSilentPoint(why) && !masqueTried) {
+                    if (!tunnelPlane.handshakeOk && isSilentPoint(why) && !masqueTried) {
                         masqueTried = true
                         if (tryMasqueFallback()) return@Thread
                     }
                     fail(
-                        if (plane.handshakeOk) "туннель закрылся во время работы"
-                        else "handshake не прошёл (инициаций: ${plane.attemptCount}): $why",
+                        if (tunnelPlane.handshakeOk) "туннель закрылся во время работы"
+                        else "handshake не прошёл (инициаций: ${tunnelPlane.attemptCount}): $why",
                         startId,
                         myEpoch
                     )
                 }
                 else -> {
                     TunnelState.status = "туннель закрыт (пира не стало)"
-                    TunnelDebug.stage("туннель закрыт: прошло ${plane.bytesUp} байт вверх, ${plane.bytesDown} вниз")
+                    TunnelDebug.stage("туннель закрыт: прошло ${tunnelPlane.bytesUp} байт вверх, ${tunnelPlane.bytesDown} вниз")
                     // Сессия кончилась сама, а туннель по-прежнему нужен: это обрыв, а не повод
                     // выключиться насовсем. Раньше сервис здесь снимал себя — и больше не подключался.
                     if (wanted && !destroyed) {
@@ -1587,7 +1587,7 @@ class WarpVpnService : VpnService() {
         }.apply { isDaemon = true; name = "warpscout-vpn" }
         val committed = synchronized(life) {
             if (alive()) {
-                this.plane = plane
+                this.plane = tunnelPlane
                 worker = planeThread
                 planeThread.start()
                 true
@@ -1596,9 +1596,9 @@ class WarpVpnService : VpnService() {
             }
         }
         if (!committed) {
-            // Пока собирали data plane, попытку закрыли или сменили. Всё созданное здесь — наше, и
+            // Пока собирали data tunnelPlane, попытку закрыли или сменили. Всё созданное здесь — наше, и
             // закрыть его должны мы: closeAll() другого потока этих объектов уже не увидит.
-            runCatching { plane.stop() }
+            runCatching { tunnelPlane.stop() }
             synchronized(life) {
                 if (tun === pfd) tun = null
                 if (udpSocket === socket) udpSocket = null
@@ -1625,7 +1625,7 @@ class WarpVpnService : VpnService() {
             // Повторный круг после «серверы не ответили» (с 1.10.50-beta1, см. SecondRetry); 0 — первый.
             val retryRound = java.util.concurrent.atomic.AtomicInteger(0)
 
-            // Data plane одного сервера. Канал до него — внутри WARP или свой сокет; поверх —
+            // Data tunnelPlane одного сервера. Канал до него — внутри WARP или свой сокет; поверх —
             // AmneziaWG, если в конфиге свои типы пакетов (H1–H4) или добавки (S1–S4).
             fun buildSecond(plan: SecondPlan, candCfg: WarpConfig, label: String, base: UdpChannel): DataPlane {
                 val udp2: UdpChannel = plan.awg?.let { params ->
@@ -1729,7 +1729,7 @@ class WarpVpnService : VpnService() {
                     val (peerName, candCfg) = secondList[index % secondList.size]
                     val label = peerName.ifBlank { candCfg.endpoint.render() }
                     // Первая попытка — на том, что уже подготовлено; дальше канал каждый раз новый:
-                    // остановленный data plane свой канал закрыл.
+                    // остановленный data tunnelPlane свой канал закрыл.
                     val plan: SecondPlan?
                     val base: UdpChannel?
                     if (attempt == 0) {
