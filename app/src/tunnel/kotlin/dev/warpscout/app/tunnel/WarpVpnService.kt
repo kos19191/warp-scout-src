@@ -872,7 +872,7 @@ class WarpVpnService : VpnService() {
         val requestedAt = intent?.getLongExtra(WarpVpnServiceCompanion.EXTRA_REQUESTED_AT, 0L) ?: 0L
         if (intent?.action == WarpVpnServiceCompanion.ACTION_START && requestedAt > 0L && TunnelState.stoppedByUserAt >= requestedAt) {
             TunnelDebug.stage("старт пропущен: туннель выключили вручную уже после начала подключения")
-            if (plane == null && !starting) runCatching { stopSelf(startId) }
+            if (this.plane == null && !starting) runCatching { stopSelf(startId) }
             return START_NOT_STICKY
         }
 
@@ -880,8 +880,8 @@ class WarpVpnService : VpnService() {
         // хватало plane != null: после неудачного переподъёма мёртвый plane оставался в поле, и
         // следующее «Подключить» получало «уже поднимается или работает» — в журнале 18:44:38
         // первая точка перебора сгорела так впустую, а плитка в этом состоянии не делала ничего.
-        val planeRunning = plane != null && worker?.isAlive == true
-        if ((starting && plane == null) || planeRunning) {
+        val planeRunning = this.plane != null && worker?.isAlive == true
+        if ((starting && this.plane == null) || planeRunning) {
             // Повторное нажатие «Подключить» (кнопка, плитка быстрых настроек) не должно
             // поднимать второй туннель поверх первого — только напомнить, что уже работаем.
             // Работающий туннель «поднимающимся» не называем: раньше второе нажатие плитки
@@ -928,7 +928,7 @@ class WarpVpnService : VpnService() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (plane != null || tun != null) {
+        if (this.plane != null || tun != null) {
             // Прошлая попытка кончилась, но её plane и tun остались на месте: освобождаем их сами.
             TunnelDebug.stage("прошлая попытка закончилась, но не освободила туннель — освобождаю")
             epoch.incrementAndGet()
