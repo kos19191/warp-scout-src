@@ -1089,7 +1089,6 @@ class WarpVpnService : VpnService() {
             TunnelDebug.stage("UDP handshake не прошёл — пробую MASQUE TCP fallback (TCP 443, whitelisted SNI)…")
 
             // Освобождаем UDP-ресурсы этой попытку
-            runCatching<Unit> { tunnelPlane?.stop() }
             runCatching { udpSocket?.close() }
             synchronized(life) {
                 udpSocket = null
@@ -1119,7 +1118,7 @@ class WarpVpnService : VpnService() {
         // поднимать второй data tunnelPlane рядом с первым: в журнале 23:14:01 два переподъёма подряд
         // оставили в одном экземпляре два tunnelPlane (эпохи 73 и 74), и первый, никому не нужный, ещё
         // долго слал свои rekey на том же ключе.
-        if (tunnelPlane != null || tun != null || udpSocket != null) closeAll(handover = true)
+        if (this.plane != null || tun != null || udpSocket != null) closeAll(handover = true)
         starting = true
         // Экземпляр сервиса переиспользуется: без сброса флага «остановлен» второй подъём после
         // «Отключить» жил бы с чужим состоянием (watchdog и статусы считали бы себя остановленными).
