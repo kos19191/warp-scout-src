@@ -3073,7 +3073,7 @@ class WarpVpnService : VpnService() {
      */
     private fun warnTelegramPinnedWarp(site: String, r: TelegramMedia.Fetch) {
         val now = System.currentTimeMillis()
-        if (tgPinnedWarnAt > 0L && now - tgPinnedWarnAt in 0 until TG_PINNED_WARN_GAP_MS) return
+        if (tgPinnedWarnAt > 0L && now - tgPinnedWarnAt in 0 until WarpVpnServiceCompanion.TG_PINNED_WARN_GAP_MS) return
         tgPinnedWarnAt = now
         val city = ExitSite.cityAcc(site).ifBlank { "Россию" }
         val result = TelegramChoice.short(r.verdict, r.kbps)
@@ -3091,7 +3091,7 @@ class WarpVpnService : VpnService() {
         if (tgFarSaid || !tgViaSecond) return
         val name = TunnelState.secondPeer
         val code = if (name.isBlank()) "" else ProtonFree.codeOf(name, "")
-        if (code !in TG_FAR_COUNTRIES) return
+        if (code !in WarpVpnServiceCompanion.TG_FAR_COUNTRIES) return
         tgFarSaid = true
         TunnelDebug.stage(
             "Telegram идёт через ${secondLabel()}: его серверы — в Амстердаме, и путь Москва → " +
@@ -3125,7 +3125,7 @@ class WarpVpnService : VpnService() {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
-            .setTimeoutAfter(TG_PINNED_WARN_GAP_MS)
+            .setTimeoutAfter(WarpVpnServiceCompanion.TG_PINNED_WARN_GAP_MS)
             .setContentIntent(open)
             .build()
         runCatching { notifyManager().notify(NOTIF_TG_NOTE_ID, n) }

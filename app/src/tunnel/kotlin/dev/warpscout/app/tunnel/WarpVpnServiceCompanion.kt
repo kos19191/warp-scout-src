@@ -173,10 +173,10 @@ object WarpVpnServiceCompanion {
     private const val NOTIF_TG_NOTE_ID = 4202
 
     /** Не чаще раза в 6 часов — об одном и том же. */
-    private const val TG_PINNED_WARN_GAP_MS = 6 * 60 * 60_000L
+    internal const val TG_PINNED_WARN_GAP_MS = 6 * 60 * 60_000L
 
     /** Страны второго выхода, далёкие от серверов Telegram в Амстердаме (с 1.10.44-beta1). */
-    private val TG_FAR_COUNTRIES = setOf("US", "CA", "MX", "JP", "SG")
+    internal val TG_FAR_COUNTRIES = setOf("US", "CA", "MX", "JP", "SG")
 
     /** Пометка проверки связи «ответ пришёл, но не через WARP» — по ней узнаём «трафик мимо туннеля». */
     internal const val BYPASS_WARP_NOTE = "ответ пришёл мимо WARP"
