@@ -1451,8 +1451,6 @@ class WarpVpnService : VpnService() {
             }
             return
         }
-        val plane = createTunnelPlane(udpChannel)
-
         /** Создаёт DataPlane с заданным каналом (UDP или TCP через MASQUE). */
         fun createTunnelPlane(channel: dev.warpscout.core.tunnel.UdpChannel): DataPlane = DataPlane(
             udp = channel,
@@ -1541,6 +1539,8 @@ class WarpVpnService : VpnService() {
                 TunnelDebug.bytesUp = planeBytesUp()
             }
         }
+        val plane = createTunnelPlane(udpChannel)
+
 
         val planeThread = Thread {
             val ok = runCatching { plane.run() }.getOrDefault(false)
