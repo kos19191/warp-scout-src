@@ -22,6 +22,7 @@ import dev.warpscout.core.lists.ListSide
 import dev.warpscout.desktop.engine.DesktopController
 import dev.warpscout.desktop.engine.DesktopUiState
 import dev.warpscout.desktop.storage.RouteMode
+import dev.warpscout.desktop.tunnel.OwnSitesCatalog
 import dev.warpscout.desktop.tunnel.ProtonVpnHelper
 import dev.warpscout.desktop.tunnel.SecondExitCatalog
 
@@ -44,6 +45,10 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
     }
     val secondAllForeign = SecondExitCatalog.ALL_FOREIGN_ID in s.secondExitListIds
     val secondSelectedSet = remember(s.secondExitListIds) { s.secondExitListIds.toSet() }
+    var showOwnSites by remember { mutableStateOf(false) }
+    if (showOwnSites) {
+        OwnSitesDialog(state = state, controller = controller) { showOwnSites = false }
+    }
 
     Column(
         modifier = Modifier
@@ -103,6 +108,33 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
                 label = if (parsedSecond != null && s.secondExitEnabled) "2-й выход (${parsedSecond.serverLabel}):" else "2-й выход:",
                 value = secondDesc
             )
+
+            // Свои сайты: отдельная строка и вход в окно. Раньше домены дописывались в одну строку
+            // внутри «Второго выхода», и было непонятно, куда уедет сайт (1.10.69).
+            val ownTunnelCount = OwnSitesCatalog.tokens(s.ownSitesTunnel).size
+            val ownNote = buildList {
+                if (ownTunnelCount > 0) add("через WARP: $ownTunnelCount")
+                if (s.ownSitesTrackers && ownTunnelCount == 0) add("трекеры РФ — через WARP")
+            }.joinToString(" · ")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Свои сайты", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (ownNote.isNotBlank()) ownNote else "не заданы — работают только списки",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(onClick = { showOwnSites = true }) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Открыть окно", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
 
         // --- 1. Через WARP (основной туннель) ---
@@ -465,16 +497,28 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
                 }
 
                 if (!secondAllForeign) {
-                    OutlinedTextField(
-                        value = s.secondExitDomains,
-                        onValueChange = { v -> controller.updateSettings { it.copy(secondExitDomains = v) } },
-                        label = { Text("Свои сайты или подсети для 2-го выхода (необязательно)") },
-                        placeholder = { Text("https://example.com, mysite.org, 1.2.3.0/24") },
+                    // Домены второго выхода теперь живут в окне «Свои сайты»: так видно, что именно
+                    // добавлено, и можно убрать запись одной кнопкой, а не правкой строки.
+                    val ownSecond = OwnSitesCatalog.tokens(s.secondExitDomains)
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        minLines = 1,
-                        maxLines = 3,
-                        textStyle = MaterialTheme.typography.bodySmall
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            if (ownSecond.isEmpty()) "Свои сайты и подсети для 2-го выхода — в окне «Свои сайты»"
+                            else "Свои сайты для 2-го выхода: ${ownSecond.take(3).joinToString(", ")}" +
+                                (if (ownSecond.size > 3) " и ещё ${ownSecond.size - 3}" else ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showOwnSites = true }) {
+                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Свои сайты", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

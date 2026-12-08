@@ -107,4 +107,60 @@ object CidrMath {
         }
         return result.joinToString(", ")
     }
+
+    /**
+     * Готовый набор адресов для проверки «пускать ли этот пакет напрямую».
+     *
+     * Зачем отдельный тип: проверка выполняется на каждый пакет из Wintun, и разбирать строки
+     * CIDR в этот момент нельзя — это и лишняя работа, и мусор для сборщика. Диапазоны считаются
+     * один раз при подключении, дальше — двоичный поиск по массиву.
+     */
+    class Ipv4Set(cidrs: List<String>) {
+        private val starts: LongArray
+        private val ends: LongArray
+
+        init {
+            val ranges = cidrs.mapNotNull { parseIpv4Cidr(it.trim()) }
+                .sortedBy { it.start }
+            // Пересечения склеиваем: список адресов приходит из резолва доменов и может повторяться.
+            val merged = ArrayList<Ipv4Range>(ranges.size)
+            for (r in ranges) {
+                val last = merged.lastOrNull()
+                if (last != null && r.start <= last.end + 1L) {
+                    merged[merged.size - 1] = Ipv4Range(last.start, maxOf(last.end, r.end))
+                } else {
+                    merged.add(r)
+                }
+            }
+            starts = LongArray(merged.size) { merged[it].start }
+            ends = LongArray(merged.size) { merged[it].end }
+        }
+
+        val size: Int get() = starts.size
+        val isEmpty: Boolean get() = starts.isEmpty()
+
+        fun contains(ip: Long): Boolean {
+            var lo = 0
+            var hi = starts.size - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                when {
+                    ip < starts[mid] -> hi = mid - 1
+                    ip > ends[mid] -> lo = mid + 1
+                    else -> return true
+                }
+            }
+            return false
+        }
+
+        /** То же по четырём байтам IPv4-адреса из заголовка пакета. */
+        fun contains(bytes: ByteArray): Boolean {
+            if (bytes.size != 4) return false
+            val v = ((bytes[0].toLong() and 0xFF) shl 24) or
+                ((bytes[1].toLong() and 0xFF) shl 16) or
+                ((bytes[2].toLong() and 0xFF) shl 8) or
+                (bytes[3].toLong() and 0xFF)
+            return contains(v)
+        }
+    }
 }

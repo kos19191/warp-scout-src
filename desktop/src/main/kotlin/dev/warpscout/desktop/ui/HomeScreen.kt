@@ -507,9 +507,18 @@ private fun DesktopQuickStatusCard(
     // Раньше это можно было увидеть только на экране «Маршруты», а на главной было непонятно,
     // действует выбранный пресет или нет.
     WarpCard {
+        // «Свои сайты» (1.10.69): если они заданы, в пресете «Обход РФ» они идут через туннель —
+        // так на главной видно, что RuTracker и подобные не уходят напрямую.
+        val ownSitesCount = dev.warpscout.desktop.tunnel.OwnSitesCatalog
+            .tokens(state.settings.ownSitesTunnel).size
+        val ownSitesNote = when {
+            ownSitesCount > 0 -> " · свои сайты ($ownSitesCount) — в туннель"
+            state.settings.ownSitesTrackers -> " · трекеры РФ — в туннель"
+            else -> ""
+        }
         val routeLine = when {
             state.tunnel.isUp && state.settings.routeMode == RouteMode.PRESET ->
-                "Обход РФ · российские адреса напрямую, остальное — в туннель"
+                "Обход РФ · российские адреса напрямую, остальное — в туннель$ownSitesNote"
             state.tunnel.isUp && state.settings.routeMode == RouteMode.ALL -> "Весь трафик в туннеле"
             state.tunnel.isUp && state.settings.routeMode == RouteMode.LISTS -> "По спискам · выбранные категории в туннеле"
             state.tunnel.isUp && state.settings.routeMode == RouteMode.MANUAL -> "Вручную · свой список адресов"

@@ -178,6 +178,15 @@ data class DesktopSettings(
     val secondExitViaWarp: Boolean = true,
     val secondExitDomains: String = "",
     val secondExitCidrs: String = "",
+
+    // «Свои сайты»: домены и подсети, которым выход назначает сам пользователь.
+    // ownSitesTunnel — через основной туннель (перебивает «Обход РФ»: RuTracker и подобное),
+    // ownSitesTunnelCidrs — собранные адреса (домены → IPv4), ownSitesTrackers — встроенный
+    // список трекеров, блокируемых в РФ.
+    val ownSitesTunnel: String = "",
+    val ownSitesTunnelCidrs: String = "",
+    val ownSitesTrackers: Boolean = true,
+    val ownSitesBuiltAt: Long = 0L,
     val protonCountry: String = "NL",
 
     // Встроенный обход DPI (ByeDPI / ciadpi.exe — локальный SOCKS5-прокси без драйвера ядра)

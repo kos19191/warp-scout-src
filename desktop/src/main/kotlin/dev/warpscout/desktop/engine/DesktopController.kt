@@ -67,6 +67,7 @@ import dev.warpscout.desktop.tunnel.WintunLoader
 import dev.warpscout.desktop.update.AppUpdater
 import dev.warpscout.desktop.tunnel.DesktopProtonClient
 import dev.warpscout.desktop.tunnel.ProtonKeyFetchResult
+import dev.warpscout.desktop.tunnel.OwnSitesCatalog
 import dev.warpscout.desktop.tunnel.ProtonVpnHelper
 import dev.warpscout.desktop.tunnel.SecondExitCatalog
 import dev.warpscout.desktop.tunnel.SecondExitPreset
@@ -143,6 +144,10 @@ data class DesktopUiState(
     val cachedListStamps: Map<String, Long> = emptyMap(),
     val secondExitBusy: Boolean = false,
     val secondExitStatus: String = "",
+    /** Окно «Свои сайты»: идёт сборка адресов. */
+    val ownSitesBusy: Boolean = false,
+    /** Итог сборки «своих сайтов»: «адресов 24 · доменов 10 из 10». */
+    val ownSitesStatus: String = "",
     val protonBusy: Boolean = false,
     val protonNeedsTwoFactor: Boolean = false,
     val protonStatus: String = "",
@@ -209,6 +214,9 @@ class DesktopController(
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "warpscout-worker").apply { isDaemon = true }
     }
+    /** Адреса «своих сайтов» живут полсуток: домены меняют адреса, но не каждый час. */
+    private val OWN_SITES_STALE_MS = 6L * 3_600_000L
+
     private val auxWorker = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "warpscout-aux").apply { isDaemon = true }
     }
@@ -802,9 +810,11 @@ class DesktopController(
                     // (2 маршрута в ОС, RU — напрямую через физическую карту). На Linux — маршруты ОС.
                     val useDirectRu = s.settings.routeMode == dev.warpscout.desktop.storage.RouteMode.PRESET &&
                         WindowsAutostart.isWindows()
+                    val tunnelOnly = resolveOwnSitesForConnect(s.settings)
                     val ok = nativeTunnel.connect(
                         appliedPrimary, fallbacks, secondExit,
-                        useDirectRu = useDirectRu
+                        useDirectRu = useDirectRu,
+                        tunnelOnlyCidrs = tunnelOnly
                     )
                     if (ok) {
                         val effectiveCfg = nativeTunnel.activeConfig ?: parsed
@@ -1407,6 +1417,101 @@ class DesktopController(
             }
             cur.copy(secondExitEnabled = true, secondExitListIds = next)
         }
+    }
+
+    /**
+     * Адреса «своих сайтов» для подключения — с досборкой, если их ещё нет или они устарели.
+     *
+     * Зовётся из рабочего потока подключения: DoH-резолв десятка доменов занимает доли секунды,
+     * но в UI-потоке он недопустим. Если сеть подвела, отдаём прошлый результат — туннель важнее.
+     */
+    private fun resolveOwnSitesForConnect(settings: DesktopSettings): List<String> {
+        val wanted = settings.ownSitesTrackers || OwnSitesCatalog.tokens(settings.ownSitesTunnel).isNotEmpty()
+        if (!wanted) return emptyList()
+        val cached = OwnSitesCatalog.parseCidrs(settings.ownSitesTunnelCidrs)
+        val fresh = cached.isNotEmpty() &&
+            System.currentTimeMillis() - settings.ownSitesBuiltAt < OWN_SITES_STALE_MS
+        if (fresh) return cached
+        val res = runCatching {
+            OwnSitesCatalog.build(settings.ownSitesTunnel, includeTrackers = settings.ownSitesTrackers)
+        }.getOrNull() ?: return cached
+        if (res.cidrs.isEmpty()) return cached
+        updateSettings {
+            it.copy(
+                ownSitesTunnelCidrs = res.cidrs.joinToString(", "),
+                ownSitesBuiltAt = System.currentTimeMillis()
+            )
+        }
+        appendLog("[свои сайты] собрано: ${res.note()}")
+        _state.update { it.copy(ownSitesStatus = res.note()) }
+        return res.cidrs
+    }
+
+    /** Пересобрать «свои сайты» и применить (с переподключением, если туннель уже поднят). */
+    fun applyOwnSites(reconnectIfUp: Boolean = true) {
+        if (_state.value.ownSitesBusy) return
+        val s = _state.value.settings
+        val wanted = s.ownSitesTrackers || OwnSitesCatalog.tokens(s.ownSitesTunnel).isNotEmpty()
+        if (!wanted) {
+            updateSettings { it.copy(ownSitesTunnelCidrs = "", ownSitesBuiltAt = 0L) }
+            _state.update { it.copy(ownSitesStatus = "Своих сайтов нет — всё идёт по спискам") }
+            if (reconnectIfUp && currentTunnelUp) applySettingsAndReconnect()
+            return
+        }
+        _state.update { it.copy(ownSitesBusy = true, ownSitesStatus = "Собираю адреса «своих сайтов»…") }
+        auxWorker.execute {
+            val res = runCatching {
+                OwnSitesCatalog.build(s.ownSitesTunnel, includeTrackers = s.ownSitesTrackers)
+            }
+            val built = res.getOrNull()
+            if (built == null) {
+                val msg = "не удалось собрать адреса: ${res.exceptionOrNull()?.message ?: "неизвестная ошибка"}"
+                appendLog("[свои сайты] $msg", LogLevel.WARN)
+                _state.update { it.copy(ownSitesBusy = false, ownSitesStatus = msg) }
+                return@execute
+            }
+            updateSettings {
+                it.copy(
+                    ownSitesTunnelCidrs = built.cidrs.joinToString(", "),
+                    ownSitesBuiltAt = System.currentTimeMillis()
+                )
+            }
+            val note = built.note()
+            appendLog("[свои сайты] $note", if (built.unresolved > 0) LogLevel.WARN else LogLevel.OK)
+            _state.update { it.copy(ownSitesBusy = false, ownSitesStatus = note) }
+            if (reconnectIfUp && currentTunnelUp) applySettingsAndReconnect() else showBanner("Свои сайты: $note")
+        }
+    }
+
+    /**
+     * Добавить свой сайт (домен, адрес или подсеть) в «через WARP» и сбросить собранные адреса.
+     *
+     * Сброс обязателен: иначе после правки списка подключение взяло бы прошлый кеш и новый домен
+     * поехал бы напрямую — ровно та ошибка, из-за которой RuTracker не открывался.
+     */
+    fun addOwnSite(token: String) {
+        if (token.isBlank()) return
+        updateSettings {
+            it.copy(
+                ownSitesTunnel = OwnSitesCatalog.addToken(it.ownSitesTunnel, token),
+                ownSitesBuiltAt = 0L
+            )
+        }
+    }
+
+    /** Убрать свой сайт из списка «через WARP». */
+    fun removeOwnSite(token: String) {
+        updateSettings {
+            it.copy(
+                ownSitesTunnel = OwnSitesCatalog.withoutToken(it.ownSitesTunnel, token),
+                ownSitesBuiltAt = 0L
+            )
+        }
+    }
+
+    /** Встроенный список трекеров, блокируемых в РФ: включён по умолчанию, чтобы RuTracker работал сразу. */
+    fun toggleOwnSitesTrackers() {
+        updateSettings { it.copy(ownSitesTrackers = !it.ownSitesTrackers, ownSitesBuiltAt = 0L) }
     }
 
     /**

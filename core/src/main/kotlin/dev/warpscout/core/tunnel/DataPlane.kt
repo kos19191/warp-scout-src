@@ -522,7 +522,13 @@ class DataPlane(
         val n = sendFailures.incrementAndGet()
         val name = error.javaClass.simpleName
         if (n == 1) log("отправка не удалась: $name: ${error.message}")
-        if (n >= 5) {
+        // «Сеть недоступна» — не потеря пакета, а смена сети (Wi-Fi → мобильная, слетел маршрут):
+        // ждать ещё четыре неудачи незачем, за это время пользователь успевает решить, что VPN сломан
+        // (порт beta4-10.47). Наверху это переподключение.
+        val unreachable = error.message?.contains("ENETUNREACH", ignoreCase = true) == true ||
+            error.message?.contains("Network is unreachable", ignoreCase = true) == true ||
+            error.message?.contains("EPERM", ignoreCase = true) == true
+        if (unreachable || n >= 5) {
             sendFailures.set(0)
             val reason = "сокет не отправляет пакеты ($name) — похоже, сменилась сеть"
             log(reason)

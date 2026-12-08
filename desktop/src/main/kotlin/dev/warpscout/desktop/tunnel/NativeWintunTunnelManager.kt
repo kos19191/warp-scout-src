@@ -139,6 +139,18 @@ class NativeWintunTunnelManager(
      * сессия поднялась вместе со вторым выходом. По нему считается пауза перед автоповтором.
      */
     private var secondFailStreak = 0
+
+    /**
+     * Адреса «своих сайтов», которые обязаны идти через туннель, а не напрямую.
+     *
+     * В варианте C российские адреса уходят в физическую карту по списку RIPE, и заблокированный
+     * по имени RuTracker попадал туда же. Пользователь назначает выход сам (окно «Свои сайты»),
+     * а диспетчер это уважает: адрес из набора считается «не напрямую».
+     */
+    private var activeTunnelOnly = CidrMath.Ipv4Set(emptyList())
+
+    /** Те же адреса в виде CIDR — нужны для маршрутов ОС, когда форвардер не работает. */
+    private var activeTunnelOnlyCidrs: List<String> = emptyList()
     private var consecutiveAutoSwitches = 0
     private var cooldownUntilMs = 0L
 
@@ -169,11 +181,18 @@ class NativeWintunTunnelManager(
         primary: WarpConfig,
         fallbacks: List<WarpConfig> = emptyList(),
         secondExit: SecondExitSpec = SecondExitSpec(),
-        useDirectRu: Boolean = false
+        useDirectRu: Boolean = false,
+        /** Адреса «своих сайтов» (домены уже разрешены): пускаем их через туннель даже в «Обходе РФ». */
+        tunnelOnlyCidrs: List<String> = emptyList()
     ): Boolean {
         cancelRequested.set(false)
         activeSecondExit = secondExit
         activeUseDirectRu = useDirectRu
+        activeTunnelOnly = CidrMath.Ipv4Set(tunnelOnlyCidrs)
+        activeTunnelOnlyCidrs = tunnelOnlyCidrs
+        if (!activeTunnelOnly.isEmpty) {
+            onLog("[свои сайты] ${activeTunnelOnly.size} адресов пойдут через туннель, даже если они российские")
+        }
         consecutiveAutoSwitches = 0
         cooldownUntilMs = 0L
 
@@ -657,7 +676,9 @@ class NativeWintunTunnelManager(
                     routerRef = activeExitRouterRef,
                     lanes = lanes,
                     directHandler = { pkt -> forwarder.handlePacket(pkt) },
-                    isDirectDst = { dst -> dst.size == 4 && RuBypassRoutes.isRussianOrLanIpv4(dst) },
+                    isDirectDst = { dst ->
+                        dst.size == 4 && !activeTunnelOnly.contains(dst) && RuBypassRoutes.isRussianOrLanIpv4(dst)
+                    },
                     log = { msg -> onLog("[маршрутизатор] $msg") }
                 )
                 activeDispatcher = dispatcher
@@ -839,7 +860,12 @@ class NativeWintunTunnelManager(
                 val routeRes = netConfig.applyRoutes(
                     adapterName = ADAPTER_NAME,
                     allowedIpsCsv = effectiveCfg.allowedIps,
-                    extraCidrs = if (secondUp) secondExtraRouteCidrs else emptyList(),
+                    extraCidrs = buildList {
+                        if (secondUp) addAll(secondExtraRouteCidrs)
+                        // Форвардера нет (Linux или запасной режим) — «свои сайты» накатываем
+                        // маршрутами через туннель: иначе российский адрес ушёл бы напрямую.
+                        if (!useDirectRuHere) addAll(activeTunnelOnlyCidrs)
+                    },
                     enableIpv6 = useIpv6,
                     adapterLuid = tun.adapterLuid,
                     excludeIpv4s = if (secondUp && !secondViaWarp) initialBypassTargets else warpBypassIps
