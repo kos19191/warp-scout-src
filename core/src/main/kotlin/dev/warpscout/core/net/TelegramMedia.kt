@@ -274,6 +274,7 @@ object TelegramMedia {
                         ?: return Fetch(UNKNOWN, -1, 0L, 0L, ip, "перенаправление не разобрано")
                     continue
                 }
+                if (head.code == 404) return Fetch(OK, 0, 0L, 0L, ip, "HTTP 404 от ${target.host} (связь с CDN есть)")
                 if (head.code !in 200..299) return Fetch(FAIL, -1, 0L, 0L, ip, "HTTP ${head.code} от ${target.host}")
                 val expected = head.headers["content-length"]?.trim()?.toLongOrNull()?.takeIf { it > 0L }
                 val done = readBody(input, expected, maxBytes.toLong(), maxMs, now, ip, target.host)
