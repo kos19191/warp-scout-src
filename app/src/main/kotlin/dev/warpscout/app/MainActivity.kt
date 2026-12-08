@@ -8160,7 +8160,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         if (backup.isNotBlank() && (!up || backup != endpoint)) {
             val bm = marks[backup.trim()]
             if (bm != null && bm.fails > 0 && bm.failAt >= bm.okAt) {
-                val replacement = ConfigShortlist.list(group).firstOrNull { cand ->
+                val replacement = ConfigShortlist.forGroup(this, group).firstOrNull { cand ->
                     val ep = cand.endpoint.trim()
                     if (ep.isBlank() || ep == backup.trim() || (up && ep == endpoint)) return@firstOrNull false
                     val cm = marks[ep]
