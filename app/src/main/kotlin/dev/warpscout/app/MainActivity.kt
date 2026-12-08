@@ -8156,7 +8156,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             R.string.simple_backup_title_net,
             getString(if (group == ConfigShortlist.GROUP_MOBILE) R.string.net_mobile else R.string.net_wifi)
         )
-        val backup = prefs.backupFor(group)
+        var backup = prefs.backupFor(group)
+        if (backup.isNotBlank() && (!up || backup != endpoint)) {
+            val bm = marks[backup.trim()]
+            if (bm != null && bm.fails > 0 && bm.failAt >= bm.okAt) {
+                val replacement = ConfigShortlist.list(group).firstOrNull { cand ->
+                    val ep = cand.endpoint.trim()
+                    if (ep.isBlank() || ep == backup.trim() || (up && ep == endpoint)) return@firstOrNull false
+                    val cm = marks[ep]
+                    cm == null || cm.fails == 0 || cm.okAt > cm.failAt
+                }?.endpoint
+                if (!replacement.isNullOrBlank()) {
+                    prefs.setBackupFor(group, replacement)
+                    backup = replacement
+                }
+            }
+        }
         if (backup.isBlank()) {
             s.simpleBackupValue.text = getString(R.string.simple_backup_none)
             s.simpleBackupState.text = getString(R.string.simple_backup_hint_none)

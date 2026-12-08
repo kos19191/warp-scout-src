@@ -78,12 +78,10 @@
                 android:tint="?attr/colorOnSurfaceVariant" />
         </LinearLayout>
 
-        <!-- Пустое место над и под кнопкой делится поровну: кнопка стоит в центре экрана. -->
+        <!-- Фиксированный отступ сверху: кнопка стоит на месте и не прыгает от текста снизу. -->
         <Space
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:minHeight="16dp" />
+            android:layout_height="24dp" />
 
         <!-- 252dp (было 240): с 1.10.32 скорость на кнопке — в две строки, ей нужно место внутри
              круга. Диск — 0.76 размера (см. PowerOrbView), внутреннее кольцо — ещё на 7dp меньше. -->
@@ -251,7 +249,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
                         android:ellipsize="end"
-                        android:maxLines="1"
+                        android:maxLines="2"
                         android:textAppearance="?attr/textAppearanceBodyMedium"
                         android:textColor="?attr/colorOnSurfaceVariant" />
                 </LinearLayout>
