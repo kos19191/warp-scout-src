@@ -2243,7 +2243,7 @@ class WarpVpnService : VpnService() {
     @Volatile
     private var bypassHealAt = 0L
 
-    /** Последний удачный замер после подъёма: когда, на какой точке и сети (с 1.10.44-beta1, см. UP_SPEED_GAP_MS). */
+    /** Последний удачный замер после подъёма: когда, на какой точке и сети (с 1.10.44-beta1, см. WarpVpnServiceCompanion.UP_SPEED_GAP_MS). */
     @Volatile
     private var upSpeedAt = 0L
 
@@ -3128,7 +3128,7 @@ class WarpVpnService : VpnService() {
             .setTimeoutAfter(WarpVpnServiceCompanion.TG_PINNED_WARN_GAP_MS)
             .setContentIntent(open)
             .build()
-        runCatching { notifyManager().notify(NOTIF_TG_NOTE_ID, n) }
+        runCatching { notifyManager().notify(WarpVpnServiceCompanion.NOTIF_TG_NOTE_ID, n) }
     }
 
     /** Строка о замере для сравнения: «проверка Telegram через Москву (для сравнения): …». */
@@ -3378,12 +3378,12 @@ class WarpVpnService : VpnService() {
             .addAction(0, getString(R.string.tg_ask_switch), answer(WarpVpnServiceCompanion.ACTION_TG_SWITCH, 21))
             .addAction(0, getString(R.string.tg_ask_stay), answer(WarpVpnServiceCompanion.ACTION_TG_STAY, 22))
             .build()
-        notifyManager().notify(NOTIF_ASK_ID, n)
+        notifyManager().notify(WarpVpnServiceCompanion.NOTIF_ASK_ID, n)
     }
 
     /** Снять вопрос: уведомление и отметку в снимке (ответили, выход ушёл за рубеж, туннель выключили). */
     private fun clearTelegramAsk() {
-        runCatching { notifyManager().cancel(NOTIF_ASK_ID) }
+        runCatching { notifyManager().cancel(WarpVpnServiceCompanion.NOTIF_ASK_ID) }
         if (TunnelState.tgAskAt != 0L || TunnelState.tgAsk.isNotEmpty()) TunnelState.setTgAsk(0L, "")
     }
 
@@ -3625,7 +3625,7 @@ class WarpVpnService : VpnService() {
         wifiDiagnosticPendingIntent()?.let { runCatching { alarm.cancel(it) } }
     }
 
-    private fun scheduleWifiDiagnostic(delayMs: Long = WIFI_DIAGNOSTIC_INTERVAL_MS) {
+    private fun scheduleWifiDiagnostic(delayMs: Long = WarpVpnServiceCompanion.WIFI_DIAGNOSTIC_INTERVAL_MS) {
         if (!wifiDiagnosticAllowed() || !wanted || !TunnelState.up) {
             cancelWifiDiagnostic()
             return
@@ -3655,7 +3655,7 @@ class WarpVpnService : VpnService() {
         val wake = runCatching {
             (getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager)
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "WilyScout:WifiDiagnostic")
-                .apply { setReferenceCounted(false); acquire(WIFI_DIAGNOSTIC_WAKE_MS) }
+                .apply { setReferenceCounted(false); acquire(WarpVpnServiceCompanion.WIFI_DIAGNOSTIC_WAKE_MS) }
         }.getOrNull()
         val myEpoch = epoch.get()
         Thread({
@@ -3701,7 +3701,7 @@ class WarpVpnService : VpnService() {
                             (if (routerTrace.summary().isNotBlank()) ", ${routerTrace.summary()}" else "")
                     }
                     TunnelDebug.stage(routerWarp)
-                    val router = runTelegramMediaOnNetwork(underlay, WIFI_DIAGNOSTIC_BYTES)
+                    val router = runTelegramMediaOnNetwork(underlay, WarpVpnServiceCompanion.WIFI_DIAGNOSTIC_BYTES)
                     if (!linkAlive(myEpoch)) return@Thread
                     reportCompare(router, "Wi-Fi-роутер (в обход VPN WilyScout)")
                 } else {
@@ -3709,11 +3709,11 @@ class WarpVpnService : VpnService() {
                 }
                 // Даже если Telegram исключён из маршрутов WilyScout, проба полезна: покажет,
                 // что отвечает на обычном пути этой Wi-Fi. Сравнение не меняет настройки.
-                val warp = probeTelegram(viaSecond = false, maxBytes = WIFI_DIAGNOSTIC_BYTES)
+                val warp = probeTelegram(viaSecond = false, maxBytes = WarpVpnServiceCompanion.WIFI_DIAGNOSTIC_BYTES)
                 if (!linkAlive(myEpoch)) return@Thread
                 reportCompare(warp, "WARP (ночная диагностика; маршрут не меняю)")
                 if (secondDispatcher != null && TunnelState.second == TunnelStatus.SECOND_UP) {
-                    val second = probeTelegram(viaSecond = true, maxBytes = WIFI_DIAGNOSTIC_BYTES)
+                    val second = probeTelegram(viaSecond = true, maxBytes = WarpVpnServiceCompanion.WIFI_DIAGNOSTIC_BYTES)
                     if (!linkAlive(myEpoch)) return@Thread
                     reportCompare(second, "${secondLabel()} (ночная диагностика; маршрут не меняю)")
                 } else {
@@ -3861,12 +3861,12 @@ class WarpVpnService : VpnService() {
     /** Точка и сеть — для «замер после подъёма недавно прошёл» (с 1.10.44-beta1). */
     private fun speedKey(): String = "${TunnelState.endpoint}|${memoryNetKind()}"
 
-    /** Удачный замер после подъёма был меньше [UP_SPEED_GAP_MS] назад на той же точке и сети. */
+    /** Удачный замер после подъёма был меньше [WarpVpnServiceCompanion.UP_SPEED_GAP_MS] назад на той же точке и сети. */
     private fun upSpeedRecent(): Boolean {
         val at = upSpeedAt
         if (at <= 0L) return false
         val age = System.currentTimeMillis() - at
-        return age in 0 until UP_SPEED_GAP_MS && upSpeedKey == speedKey()
+        return age in 0 until WarpVpnServiceCompanion.UP_SPEED_GAP_MS && upSpeedKey == speedKey()
     }
 
     private fun startSpeedTest(myEpoch: Int, reason: String, full: Boolean, delayMs: Long) {
@@ -3888,7 +3888,7 @@ class WarpVpnService : VpnService() {
                 val state = when (r.state) {
                     SpeedTest.OK -> TunnelStatus.SPEED_OK
                     SpeedTest.FROZEN -> TunnelStatus.SPEED_FROZEN
-                    SPEED_BYPASS_CODE -> TunnelStatus.SPEED_BYPASS
+                    WarpVpnServiceCompanion.SPEED_BYPASS_CODE -> TunnelStatus.SPEED_BYPASS
                     else -> TunnelStatus.SPEED_FAIL
                 }
                 TunnelState.setSpeed(System.currentTimeMillis(), state, r.kbps, r.ttfbMs, r.bytes, full)
@@ -3943,7 +3943,7 @@ class WarpVpnService : VpnService() {
                 .firstOrNull()?.hostAddress
         }.getOrNull()
         if (routes != null && speedIp != null && !routedIp(routes, speedIp)) {
-            return SpeedTest.Result(SPEED_BYPASS_CODE, 0L, 0L, -1, note = "адрес замера не в маршрутах туннеля")
+            return SpeedTest.Result(WarpVpnServiceCompanion.SPEED_BYPASS_CODE, 0L, 0L, -1, note = "адрес замера не в маршрутах туннеля")
         }
         val ping = if (routedIp(routes, "1.1.1.1")) SpeedTest.tcpPing("1.1.1.1", 443, 3_000) else -1
         val bytes = if (full) SpeedTest.FULL_BYTES else SpeedTest.AUTO_BYTES
@@ -3958,7 +3958,7 @@ class WarpVpnService : VpnService() {
         val line = "замер скорости ($reason, $kind): " + when (r.state) {
             SpeedTest.OK -> "${SpeedTest.human(r.kbps)} — ${r.bytes / 1024} КБ за ${r.ms} мс$ping"
             SpeedTest.FROZEN -> "загрузка встала: ${r.note}$ping"
-            SPEED_BYPASS_CODE -> "не мерил — ${r.note}"
+            WarpVpnServiceCompanion.SPEED_BYPASS_CODE -> "не мерил — ${r.note}"
             else -> "не получилось: ${r.note}$ping"
         }
         when (r.state) {
@@ -4788,7 +4788,7 @@ class WarpVpnService : VpnService() {
             },
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
-        val n = NotificationCompat.Builder(this, CHANNEL)
+        val n = NotificationCompat.Builder(this, WarpVpnServiceCompanion.CHANNEL)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             // Пустая иконка: значок приложения в строке состояния не появляется (см. ic_stat_blank).
@@ -4804,11 +4804,11 @@ class WarpVpnService : VpnService() {
         // Тип сервиса — specialUse (см. манифест): «vpn» приложению недоступен. На 34+
         // тип передаём явно, иначе летит MissingForegroundServiceTypeException.
         val started = if (Build.VERSION.SDK_INT >= 34) {
-            runCatching { startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
-                .recoverCatching { startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }
-                .recoverCatching { startForeground(NOTIF_ID, n) }
+            runCatching { startForeground(WarpVpnServiceCompanion.NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
+                .recoverCatching { startForeground(WarpVpnServiceCompanion.NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }
+                .recoverCatching { startForeground(WarpVpnServiceCompanion.NOTIF_ID, n) }
         } else {
-            runCatching { startForeground(NOTIF_ID, n) }
+            runCatching { startForeground(WarpVpnServiceCompanion.NOTIF_ID, n) }
         }
         if (started.isFailure) {
             // Причина должна остаться в файле: система убьёт процесс через 5 секунд, и без этой
@@ -4818,7 +4818,7 @@ class WarpVpnService : VpnService() {
             dev.warpscout.app.CrashLog.note(this, "startForeground отказал: $why")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { notifyManager().notify(NOTIF_ID, n) }
+            runCatching { notifyManager().notify(WarpVpnServiceCompanion.NOTIF_ID, n) }
         }
         refreshTile()
     }
@@ -4836,14 +4836,14 @@ class WarpVpnService : VpnService() {
         // Важность канала нельзя понизить после создания — поэтому новый id и удаление старого.
         // IMPORTANCE_MIN: уведомление сворачивается в самый низ шторки и молчит.
         mgr.createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_MIN).apply {
+            NotificationChannel(WarpVpnServiceCompanion.CHANNEL, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_MIN).apply {
                 setShowBadge(false)
                 enableVibration(false)
                 setSound(null, null)
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
         )
-        runCatching { mgr.deleteNotificationChannel(LEGACY_CHANNEL) }
+        runCatching { mgr.deleteNotificationChannel(WarpVpnServiceCompanion.LEGACY_CHANNEL) }
     }
 
     private fun notifyManager(): NotificationManager =
@@ -4963,7 +4963,7 @@ class WarpVpnService : VpnService() {
     /**
      * Отложить закрытие tun до нового (с 1.10.50-beta1). Новый tun с теми же приложениями Android
      * принимает «на месте»: сеть VPN та же, маршруты переходят на новый интерфейс, приложения не видят
-     * обрыва и не уходят напрямую. Новый так и не открылся за [PARK_MAX_MS] — закрываем прежний, как
+     * обрыва и не уходят напрямую. Новый так и не открылся за [WarpVpnServiceCompanion.PARK_MAX_MS] — закрываем прежний, как
      * раньше. Ещё более старый отложенный (несколько попыток подряд) закрываем сразу.
      */
     private fun parkTun(t: ParcelFileDescriptor) {
@@ -4977,7 +4977,7 @@ class WarpVpnService : VpnService() {
         if (older != null && older !== t) runCatching { older.close() }
         Thread({
             try {
-                Thread.sleep(PARK_MAX_MS)
+                Thread.sleep(WarpVpnServiceCompanion.PARK_MAX_MS)
             } catch (e: InterruptedException) {
                 return@Thread
             }
@@ -4991,7 +4991,7 @@ class WarpVpnService : VpnService() {
             }
             if (stale != null) {
                 runCatching { stale.close() }
-                runCatching { TunnelDebug.stage("новый tun за ${PARK_MAX_MS / 1000} с не открылся — прежний закрыт, VPN снят до подъёма") }
+                runCatching { TunnelDebug.stage("новый tun за ${WarpVpnServiceCompanion.PARK_MAX_MS / 1000} с не открылся — прежний закрыт, VPN снят до подъёма") }
             }
         }, "warpscout-tun-park").apply { isDaemon = true }.start()
     }
@@ -5677,18 +5677,18 @@ class WarpVpnService : VpnService() {
     }
 
     /**
-     * Не давать процессору уснуть на время подбора сервиса — не дольше [RESCUE_WAKE_MS] (с 1.10.50-beta1).
+     * Не давать процессору уснуть на время подбора сервиса — не дольше [WarpVpnServiceCompanion.RESCUE_WAKE_MS] (с 1.10.50-beta1).
      * Только когда туннель уже лёг (подбор сервиса другого и не бывает): работающий туннель так не держим.
      */
     private fun acquireRescueWake(): PowerManager.WakeLock? = runCatching {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WilyScout:rescue").apply {
             setReferenceCounted(false)
-            acquire(RESCUE_WAKE_MS)
+            acquire(WarpVpnServiceCompanion.RESCUE_WAKE_MS)
         }
     }.onSuccess {
         if (!isScreenOn()) {
-            TunnelDebug.stage("подбор сервиса: экран погашен — не даю телефону уснуть, пока ищу (не дольше ${RESCUE_WAKE_MS / 60_000} мин)")
+            TunnelDebug.stage("подбор сервиса: экран погашен — не даю телефону уснуть, пока ищу (не дольше ${WarpVpnServiceCompanion.RESCUE_WAKE_MS / 60_000} мин)")
         }
     }.onFailure {
         TunnelDebug.stage("подбор сервиса: удержать телефон от сна не вышло (${it.javaClass.simpleName}) — ищу как есть")

@@ -102,10 +102,10 @@ object WarpVpnServiceCompanion {
     internal var lastUpNetHandle = 0L
 
     /** Сколько держать прежний tun, если новый так и не поднялся (см. parkTun). */
-    private const val PARK_MAX_MS = 20_000L
+    internal const val PARK_MAX_MS = 20_000L
 
     /** Подбор сервиса не даёт телефону уснуть не дольше этого (см. startRescue). */
-    private const val RESCUE_WAKE_MS = 120_000L
+    internal const val RESCUE_WAKE_MS = 120_000L
 
     /** Сколько соединений за раз спрашиваем у системы, чьи они (по ~1 мс каждое). */
     internal const val MAX_RESET_LOOKUPS = 64
@@ -148,7 +148,7 @@ object WarpVpnServiceCompanion {
     const val EXTRA_QUIET = "quiet"
 
     /** Внутренний код «адрес замера вне туннеля» для SpeedTest.Result.state. */
-    private const val SPEED_BYPASS_CODE = 99
+    internal const val SPEED_BYPASS_CODE = 99
     const val EXTRA_CONF = "conf"
     const val EXTRA_ENDPOINT = "endpoint"
     const val EXTRA_PROBE_ID = "probeId"
@@ -162,15 +162,15 @@ object WarpVpnServiceCompanion {
      * опоздал и пропускается — см. onStartCommand.
      */
     const val EXTRA_REQUESTED_AT = "requestedAt"
-    private const val CHANNEL = "warpscout.tunnel.quiet"
-    private const val LEGACY_CHANNEL = "warpscout.tunnel"
-    private const val NOTIF_ID = 4200
+    internal const val CHANNEL = "warpscout.tunnel.quiet"
+    internal const val LEGACY_CHANNEL = "warpscout.tunnel"
+    internal const val NOTIF_ID = 4200
 
     /** Уведомление с вопросом про Telegram (с 1.10.36): своё, не туннельное. */
-    private const val NOTIF_ASK_ID = 4201
+    internal const val NOTIF_ASK_ID = 4201
 
     /** Уведомление «Telegram закреплён за WARP, а медиа не грузится» (с 1.10.44-beta1). */
-    private const val NOTIF_TG_NOTE_ID = 4202
+    internal const val NOTIF_TG_NOTE_ID = 4202
 
     /** Не чаще раза в 6 часов — об одном и том же. */
     internal const val TG_PINNED_WARN_GAP_MS = 6 * 60 * 60_000L
@@ -183,16 +183,16 @@ object WarpVpnServiceCompanion {
 
     /** Ночная диагностика: первые 10 минут после подъёма, затем раз в полчаса. */
     internal const val WIFI_DIAGNOSTIC_FIRST_MS = 10 * 60_000L
-    private const val WIFI_DIAGNOSTIC_INTERVAL_MS = 30 * 60_000L
-    private const val WIFI_DIAGNOSTIC_WAKE_MS = 45_000L
-    private const val WIFI_DIAGNOSTIC_BYTES = 128 * 1024
+    internal const val WIFI_DIAGNOSTIC_INTERVAL_MS = 30 * 60_000L
+    internal const val WIFI_DIAGNOSTIC_WAKE_MS = 45_000L
+    internal const val WIFI_DIAGNOSTIC_BYTES = 128 * 1024
     internal const val WIFI_DIAGNOSTIC_REQUEST = 4203
 
     /** «Трафик мимо туннеля» переподнимаем не чаще раза в 15 минут (с 1.10.44-beta1). */
     internal const val BYPASS_HEAL_GAP_MS = 15 * 60_000L
 
     /** Замер после подъёма не повторяем, если на той же точке и сети он был так недавно и прошёл (с 1.10.44-beta1). */
-    private const val UP_SPEED_GAP_MS = 10 * 60_000L
+    internal const val UP_SPEED_GAP_MS = 10 * 60_000L
 
     fun start(context: Context, config: WarpConfig, requestedAt: Long = 0L, quiet: Boolean = false) =
         startWithText(context, WgConf.render(config), requestedAt, quiet)
