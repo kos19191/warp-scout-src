@@ -445,6 +445,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             dev.warpscout.core.tune.TuningSpec().tunnelPriority == TuningPriority.LEGACY)
         check("диагностика белых списков включена по умолчанию",
             dev.warpscout.core.tune.TuningSpec().considerWhitelist)
+        // beta4-10.48 (перенесено в десктоп 1.10.70): первичный подбор не тормозит на лишних
+        // проверках — два кандидата внутри туннеля и две точки на заморозку.
+        val fastSpec = dev.warpscout.core.tune.TuningSpec()
+        expect("подбор: проверяем внутри туннеля не больше двух кандидатов", fastSpec.verifyTop.toString(), "2")
+        expect("подбор: на заморозку не больше двух точек", fastSpec.sustainTop.toString(), "2")
         expect("приоритет ABROAD ставит выше зарубежный выход", Shortlist.pick(listOf(fastRussia, slowAbroad), limit = 1, priority = TuningPriority.ABROAD).single().config.endpoint.host, "8.34.70.3")
         // 1.10.51-beta4-8: точка с провалом 0/N не должна вытеснять живую непроверенную точку.
         // У нас (03da326) такие точки вообще не считаются пригодными, поэтому в тройку не попадают.

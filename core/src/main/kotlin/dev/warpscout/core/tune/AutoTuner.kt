@@ -90,7 +90,7 @@ data class TuningSpec(
     val enableIpv6Address: Boolean = true,
     /** Сколько точек проверять подробно (с профилями шума и лишними попытками). */
     val refineTop: Int = 10,
-    val checkBaselineResources: Boolean = true,
+    val checkBaselineResources: Boolean = false,
     val verifyThroughTunnel: Boolean = true,
     val tunnelSettleMs: Int = 6000,
     val namePrefix: String = "WARP-Auto",
@@ -120,7 +120,7 @@ data class TuningSpec(
      * Сколько лучших точек проверить долгой пробой данных (см. [WgProber.probeSustained]): идут
      * ли данные и через полторы секунды. 0 — не проверять.
      */
-    val sustainTop: Int = 4,
+    val sustainTop: Int = 2,
     /** Длина долгой пробы, мс. */
     val sustainMs: Int = WgProber.SUSTAIN_DEFAULT_MS,
     /**
@@ -140,7 +140,7 @@ data class TuningSpec(
      * см. [PointMix.forVerification]); после трёх проверка останавливается, если две точки уже
      * открыли не меньше 80% сайтов.
      */
-    val verifyTop: Int = PointMix.VERIFY_MAX
+    val verifyTop: Int = 2
 )
 
 /**
@@ -292,9 +292,15 @@ class AutoTuner(
                         else -> "сохранённая конфигурация не подтвердилась — полный подбор"
                     }
                 )
-                // Прежние точки полный подбор проверит подробно первыми (если они ответят).
-                val prior = (listOf(cached.endpoint) + cached.queue).distinct()
-                return tuneWith(spec.copy(priority = spec.priority + prior), progress, started, notes, account, peerPublic, whitelistMode, whitelist)
+                // Подтвердившиеся точки полный подбор проверит подробно первыми. Если быстрый старт
+                // провалился — те же мёртвые точки в начале полного подбора только съедают время.
+                val nextSpec = if (confirmed) {
+                    val prior = (listOf(cached.endpoint) + cached.queue).distinct()
+                    spec.copy(priority = spec.priority + prior)
+                } else {
+                    spec
+                }
+                return tuneWith(nextSpec, progress, started, notes, account, peerPublic, whitelistMode, whitelist)
             }
         }
 
@@ -679,10 +685,11 @@ class AutoTuner(
         )
         val verified = ArrayList<Candidate>()
         val tv: TunnelVerifier = tunnel
-        for (cand in toVerify) {
+        for ((idx, cand) in toVerify.withIndex()) {
             if (progress.isCancelled()) break
             // Две «сильные» точки (≥80% сайтов) среди трёх проверенных — дальше не проверяем.
             if (PointMix.enough(verified.map { it.resourcesOk }, spec.resources.size)) break
+            progress.progress(idx, toVerify.size, "проверка сайтов · ${cand.config.endpoint.render()}")
             val results = runCatching {
                 tv.verify(cand.config, spec.resources, spec.tunnelSettleMs) { progress.isCancelled() }
             }
