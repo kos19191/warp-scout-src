@@ -3486,24 +3486,28 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("официальная регистрация: аккаунт сохраняется в кеш в формате зеркал",
             cachedFromOfficial?.privateB64 == privB64 && cachedFromOfficial.peerPublicB64 == peerB64)
 
-        // 4. Зеркала опрашиваются одновременно: три «медленных» по 250 мс — заметно быстрее суммы.
+        // 4. Зеркала опрашиваются одновременно. Проверяем структурно, а не по секундомеру (на медленном
+        // раннере Windows секундомер врёт): каждый запрос ждёт, пока начнутся все три. При
+        // последовательном опросе такой тест зависает до таймаута и честно проваливается.
         val slowMirrors = listOf("https://m1.example", "https://m2.example", "https://m3.example")
+        val allStarted = java.util.concurrent.CountDownLatch(slowMirrors.size)
+        val startedTogether = java.util.concurrent.atomic.AtomicBoolean(true)
         val slow = FakeHttp(
             onGet = { url ->
-                Thread.sleep(250)
+                allStarted.countDown()
+                if (!allStarted.await(3, java.util.concurrent.TimeUnit.SECONDS)) startedTogether.set(false)
                 if (url == "https://m3.example") mirrorOk()
                 else dev.warpscout.core.net.HttpClient.Response(500, "", 0, 0, emptyMap())
             },
             onPost = { _, _ -> dev.warpscout.core.net.HttpClient.Response(500, "", 0, 0, emptyMap()) }
         )
-        val parallelStart = System.nanoTime()
         val parallelAccount = runCatching {
             KeySource(http = slow, store = TestAccountStore(),
                 config = dev.warpscout.core.keys.KeySourceConfig(mirrors = slowMirrors)).fetchFresh()
         }.getOrNull()
-        val parallelMs = (System.nanoTime() - parallelStart) / 1_000_000
         check("зеркала: ответ получен с третьего зеркала", parallelAccount?.privateB64 == privB64)
-        check("зеркала: опрос параллельный, а не 3×250 мс подряд (заняло ${parallelMs} мс)", parallelMs < 700)
+        check("зеркала: три запроса шли одновременно (последовательный опрос этот тест не пройдёт)",
+            startedTogether.get())
         check("зеркала: опрошены все три, а не только первое", slow.getUrls.size == 3)
 
         // 5. Полный провал зеркал: в ошибке перечислено каждое зеркало.
