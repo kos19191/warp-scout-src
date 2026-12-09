@@ -1154,6 +1154,20 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         )
         expect("адресный выход: ручное правило приложения выше адресного scope", appOverride.decide(unrelatedFlow, unrelatedFlow.size, 0), 1)
 
+        // Ручной выбор браузера не меняет адресное правило для другого приложения из списка.
+        val browserSecond = dev.warpscout.core.tunnel.AppExitTable(
+            mapOf(browserUid to e.SECOND), owner = { _, local, _ -> routeOwners[local.port] ?: -1 },
+            addressScopedUids = setOf(browserUid, linkedUid), restrictAddressRouting = true,
+        )
+        expect("браузер: ручной второй выход важнее первого выхода списка", browserSecond.decide(browserFlow, browserFlow.size, 0), 1)
+        expect("браузер: правило не меняет выход другого приложения", browserSecond.decide(linkedFlow, linkedFlow.size, 0), 0)
+        val browserWarp = dev.warpscout.core.tunnel.AppExitTable(
+            mapOf(browserUid to e.WARP), owner = { _, local, _ -> routeOwners[local.port] ?: -1 },
+            addressScopedUids = setOf(browserUid, linkedUid), restrictAddressRouting = true,
+        )
+        expect("браузер: ручной WARP важнее второго выхода списка", browserWarp.decide(browserFlow, browserFlow.size, 1), 0)
+        expect("браузер: другой UID сохраняет второй выход списка", browserWarp.decide(linkedFlow, linkedFlow.size, 1), 1)
+
         val manual = dev.warpscout.core.tunnel.AppExitTable(mapOf(insta to e.WARP), owner = { _, local, _ -> whose[local.port] ?: -1 })
         manual.setAuto(mapOf(insta to e.SECOND))
         check("автоправила: при ручном «Всегда WARP» не действуют", manual.autoRules().isEmpty())

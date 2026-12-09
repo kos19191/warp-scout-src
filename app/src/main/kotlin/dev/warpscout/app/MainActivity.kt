@@ -8597,63 +8597,63 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return rules[pkg] ?: AppExit.AUTO
     }
 
+    /** Confirm before a browser rule changes the reach of the VPN's shared IP routes. */
+    private fun confirmBrowserExit(
+        pkg: String, rule: Int, mode: Int, partialRoutes: Boolean, apply: () -> Unit
+    ) {
+        if (rule != AppExit.SECOND || !partialRoutes || !Browsers.isBrowser(this, pkg)) {
+            apply()
+            return
+        }
+        val message = if (mode == Prefs.APPS_ONLY) {
+            getString(R.string.browser_exit_expand_warning, labelOfPackage(pkg))
+        } else {
+            getString(R.string.browser_exit_partial_warning, labelOfPackage(pkg))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.browser_exit_warning_title)
+            .setMessage(message)
+            .setPositiveButton(R.string.browser_exit_continue) { _, _ -> apply() }
+            .setNegativeButton(R.string.browser_exit_cancel, null)
+            .show()
+    }
+
     private fun pickExitAdvanced(pkg: String, rule: Int) {
-        val browserBulk = Browsers.isBrowser(this, pkg) && routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition) == 2 && rule != AppExit.AUTO
+        val partial = routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition) != 0 ||
+            prefs.routesMode != 0 || prefs.featBrowserSites
+        confirmBrowserExit(pkg, rule, prefs.appsMode, partial) { applyExitAdvanced(pkg, rule) }
+    }
+
+    private fun applyExitAdvanced(pkg: String, rule: Int) {
         val rules = prefs.appExits.toMutableMap()
-        // Для браузера в режиме «по спискам» выбор выхода — массовое действие над списками,
-        // а не ручное правило приложения: браузер остаётся в режиме «по спискам» и уважает
-        // последующие индивидуальные выходы у списков.
-        // Telegram — один сервис и одно правило: выбор на любой его строке применяем ко всем клиентам,
-        // иначе «Само» на видимой строке и «Всегда WARP» на скрытом клиенте живут вместе (журнал 06.12).
-        val targets = if (!browserBulk && AppServices.serviceOf(pkg)?.title == "Telegram") {
+        // Telegram имеет общее правило для всех установленных клиентов.
+        val targets = if (AppServices.serviceOf(pkg)?.title == "Telegram") {
             telegramPackages().ifEmpty { listOf(pkg) }
         } else listOf(pkg)
         targets.forEach { target ->
-            if (rule == AppExit.AUTO || browserBulk) rules.remove(target) else rules[target] = rule
+            if (rule == AppExit.AUTO) rules.remove(target) else rules[target] = rule
         }
         prefs.appExits = rules
         if (rule != AppExit.AUTO) {
-            if (browserBulk) {
-                val next = prefs.secondSources.toMutableSet()
-                val selectedLists = prefs.allowBlockIds
-                if (rule == AppExit.SECOND) next.addAll(selectedLists) else next.removeAll(selectedLists)
-                prefs.secondSources = next
-                selectedLists.forEach { id ->
-                    listExitButtons[id]?.let { button ->
-                        button.text = getString(if (rule == AppExit.SECOND) R.string.list_exit_second_short else R.string.list_exit_first_short)
-                        button.contentDescription = (dev.warpscout.core.lists.AllowLists.byId[id]?.title ?: id) + ": " +
-                            getString(if (rule == AppExit.SECOND) R.string.list_exit_second else R.string.list_exit_first)
-                    }
-                }
-                syncListLinkedApps()
-                updateSecondState()
-            }
             when (prefs.appsMode) {
                 Prefs.APPS_ONLY -> if (pkg !in prefs.appsSelected) {
                     prefs.appsSelected = prefs.appsSelected + pkg
                     noteAppTick(pkg, checked = true)
                     appChecks[pkg]?.isChecked = true
                 }
-
-                // Из исключений убираем молча: «снято руками» (noteAppTick) здесь не к месту — приложение,
-                // наоборот, идёт через туннель.
                 Prefs.APPS_EXCEPT -> if (pkg in prefs.appsSelected) {
                     prefs.appsSelected = prefs.appsSelected - pkg
                     appChecks[pkg]?.isChecked = false
                 }
             }
-            if (!browserBulk) warnExitPartial(pkg, rule)
+            if (!Browsers.isBrowser(this, pkg)) warnExitPartial(pkg, rule)
         }
-        val displayRule = if (browserBulk) AppExit.AUTO else rule
-        appExitButtons[pkg]?.text = exitLabelFor(pkg, displayRule)
-        if (!browserBulk && targets.size > 1) {
-            targets.filter { it != pkg }.forEach { other -> appExitButtons[other]?.text = exitLabelFor(other, displayRule) }
+        appExitButtons[pkg]?.text = exitLabelFor(pkg, rule)
+        if (targets.size > 1) {
+            targets.filter { it != pkg }.forEach { other -> appExitButtons[other]?.text = exitLabelFor(other, rule) }
             TunnelDebug.stage("выход приложения: Telegram — правило одно на всех клиентов (${targets.size}): ${exitLabel(rule)}")
         }
-        TunnelDebug.stage(
-            if (browserBulk) "выходы списков: ${labelOfPackage(pkg)} → " + exitLabel(rule) + " для выбранных списков"
-            else "выход приложения: ${labelOfPackage(pkg)} — ${exitLabelFor(pkg, displayRule)}"
-        )
+        TunnelDebug.stage("выход приложения: ${labelOfPackage(pkg)} — ${exitLabelFor(pkg, rule)}")
         updateAppsState()
         markSettingsDirty(getString(R.string.dirty_app_exits))
     }
@@ -10236,31 +10236,27 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
 
         pickExit = { pkg, rule ->
-            val browserBulk = Browsers.isBrowser(this, pkg) && sheet.sheetListsOn.isChecked && rule != AppExit.AUTO
-            // Telegram — один сервис и одно правило: выбор на любой его строке пишем всем клиентам.
-            val tgTargets = if (!browserBulk && AppServices.serviceOf(pkg)?.title == "Telegram") {
-                telegramPackages().ifEmpty { listOf(pkg) }
-            } else listOf(pkg)
-            tgTargets.forEach { target ->
-                if (rule == AppExit.AUTO || browserBulk) exits.remove(target) else exits[target] = rule
-            }
-            if (rule != AppExit.AUTO) {
-                if (browserBulk) {
-                    val selectedLists = blockChecks.filterValues { it.isChecked }.keys
-                    selectedLists.forEach { id ->
-                        if (rule == AppExit.SECOND) listSecond += id else listSecond -= id
+            val partial = sheet.sheetListsOn.isChecked || sheet.sheetSitesOn.isChecked ||
+                start.routes == 1 || prefs.featBrowserSites
+            confirmBrowserExit(pkg, rule, mode, partial) {
+                // Выбор в строке всегда относится к приложению, а не ко всем спискам.
+                val targets = if (AppServices.serviceOf(pkg)?.title == "Telegram") {
+                    telegramPackages().ifEmpty { listOf(pkg) }
+                } else listOf(pkg)
+                targets.forEach { target ->
+                    if (rule == AppExit.AUTO) exits.remove(target) else exits[target] = rule
+                }
+                if (rule != AppExit.AUTO) {
+                    when (mode) {
+                        Prefs.APPS_ONLY -> selected.add(pkg)
+                        Prefs.APPS_EXCEPT -> selected.remove(pkg)
                     }
-                    applyListsConflictState(blockChecks, sheetExitButtons, listSecond)
+                    if (!Browsers.isBrowser(this, pkg)) warnExitPartial(pkg, rule, mode)
                 }
-                when (mode) {
-                    Prefs.APPS_ONLY -> selected.add(pkg)
-                    Prefs.APPS_EXCEPT -> selected.remove(pkg)
-                }
-                if (!browserBulk) warnExitPartial(pkg, rule, mode)
+                sheet.appsCount.text = countText()
+                adapter.notifyDataSetChanged()
+                refreshAutoSites()
             }
-            sheet.appsCount.text = countText()
-            adapter.notifyDataSetChanged()
-            refreshAutoSites()
         }
 
         sheet.appsList.adapter = adapter
