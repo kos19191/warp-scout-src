@@ -738,6 +738,35 @@ class DesktopController(
         updateSettings { it.copy(welcomeShown = false) }
     }
 
+    /**
+     * Ручной ключ WARP (1.10.75): для сети, где недоступны и зеркала, и официальная регистрация.
+     * Разбираем до сохранения — иначе пользователь узнает об опечатке только на подборе.
+     */
+    fun saveManualWarpKey(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) {
+            clearManualWarpKey()
+            return
+        }
+        val account = dev.warpscout.core.keys.KeySource.parseManual(trimmed)
+        if (account == null) {
+            appendLog("Ключ WARP не разобран: нужны приватный ключ и публичный ключ сервера (по 32 байта base64), JSON генератора или wg-конфиг", LogLevel.ERROR)
+            showBanner("Не удалось разобрать ключ: проверьте, что вставлены приватный ключ и PublicKey сервера", isError = true)
+            return
+        }
+        updateSettings { it.copy(manualWarpKey = trimmed) }
+        appendLog("Ключ WARP сохранён вручную — подбор будет использовать его, если зеркала недоступны", LogLevel.OK)
+        showBanner("Ключ WARP сохранён. Запускаю подбор.")
+        runScan(autoConnectAfter = true)
+    }
+
+    /** Убирает ручной ключ: снова работают зеркала и официальная регистрация. */
+    fun clearManualWarpKey() {
+        updateSettings { it.copy(manualWarpKey = "") }
+        appendLog("Ручной ключ WARP удалён")
+        showBanner("Ручной ключ удалён — ключи будут запрашиваться автоматически")
+    }
+
     /** Главная одна кнопка на экране «Главная» и в трее. */
     fun onPrimaryButtonClick() {
         clearBanner()
@@ -1003,7 +1032,19 @@ class DesktopController(
                     }
                     appendLog("Пропускаю быстрый старт ($reason) — запускаю полный скан по всем семействам подсетей")
                 }
-                val keySource = KeySource(store = AccountStore.file(store.paths.accountCacheFile.absolutePath))
+                val manualAccount = settings.manualWarpKey.trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { dev.warpscout.core.keys.KeySource.parseManual(it) }
+                if (manualAccount != null) {
+                    appendLog("Ключ WARP: введён вручную — зеркала и регистрация нужны только как запасной путь")
+                }
+                runCatching {
+                    dev.warpscout.core.net.SystemProxy.describe(java.net.URI("https://warp-workers.warp-api.cfd"))
+                }.getOrNull()?.let { appendLog("Прокси из системы: $it (через него запрашиваются ключи)") }
+                val keySource = KeySource(
+                    store = AccountStore.file(store.paths.accountCacheFile.absolutePath),
+                    manual = manualAccount
+                )
 
                 // Проверяем топ-3 изнутри туннеля (встроенного Wintun или внешнего AmneziaWG).
                 val verifier = if (settings.verifyThroughTunnel && (!wasUp || !silentBackground)) {

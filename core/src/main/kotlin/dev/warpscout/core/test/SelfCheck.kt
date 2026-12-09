@@ -139,6 +139,10 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("ключ WARP: пустой ключ не роняет подбор (1.10.74)") {
             keyFailureChecks()
         }
+        section("ключи WARP: закрытая сеть, параллельные зеркала, официальная регистрация (1.10.75)") {
+            keyDeliveryChecks()
+            manualKeyParseChecks()
+        }
         section("данные после рукопожатия и очередь (1.10.29)") {
             dataProbeChecks()
         }
@@ -3408,6 +3412,164 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val failure = runCatching { tuner.run(dev.warpscout.core.tune.TuningSpec()) }.exceptionOrNull()
         check("подбор без ключей останавливается сообщением «ключ WARP не получен», а не AIOOBE",
             failure is KeySource.KeyUnavailable)
+    }
+
+    /** Кеш аккаунта на один тест: общий [dev.warpscout.core.keys.AccountStore.IN_MEMORY] делится между проверками. */
+    private class TestAccountStore : dev.warpscout.core.keys.AccountStore {
+        private var raw: String? = null
+        override fun load(): String? = raw
+        override fun save(raw: String) { this.raw = raw }
+    }
+
+    /** Поддельный HTTP-клиент: настоящей сети в самопроверке быть не должно. */
+    private class FakeHttp(
+        private val onGet: (String) -> dev.warpscout.core.net.HttpClient.Response,
+        private val onPost: (String, String) -> dev.warpscout.core.net.HttpClient.Response
+    ) : dev.warpscout.core.net.HttpClient(timeoutMs = 1000) {
+        val getUrls = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val postBodies = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+        override fun get(url: String, headers: Map<String, String>, maxBytes: Int): dev.warpscout.core.net.HttpClient.Response {
+            getUrls.add(url)
+            return onGet(url)
+        }
+
+        override fun post(
+            url: String,
+            headers: Map<String, String>,
+            body: String,
+            maxBytes: Int
+        ): dev.warpscout.core.net.HttpClient.Response {
+            postBodies.add(body)
+            return onPost(url, body)
+        }
+    }
+
+    private fun keyDeliveryChecks() {
+        val privB64 = Crypto.base64(ByteArray(32) { (it * 7 + 3).toByte() })
+        val peerB64 = Crypto.base64(ByteArray(32) { (it * 11 + 5).toByte() })
+        fun mirrorOk(): dev.warpscout.core.net.HttpClient.Response = dev.warpscout.core.net.HttpClient.Response(
+            status = 200,
+            body = """{"privKey":"$privB64","peer_pub":"$peerB64","client_ipv4":"172.16.0.2"}""",
+            bytes = 0, elapsedMs = 0, headers = emptyMap()
+        )
+
+        // 1. Тело официальной регистрации: ключ и обязательные поля.
+        val body = KeySource.registrationBody("PUBKEY123")
+        check("официальная регистрация: в теле есть наш публичный ключ", body.contains("\"key\":\"PUBKEY123\""))
+        check("официальная регистрация: тело в формате Windows-клиента",
+            body.contains("\"type\":\"Windows\"") && body.contains("\"model\":\"PC\"") && body.contains("client_version"))
+        val tos = KeySource.tosNow()
+        check("официальная регистрация: tos — ISO-8601 с UTC (сейчас: $tos)",
+            tos.matches(Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(Z|\+00:00)""")))
+
+        // 2. Разбор ответа: и «плоский» ответ, и обёрнутый в result.
+        val regJson = """{"id":"abc","config":{"peers":[{"public_key":"$peerB64"}],""" +
+            """"interface":{"addresses":{"v4":"172.16.0.2","v6":"2606:4700:110:8a36::2"}}}}"""
+        val wrapped = """{"result":$regJson}"""
+        val flatParsed = KeySource.parseRegistration(regJson, privB64, "test")
+        val wrappedParsed = KeySource.parseRegistration(wrapped, privB64, "test")
+        check("официальная регистрация: публичный ключ сервера разобран", flatParsed?.peerPublicB64 == peerB64)
+        check("официальная регистрация: адреса v4/v6 разобраны",
+            flatParsed?.ipv4 == "172.16.0.2" && flatParsed?.ipv6 == "2606:4700:110:8a36::2")
+        check("официальная регистрация: ответ в обёртке result тоже разбирается", wrappedParsed?.peerPublicB64 == peerB64)
+
+        // 3. Кеш после официальной регистрации читается тем же разбором, что и зеркала.
+        val cachedFromOfficial = flatParsed?.let { KeySource.parseAccount(KeySource.flatAccountJson(it), "cache") }
+        check("официальная регистрация: аккаунт сохраняется в кеш в формате зеркал",
+            cachedFromOfficial?.privateB64 == privB64 && cachedFromOfficial.peerPublicB64 == peerB64)
+
+        // 4. Зеркала опрашиваются одновременно: три «медленных» по 250 мс — заметно быстрее суммы.
+        val slowMirrors = listOf("https://m1.example", "https://m2.example", "https://m3.example")
+        val slow = FakeHttp(
+            onGet = { url ->
+                Thread.sleep(250)
+                if (url == "https://m3.example") mirrorOk()
+                else dev.warpscout.core.net.HttpClient.Response(500, "", 0, 0, emptyMap())
+            },
+            onPost = { _, _ -> dev.warpscout.core.net.HttpClient.Response(500, "", 0, 0, emptyMap()) }
+        )
+        val parallelStart = System.nanoTime()
+        val parallelAccount = runCatching {
+            KeySource(http = slow, store = TestAccountStore(),
+                config = dev.warpscout.core.keys.KeySourceConfig(mirrors = slowMirrors)).fetchFresh()
+        }.getOrNull()
+        val parallelMs = (System.nanoTime() - parallelStart) / 1_000_000
+        check("зеркала: ответ получен с третьего зеркала", parallelAccount?.privateB64 == privB64)
+        check("зеркала: опрос параллельный, а не 3×250 мс подряд (заняло ${parallelMs} мс)", parallelMs < 700)
+        check("зеркала: опрошены все три, а не только первое", slow.getUrls.size == 3)
+
+        // 5. Полный провал зеркал: в ошибке перечислено каждое зеркало.
+        val dead = FakeHttp(
+            onGet = { dev.warpscout.core.net.HttpClient.Response(403, "", 0, 0, emptyMap()) },
+            onPost = { _, _ -> dev.warpscout.core.net.HttpClient.Response(403, "", 0, 0, emptyMap()) }
+        )
+        val deadSource = KeySource(
+            http = dead,
+            store = TestAccountStore(),
+            config = dev.warpscout.core.keys.KeySourceConfig(mirrors = listOf("https://a.example", "https://b.example"))
+        )
+        val deadError = runCatching { deadSource.fetchFresh() }.exceptionOrNull()
+        check("зеркала: провал всех называется по каждому зеркалу",
+            deadError is KeySource.AllMirrorsFailed &&
+                deadError.message.orEmpty().contains("https://a.example") &&
+                deadError.message.orEmpty().contains("https://b.example"))
+
+        // 6. Зеркала недоступны, но Cloudflare отвечает: аккаунт берём из официальной регистрации.
+        val official = FakeHttp(
+            onGet = { dev.warpscout.core.net.HttpClient.Response(403, "", 0, 0, emptyMap()) },
+            onPost = { _, _ -> dev.warpscout.core.net.HttpClient.Response(200, regJson, 0, 0, emptyMap()) }
+        )
+        val officialAccount = runCatching {
+            KeySource(http = official, store = TestAccountStore(),
+                config = dev.warpscout.core.keys.KeySourceConfig(mirrors = listOf("https://a.example"))).account()
+        }.getOrNull()
+        check("официальная регистрация: при мёртвых зеркалах аккаунт получен",
+            officialAccount?.peerPublicB64 == peerB64 && officialAccount.source == "api.cloudflareclient.com")
+        check("официальная регистрация: в запрос ушёл наш ключ и он 32 байта",
+            official.postBodies.firstOrNull()?.let { KeySource.looksLikeCurve25519(Regex("\"key\":\"([^\"]+)\"").find(it)?.groupValues?.get(1).orEmpty()) } == true)
+
+        // 7. Всё недоступно, но ключ введён вручную — подбор работает на нём.
+        val manualAccount = WarpAccount(privateB64 = privB64, peerPublicB64 = peerB64, source = "manual")
+        val manualSource = KeySource(
+            http = dead,
+            store = TestAccountStore(),
+            config = dev.warpscout.core.keys.KeySourceConfig(mirrors = listOf("https://a.example")),
+            manual = manualAccount
+        )
+        check("ручной ключ: используется, когда нет ни зеркал, ни регистрации, ни кеша",
+            runCatching { manualSource.account() }.getOrNull()?.source == "manual")
+    }
+
+    /** Ручной ввод ключа (1.10.75): три формата, которые реально копируют пользователи. */
+    private fun manualKeyParseChecks() {
+        val priv = Crypto.base64(ByteArray(32) { (it * 13 + 1).toByte() })
+        val peer = Crypto.base64(ByteArray(32) { (it * 17 + 2).toByte() })
+        val fromJson = KeySource.parseManual("""{"privKey":"$priv","peer_pub":"$peer","client_ipv4":"172.16.0.5"}""")
+        check("ручной ключ: JSON зеркала (privKey/peer_pub) разобран",
+            fromJson?.privateB64 == priv && fromJson.peerPublicB64 == peer && fromJson.ipv4 == "172.16.0.5")
+        val fromReg = KeySource.parseManual("""{"private_key":"$priv","public_key":"$peer"}""")
+        check("ручной ключ: JSON регистрации (private_key/public_key) разобран",
+            fromReg?.privateB64 == priv && fromReg.peerPublicB64 == peer)
+        val conf = """
+            [Interface]
+            PrivateKey = $priv
+            Address = 172.16.0.2/32, 2606:4700:110:8a36::2/128
+            DNS = 1.1.1.1
+
+            [Peer]
+            PublicKey = $peer
+            Endpoint = 188.114.97.8:500
+        """.trimIndent()
+        val fromConf = KeySource.parseManual(conf)
+        check("ручной ключ: wg-конфиг (PrivateKey/PublicKey) разобран",
+            fromConf?.privateB64 == priv && fromConf.peerPublicB64 == peer)
+        val fromLines = KeySource.parseManual("$priv\n$peer")
+        check("ручной ключ: две строки base64 разобраны", fromLines?.peerPublicB64 == peer)
+        check("ручной ключ: мусор не выдаётся за ключ",
+            KeySource.parseManual("привет") == null && KeySource.parseManual("") == null)
+        check("ручной ключ: ключ не 32 байта отклонён",
+            KeySource.parseManual("${Crypto.base64(ByteArray(16) { 1 })}\n$peer") == null)
     }
 
     /**

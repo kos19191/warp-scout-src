@@ -21,28 +21,64 @@ import javax.net.ssl.SSLException
  * блокировка по IP. Различать их можно только сравнивая обычный резолвер с DoH и сравнивая
  * ответ «до» и «после» подключения. Отчёт в приложении строится ровно на этом.
  */
-class HttpClient(
+open class HttpClient(
     private val timeoutMs: Int = 8000,
     private val followRedirects: Boolean = false,
     /** Локальный SOCKS5 (ByeDPI в режиме прокси). null — ходить напрямую, как раньше. */
-    private val proxy: Socks5Endpoint? = null
+    private val proxy: Socks5Endpoint? = null,
+    /**
+     * Брать прокси из системы (переменные окружения, затем ProxySelector → настройки Windows).
+     * Включено для запросов ключей: в офисе без этого зеркала WARP недоступны вовсе (1.10.75).
+     */
+    private val systemProxy: Boolean = false
 ) {
 
     data class Response(val status: Int, val body: String, val bytes: Int, val elapsedMs: Long, val headers: Map<String, String>)
 
-    fun get(url: String, headers: Map<String, String> = emptyMap(), maxBytes: Int = 64 * 1024): Response {
+    open fun get(url: String, headers: Map<String, String> = emptyMap(), maxBytes: Int = 64 * 1024): Response =
+        request("GET", url, headers, null, maxBytes)
+
+    /** POST нужен официальной регистрации WARP (`api.cloudflareclient.com/v0a2158/reg`). */
+    open fun post(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        body: String,
+        maxBytes: Int = 64 * 1024
+    ): Response = request("POST", url, headers, body, maxBytes)
+
+    private fun proxyFor(uri: URI): java.net.Proxy? {
+        proxy?.takeIf { it.configured }?.let {
+            return java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress(it.host, it.port))
+        }
+        return if (systemProxy) SystemProxy.forUri(uri) else null
+    }
+
+    protected open fun request(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: String?,
+        maxBytes: Int
+    ): Response {
         val t0 = System.nanoTime()
-        val proxyAddr = proxy?.takeIf { it.configured }?.let { java.net.InetSocketAddress(it.host, it.port) }
-        val urlConn = if (proxyAddr != null) URI(url).toURL().openConnection(java.net.Proxy(java.net.Proxy.Type.SOCKS, proxyAddr))
-            else URI(url).toURL().openConnection()
+        val uri = URI(url)
+        val chosen = proxyFor(uri)
+        val urlConn = if (chosen != null) uri.toURL().openConnection(chosen) else uri.toURL().openConnection()
         val conn = (urlConn as HttpURLConnection).apply {
             this.connectTimeout = timeoutMs
             readTimeout = timeoutMs
             this.instanceFollowRedirects = followRedirects
-            requestMethod = "GET"
+            requestMethod = method
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
             setRequestProperty("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36")
             setRequestProperty("Accept", "*/*")
             for ((k, v) in headers) setRequestProperty(k, v)
+            if (body != null) {
+                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
         }
         try {
             val status = conn.responseCode

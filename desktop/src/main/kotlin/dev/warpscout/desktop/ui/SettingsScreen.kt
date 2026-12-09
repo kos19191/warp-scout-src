@@ -374,6 +374,54 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
             }
         }
 
+        // --- 2b. Ключ WARP вручную (1.10.75) ---
+        // Для сети, где недоступны ни зеркала ключей, ни официальная регистрация: пользователь
+        // приносит ключ с другой машины и подбор работает без обращений наружу.
+        AccordionWarpCard(
+            title = "Ключ WARP вручную",
+            subtitle = if (s.manualWarpKey.isBlank()) "Не задан — ключи запрашиваются автоматически"
+            else "Задан — используется, если зеркала недоступны",
+            initiallyExpanded = false
+        ) {
+            Text(
+                "Нужно, если сеть закрыта: не отвечают зеркала ключей и официальная регистрация. " +
+                    "Вставьте ключ с другой машины — подойдёт JSON генератора, wg-конфиг " +
+                    "(PrivateKey + PublicKey) или две строки base64: приватный ключ, затем публичный ключ сервера.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            var keyText by remember(s.manualWarpKey) { mutableStateOf(s.manualWarpKey) }
+            OutlinedTextField(
+                value = keyText,
+                onValueChange = { keyText = it },
+                label = { Text("Ключ WARP") },
+                minLines = 2,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = MaterialTheme.typography.bodySmall
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { controller.saveManualWarpKey(keyText) },
+                    enabled = keyText.isNotBlank(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Сохранить и подобрать", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = {
+                        keyText = ""
+                        controller.clearManualWarpKey()
+                    },
+                    enabled = s.manualWarpKey.isNotBlank() || keyText.isNotBlank()
+                ) {
+                    Text("Очистить", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
         // --- 2c. Диагностика сети (1.10.56) ---
         AccordionWarpCard(
             title = "Диагностика сети",

@@ -204,6 +204,12 @@ data class DesktopSettings(
     // Пользовательский путь к Telegram.exe (пусто — автопоиск)
     val telegramExePath: String = "",
 
+    /**
+     * Ключ WARP, вставленный вручную (1.10.75): последний путь для сети, где недоступны и зеркала,
+     * и официальная регистрация. Понимает JSON зеркала/регистрации, wg-конфиг и две строки base64.
+     */
+    val manualWarpKey: String = "",
+
     // Экспорт
     val exportTarget: ConfTarget = ConfTarget.AMNEZIA,
 

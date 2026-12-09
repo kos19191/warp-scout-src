@@ -8,8 +8,8 @@ plugins {
     id("org.jetbrains.compose")
 }
 
-val appVersion = "1.10.74"
-val releaseChannel = "draft"
+val appVersion = "1.10.75"
+val releaseChannel = "preview"
 val githubRepo = "kos19191/warp-scout-src"
 
 val generatedBuildInfoDir = layout.buildDirectory.dir("generated/resources/buildinfo")
@@ -84,7 +84,10 @@ compose.desktop {
 
         jvmArgs(
             "-Dfile.encoding=UTF-8",
-            "-Dsun.java2d.dpiaware=true"
+            "-Dsun.java2d.dpiaware=true",
+            // Системный прокси (реестр Windows/WinHTTP) для запросов ключей WARP и обновлений:
+            // в офисе без него зеркала ключей недоступны и подбор остаётся без ключа (1.10.75).
+            "-Djava.net.useSystemProxies=true"
         )
 
         nativeDistributions {

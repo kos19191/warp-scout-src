@@ -873,6 +873,7 @@ class AutoTuner(
         account: dev.warpscout.core.model.WarpAccount
     ): TuningResult {
         val endpoints = EndpointPool.build(spec.endpointSpec).take(60)
+        progress.log("Ключи: ${account.source}")
         val privateKey = runCatching { Crypto.unBase64(account.privateB64) }.getOrDefault(ByteArray(0))
         val peerPub = runCatching { Crypto.unBase64(account.peerPublicB64) }.getOrDefault(ByteArray(0))
         // Рукопожатие возможно, только когда оба ключа — Curve25519 по 32 байта. У MASQUE-аккаунта
