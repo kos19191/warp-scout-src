@@ -66,9 +66,12 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
         if (current().account.peerPublicB64.trim() != dev.warpscout.core.net.WarpDefaults.WARP_PEER_PUBLIC) {
             toast("Создание профилей пока поддерживает только WARP, не сторонний сервер"); return
         }
+        // Android's AlertDialog displays the message instead of the item list when both are set.
+        // Use buttons so the explanation and both choices are visible together.
         AlertDialog.Builder(activity).setTitle("Ключ для нового конфига")
             .setMessage("Отдельный ключ предпочтителен для другого устройства. Текущий ключ может конфликтовать при одновременном использовании. Новый ключ выдаёт сторонний генератор, который видит его приватную часть.")
-            .setItems(arrayOf("Новый отдельный аккаунт WARP", "Ключ текущего конфига приложения")) { _, which -> chooseTarget(which == 0) }
+            .setPositiveButton("Новый ключ") { _, _ -> chooseTarget(true) }
+            .setNeutralButton("Ключ приложения") { _, _ -> chooseTarget(false) }
             .setNegativeButton("Отмена", null).show()
     }
 
