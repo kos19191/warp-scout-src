@@ -703,6 +703,14 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    /** Отдельное состояние переключателя «только эти сайты» при включённых списках. */
+    var tunnelSitesSwitchOn: Boolean
+        get() = dev.warpscout.core.config.TunnelPanelRoutes.sitesChecked(
+            routesMode,
+            if (sp.contains("tunnelSitesSwitchOn")) sp.getBoolean("tunnelSitesSwitchOn", false) else null
+        )
+        set(v) { sp.edit().putBoolean("tunnelSitesSwitchOn", v).apply() }
+
     /** Готовый AllowedIPs: сгенерированный из списков или вписанный руками (режимы 2 и 3). */
     var allowedIpsText: String
         get() = sp.getString("allowedIps", "").orEmpty()

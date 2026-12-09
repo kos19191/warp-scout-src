@@ -1602,6 +1602,15 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
 
     /** Маршруты из частей: сайты для браузера, сети выбранных приложений, прежние режимы. */
     private fun tunnelRoutesChecks() {
+        val panel = dev.warpscout.core.config.TunnelPanelRoutes
+        expect("панель сайтов: полный маршрут не включает переключатель", panel.sitesChecked(0, true), false)
+        expect("панель сайтов: старые настройки списков сохраняют прежний вид", panel.sitesChecked(2, null), true)
+        expect("панель сайтов: выключенный переключатель при включённых списках сохраняется", panel.sitesChecked(2, false), false)
+        expect("панель сайтов: включённый переключатель при включённых списках сохраняется", panel.sitesChecked(2, true), true)
+        expect("панель сайтов: отдельный режим сайтов отображается включённым", panel.sitesChecked(3, false), true)
+        expect("панель сайтов: списки включены и сайты выключены", panel.mode(2, true, false), 2)
+        expect("панель сайтов: оба переключателя выключены", panel.mode(2, false, false), 0)
+        expect("панель сайтов: только сайты", panel.mode(2, false, true), 3)
         val r = dev.warpscout.core.config.TunnelRoutes
         val sr = SplitRoutes
         expect("маршруты: объединение — пустое начало", sr.union("", "1.2.3.4/32"), "1.2.3.4/32")

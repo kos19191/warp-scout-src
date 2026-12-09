@@ -9414,6 +9414,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             appsMode = prefs.appsMode,
             apps = prefs.appsSelected,
             routes = prefs.routesMode,
+            sitesOn = prefs.tunnelSitesSwitchOn,
             sites = prefs.tunnelSites,
             secondSites = prefs.secondDomains,
             block = prefs.allowBlockIds,
@@ -10054,6 +10055,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             appsMode = prefs.appsMode,
             apps = prefs.appsSelected,
             routes = prefs.routesMode,
+            sitesOn = prefs.tunnelSitesSwitchOn,
             sites = prefs.tunnelSites,
             secondSites = prefs.secondDomains,
             block = allow.normalizeBlockSelection(prefs.allowBlockIds),
@@ -10349,16 +10351,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // «Сайты»: ручные поля + живые автоподсети с поиском и прокруткой.
         sheet.sheetSites.setText(start.sites)
         sheet.sheetSecondSites.setText(start.secondSites)
-        // По умолчанию включено (1.10.51-beta4-10.17), но не вопреки явному выбору «весь трафик
-        // приложения»: routes == 1 — это ровно он, и перебивать его нельзя (beta4-10.21).
-        sheet.sheetSitesOn.isChecked = start.routes != 1
+        // Состояния переключателей независимы: режим списков не должен возвращать галочку сайтов.
+        sheet.sheetSitesOn.isChecked = start.sitesOn
         sheet.sheetListsOn.isChecked = start.routes == 2
-        var sitesWereBlank = start.sites.isBlank()
-        sheet.sheetSites.doAfterTextChanged { text ->
-            val blank = text?.toString().isNullOrBlank()
-            if (sitesWereBlank && !blank) sheet.sheetSitesOn.isChecked = true
-            sitesWereBlank = blank
-        }
         sheet.sheetSitesSearch.doAfterTextChanged { refreshAutoSites() }
         sheet.sheetListsOn.setOnCheckedChangeListener { _, _ -> refreshAutoSites() }
         enableInnerScroll(sheet.sheetSitesScroll)
@@ -10449,16 +10444,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         sheet.appsCancel.setOnClickListener { onCancel?.invoke() }
         sheet.appsSave.setOnClickListener {
-            val routes = when {
-                sheet.sheetListsOn.isChecked -> 2
-                sheet.sheetSitesOn.isChecked -> 3
-                start.routes == 2 || start.routes == 3 -> 0
-                else -> start.routes
-            }
+            val routes = dev.warpscout.core.config.TunnelPanelRoutes.mode(
+                start.routes, sheet.sheetListsOn.isChecked, sheet.sheetSitesOn.isChecked
+            )
             val now = TunnelChoice(
                 appsMode = mode,
                 apps = selected.toSet(),
                 routes = routes,
+                sitesOn = sheet.sheetSitesOn.isChecked,
                 sites = sheet.sheetSites.text?.toString().orEmpty(),
                 secondSites = sheet.sheetSecondSites.text?.toString().orEmpty(),
                 block = allow.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet()),
@@ -10548,6 +10541,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val appsMode: Int,
         val apps: Set<String>,
         val routes: Int,
+        val sitesOn: Boolean,
         val sites: String,
         val secondSites: String = "",
         val block: Set<String>,
@@ -10614,6 +10608,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             prefs.secondSources = merged
         }
         prefs.routesMode = now.routes
+        prefs.tunnelSitesSwitchOn = now.sitesOn
         // Выход приложений — тоже только изменённое (с 1.10.44-beta4): пока шторка была открыта, бета
         // могла поставить «Второй выход» по умолчанию (SecondDefaults) — его не теряем.
         if (now.exits != start.exits) {

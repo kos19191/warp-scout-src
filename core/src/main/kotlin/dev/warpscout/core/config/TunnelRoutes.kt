@@ -16,6 +16,25 @@ import dev.warpscout.core.lists.AllowLists
  * туннеля общие, и без своих сетей Telegram или Instagram шли бы через туннель только к выбранным
  * сайтам. Сети Google для видео YouTube — как с 1.10.33.
  */
+/** State of the two independent toggles in the tunnelling panel. */
+object TunnelPanelRoutes {
+    // Older installs did not save the sites toggle separately. Preserve the old appearance for
+    // list mode on first opening; mode 0 must never re-enable it after the user turned it off.
+    fun sitesChecked(mode: Int, saved: Boolean?): Boolean = when (mode) {
+        2 -> saved ?: true
+        3 -> true
+        else -> false
+    }
+
+    // Lists have precedence when both are enabled; their independent switches are still saved.
+    fun mode(previous: Int, lists: Boolean, sites: Boolean): Int = when {
+        lists -> 2
+        sites -> 3
+        previous == 2 || previous == 3 -> 0
+        else -> previous
+    }
+}
+
 object TunnelRoutes {
 
     const val FULL = "0.0.0.0/0, ::/0"
