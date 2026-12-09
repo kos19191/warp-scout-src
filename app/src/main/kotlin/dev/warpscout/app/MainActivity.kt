@@ -4818,7 +4818,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         showPage(TAB_START)
         runCatching { Backup.saveAsync(this, getString(R.string.backup_note_tuned, result.best?.endpoint?.render().orEmpty())) }
         binding.textStatus.setText(R.string.status_done)
-        val took = humanDuration(System.currentTimeMillis() - runStartedAt)
+        val elapsedMs = if (runStartedAt > 0L) (System.currentTimeMillis() - runStartedAt).coerceAtLeast(0L) else 0L
+        val took = if (elapsedMs in 1L until 24 * 3600_000L) humanDuration(elapsedMs) else "—"
         val hhmm = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
         val time = hhmm.format(java.util.Date(prefs.lastTunedAt))
         val bestNow = result.best?.endpoint?.render()
