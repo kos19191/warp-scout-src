@@ -1477,8 +1477,8 @@ class Prefs(private val context: Context) {
      * При включённой — реально собранные маршруты (списки сайтов + свои сайты + сети выбранных
      * приложений + сети YouTube), без подмены на 0.0.0.0/0 ради внутреннего второго выхода.
      */
-    fun exportAllowedIpsValue(): String {
-        if (!exportAllowedIps) return onlyUsable(dev.warpscout.core.config.TunnelRoutes.FULL)
+    fun exportAllowedIpsValue(useSelectedRoutes: Boolean = exportAllowedIps): String {
+        if (!useSelectedRoutes) return onlyUsable(dev.warpscout.core.config.TunnelRoutes.FULL)
         val parts = routeParts()
         val combined = parts.all().ifBlank { dev.warpscout.core.config.TunnelRoutes.FULL }
         return onlyUsable(combined)

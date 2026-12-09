@@ -10,6 +10,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
 import dev.warpscout.core.config.ConfTarget
+import dev.warpscout.core.config.SplitRoutes
 import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.crypto.Crypto
 import dev.warpscout.core.keys.AccountStore
@@ -78,13 +79,36 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
     private fun chooseTarget(fresh: Boolean) {
         val targets = arrayOf(ConfTarget.AMNEZIA, ConfTarget.WIREGUARD, ConfTarget.CLASH)
         AlertDialog.Builder(activity).setTitle("Клиент")
-            .setItems(targets.map { it.title }.toTypedArray()) { _, i -> choosePoints(fresh, targets[i]) }
+            .setItems(targets.map { it.title }.toTypedArray()) { _, i ->
+                chooseRoutes { allowed -> choosePoints(fresh, targets[i], allowed) }
+            }
             .setNegativeButton("Назад") { _, _ -> create() }.show()
     }
 
+    /** Choose a snapshot of routes without changing the application's tunnel or global export setting. */
+    private fun chooseRoutes(onPick: (String) -> Unit) {
+        val selected = runCatching { prefs.exportAllowedIpsValue(true) }.getOrElse { reportError(it); return }
+        val full = runCatching { prefs.exportAllowedIpsValue(false) }.getOrElse { reportError(it); return }
+        val prefixes = SplitRoutes.prefixesOf(selected)
+        val isFull = prefixes.isNotEmpty() && prefixes.all { it == "0.0.0.0/0" || it == "::/0" }
+        val detail = if (isFull) "сейчас весь трафик" else "${prefixes.size} подсетей"
+        val labels = arrayOf(
+            "Выбранные маршруты ($detail)",
+            "Весь трафик ($full)"
+        )
+        AlertDialog.Builder(activity).setTitle("AllowedIPs для этого конфига")
+            .setItems(labels) { _, which -> onPick(if (which == 0) selected else full) }
+            .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun withRoutes(cfg: WarpConfig, allowed: String): WarpConfig = cfg.copy(
+        allowedIps = allowed,
+        comments = cfg.comments.filterNot { it.startsWith("экспорт AllowedIPs:") || it.startsWith("каналы:") }
+    )
+
     private data class Point(val kind: String, val cfg: WarpConfig, val description: String)
-    private fun points(): List<Point> {
-        val base = current()
+    private fun points(allowed: String? = null): List<Point> {
+        val base = current().let { if (allowed == null) it else withRoutes(it, allowed) }
         val result = mutableListOf(Point("cur", base, "Текущая: ${base.endpoint.render()} · ${base.junk.name}"))
         for ((group, kind, label) in listOf(Triple(ConfigShortlist.GROUP_WIFI, "wifi", "Wi-Fi"), Triple(ConfigShortlist.GROUP_MOBILE, "mob", "Мобильная"))) {
             ConfigShortlist.forGroup(activity, group).forEachIndexed { index, e ->
@@ -97,8 +121,8 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
         return result
     }
 
-    private fun choosePoints(fresh: Boolean, target: ConfTarget) {
-        val choices = try { points() } catch (t: Throwable) { reportError(t); return }
+    private fun choosePoints(fresh: Boolean, target: ConfTarget, allowed: String) {
+        val choices = try { points(allowed) } catch (t: Throwable) { reportError(t); return }
         val labels = choices.map { it.description } + "Свой Endpoint (шум текущего конфига)"
         val selected = BooleanArray(labels.size); selected[0] = true
         AlertDialog.Builder(activity).setTitle("Точки для экспорта (несколько — ZIP)")
@@ -111,7 +135,7 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
                         .setPositiveButton("Далее") { _, _ ->
                             try {
                                 val ep = WgConf.parseEndpoint(input.text.toString().trim())
-                                chosen += Point("own", current().copy(endpoint = ep), "Свой")
+                                chosen += Point("own", withRoutes(current().copy(endpoint = ep), allowed), "Свой")
                                 labelAndCreate(fresh, target, chosen)
                             } catch (t: Throwable) { reportError(t) }
                         }.setNegativeButton("Отмена", null).show()
@@ -166,13 +190,14 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
     private fun profileMenu(p: JSONObject) {
         val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(p.optLong("created")))
         AlertDialog.Builder(activity).setTitle("WARP${p.getInt("number")} · ${p.optString("label")}\n$date · ${format(p).title}\n" + if (p.optBoolean("fresh")) "Отдельный аккаунт" else "Ключ приложения")
-            .setItems(arrayOf("Сохранить в Загрузки", "Поделиться файлом", "Обновить точки из подборов", "Проверить точки на текущей сети", "Удалить")) { _, which ->
+            .setItems(arrayOf("Сохранить в Загрузки", "Поделиться файлом", "Маршруты AllowedIPs", "Обновить точки из подборов", "Проверить точки на текущей сети", "Удалить")) { _, which ->
                 when (which) {
                     0 -> export(p, false)
                     1 -> export(p, true)
-                    2 -> updatePoints(p)
-                    3 -> testPoints(p)
-                    4 -> AlertDialog.Builder(activity).setMessage("Удалить профиль из приложения? Уже отправленные файлы останутся действительными.")
+                    2 -> chooseRoutes { allowed -> updateRoutes(p, allowed) }
+                    3 -> updatePoints(p)
+                    4 -> testPoints(p)
+                    5 -> AlertDialog.Builder(activity).setMessage("Удалить профиль из приложения? Уже отправленные файлы останутся действительными.")
                         .setPositiveButton("Удалить") { _, _ -> remove(p.getInt("number")) }.setNegativeButton("Отмена", null).show()
                 }
             }.setNegativeButton("Назад") { _, _ -> show() }.show()
@@ -191,6 +216,23 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
             val data = read(); val arr = data.getJSONArray("profiles"); val result = JSONArray()
             for (i in 0 until arr.length()) if (arr.getJSONObject(i).getInt("number") != number) result.put(arr.getJSONObject(i))
             data.put("profiles", result); save(data); show()
+        } catch (t: Throwable) { reportError(t) }
+    }
+
+    private fun updateRoutes(p: JSONObject, allowed: String) {
+        try {
+            val old = p.getJSONArray("variants")
+            val updated = JSONArray()
+            for (i in 0 until old.length()) {
+                val item = old.getJSONObject(i)
+                val cfg = WgConf.toWarpConfig("export", item.getString("conf")) ?: error("Повреждён профиль")
+                updated.put(JSONObject().put("kind", item.getString("kind"))
+                    .put("conf", WgConf.render(withRoutes(cfg, allowed), ConfTarget.AMNEZIA)))
+            }
+            p.put("variants", updated)
+            replace(p)
+            toast("Маршруты обновлены. Ранее выгруженные файлы не изменены.")
+            profileMenu(p)
         } catch (t: Throwable) { reportError(t) }
     }
 
