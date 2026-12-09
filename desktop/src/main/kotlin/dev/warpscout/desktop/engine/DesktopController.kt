@@ -680,6 +680,8 @@ class DesktopController(
         _state.update { it.copy(diagBusy = true, diagLines = emptyList(), diagStatus = "Проверяю сеть…") }
         worker.execute {
             val lines = mutableListOf<String>()
+            // Память процесса — чтобы «приложение ест 300 МБ» проверялось числом, а не ощущением (1.10.76).
+            lines += memoryLine()
             try {
                 val net = NetSettings(attempts = 2, timeoutMs = 2500)
                 val baseline = dev.warpscout.core.tune.InternetBaseline.run(net) { false }
@@ -1071,6 +1073,7 @@ class DesktopController(
                 }
 
                 appendLog("Старт подбора: пул ${settings.poolMode.title}, точек до ${spec.endpointSpec.maxEndpoints}, профилей шума: ${spec.junkProfiles.size}")
+                appendLog(memoryLine())
                 val result = tuner.run(spec, sink)
                 val durSec = ((System.currentTimeMillis() - startedMs) / 1000L).toInt().coerceAtLeast(1)
 
@@ -2587,6 +2590,22 @@ class DesktopController(
     /** Журнал сетевых попыток обновления: видно, каким маршрутом пошёл запрос и почему не вышло. */
     private fun updateNetLog(message: String) {
         appendLog("Обновление: $message")
+    }
+
+    /**
+     * Сколько памяти занимает приложение (1.10.76). Нужно, чтобы разговор «программа ест 300 МБ»
+     * проверялся числом: heap, metaspace, потоки и потолки из jvmArgs.
+     */
+    private fun memoryLine(): String {
+        val rt = Runtime.getRuntime()
+        fun mb(bytes: Long) = bytes / (1024L * 1024L)
+        val used = mb(rt.totalMemory() - rt.freeMemory())
+        val committed = mb(rt.totalMemory())
+        val max = mb(rt.maxMemory())
+        val meta = runCatching {
+            mb(java.lang.management.ManagementFactory.getMemoryMXBean().nonHeapMemoryUsage.used)
+        }.getOrDefault(0L)
+        return "Память: heap $used/$committed МБ (потолок $max), metaspace $meta МБ, потоков ${Thread.activeCount()}"
     }
 
     private fun appendLog(message: String, level: LogLevel = LogLevel.INFO) {

@@ -8,8 +8,8 @@ plugins {
     id("org.jetbrains.compose")
 }
 
-val appVersion = "1.10.75"
-val releaseChannel = "preview"
+val appVersion = "1.10.76"
+val releaseChannel = "draft"
 val githubRepo = "kos19191/warp-scout-src"
 
 val generatedBuildInfoDir = layout.buildDirectory.dir("generated/resources/buildinfo")
@@ -87,8 +87,26 @@ compose.desktop {
             "-Dsun.java2d.dpiaware=true",
             // Системный прокси (реестр Windows/WinHTTP) для запросов ключей WARP и обновлений:
             // в офисе без него зеркала ключей недоступны и подбор остаётся без ключа (1.10.75).
-            "-Djava.net.useSystemProxies=true"
+            "-Djava.net.useSystemProxies=true",
+            // Память (1.10.76): без этих флагов JVM берёт максимум heap как четверть ОЗУ машины и
+            // не отдаёт память назад — приложение «весило» под 300 МБ. SerialGC для UI-приложения с
+            // маленьким heap дешевле G1 по памяти и потокам.
+            "-Xms64m",
+            "-Xmx448m",
+            "-XX:MaxMetaspaceSize=256m",
+            "-XX:MaxDirectMemorySize=128m",
+            "-XX:+UseSerialGC",
+            "-XX:-UsePerfData"
         )
+
+        // Релизная сборка: удаляем неиспользуемый код (в первую очередь неиспользуемые иконки
+        // material-icons-extended — из ~2000 нужны 96). Правила — в proguard-release.pro.
+        buildTypes.release.proguard {
+            configurationFiles.from(project.file("proguard-release.pro"))
+            isEnabled.set(true)
+            optimize.set(false)
+            obfuscate.set(false)
+        }
 
         nativeDistributions {
             targetFormats(TargetFormat.Deb, TargetFormat.Msi, TargetFormat.Exe)
