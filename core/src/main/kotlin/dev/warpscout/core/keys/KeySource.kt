@@ -66,6 +66,12 @@ class KeySource(
 
     class AllMirrorsFailed(msg: String) : RuntimeException(msg)
 
+    /**
+     * Ключа WARP нет вовсе: ни свежего, ни из кеша, ни ручного. Без него туннель не поднять,
+     * поэтому подбор останавливается с этим сообщением, а не уходит в «эвристики» (1.10.74).
+     */
+    class KeyUnavailable(msg: String) : RuntimeException("ключ WARP не получен: $msg")
+
     /** Свежий аккаунт с первого ответившего зеркала. */
     fun fetchFresh(): WarpAccount {
         val errors = StringBuilder()

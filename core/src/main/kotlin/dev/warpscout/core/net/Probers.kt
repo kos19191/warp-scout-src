@@ -114,6 +114,25 @@ data class WgProbeResult(val stats: EndpointStats, val accepted: Boolean, val re
 class WgProber(private val settings: NetSettings) {
 
     /**
+     * Ключа WARP нет или он не Curve25519: рукопожатие собрать нечем. Честный отказ вместо
+     * падения внутри X25519 (1.10.74).
+     */
+    private fun noKeyResult(endpoint: Endpoint, size: Int, replyTypes: List<Int>, peer: Boolean = false): WgProbeResult {
+        val what = if (peer) "публичного ключа сервера" else "ключа WARP"
+        return WgProbeResult(
+            EndpointStats(
+                endpoint,
+                listOf(ProbeSample(endpoint, Verdict.ERROR, note = "нет $what: ${size} байт вместо 32")),
+                Verdict.ERROR,
+                0,
+                0
+            ),
+            false,
+            replyTypes
+        )
+    }
+
+    /**
      * [dataProbe] — после удачного рукопожатия проверить, идут ли данные: DNS-запрос внутри только
      * что открытой сессии (см. [DataProbe]). Только для подбора, когда своего туннеля нет: рядом с
      * работающим туннелем такой запрос сделал бы новую сессию текущей на сервере, и ответы
@@ -140,6 +159,11 @@ class WgProber(private val settings: NetSettings) {
         var dataSeen = false
         var dataAttempts = 0
 
+        // Проверку ключа делаем до резолва: без ключа проба бессмысленна при любой сети.
+        val localPriv = Crypto.unBase64(account.privateB64)
+        if (localPriv.size != 32) return noKeyResult(endpoint, localPriv.size, replyTypes)
+        if (peerPublic.size != 32) return noKeyResult(endpoint, peerPublic.size, replyTypes, peer = true)
+
         val address = try {
             InetAddress.getByName(endpoint.host)
         } catch (e: UnknownHostException) {
@@ -150,7 +174,6 @@ class WgProber(private val settings: NetSettings) {
             )
         }
 
-        val localPriv = Crypto.unBase64(account.privateB64)
         val localPub = Crypto.publicOf(localPriv)
         val socket = try {
             settings.udpFactory.create(endpoint).apply {
@@ -302,12 +325,18 @@ class WgProber(private val settings: NetSettings) {
         sustainMs: Int = SUSTAIN_DEFAULT_MS
     ): ProbeSample {
         val name = junk?.name ?: "none"
+        val localPriv = Crypto.unBase64(account.privateB64)
+        if (localPriv.size != 32) {
+            return ProbeSample(endpoint, Verdict.ERROR, profile = name, note = "нет ключа WARP: ${localPriv.size} байт вместо 32")
+        }
+        if (peerPublic.size != 32) {
+            return ProbeSample(endpoint, Verdict.ERROR, profile = name, note = "публичный ключ сервера: ${peerPublic.size} байт вместо 32")
+        }
         val address = try {
             InetAddress.getByName(endpoint.host)
         } catch (e: UnknownHostException) {
             return ProbeSample(endpoint, Verdict.DNS_FAIL, profile = name, note = "не разрешился ${endpoint.host}")
         }
-        val localPriv = Crypto.unBase64(account.privateB64)
         val localPub = Crypto.publicOf(localPriv)
         val socket = try {
             settings.udpFactory.create(endpoint).apply {

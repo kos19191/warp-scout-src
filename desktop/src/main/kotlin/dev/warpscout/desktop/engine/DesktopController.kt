@@ -1126,6 +1126,19 @@ class DesktopController(
                 if (shouldConnect && bestConfText != null) {
                     connectActive()
                 }
+            } catch (e: KeySource.KeyUnavailable) {
+                // Без ключа WARP подбор невозможен в принципе: раньше это выглядело как
+                // «Ошибка подбора: ArrayIndexOutOfBoundsException» (1.10.73, Windows 11 в сети с
+                // прокси). Говорим причину и что делать, без технического мусора.
+                appendLog("Ключ WARP не получен — подбор остановлен. ${e.message}", LogLevel.ERROR)
+                appendLog(
+                    "Что делать: проверить, что сеть пускает к зеркалам ключей (warp-api.cfd), " +
+                        "выключить/настроить прокси или повторить через минуту.", LogLevel.WARN
+                )
+                _state.update { it.copy(scanning = false, scanStep = "Нет ключа") }
+                if (!silentBackground) {
+                    showBanner("Не удалось получить ключ WARP — без него подключение невозможно. ${e.message}".take(300), isError = true)
+                }
             } catch (e: Exception) {
                 appendLog("Ошибка подбора: ${e.javaClass.simpleName}: ${e.message}", LogLevel.ERROR)
                 _state.update { it.copy(scanning = false, scanStep = "Ошибка") }

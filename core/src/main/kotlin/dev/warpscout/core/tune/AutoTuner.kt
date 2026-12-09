@@ -215,19 +215,26 @@ class AutoTuner(
         val started = LocalDateTime.now()
         val notes = mutableListOf<String>()
 
+        // Ключ — обязательное условие: без него туннель не поднять ни на одной точке. Раньше здесь
+        // подставлялся пустой «запасной» аккаунт, подбор уходил в эвристический режим и падал
+        // `ArrayIndexOutOfBoundsException: arraycopy ... byte[0]` внутри X25519 (журнал 25.11,
+        // Windows 11: сеть с прокси, все зеркала ключей недоступны). Теперь говорим причину прямо.
         val account = try {
             keySource.account()
         } catch (e: Exception) {
-            notes += "Ключи не получены (${e.message?.take(140)}); беру запасной аккаунт из примеров генератора."
-            dev.warpscout.core.model.WarpAccount(
-                privateB64 = "",
-                peerPublicB64 = dev.warpscout.core.net.WarpDefaults.WARP_PEER_PUBLIC,
-                source = "none"
-            )
+            val reason = (e.message ?: e.javaClass.simpleName).take(500)
+            progress.log("Ключ WARP не получен: $reason")
+            throw KeySource.KeyUnavailable(reason)
         }
-
-        if (account.privateB64.isBlank() || !KeySource.looksLikeCurve25519(account.privateB64)) {
-            notes += "Приватного ключа нет/он не Curve25519 — точный handshake недоступен, переключаемся на эвристики UDP/TLS."
+        if (account.privateB64.isBlank()) {
+            val reason = "пустой приватный ключ (источник: ${account.source})"
+            progress.log("Ключ WARP не получен: $reason")
+            throw KeySource.KeyUnavailable(reason)
+        }
+        if (!KeySource.looksLikeCurve25519(account.privateB64)) {
+            // MASQUE/EC-аккаунт: ключ длиннее 32 байт, WireGuard-рукопожатие с ним невозможно по
+            // определению — здесь эвристика по TLS и есть единственный осмысленный путь.
+            notes += "Ключ не Curve25519 (MASQUE/EC) — точный handshake недоступен, проверяю TLS."
             return runHeuristicOnly(spec, progress, started, notes, account)
         }
         val peerPublic = Crypto.unBase64(account.peerPublicB64)
@@ -853,7 +860,11 @@ class AutoTuner(
      */
     private fun verifiedOrder(priority: TuningPriority): Comparator<Candidate> = Shortlist.verifiedOrder(priority)
 
-    /** Когда приватного ключа нет: только «закрыт/открыт» и TLS. Честно помечаем низкую уверенность. */
+    /**
+     * Аккаунт есть, но ключ не Curve25519 (MASQUE/EC), поэтому WireGuard-рукопожатие невозможно:
+     * проверяем только TLS и честно помечаем низкую уверенность. Совсем без ключа сюда не попадаем —
+     * это уже [KeySource.KeyUnavailable] (1.10.74).
+     */
     private fun runHeuristicOnly(
         spec: TuningSpec,
         progress: ProgressSink,
@@ -862,17 +873,39 @@ class AutoTuner(
         account: dev.warpscout.core.model.WarpAccount
     ): TuningResult {
         val endpoints = EndpointPool.build(spec.endpointSpec).take(60)
-        progress.log("Эвристический режим: ${endpoints.size} endpoint'ов, TLS+UDP")
+        val privateKey = runCatching { Crypto.unBase64(account.privateB64) }.getOrDefault(ByteArray(0))
+        val peerPub = runCatching { Crypto.unBase64(account.peerPublicB64) }.getOrDefault(ByteArray(0))
+        // Рукопожатие возможно, только когда оба ключа — Curve25519 по 32 байта. У MASQUE-аккаунта
+        // ключ EC (длиннее), и UDP-инициацию с ним собрать нельзя: честно проверяем только TLS,
+        // а не отправляем в X25519 пустой массив (это и был крэш 1.10.73).
+        val canHandshake = privateKey.size == 32 && peerPub.size == 32
+        progress.log(
+            "Эвристический режим: ${endpoints.size} endpoint'ов, " +
+                if (canHandshake) "TLS+UDP" else "только TLS (ключ не Curve25519 — UDP-handshake невозможен)"
+        )
         // По одной точке за раз, поэтому отмену проверяем перед каждой: иначе 60 точек по TLS+UDP
         // досчитывались бы минуты после «Остановить подбор».
-        val results = endpoints.asSequence().takeWhile { !progress.isCancelled() }.map { ep ->
-            val tls = tlsProber.probe(ep)
-            val peerPub = runCatching { Crypto.unBase64(account.peerPublicB64) }.getOrElse { ByteArray(32) }
-            val udp = wgProber.probe(ep, account, peerPub, null).stats
-            val stats = EndpointStats(ep, udp.samples + tls, Verdict.bestOf(udp.bestVerdict, tls.verdict),
-                udp.replies + (if (tls.verdict == Verdict.TLS_OK) 1 else 0), udp.attempts + 1)
-            val parts = Scoring.evaluate(stats, null, 0, 0, weights.forPriority(spec.tunnelPriority))
-            Candidate(buildConfig(spec, account, ep, JunkLibrary.tlsFixed(), parts.total), stats, parts)
+        val results = endpoints.asSequence().takeWhile { !progress.isCancelled() }.mapNotNull { ep ->
+            // Одна сломанная точка не должна убивать весь подбор: любое исключение внутри пробы
+            // превращается в пропуск точки с записью в журнал (1.10.74).
+            runCatching {
+                val tls = tlsProber.probe(ep)
+                val udp = if (canHandshake) wgProber.probe(ep, account, peerPub, null).stats else null
+                val stats = if (udp == null) {
+                    EndpointStats(ep, listOf(tls), tls.verdict,
+                        if (tls.verdict == Verdict.TLS_OK) 1 else 0, 1)
+                } else {
+                    EndpointStats(ep, udp.samples + tls, Verdict.bestOf(udp.bestVerdict, tls.verdict),
+                        udp.replies + (if (tls.verdict == Verdict.TLS_OK) 1 else 0), udp.attempts + 1)
+                }
+                val parts = Scoring.evaluate(stats, null, 0, 0, weights.forPriority(spec.tunnelPriority))
+                Candidate(buildConfig(spec, account, ep, JunkLibrary.tlsFixed(), parts.total), stats, parts)
+            }.getOrElse { e ->
+                progress.log(
+                    "Точка ${ep.render()}: проба не удалась (${e.javaClass.simpleName}: ${e.message?.take(120)}) — пропускаю"
+                )
+                null
+            }
         }.toList().sortedByDescending { it.score }
         // Здесь рукопожатий нет вовсе (нет ключа) — это догадка по TLS/UDP, и годность по ответу
         // сервера к ней не применима.

@@ -8,8 +8,8 @@ plugins {
     id("org.jetbrains.compose")
 }
 
-val appVersion = "1.10.73"
-val releaseChannel = "preview"
+val appVersion = "1.10.74"
+val releaseChannel = "draft"
 val githubRepo = "kos19191/warp-scout-src"
 
 val generatedBuildInfoDir = layout.buildDirectory.dir("generated/resources/buildinfo")

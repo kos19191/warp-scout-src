@@ -136,6 +136,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("проверка сайтов: что именно не открылось (1.10.71)") {
             siteCheckReportChecks()
         }
+        section("ключ WARP: пустой ключ не роняет подбор (1.10.74)") {
+            keyFailureChecks()
+        }
         section("данные после рукопожатия и очередь (1.10.29)") {
             dataProbeChecks()
         }
@@ -3370,6 +3373,41 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             report.dnsLine(balanced).contains("балансировка") && !report.dnsLine(balanced).contains("подмена"))
         val clean = substituted.copy(verdict = dev.warpscout.core.net.DnsVerdict.SAME)
         check("проверка сайтов: чистый DNS так и назван", report.dnsLine(clean).contains("совпадает"))
+    }
+
+    /**
+     * 1.10.74: подбор падал на Windows 11 (`arraycopy: last source index 32 out of bounds for
+     * byte[0]`) в двух случаях — пустой ключ WARP и аккаунт без Curve25519-ключа. Проверяем, что
+     * теперь вместо AIOOBE понятная причина и что сам подбор останавливается с внятным сообщением.
+     */
+    private fun keyFailureChecks() {
+        val emptyPublic = runCatching { Crypto.publicOf(ByteArray(0)) }.exceptionOrNull()
+        check(
+            "пустой приватный ключ: понятная ошибка вместо arraycopy ... byte[0]",
+            emptyPublic is IllegalArgumentException && emptyPublic.message.orEmpty().contains("32")
+        )
+        val shortPrivate = runCatching { Crypto.dh(ByteArray(31), ByteArray(32)) }.exceptionOrNull()
+        check("dh с ключом не 32 байта — та же понятная ошибка", shortPrivate is IllegalArgumentException)
+        val emptyPeer = runCatching { Crypto.dh(ByteArray(32), ByteArray(0)) }.exceptionOrNull()
+        check("dh с пустым публичным ключом сервера — понятная ошибка, а не AIOOBE", emptyPeer is IllegalArgumentException)
+
+        val noKeyAccount = WarpAccount(privateB64 = "", peerPublicB64 = "")
+        val probe = runCatching { WgProber(NetSettings()).probe(Endpoint("203.0.113.9", 500), noKeyAccount, ByteArray(32)) }
+        check("проба точки без ключа не бросает исключение", probe.isSuccess)
+        val probeStats = probe.getOrNull()?.stats
+        check("проба точки без ключа говорит «нет ключа WARP»",
+            probeStats?.bestVerdict == Verdict.ERROR &&
+                probeStats.samples.firstOrNull()?.note.orEmpty().contains("ключа WARP"))
+        check("проба точки без ключа не делает попыток и не ждёт таймаут", probeStats?.attempts == 0)
+
+        val noKeys = KeySource(
+            store = dev.warpscout.core.keys.AccountStore.IN_MEMORY,
+            config = dev.warpscout.core.keys.KeySourceConfig(mirrors = emptyList())
+        )
+        val tuner = dev.warpscout.core.tune.AutoTuner(keySource = noKeys, wgProber = WgProber(NetSettings()))
+        val failure = runCatching { tuner.run(dev.warpscout.core.tune.TuningSpec()) }.exceptionOrNull()
+        check("подбор без ключей останавливается сообщением «ключ WARP не получен», а не AIOOBE",
+            failure is KeySource.KeyUnavailable)
     }
 
     /**

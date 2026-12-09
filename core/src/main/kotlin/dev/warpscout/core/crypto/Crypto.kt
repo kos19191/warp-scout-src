@@ -111,10 +111,26 @@ object Crypto {
         return KeyPair(priv.getEncoded().copyOf(32), priv.generatePublicKey().encoded)
     }
 
-    fun publicOf(privateKey: ByteArray): ByteArray =
-        X25519PrivateKeyParameters(privateKey, 0).generatePublicKey().encoded
+    /**
+     * X25519 требует ровно 32 байта. BouncyCastle на ключе другой длины падает из недр
+     * `System.arraycopy` бессмысленным `ArrayIndexOutOfBoundsException: last source index 32 out of
+     * bounds for byte[0]` — по такому тексту невозможно понять, что виноват пустой ключ
+     * (журнал 25.11, Windows 11: пустой аккаунт → эвристика → падение подбора). Проверяем сами.
+     */
+    private fun requireCurve25519(key: ByteArray, what: String) {
+        if (key.size != 32) {
+            throw IllegalArgumentException("$what должен быть 32 байта (Curve25519), а не ${key.size}")
+        }
+    }
+
+    fun publicOf(privateKey: ByteArray): ByteArray {
+        requireCurve25519(privateKey, "приватный ключ")
+        return X25519PrivateKeyParameters(privateKey, 0).generatePublicKey().encoded
+    }
 
     fun dh(privateKey: ByteArray, peerPublicKey: ByteArray): ByteArray {
+        requireCurve25519(privateKey, "приватный ключ")
+        requireCurve25519(peerPublicKey, "публичный ключ собеседника")
         val out = ByteArray(32)
         X25519PrivateKeyParameters(privateKey, 0)
             .generateSecret(X25519PublicKeyParameters(peerPublicKey, 0), out, 0)
