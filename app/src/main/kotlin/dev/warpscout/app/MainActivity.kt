@@ -11418,7 +11418,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                         parts += getString(R.string.where_exit, country)
                         values += country
                     }
-                    second?.let {
+                    if (prefs.secondExitOn) second?.let {
                         parts += if (it.isBlank()) getString(R.string.where_second_plain) else getString(R.string.where_second, it)
                         if (it.isNotBlank()) values += it
                     }
