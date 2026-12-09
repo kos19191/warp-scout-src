@@ -2340,6 +2340,12 @@
                     android:id="@+id/groupExportBody"
                     style="@style/SettingsGroupBody">
 
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnMyConfigs"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Мои конфиги: создать и отправить" />
+
                     <com.google.android.material.button.MaterialButtonToggleGroup
                         android:id="@+id/exportGroup"
                         android:layout_width="match_parent"

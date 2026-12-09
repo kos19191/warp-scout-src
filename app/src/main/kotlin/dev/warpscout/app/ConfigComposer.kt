@@ -91,7 +91,13 @@ object ConfigComposer {
         else -> WgConf.render(cfg, t)
     }
 
-    fun fileName(cfg: WarpConfig, prefs: Prefs): String = ConfigExport.filename(cfg, target(prefs))
+    /** Short deterministic name for the legacy quick export, without exposing key material. */
+    fun fileName(cfg: WarpConfig, prefs: Prefs): String {
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(cfg.account.privateB64.toByteArray(Charsets.UTF_8))
+            .take(5).joinToString("") { "%02x".format(it.toInt() and 255) }
+        return "WARP$hash.${target(prefs).extension}"
+    }
 
     /** Что сказать под кнопкой экспорта. */
     fun explain(cfg: WarpConfig, prefs: Prefs): String {

@@ -87,6 +87,17 @@ class KeyVault(context: Context) {
         }
     }
 
+    /** Encrypted profile storage must fail closed rather than discard unreadable data. */
+    fun getStrict(alias: String): String? {
+        val blob = prefs.getString(alias, null) ?: return null
+        return decryptBlob(blob) ?: throw SecurityException("Не удалось расшифровать сохранённые профили")
+    }
+
+    fun putStrict(alias: String, value: String): Boolean {
+        val blob = encryptBlob(value) ?: return false
+        return prefs.edit().putString(alias, blob).commit()
+    }
+
     fun clear() {
         prefs.edit().clear().apply()
         runCatching { masqueFile.delete() }

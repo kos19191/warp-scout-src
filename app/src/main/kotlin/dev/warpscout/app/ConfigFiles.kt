@@ -51,7 +51,7 @@ object ConfigFiles {
             val written = runCatching {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, name2)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(MediaStore.Downloads.MIME_TYPE, if (name2.endsWith(".txt", ignoreCase = true)) "text/plain" else "application/octet-stream")
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
@@ -80,7 +80,7 @@ object ConfigFiles {
         val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         return Intent.createChooser(
             Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
+                type = if (file.name.endsWith(".zip", ignoreCase = true)) "application/zip" else "application/octet-stream"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             },

@@ -4398,6 +4398,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
 
+        binding.btnMyConfigs.setOnClickListener {
+            val base = exportConfig() ?: return@setOnClickListener noConfig()
+            MyConfigs(this, prefs) { exportConfig() ?: base }.show()
+        }
+
         binding.btnExportAmnezia.setOnClickListener {
             val cfg = exportConfig() ?: return@setOnClickListener noConfig()
             val text = currentConfigText(cfg)
@@ -4434,7 +4439,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         binding.btnShare.setOnClickListener {
             val cfg = exportConfig() ?: return@setOnClickListener noConfig()
-            val file = runCatching { ConfigFiles.write(this, cfg, currentConfigText(cfg)) }.getOrNull()
+            val file = runCatching { ConfigFiles.write(this, cfg, currentConfigText(cfg), ConfigComposer.fileName(cfg, prefs)) }.getOrNull()
             if (file == null) {
                 toast(getString(R.string.err_no_config))
             } else {
@@ -6930,12 +6935,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         lastConfigFile = runCatching { File(ConfigFiles.dir(this, "configs"), name).takeIf { it.exists() } }
             .getOrNull() ?: lastConfigFile
         banner(getString(R.string.banner_sent, path))
-        val file = lastConfigFile
+        val file = runCatching { ConfigFiles.write(this, cfg, text, name) }.getOrNull()
         if (file != null) {
-            runCatching {
-                startActivity(Intent.createChooser(ConfigFiles.shareIntent(this, file), getString(R.string.share_title)))
-            }
-        }
+            lastConfigFile = file
+            runCatching { startActivity(ConfigFiles.shareIntent(this, file)) }
+                .onFailure { toast(getString(R.string.share_failed)) }
+        } else toast(getString(R.string.share_failed))
     }
 
     /** Сохранение принято: показываем короткое подтверждение прямо на нажатой кнопке. */
