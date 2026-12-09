@@ -18,6 +18,14 @@ import dev.warpscout.core.lists.AllowLists
  */
 /** State of the two independent toggles in the tunnelling panel. */
 object TunnelPanelRoutes {
+    /** Selecting all apps does not itself guarantee a full route. */
+    fun askAllApps(previousAll: Boolean, nextAll: Boolean, lists: Boolean, sites: Boolean, browser: Boolean): Boolean =
+        !previousAll && nextAll && (lists || sites || browser)
+
+    /** Lists assigned to the second exit stay active in the explicit full/all-apps mode. */
+    fun secondListsActive(mode: Int, allApps: Boolean, browserWanted: Boolean): Boolean =
+        mode == 2 || (mode == 0 && allApps) || browserWanted
+
     // Older installs did not save the sites toggle separately. Preserve the old appearance for
     // list mode on first opening; mode 0 must never re-enable it after the user turned it off.
     fun sitesChecked(mode: Int, saved: Boolean?): Boolean = when (mode) {

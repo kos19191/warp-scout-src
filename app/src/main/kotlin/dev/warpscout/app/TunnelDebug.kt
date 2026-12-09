@@ -343,7 +343,7 @@ object TunnelTrouble {
             R.string.advice_1_what
         ),
         Advice(
-            listOf("handshake не прошёл", "endpoint молчит", "ответа нет"),
+            listOf("handshake не прошёл", "endpoint молчит"),
             R.string.advice_2_title,
             R.string.advice_2_what
         ),

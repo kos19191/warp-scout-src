@@ -67,7 +67,10 @@ object SecondRoutes {
      * и вычитаются из `all-blocked`).
      */
     private fun activeSources(prefs: Prefs): Set<String> =
-        if (prefs.routesMode == 2 || runCatching { prefs.browserSitesWanted() }.getOrDefault(false)) {
+        if (dev.warpscout.core.config.TunnelPanelRoutes.secondListsActive(
+                prefs.routesMode, prefs.appsMode == Prefs.APPS_ALL,
+                runCatching { prefs.browserSitesWanted() }.getOrDefault(false)
+            )) {
             AllowLists.activeSecondSources(prefs.allowBlockIds, prefs.secondSources)
         } else emptySet()
 

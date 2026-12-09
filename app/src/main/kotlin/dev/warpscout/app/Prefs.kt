@@ -1378,7 +1378,8 @@ class Prefs(private val context: Context) {
 
     /** Пакеты, для которых адреса могут выбирать WARP/второй выход: браузеры плюс связанные приложения. */
     fun addressScopedApps(): Set<String> {
-        val browserRulesOn = featBrowserSites || routesMode == 2 || routesMode == 3
+        val browserRulesOn = featBrowserSites || routesMode == 2 || routesMode == 3 ||
+            (appsMode == APPS_ALL && routesMode == 0 && secondExitOn)
         val browsers = if (browserRulesOn) selectedBrowsers().toSet() else emptySet()
         val includedListApps = when (appsMode) {
             APPS_ONLY -> appsListRouteScope.intersect(appsSelected)

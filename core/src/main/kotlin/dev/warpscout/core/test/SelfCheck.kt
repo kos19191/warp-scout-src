@@ -1603,6 +1603,15 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
     /** Маршруты из частей: сайты для браузера, сети выбранных приложений, прежние режимы. */
     private fun tunnelRoutesChecks() {
         val panel = dev.warpscout.core.config.TunnelPanelRoutes
+        check("все приложения: спрашиваем при списках", panel.askAllApps(false, true, true, false, false))
+        check("все приложения: спрашиваем при сайтах", panel.askAllApps(false, true, false, true, false))
+        check("все приложения: спрашиваем при ограничении браузера", panel.askAllApps(false, true, false, false, true))
+        check("все приложения: не спрашиваем без ограничений", !panel.askAllApps(false, true, false, false, false))
+        check("все приложения: не спрашиваем при повторном показе", !panel.askAllApps(true, true, true, true, true))
+        check("все приложения: не спрашиваем при выборе части приложений", !panel.askAllApps(false, false, true, true, true))
+        check("второй выход: выбранные списки активны на полном маршруте всех приложений", panel.secondListsActive(0, true, false))
+        check("второй выход: частичный выбор приложений на полном маршруте не активирует списки сам", !panel.secondListsActive(0, false, false))
+        check("второй выход: режим списков активен", panel.secondListsActive(2, false, false))
         expect("панель сайтов: полный маршрут не включает переключатель", panel.sitesChecked(0, true), false)
         expect("панель сайтов: старые настройки списков сохраняют прежний вид", panel.sitesChecked(2, null), true)
         expect("панель сайтов: выключенный переключатель при включённых списках сохраняется", panel.sitesChecked(2, false), false)

@@ -1726,17 +1726,37 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val selectedMode = appsModeForPosition(position)
                 if (selectedMode == prefs.appsMode) return
-                prefs.appsMode = selectedMode
-                // Приложение со своим выходом идёт через туннель в любом режиме: отметки
-                // синхронизируем с фактическим правилом выхода.
-                runCatching {
-                    val rules = prefs.appExitsActive().keys
-                    if (rules.isNotEmpty()) prefs.appsSelected = alignWithExits(prefs.appsMode, prefs.appsSelected, rules)
+                fun applyMode(full: Boolean) {
+                    if (full) {
+                        prefs.featBrowserSites = false
+                        prefs.routesMode = 0
+                        prefs.tunnelSitesSwitchOn = false
+                        binding.switchBrowserSites.isChecked = false
+                        binding.spinnerRoutes.setSelection(routeSpinnerPosition(0), false)
+                    }
+                    prefs.appsMode = selectedMode
+                    runCatching {
+                        val rules = prefs.appExitsActive().keys
+                        if (rules.isNotEmpty()) prefs.appsSelected = alignWithExits(prefs.appsMode, prefs.appsSelected, rules)
+                    }
+                    syncListLinkedApps(updateUi = false)
+                    rebuildAppsList()
+                    updateAppsState()
+                    markSettingsDirty(getString(R.string.dirty_apps_mode))
                 }
-                syncListLinkedApps(updateUi = false)
-                rebuildAppsList()
-                updateAppsState()
-                markSettingsDirty(getString(R.string.dirty_apps_mode))
+                val ask = dev.warpscout.core.config.TunnelPanelRoutes.askAllApps(
+                    prefs.appsMode == Prefs.APPS_ALL, selectedMode == Prefs.APPS_ALL,
+                    prefs.routesMode == 2, prefs.tunnelSitesSwitchOn, prefs.featBrowserSites
+                )
+                if (ask) {
+                    android.app.AlertDialog.Builder(this@MainActivity)
+                        .setTitle(R.string.all_apps_full_title)
+                        .setMessage(R.string.all_apps_full_message)
+                        .setPositiveButton(R.string.all_apps_full_yes) { _, _ -> applyMode(true) }
+                        .setNegativeButton(R.string.all_apps_full_no) { _, _ -> applyMode(false) }
+                        .setOnCancelListener { applyMode(false) }
+                        .show()
+                } else applyMode(false)
             }
 
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
@@ -2631,7 +2651,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 else getString(R.string.apps_except_state, selected.size, summaryOf(selected))
 
             else -> getString(R.string.apps_all_state)
-        } + exitsStateLine(exitsOn)
+        } + exitsStateLine(exitsOn) +
+            if (prefs.appsMode == Prefs.APPS_ALL && (prefs.routesMode != 0 || prefs.featBrowserSites)) "\n" + getString(R.string.all_apps_partial) else ""
         updateTunnelSummary()
         refreshAppExitStatusViews()
     }
@@ -6191,6 +6212,27 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // источник правды: что сохранили, то и остаётся, пока человек сам не поменяет.
         if (prefs.tunnelPanelChosen) {
             if (prefs.appsListAuto.isNotEmpty()) prefs.appsListAuto = emptySet()
+            // Панель владеет галочками, но область адресного второго выхода всё равно нужно
+            // пересчитывать: сохранение выбора не должно выключать связанные приложения.
+            val active = buildSet {
+                val lists = dev.warpscout.core.lists.AllowLists
+                if (prefs.routesMode == 2 || browserHoldsRoutes()) {
+                    addAll(prefs.allowBlockIds)
+                    if (lists.ALL_BLOCKED_ID in prefs.allowBlockIds) addAll(lists.ALL_BLOCKED_CHILDREN)
+                }
+                if (prefs.secondExitOn) addAll(lists.activeSecondSources(prefs.allowBlockIds, prefs.secondSources))
+            }
+            val linked = appEntries.mapNotNull { app ->
+                val service = AppServices.serviceOf(app.pkg) ?: return@mapNotNull null
+                app.pkg.takeIf { service.lists.any { id -> id in active } }
+            }.toMutableSet()
+            AppServices.companionsFor(linked.toList()).forEach { joined ->
+                if (appEntries.any { it.pkg == joined.companion.pkg }) linked += joined.companion.pkg
+            }
+            if (linked != prefs.appsListRouteScope) {
+                prefs.appsListRouteScope = linked
+                return true
+            }
             return false
         }
         val priorAuto = prefs.appsListAuto
@@ -9422,6 +9464,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             apps = prefs.appsSelected,
             routes = prefs.routesMode,
             sitesOn = prefs.tunnelSitesSwitchOn,
+            browserSites = prefs.featBrowserSites,
             sites = prefs.tunnelSites,
             secondSites = prefs.secondDomains,
             block = prefs.allowBlockIds,
@@ -10063,6 +10106,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             apps = prefs.appsSelected,
             routes = prefs.routesMode,
             sitesOn = prefs.tunnelSitesSwitchOn,
+            browserSites = prefs.featBrowserSites,
             sites = prefs.tunnelSites,
             secondSites = prefs.secondDomains,
             block = allow.normalizeBlockSelection(prefs.allowBlockIds),
@@ -10071,6 +10115,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             secondLists = prefs.secondSources,
         )
         var mode = start.appsMode
+        var browserSites = start.browserSites
         // Видно в журнале, с чем открылась панель: если «галочка вернулась», по этой строке сразу
         // понятно, лежит ли она в настройках или её рисует интерфейс.
         TunnelDebug.stage(
@@ -10229,8 +10274,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         fun countText(): String = when {
             apps.isEmpty() -> getString(R.string.sheet_apps_loading)
-            mode == Prefs.APPS_ALL -> getString(R.string.sheet_apps_exits_count, exits.size)
-            else -> getString(R.string.sheet_apps_count, selected.size) + otherProfileNote()
+            mode == Prefs.APPS_ALL -> getString(R.string.sheet_apps_exits_count, exits.size) +
+                if (sheet.sheetListsOn.isChecked || sheet.sheetSitesOn.isChecked || browserSites) "\n" + getString(R.string.all_apps_partial) else ""
+            else -> getString(R.string.sheet_apps_count, selected.size) + otherProfileNote() + "\n" + getString(R.string.clone_app_hint)
         }
 
         fun refresh() {
@@ -10296,7 +10342,27 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         sheet.appsModeSpinner.setSelection(appsModePosition(mode), false)
         sheet.appsModeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                mode = appsModeForPosition(position)
+                val next = appsModeForPosition(position)
+                if (next == mode) return
+                val askFull = dev.warpscout.core.config.TunnelPanelRoutes.askAllApps(
+                    mode == Prefs.APPS_ALL, next == Prefs.APPS_ALL,
+                    sheet.sheetListsOn.isChecked, sheet.sheetSitesOn.isChecked, browserSites
+                )
+                mode = next
+                if (askFull) {
+                    android.app.AlertDialog.Builder(this@MainActivity)
+                        .setTitle(R.string.all_apps_full_title)
+                        .setMessage(R.string.all_apps_full_message)
+                        .setPositiveButton(R.string.all_apps_full_yes) { _, _ ->
+                            sheet.sheetSitesOn.isChecked = false
+                            sheet.sheetListsOn.isChecked = false
+                            browserSites = false
+                            refresh()
+                        }
+                        .setNegativeButton(R.string.all_apps_full_no) { _, _ -> refresh() }
+                        .setOnCancelListener { refresh() }
+                        .show()
+                }
                 if (exitsOn && exits.isNotEmpty() && mode != Prefs.APPS_ALL) {
                     val aligned = alignWithExits(mode, selected, exits.keys)
                     selected.clear()
@@ -10362,7 +10428,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         sheet.sheetSitesOn.isChecked = start.sitesOn
         sheet.sheetListsOn.isChecked = start.routes == 2
         sheet.sheetSitesSearch.doAfterTextChanged { refreshAutoSites() }
-        sheet.sheetListsOn.setOnCheckedChangeListener { _, _ -> refreshAutoSites() }
+        sheet.sheetListsOn.setOnCheckedChangeListener { _, _ -> refresh() }
+        sheet.sheetSitesOn.setOnCheckedChangeListener { _, _ -> refresh() }
         enableInnerScroll(sheet.sheetSitesScroll)
 
         // «Списки»: видимые BLOCK + DIRECT, поиск, вариант 2 (защита от конфликтов) + живая индикация выхода.
@@ -10459,6 +10526,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 apps = selected.toSet(),
                 routes = routes,
                 sitesOn = sheet.sheetSitesOn.isChecked,
+                browserSites = browserSites,
                 sites = sheet.sheetSites.text?.toString().orEmpty(),
                 secondSites = sheet.sheetSecondSites.text?.toString().orEmpty(),
                 block = allow.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet()),
@@ -10549,6 +10617,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val apps: Set<String>,
         val routes: Int,
         val sitesOn: Boolean,
+        val browserSites: Boolean,
         val sites: String,
         val secondSites: String = "",
         val block: Set<String>,
@@ -10616,6 +10685,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         prefs.routesMode = now.routes
         prefs.tunnelSitesSwitchOn = now.sitesOn
+        prefs.featBrowserSites = now.browserSites
         // Выход приложений — тоже только изменённое (с 1.10.44-beta4): пока шторка была открыта, бета
         // могла поставить «Второй выход» по умолчанию (SecondDefaults) — его не теряем.
         if (now.exits != start.exits) {
@@ -10624,6 +10694,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             now.exits.forEach { (pkg, rule) -> if (start.exits[pkg] != rule) merged[pkg] = rule }
             prefs.appExits = merged
         }
+        syncListLinkedApps(updateUi = false)
         TunnelDebug.stage(
             "туннелирование (упрощённый экран): " + when (now.appsMode) {
                 Prefs.APPS_ONLY -> "только выбранные приложения (${now.apps.size})"
@@ -10643,6 +10714,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.editTunnelSites.setText(now.sites)
             binding.editSecondDomains.setText(now.secondSites)
             binding.spinnerRoutes.setSelection(routeSpinnerPosition(now.routes))
+            binding.switchBrowserSites.isChecked = now.browserSites
             buildListsChecks()
             binding.tunnelKindGroup.check(
                 when (now.routes) {

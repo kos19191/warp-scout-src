@@ -5296,7 +5296,11 @@ class WarpVpnService : VpnService() {
                 if (selected.isEmpty()) {
                     TunnelDebug.stage("приложения: режим «только выбранные», но список пуст — идут все")
                 } else {
-                    selected.forEach { runCatching { builder.addAllowedApplication(it) } }
+                    selected.forEach { pkg ->
+                        runCatching { builder.addAllowedApplication(pkg) }.onFailure {
+                            TunnelDebug.stage("приложения: не удалось добавить $pkg в VPN — приложение недоступно в этом профиле или системе")
+                        }
+                    }
                     // Приложения со своим выходом (с 1.10.39) идут через туннель, даже если галочку с
                     // них сняли в другом режиме: выбранный выход значит «через туннель».
                     val withExit = appExitRules().keys.filter { it != packageName && it !in selected }
