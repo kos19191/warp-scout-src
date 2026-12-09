@@ -11462,7 +11462,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                         if (next) "второй выход: включён пользователем с экрана маршрутов"
                         else "второй выход: отключён пользователем с экрана маршрутов"
                     )
-                    refreshRouteScreen()
+                    routeScreen?.dismiss()
                     updateSimple()
                     Toast.makeText(
                         this,
