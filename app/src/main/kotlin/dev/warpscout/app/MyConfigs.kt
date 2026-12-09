@@ -98,8 +98,7 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
         val choices = try { points() } catch (t: Throwable) { reportError(t); return }
         val labels = choices.map { it.description } + "Свой Endpoint (шум текущего конфига)"
         val selected = BooleanArray(labels.size); selected[0] = true
-        AlertDialog.Builder(activity).setTitle("Точки для экспорта")
-            .setMessage("Результаты подбора относятся к сети и времени проверки. Несколько точек будут упакованы в ZIP; автоматического переключения в .conf нет.")
+        AlertDialog.Builder(activity).setTitle("Точки для экспорта (несколько — ZIP)")
             .setMultiChoiceItems(labels.toTypedArray(), selected) { _, which, checked -> selected[which] = checked }
             .setPositiveButton("Далее") { _, _ ->
                 val chosen = choices.filterIndexed { i, _ -> selected[i] }.toMutableList()
@@ -146,22 +145,24 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
                 toast("Этот ключ уже есть в «Моих конфигах». Используйте существующий профиль."); return
             }
             // Counter is persisted separately so removing a profile never reuses its number.
-            val number = maxOf(data.optInt("next", 1), storage.getInt("next", 1))
+            val keyNumbers = data.optJSONObject("keys") ?: JSONObject().also { data.put("keys", it) }
+            val number = if (keyNumbers.has(hash)) keyNumbers.getInt(hash) else maxOf(data.optInt("next", 1), storage.getInt("next", 1))
             check(number <= 99999) { "Закончились номера профилей" }
             val variants = JSONArray()
             chosen.forEach { point -> variants.put(JSONObject().put("kind", point.kind).put("conf", WgConf.render(point.cfg.copy(account = account), ConfTarget.AMNEZIA))) }
             val p = JSONObject().put("number", number).put("fingerprint", hash).put("label", label)
                 .put("created", System.currentTimeMillis()).put("target", target.name).put("fresh", fresh).put("variants", variants)
-            profiles.put(p); data.put("next", number + 1); save(data)
-            check(storage.edit().putInt("next", number + 1).commit()) { "Не удалось сохранить счётчик" }
+            profiles.put(p); keyNumbers.put(hash, number)
+            val next = maxOf(number + 1, data.optInt("next", 1), storage.getInt("next", 1))
+            data.put("next", next); save(data)
+            check(storage.edit().putInt("next", next).commit()) { "Не удалось сохранить счётчик" }
             toast("Создан WARP$number"); profileMenu(p)
         } catch (t: Throwable) { reportError(t) }
     }
 
     private fun profileMenu(p: JSONObject) {
         val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(p.optLong("created")))
-        AlertDialog.Builder(activity).setTitle("WARP${p.getInt("number")} · ${p.optString("label")}")
-            .setMessage("Создан: $date\n${format(p).title}\n" + if (p.optBoolean("fresh")) "Отдельный аккаунт" else "Ключ приложения")
+        AlertDialog.Builder(activity).setTitle("WARP${p.getInt("number")} · ${p.optString("label")}\n$date · ${format(p).title}\n" + if (p.optBoolean("fresh")) "Отдельный аккаунт" else "Ключ приложения")
             .setItems(arrayOf("Сохранить в Загрузки", "Поделиться файлом", "Обновить точки из подборов", "Проверить точки на текущей сети", "Удалить")) { _, which ->
                 when (which) {
                     0 -> export(p, false)
