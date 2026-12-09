@@ -180,6 +180,20 @@ object NetIdentity {
 
     private val SLOW_RADIOS = setOf("H+", "H", "3G", "E", "G", "2G")
 
+    /** Is a specific underlying network configured for global IPv6? Null means unknown. */
+    fun hasGlobalIpv6(context: Context, network: Network?): Boolean? = runCatching {
+        val net = network ?: return@runCatching null
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching null
+        val lp = cm.getLinkProperties(net) ?: return@runCatching null
+        val address = lp.linkAddresses.any { entry ->
+            val ip = entry.address
+            ip is java.net.Inet6Address && (ip.address[0].toInt() and 0xe0) == 0x20 &&
+                !ip.isLoopbackAddress && !ip.isLinkLocalAddress && !ip.isMulticastAddress
+        }
+        val route = lp.routes.any { it.isDefaultRoute && it.destination.address is java.net.Inet6Address }
+        address && route
+    }.getOrNull()
+
     /** Шлюз по умолчанию (IPv4) у этой сети; пусто — не знаем. */
     private fun gatewayOf(context: Context, network: Network?): String {
         val net = network ?: return ""

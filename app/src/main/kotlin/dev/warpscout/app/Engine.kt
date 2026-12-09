@@ -206,7 +206,7 @@ class Engine(private val context: Context) {
 
         // Замеры идут напрямую: настройки внешнего SOCKS5-обхода в интерфейсе нет, а «включено, но
         // не настроено» — худший вид настройки: подбор молча мерил бы не то, что видит пользователь.
-        val withProxy = tuned
+        val withProxy = ipv6ForNetwork(tuned, CleanNetwork.network(), sink)
         val resourceHttp = HttpClient(6000)
 
         val vault = KeyVault(context)
@@ -268,7 +268,8 @@ class Engine(private val context: Context) {
         }
         val withCache = withProxy.copy(
             junkProfiles = effectiveJunkProfiles,
-            cachedStart = TuningCache.cachedStart(context, effectiveJunkProfiles),
+            // When IPv6 scanning is requested, a quick cached IPv4 result must not skip it.
+            cachedStart = if (withProxy.endpointSpec.includeIpv6) null else TuningCache.cachedStart(context, effectiveJunkProfiles),
             excludeJunk = excludedJunk,
             seekAbroad = seekAbroad
         )
@@ -462,6 +463,22 @@ class Engine(private val context: Context) {
      * рукопожатие с мобильного адреса увело бы сессию работающего туннеля к себе — WireGuard
      * «переезжает» на адрес, с которого пришло последнее рукопожатие.
      */
+    /** Check the actual network used for the scan; never infer it from the VPN interface. */
+    private fun ipv6ForNetwork(spec: TuningSpec, network: android.net.Network?, sink: ProgressSink): TuningSpec {
+        if (!spec.endpointSpec.includeIpv6) return spec
+        if (spec.endpointSpec.mode == dev.warpscout.core.net.PoolMode.EXPLICIT) {
+            sink.log("IPv6 серверов: указан свой список — проверяю только его, без добавления точек")
+            return spec.copy(endpointSpec = spec.endpointSpec.copy(includeIpv6 = false))
+        }
+        val supported = NetIdentity.hasGlobalIpv6(context, network)
+        if (supported == true) {
+            sink.log("IPv6 серверов: у сети есть IPv6 — проверяю IPv4 и IPv6 точки")
+            return spec
+        }
+        sink.log(if (supported == false) "IPv6 серверов: у выбранной сети нет глобального IPv6 или маршрута — проверяю IPv4" else "IPv6 серверов: сеть не определена — проверяю IPv4")
+        return spec.copy(endpointSpec = spec.endpointSpec.copy(includeIpv6 = false))
+    }
+
     private fun runMobileOnce(spec: TuningSpec, sink: ProgressSink): TuningResult? {
         val tunnel = TunnelFactory.create(context)
         val wasUp = runCatching { tunnel.supported && tunnel.isUp }.getOrDefault(false)
@@ -484,13 +501,13 @@ class Engine(private val context: Context) {
             try {
                 sink.log("мобильная сеть получена: ${CellularNetwork.describe(context)} — проверяю точки через неё, не уходя с Wi-Fi")
                 val (udp, tcp) = CellularNetwork.factories(cell.first)
-                val tuned = spec.copy(
+                val tuned = ipv6ForNetwork(spec.copy(
                     net = spec.net.copy(udpFactory = udp, tcpFactory = tcp),
                     resources = emptyList(),
                     checkBaselineResources = false,
                     verifyThroughTunnel = false,
                     cachedStart = null
-                )
+                ), cell.first, sink)
                 val vault = KeyVault(context)
                 val keySource = KeySource(
                     http = HttpClient(timeoutMs = 4000),

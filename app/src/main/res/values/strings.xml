@@ -71,6 +71,9 @@
     <string name="label_mtu">MTU</string>
     <string name="switch_whitelist">Split-tunnel: whitelist путей обхода</string>
     <string name="switch_ipv6">Отдавать IPv6-адрес</string>
+    <string name="switch_scan_ipv6_endpoints">Проверять IPv6-адреса серверов WARP</string>
+    <string name="scan_ipv6_endpoints_note">Дополнительно к IPv4 при следующем подборе, если у сети есть IPv6. Не управляет IPv6-адресом внутри туннеля. Свой список точек не меняется.</string>
+
     <string name="switch_status_icon">Показывать значок приложения сверху</string>
     <string name="switch_status_icon_note">Значок появится рядом с часами, пока туннель работает. Выключено — значок скрыт; системный значок VPN Android остаётся.</string>
 

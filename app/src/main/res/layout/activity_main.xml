@@ -2186,6 +2186,18 @@
                         android:layout_height="wrap_content"
                         android:text="@string/switch_ipv6" />
 
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchScanIpv6Endpoints"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/switch_scan_ipv6_endpoints" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/scan_ipv6_endpoints_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
                     <TextView
                         style="@style/SettingsSubHeader"
                         android:text="@string/section_junk" />

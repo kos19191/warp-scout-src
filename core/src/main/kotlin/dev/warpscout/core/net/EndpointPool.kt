@@ -39,6 +39,12 @@ object WarpDefaults {
      */
     val POPULAR_PORTS = listOf(500, 2408, 1701, 4500)
 
+    /** WARP WireGuard IPv6 peers observed in WARP registration responses. They are candidates,
+     * not a promise of reachability; each must pass the same handshake and data checks as IPv4. */
+    val AWG_IPV6_HOSTS = listOf(
+        "2606:4700:d0::a29f:c001", "2606:4700:d0::a29f:c007", "2606:4700:d0::a29f:c008"
+    )
+
     /** Порты MASQUE (WireGuard over HTTP/3 CONNECT-UDP). */
     val MASQUE_PORTS = listOf(443, 500, 1701, 4500, 4443, 8443, 8095)
     val MASQUE_SUBNETS = listOf("162.159.198.", "162.159.199.")
@@ -69,12 +75,35 @@ data class EndpointSpec(
     val mode: PoolMode = PoolMode.STRATIFIED,
     val samplesPerKey: Int = 2,
     val maxEndpoints: Int = 400,
-    val seed: Long = 20261119L
+    val seed: Long = 20261119L,
+    /** Add IPv6 candidates to the normal IPv4 pool; network capability is checked by Android. */
+    val includeIpv6: Boolean = false
 )
 
 object EndpointPool {
 
     fun build(spec: EndpointSpec): List<Endpoint> {
+        // Explicit user lists remain authoritative. Limit and interleave families so neither a
+        // short pool nor FULL mode silently excludes IPv6, without exceeding the scan budget.
+        if (spec.includeIpv6 && spec.mode != PoolMode.EXPLICIT && spec.maxEndpoints >= 2) {
+            val ipv4 = build(spec.copy(includeIpv6 = false))
+            val ports = (WarpDefaults.POPULAR_PORTS.filter { it in spec.ports } +
+                spec.ports.filter { it !in WarpDefaults.POPULAR_PORTS }).distinct()
+            val ipv6 = ports.flatMap { port -> WarpDefaults.AWG_IPV6_HOSTS.map { host -> Endpoint(host, port) } }
+            if (ipv6.isEmpty()) return ipv4
+            val out = LinkedHashSet<Endpoint>()
+            var v4 = 0
+            var v6 = 0
+            while (out.size < spec.maxEndpoints && (v4 < ipv4.size || v6 < ipv6.size)) {
+                repeat(4) { if (out.size < spec.maxEndpoints && v4 < ipv4.size) out.add(ipv4[v4++]) }
+                if (out.size < spec.maxEndpoints && v6 < ipv6.size) out.add(ipv6[v6++])
+                // A small scan still samples both families instead of consuming the entire budget with IPv4.
+                if (v6 == 0 && out.size == spec.maxEndpoints && ipv4.isNotEmpty()) {
+                    out.remove(ipv4[v4 - 1]); out.add(ipv6[v6++])
+                }
+            }
+            return out.toList()
+        }
         val rnd = Random(spec.seed)
         val out = LinkedHashSet<Endpoint>()
         val octets = spec.octetRange.filter { it in 0..255 }
@@ -164,7 +193,8 @@ object EndpointPool {
     private fun parseRange(token: String): List<Endpoint> {
         val sep = token.lastIndexOf(':')
         if (sep < 0) return emptyList()
-        val hostPart = token.substring(0, sep)
+        val rawHost = token.substring(0, sep)
+        val hostPart = if (rawHost.startsWith("[") && rawHost.endsWith("]")) rawHost.substring(1, rawHost.length - 1) else rawHost
         val portPart = token.substring(sep + 1).trim()
         val ports = if (portPart == "*") WarpDefaults.AWG_PORTS else listOfNotNull(portPart.toIntOrNull())
 

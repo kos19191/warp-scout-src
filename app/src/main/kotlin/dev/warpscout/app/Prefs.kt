@@ -234,6 +234,11 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    /** Дополнительно проверять IPv6 адреса серверов, отдельно от IPv6 внутри туннеля. */
+    var scanIpv6Endpoints: Boolean
+        get() = sp.getBoolean("scanIpv6Endpoints", false)
+        set(v) { sp.edit().putBoolean("scanIpv6Endpoints", v).apply() }
+
     /** Показывать ли значок WilyScout в строке состояния, пока туннель активен (по умолчанию скрыт). */
     var showStatusIcon: Boolean
         get() = sp.getBoolean("showStatusIcon", true)
@@ -1306,10 +1311,10 @@ class Prefs(private val context: Context) {
                 ports = if (ports.isEmpty()) dev.warpscout.core.net.WarpDefaults.MASQUE_PORTS else ports,
                 mode = mode, maxEndpoints = endpointCount, seed = seed
             )
-            POOL_FULL -> EndpointSpec(mode = PoolMode.FULL, maxEndpoints = endpointCount, seed = seed)
+            POOL_FULL -> EndpointSpec(mode = PoolMode.FULL, maxEndpoints = endpointCount, seed = seed, includeIpv6 = scanIpv6Endpoints)
             else -> EndpointSpec(
                 ports = if (ports.isEmpty()) dev.warpscout.core.net.WarpDefaults.AWG_PORTS else ports,
-                mode = mode, maxEndpoints = endpointCount, seed = seed
+                mode = mode, maxEndpoints = endpointCount, seed = seed, includeIpv6 = scanIpv6Endpoints
             )
         }
         if (lines.isEmpty()) return base

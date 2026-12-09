@@ -2577,6 +2577,23 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 explicit.count { it.port == 443 } == 3 && explicit.last().render() == "engage.example.com:2408",
             "размер=${explicit.size}"
         )
+        val v6Input = EndpointPool.parseOne("[2606:4700:d0::a29f:c001]:2408").single()
+        expect("пул: IPv6 скобки разбираются один раз", v6Input.host, "2606:4700:d0::a29f:c001")
+        expect("пул: IPv6 endpoint корректно записывается", v6Input.render(), "[2606:4700:d0::a29f:c001]:2408")
+        val v6Text = "[Interface]\nPrivateKey = key\nAddress = 172.16.0.2\n[Peer]\nPublicKey = peer\nEndpoint = ${v6Input.render()}\nAllowedIPs = 0.0.0.0/0\n"
+        val v6Config = WgConf.toWarpConfig("v6", v6Text)
+        check("IPv6 endpoint: конфиг сохраняет и восстанавливает адрес", v6Config != null && WgConf.toWarpConfig("v6", WgConf.render(v6Config))?.endpoint == v6Input)
+        val mixed = EndpointPool.build(EndpointSpec(seed = 5, maxEndpoints = 120, includeIpv6 = true))
+        check("пул: IPv6 по умолчанию выключен", a.none { it.family == dev.warpscout.core.model.AddrFamily.IPV6 })
+        check("пул: IPv6 и IPv4 при включённой опции", mixed.any { it.family == dev.warpscout.core.model.AddrFamily.IPV6 } && mixed.any { it.family == dev.warpscout.core.model.AddrFamily.IPV4 })
+        expect("пул: IPv6 не увеличивает лимит", mixed.size, 120)
+        val tiny = EndpointPool.build(EndpointSpec(maxEndpoints = 4, includeIpv6 = true))
+        check("пул: IPv6 включён даже при малом лимите", tiny.size == 4 && tiny.any { it.family == dev.warpscout.core.model.AddrFamily.IPV6 })
+        val v6full = EndpointPool.build(EndpointSpec(mode = PoolMode.FULL, maxEndpoints = 8, includeIpv6 = true))
+        check("пул: FULL тоже включает IPv6", v6full.size == 8 && v6full.any { it.family == dev.warpscout.core.model.AddrFamily.IPV6 })
+        val customV6 = EndpointPool.build(EndpointSpec(mode = PoolMode.EXPLICIT, subnets = emptyList(), hostnames = listOf("[2606:4700:d0::a29f:c001]:2408"), includeIpv6 = true))
+        expect("пул: явный список не дополняется автоматически", customV6.map { it.render() }, listOf("[2606:4700:d0::a29f:c001]:2408"))
+        check("пул: выключенные порты не попадают в IPv6", EndpointPool.build(EndpointSpec(ports = listOf(500), maxEndpoints = 20, includeIpv6 = true)).all { it.port == 500 })
         expect("роуты обхода белых списков", RoutePresets.BYPASS_WHITELIST.size, 56)
 
         // 1.10.29: предел пула не должен обрезать его на первой подсети (журнал 22.11 16:32: все 120

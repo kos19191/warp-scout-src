@@ -647,6 +647,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.root.findViewWithTag<android.widget.EditText>("editJunkJmin")?.setText(prefs.junkJmin.toString())
         binding.root.findViewWithTag<android.widget.EditText>("editJunkJmax")?.setText(prefs.junkJmax.toString())
         binding.switchIpv6.isChecked = prefs.enableIpv6
+        binding.switchScanIpv6Endpoints.isChecked = prefs.scanIpv6Endpoints
         binding.switchStatusIcon.isChecked = prefs.showStatusIcon
         binding.switchResources.isChecked = prefs.checkResources
         binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
@@ -748,6 +749,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.root.findViewWithTag<android.widget.EditText>("editJunkJmax")?.text?.toString()?.toIntOrNull()
             ?.let { prefs.junkJmax = it }
         prefs.enableIpv6 = binding.switchIpv6.isChecked
+        prefs.scanIpv6Endpoints = binding.switchScanIpv6Endpoints.isChecked
         prefs.checkResources = binding.switchResources.isChecked
         prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
         prefs.availCustom = binding.editAvailCustom.text?.toString()?.trim().orEmpty()
@@ -4024,6 +4026,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (isChecked == prefs.enableIpv6) return@setOnCheckedChangeListener
             prefs.enableIpv6 = isChecked
             markSettingsDirty("IPv6")
+        }
+        binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
+            prefs.scanIpv6Endpoints = isChecked
+            toast("IPv6 адреса серверов: изменение вступит в силу при следующем подборе")
         }
         binding.switchStatusIcon.setOnCheckedChangeListener { _, isChecked ->
             if (isChecked == prefs.showStatusIcon) return@setOnCheckedChangeListener
