@@ -3404,9 +3404,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 probeStats.samples.firstOrNull()?.note.orEmpty().contains("ключа WARP"))
         check("проба точки без ключа не делает попыток и не ждёт таймаут", probeStats?.attempts == 0)
 
+        // Сеть в самопроверке запрещена: с 1.10.75 KeySource умеет официальную регистрацию и иначе
+        // реально сходил бы в Cloudflare (в CI интернет есть — тест «без ключей» ломался).
+        val offline = FakeHttp(
+            onGet = { dev.warpscout.core.net.HttpClient.Response(503, "", 0, 0, emptyMap()) },
+            onPost = { _, _ -> dev.warpscout.core.net.HttpClient.Response(503, "", 0, 0, emptyMap()) }
+        )
         val noKeys = KeySource(
-            store = dev.warpscout.core.keys.AccountStore.IN_MEMORY,
-            config = dev.warpscout.core.keys.KeySourceConfig(mirrors = emptyList())
+            http = offline,
+            store = TestAccountStore(),
+            config = dev.warpscout.core.keys.KeySourceConfig(mirrors = listOf("https://offline.example"))
         )
         val tuner = dev.warpscout.core.tune.AutoTuner(keySource = noKeys, wgProber = WgProber(NetSettings()))
         val failure = runCatching { tuner.run(dev.warpscout.core.tune.TuningSpec()) }.exceptionOrNull()
