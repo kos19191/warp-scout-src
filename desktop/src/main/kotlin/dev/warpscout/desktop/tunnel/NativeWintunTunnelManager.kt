@@ -106,6 +106,9 @@ class NativeWintunTunnelManager(
     /** Маршруты «Обхода РФ» через физический шлюз, которые надо снять при закрытии (1.10.79). */
     private var activeDirectRouteCidrs: List<String> = emptyList()
 
+    /** Сколько TCP-пакетов пришло в TUN, хотя в режиме маршрутов ОС их быть не должно (1.10.79). */
+    private val directTcpFallbacks = java.util.concurrent.atomic.AtomicLong(0)
+
     /** Локальный DNS-разделитель зон для пресета «Обход РФ» (1.10.79). */
     private var activeDnsSplitter: LocalDnsSplitter? = null
 
@@ -703,10 +706,18 @@ class NativeWintunTunnelManager(
                     tun = tun.input,
                     routerRef = activeExitRouterRef,
                     lanes = lanes,
-                    // В режиме маршрутов ОС TCP российских адресов сюда вообще не приходит (его ведёт
-                    // стек Windows), остаётся только UDP — и именно его отдаём форвардеру.
+                    // В режиме маршрутов ОС TCP российских адресов сюда не приходит (его ведёт стек
+                    // Windows), остаётся UDP. Но если TCP всё же пришёл — значит, маршрут через
+                    // физическую карту не встал: отправляем его напрямую через форвардер всё равно,
+                    // потому что утечка российского трафика в WARP (Нидерланды) хуже, чем наш прокси.
                     directHandler = { pkt ->
-                        if (directRoutesMode) forwarder.handleUdpOnly(pkt) else forwarder.handlePacket(pkt)
+                        if (directRoutesMode) {
+                            val isTcp = pkt.size >= 20 && (pkt[9].toInt() and 0xFF) == 6
+                            if (isTcp) directTcpFallbacks.incrementAndGet()
+                            forwarder.handlePacket(pkt)
+                        } else {
+                            forwarder.handlePacket(pkt)
+                        }
                     },
                     isDirectDst = { dst ->
                         dst.size == 4 && !activeTunnelOnly.contains(dst) && RuBypassRoutes.isRussianOrLanIpv4(dst)
@@ -1059,6 +1070,10 @@ class NativeWintunTunnelManager(
         // удалялись только вместе с Wintun-адаптером, к которому не относятся.
         runCatching { activeDnsSplitter?.stop() }
         activeDnsSplitter = null
+        val tcpFallbacks = directTcpFallbacks.getAndSet(0)
+        if (tcpFallbacks > 0) {
+            onLog("[Обход РФ] $tcpFallbacks TCP-пакетов пришло через форвардер, хотя российские маршруты должны были уйти мимо туннеля — проверьте журнал маршрутов")
+        }
         if (activeDirectRouteCidrs.isNotEmpty()) {
             val cidrs = activeDirectRouteCidrs
             activeDirectRouteCidrs = emptyList()
