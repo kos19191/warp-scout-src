@@ -572,9 +572,9 @@ class DirectRuForwarder(
             sendPureAck(seq = (clientNextSeq - 1) and 0xFFFFFFFFL)
         }
 
-        /** Диапазон SACK: [clientNextSeq, clientNextSeq + свободное окно) — «повторите сюда». */
+        /** Диапазон SACK: один байт за подтверждённым — «вот отсюда у меня ничего нет, повтори». */
         private fun sackRanges(): List<LongRange> =
-            if (!sackEnabled) emptyList() else listOf(clientNextSeq until (clientNextSeq + 1))
+            if (!sackEnabled) emptyList() else listOf(clientNextSeq..clientNextSeq)
 
         private fun buildSackOption(ranges: List<LongRange>): ByteArray {
             // kind=5, length=2+2+8×n, затем NOP для выравнивания до 4 байт.
@@ -865,6 +865,9 @@ class DirectRuForwarder(
         /** Сколько максимум может быть «в полёте» к клиенту, пока он не подтвердил приём. */
         /** Сколько может быть «в полёте» к серверу, пока мы его не записали в сокет. */
         const val SERVER_INFLIGHT_BYTES = 65_535
+
+        /** Сколько может быть «в полёте» к клиенту, пока он не подтвердил приём. */
+        const val CLIENT_INFLIGHT_BYTES = 65_535
 
         /** Сколько ждать подтверждения перед FIN, чтобы не обрезать конец ответа. */
         const val FIN_DRAIN_MS = 700L

@@ -284,21 +284,23 @@ class DirectRuForwarderTest {
      *
      * До правки окно считалось как «остаток очереди × 1240» при очереди в 256 сегментов: это до
      * 317 КБ, поэтому поле window всегда упиралось в 65535 и отправитель никогда не останавливался.
-     * Проверяем именно это: пока сервер не читает, окно обязано стать нулевым.
+     * Теперь окно — это 64 КБ минус неподтверждённые байты, и клиент, который не подтверждает
+     * приём, обязан упереться в ноль.
      */
     @Test
-    fun `window shrinks to zero when the server stops reading`() {
+    fun `window shrinks to zero when the client keeps silent`() {
         val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val serverPort = server.localPort
-        val accepted = java.util.concurrent.CountDownLatch(1)
+        val blob = ByteArray(512 * 1024) { 7 }
         val serverThread = Thread({
-            // Сознательно НЕ читаем: у сервера переполняется приёмный буфер, форвардер обязан
-            // перестать подтверждать данные и объявить окно 0.
-            val client = server.accept()
-            runCatching { accepted.countDown() }
-            Thread.sleep(3000)
-            runCatching { client.close() }
-        }, "slow-server")
+            runCatching {
+                val c = server.accept()
+                c.getOutputStream().write(blob)
+                c.getOutputStream().flush()
+                Thread.sleep(2000)
+                c.close()
+            }
+        }, "blob-server")
 
         val tunOut = QueueOutputStream()
         val forwarder = DirectRuForwarder(
@@ -319,30 +321,24 @@ class DirectRuForwarderTest {
             forwarder.handlePacket(
                 buildClientTcp(tunIp, dstIp, clientPort, serverPort, seq = 5001, ack = serverIsn + 1, flags = 0x10)
             )
-            assertTrue(accepted.await(5, TimeUnit.SECONDS), "форвардер не подключился к серверу")
 
-            // Заливаем данные, пока сервер стоит: рано или поздно окно должно закрыться.
-            var seq = 5001L
+            // Клиент молчит: не подтверждает ни байта. Ждём, пока в объявленном окне появится 0.
             var sawZeroWindow = false
-            val chunk = ByteArray(1240) { 7 }
-            repeat(400) {
-                forwarder.handlePacket(
-                    buildClientTcp(tunIp, dstIp, clientPort, serverPort, seq = seq, ack = 0, flags = 0x18, payload = chunk)
-                )
-                seq += chunk.size
-                while (true) {
-                    val p = tunOut.poll(60) ?: break
-                    if (p.size >= 40 && (p[33].toInt() and 0xFF) and 0x10 != 0) {
-                        val w = DirectRuForwarder.u16(p, 34)
-                        if (w == 0) sawZeroWindow = true
-                    }
+            var minWindow = 65_535
+            val deadline = System.currentTimeMillis() + 8000
+            while (System.currentTimeMillis() < deadline && !sawZeroWindow) {
+                val p = tunOut.poll(200) ?: continue
+                if (p.size >= 40 && ((p[33].toInt() and 0xFF) and 0x10) != 0) {
+                    val w = DirectRuForwarder.u16(p, 34)
+                    minWindow = minOf(minWindow, w)
+                    if (w == 0) sawZeroWindow = true
                 }
-                if (sawZeroWindow) return@repeat
             }
-            assertTrue(sawZeroWindow, "окно так и не закрылось: подтверждение без остановки отправителя")
+            assertTrue(sawZeroWindow, "окно не закрылось, минимум был $minWindow: подтверждение без остановки отправителя")
         } finally {
             forwarder.stop()
             runCatching { server.close() }
+            runCatching { serverThread.interrupt() }
             runCatching { serverThread.join(1000) }
         }
     }
