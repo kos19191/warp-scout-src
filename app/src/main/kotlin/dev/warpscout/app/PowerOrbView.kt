@@ -163,27 +163,29 @@ class PowerOrbView @JvmOverloads constructor(
      */
     private var waveStepFactor = 1f
 
-    private val waveFrame = android.view.Choreographer.FrameCallback { frameTimeNanos ->
-        if (!waveConnect || !isAttachedToWindow || !isShown || !ValueAnimator.areAnimatorsEnabled()) {
-            waveTicking = false
-            return@FrameCallback
-        }
-        // Адаптация плотности: 8 кадров подряд позже ~26 мс (пропуск vsync) — прореживаем сетку,
-        // не чаще раза в секунду и не сильнее, чем в 2,2 раза.
-        if (waveLastFrameNs != 0L) {
-            val gapMs = (frameTimeNanos - waveLastFrameNs) / 1_000_000L
-            if (gapMs > 26L) waveSlowFrames++ else waveSlowFrames = 0
-            val nowUp = android.os.SystemClock.uptimeMillis()
-            if (waveSlowFrames >= 8 && nowUp - waveLastThinAt > 1_000L && waveStepFactor < 2.2f) {
-                waveSlowFrames = 0
-                waveLastThinAt = nowUp
-                waveStepFactor = (waveStepFactor * 1.3f).coerceAtMost(2.2f)
-                waveDotsFor = -1
+    private val waveFrame = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!waveConnect || !isAttachedToWindow || !isShown || !ValueAnimator.areAnimatorsEnabled()) {
+                waveTicking = false
+                return
             }
+            // Адаптация плотности: 8 кадров подряд позже ~26 мс (пропуск vsync) — прореживаем сетку,
+            // не чаще раза в секунду и не сильнее, чем в 2,2 раза.
+            if (waveLastFrameNs != 0L) {
+                val gapMs = (frameTimeNanos - waveLastFrameNs) / 1_000_000L
+                if (gapMs > 26L) waveSlowFrames++ else waveSlowFrames = 0
+                val nowUp = android.os.SystemClock.uptimeMillis()
+                if (waveSlowFrames >= 8 && nowUp - waveLastThinAt > 1_000L && waveStepFactor < 2.2f) {
+                    waveSlowFrames = 0
+                    waveLastThinAt = nowUp
+                    waveStepFactor = (waveStepFactor * 1.3f).coerceAtMost(2.2f)
+                    waveDotsFor = -1
+                }
+            }
+            waveLastFrameNs = frameTimeNanos
+            invalidate()
+            android.view.Choreographer.getInstance().postFrameCallback(this)
         }
-        waveLastFrameNs = frameTimeNanos
-        invalidate()
-        android.view.Choreographer.getInstance().postFrameCallback(waveFrame)
     }
 
     /** Точки сетки: (радиус в долях половины кнопки, cos, sin, медь?) на точку. */
