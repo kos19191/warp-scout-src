@@ -9,7 +9,7 @@ plugins {
 }
 
 val appVersion = "1.10.77"
-val releaseChannel = "draft"
+val releaseChannel = "preview"
 val githubRepo = "kos19191/warp-scout-src"
 
 val generatedBuildInfoDir = layout.buildDirectory.dir("generated/resources/buildinfo")
