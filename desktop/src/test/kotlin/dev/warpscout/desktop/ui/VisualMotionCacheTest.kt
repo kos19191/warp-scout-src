@@ -1,0 +1,74 @@
+package dev.warpscout.desktop.ui
+
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
+import kotlin.test.assertTrue
+
+/**
+ * Тесты кэша растров 1.10.77: именно этот слой убирает перерисовку статичных частей
+ * интерфейса на каждый кадр. Проверяем, что растр перерисовывается только при смене
+ * размера или ключа — иначе оптимизация превратилась бы в «рисуем заново каждый кадр».
+ */
+class VisualMotionCacheTest {
+
+    @Test
+    fun `same size and key reuse the cached image without redraw`() {
+        val holder = BitmapCacheHolder()
+        val first = holder.get(320, 200, "key-a")
+        assertTrue(holder.fresh, "первый растр должен быть нарисован")
+        val second = holder.get(320, 200, "key-a")
+        assertEquals(first, second, "тот же размер и ключ — тот же растр")
+        assertFalse(holder.fresh, "перерисовки быть не должно")
+    }
+
+    @Test
+    fun `theme change invalidates the cache without reallocating`() {
+        val holder = BitmapCacheHolder()
+        val first = holder.get(320, 200, "dark")
+        val afterTheme = holder.get(320, 200, "light")
+        assertEquals(first, afterTheme, "смена только ключа переиспользует тот же буфер")
+        assertTrue(holder.fresh, "после смены ключа растр надо перерисовать")
+    }
+
+    @Test
+    fun `size change allocates a new image`() {
+        val holder = BitmapCacheHolder()
+        val first = holder.get(320, 200, "key")
+        val resized = holder.get(400, 260, "key")
+        assertNotSame(first, resized)
+        assertEquals(400, holder.width)
+        assertEquals(260, holder.height)
+        assertTrue(holder.fresh)
+    }
+
+    @Test
+    fun `release frees the raster`() {
+        val holder = BitmapCacheHolder()
+        holder.get(100, 100, "key")
+        holder.release()
+        assertEquals(0, holder.width)
+        assertEquals(0, holder.height)
+    }
+
+    @Test
+    fun `environment flag enables reduced motion`() {
+        // Без переменной окружения режим выключен — дизайн по умолчанию не меняется.
+        val settings = VisualMotionSettings.fromEnvironment()
+        val raw = System.getenv("WILYSCOUT_REDUCE_ANIMATIONS")?.lowercase()
+        val expected = raw == "1" || raw == "true" || raw == "yes"
+        assertEquals(expected, settings.reduceAnimations)
+    }
+
+    @Test
+    fun `reduce motion setting survives save and load`(@TempDir dir: Path) {
+        val paths = dev.warpscout.desktop.storage.DesktopPaths(dir.toFile())
+        val store = dev.warpscout.desktop.storage.DesktopStore(paths)
+        store.saveSettings(dev.warpscout.desktop.storage.DesktopSettings(reduceMotion = true))
+        assertTrue(store.loadSettings().reduceMotion, "переключатель «Меньше движения» должен сохраняться")
+        store.saveSettings(dev.warpscout.desktop.storage.DesktopSettings(reduceMotion = false))
+        assertFalse(store.loadSettings().reduceMotion)
+    }
+}

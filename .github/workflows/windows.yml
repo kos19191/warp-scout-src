@@ -1,0 +1,343 @@
+name: desktop-windows
+
+on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Опубликовать Windows-сборки (MSI + Portable ZIP) в GitHub Release"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Тег релиза (пусто → desktop-preview)"
+        required: false
+        default: ""
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-test:
+    name: "Desktop: сборка и тесты (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: "Самопроверка :core и тесты :desktop"
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          ./gradlew --no-daemon :cli:selftest :desktop:test --stacktrace 2>&1 | tee test.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^e: |✗|FAIL|FAILURE:|FAILED|AssertionFailedError|Exception:' test.log | head -n 30 | while IFS= read -r line; do
+              echo "::error title=desktop-test::${line:0:190}"
+            done
+            tail -n 25 test.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=tail::${line:0:190}"
+            done
+            exit "$rc"
+          fi
+
+  windows-package:
+    name: "Windows: Portable ZIP + MSI установщик"
+    needs: desktop-test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: "Загрузка и проверка официального драйвера Wintun 0.14.1 (amd64)"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wintunZip = "$env:TEMP\wintun-0.14.1.zip"
+          $wintunDir = "$env:TEMP\wintun-extract"
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile $wintunZip
+          $zipHash = (Get-FileHash $wintunZip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "wintun-0.14.1.zip SHA-256: $zipHash"
+          if ($zipHash -ne "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51") {
+            Write-Host "::error title=wintun::Неожиданный SHA-256 архива wintun-0.14.1.zip: $zipHash"
+            exit 1
+          }
+          Expand-Archive -Path $wintunZip -DestinationPath $wintunDir -Force
+          $dll = Join-Path $wintunDir "wintun\bin\amd64\wintun.dll"
+          if (-not (Test-Path $dll)) {
+            Write-Host "::error title=wintun::Не найден amd64/wintun.dll в архиве"
+            exit 1
+          }
+          $sig = Get-AuthenticodeSignature -FilePath $dll
+          Write-Host "Wintun Authenticode: Status=$($sig.Status) Subject=$($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne "Valid") {
+            Write-Host "::error title=wintun::Подпись wintun.dll невалидна: $($sig.Status)"
+            exit 1
+          }
+          $resDir = "desktop/src/main/resources/native/win32-x86-64"
+          New-Item -ItemType Directory -Force -Path $resDir | Out-Null
+          Copy-Item $dll (Join-Path $resDir "wintun.dll") -Force
+          Write-Host "Вшит подписанный wintun.dll → $resDir/wintun.dll"
+
+      - name: "Загрузка и проверка официального ByeDPI v0.17.3 (ciadpi.exe x86_64 + MIT LICENSE)"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $byeZip = "$env:TEMP\byedpi-17.3-x86_64-w64.zip"
+          $byeDir = "$env:TEMP\byedpi-extract"
+          Invoke-WebRequest -Uri "https://github.com/hufrea/byedpi/releases/download/v0.17.3/byedpi-17.3-x86_64-w64.zip" -OutFile $byeZip
+          $zipHash = (Get-FileHash $byeZip -Algorithm SHA256).Hash.ToLower()
+          Write-Host "byedpi-17.3-x86_64-w64.zip SHA-256: $zipHash"
+          if ($zipHash -ne "70d2c94147193cb915f9c6eb5144b8d404dacbcfa90bda2383b6b211afafa456") {
+            Write-Host "::error title=byedpi::Неожиданный SHA-256 архива byedpi-17.3-x86_64-w64.zip: $zipHash"
+            exit 1
+          }
+          Expand-Archive -Path $byeZip -DestinationPath $byeDir -Force
+          $exe = Get-ChildItem -Path $byeDir -Recurse -Filter "ciadpi*.exe" | Select-Object -First 1
+          if (-not $exe) {
+            Write-Host "::error title=byedpi::Не найден ciadpi.exe в архиве byedpi-17.3-x86_64-w64.zip"
+            exit 1
+          }
+          $resDir = "desktop/src/main/resources/native/win32-x86-64"
+          New-Item -ItemType Directory -Force -Path $resDir | Out-Null
+          Copy-Item $exe.FullName (Join-Path $resDir "ciadpi.exe") -Force
+          Copy-Item "desktop/windows/LICENSE-BYEDPI.txt" (Join-Path $resDir "LICENSE-BYEDPI.txt") -Force
+          Write-Host "Вшит проверенный ByeDPI ($($exe.Name), $($exe.Length) байт) + MIT LICENSE → $resDir/"
+
+      - name: "Сборка портативного приложения (WilyScout.exe + встроенный JRE + Wintun + ByeDPI)"
+        shell: pwsh
+        run: |
+          ./gradlew --no-daemon :desktop:createDistributable --stacktrace 2>&1 | Tee-Object -FilePath build-dist.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build-dist.log | Select-String -Pattern 'FAILURE|Caused by|Error|Exception|FAILED|jpackage' | Select-Object -First 25 | ForEach-Object {
+              Write-Host "::error title=createDistributable::$($_.Line.Substring(0, [Math]::Min(190, $_.Line.Length)))"
+            }
+            Get-Content build-dist.log -Tail 25 | ForEach-Object {
+              if ($_.Trim().Length -gt 0) {
+                Write-Host "::error title=tail::$($_.Substring(0, [Math]::Min(190, $_.Length)))"
+              }
+            }
+            exit 1
+          }
+
+      - name: "Вшивание UAC-манифеста (requireAdministrator) в WilyScout.exe и добавление bin/wintun.dll"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $appDir = "desktop/build/compose/binaries/main/app/WilyScout"
+          & "desktop/windows/patch-uac-manifest.ps1" `
+            -ExePath (Join-Path $appDir "WilyScout.exe") `
+            -FallbackManifestPath "desktop/windows/WarpScout.manifest"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path "$appDir/bin" | Out-Null
+          Copy-Item "desktop/src/main/resources/native/win32-x86-64/wintun.dll" "$appDir/bin/wintun.dll" -Force
+          Copy-Item "desktop/src/main/resources/native/win32-x86-64/ciadpi.exe" "$appDir/bin/ciadpi.exe" -Force
+          Copy-Item "desktop/windows/LICENSE-BYEDPI.txt" "$appDir/bin/LICENSE-BYEDPI.txt" -Force
+          Copy-Item "desktop/windows/LICENSE-BYEDPI.txt" "$appDir/LICENSE-BYEDPI.txt" -Force
+
+      - name: "Сборка MSI-установщика Windows (из патченного WilyScout.exe с UAC)"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $versionLine = Select-String -Path "desktop/build.gradle.kts" -Pattern 'val appVersion = "([^"]+)"'
+          $version = $versionLine.Matches[0].Groups[1].Value
+          $appDir = (Resolve-Path "desktop/build/compose/binaries/main/app/WilyScout").Path
+          $iconPath = (Resolve-Path "desktop/src/main/resources/icons/warpscout.ico").Path
+          $msiDest = "out-msi"
+          New-Item -ItemType Directory -Force -Path $msiDest | Out-Null
+
+          # Добавляем WiX Toolset bin в PATH (jpackage использует candle.exe/light.exe).
+          $wixCandidates = @()
+          if ($env:WIX) {
+            $wixCandidates += (Join-Path $env:WIX "bin")
+            $wixCandidates += $env:WIX
+          }
+          $wixCandidates += "C:\Program Files (x86)\WiX Toolset v3.14\bin"
+          $wixCandidates += "C:\Program Files (x86)\WiX Toolset v3.11\bin"
+          $wixBin = $wixCandidates | Where-Object { $_ -and (Test-Path (Join-Path $_ "candle.exe")) } | Select-Object -First 1
+          if ($wixBin) {
+            $env:PATH = "$wixBin;$env:PATH"
+          }
+
+          $jpackage = Join-Path $env:JAVA_HOME "bin\jpackage.exe"
+          & $jpackage `
+            --type msi `
+            --app-image $appDir `
+            --name "WilyScout" `
+            --app-version $version `
+            --vendor "WilyScout" `
+            --description "WilyScout Desktop - Cloudflare WARP and AmneziaWG auto-tuner, DPI bypass and Telegram proxy helper" `
+            --copyright "MIT License" `
+            --icon $iconPath `
+            --win-menu `
+            --win-menu-group "WilyScout" `
+            --win-shortcut `
+            --win-dir-chooser `
+            --win-upgrade-uuid "7a6b3e1d-8c42-4d91-9b0f-45b9b9188a3c" `
+            --dest $msiDest 2>&1 | Tee-Object -FilePath build-msi.log
+
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build-msi.log -Tail 30 | ForEach-Object {
+              if ($_.Trim().Length -gt 0) {
+                Write-Host "::error title=jpackage-msi::$($_.Substring(0, [Math]::Min(190, $_.Length)))"
+              }
+            }
+            exit 1
+          }
+
+      - name: "Упаковка артефактов и SHA-256"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $versionLine = Select-String -Path "desktop/build.gradle.kts" -Pattern 'val appVersion = "([^"]+)"'
+          $version = $versionLine.Matches[0].Groups[1].Value
+          Write-Host "Версия: $version"
+
+          New-Item -ItemType Directory -Force -Path "out-win" | Out-Null
+
+          $appDir = "desktop/build/compose/binaries/main/app/WilyScout"
+          if (-not (Test-Path $appDir)) {
+            throw "Не найден каталог сборки: $appDir"
+          }
+
+          $zipPath = "out-win/WilyScout-$version-windows-x64-portable.zip"
+          Compress-Archive -Path "$appDir/*" -DestinationPath $zipPath -Force
+
+          $msi = Get-ChildItem -Path "out-msi" -Filter "*.msi" | Select-Object -First 1
+          if ($null -eq $msi) {
+            throw "Не найден MSI-установщик в out-msi"
+          }
+          $msiOut = "out-win/WilyScout-$version-windows-x64.msi"
+          Copy-Item $msi.FullName $msiOut -Force
+
+          Get-ChildItem -Path "out-win" -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Set-Content -Path "out-win/SHA256SUMS.txt" -Encoding UTF8
+
+          Get-ChildItem "out-win"
+          Get-Content "out-win/SHA256SUMS.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wilyscout-windows-x64
+          path: out-win/*
+          if-no-files-found: error
+
+  release-windows:
+    name: "Windows → GitHub Release"
+    needs: windows-package
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true') ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/arena/'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: wilyscout-windows-x64
+          path: out-win
+
+      - name: "Публикация релиза Windows"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -oP 'val appVersion = "\K[^"]+' desktop/build.gradle.kts)
+          CHANNEL=$(grep -oP 'val releaseChannel = "\K[^"]+' desktop/build.gradle.kts || echo "preview")
+          if [ -n "${INPUT_TAG:-}" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "$CHANNEL" = "draft" ]; then
+            TAG="desktop-windows-c-draft"
+          else
+            TAG="desktop-windows-preview"
+          fi
+          TITLE="WilyScout Desktop $VERSION (Windows)"
+          IS_PRIVATE_DRAFT="false"
+          if [ "$TAG" = "desktop-windows-c-draft" ]; then
+            TITLE="WilyScout Desktop $VERSION Draft C (Windows, private)"
+            IS_PRIVATE_DRAFT="true"
+          elif [ "$TAG" = "desktop-windows-draft" ]; then
+            TITLE="WilyScout Desktop $VERSION Draft (Windows)"
+          fi
+          {
+            echo "WilyScout Desktop $VERSION (ранее WarpScout) для Windows 10/11 (x64)."
+            if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
+              echo
+            echo "**Новое в 1.10.77 — плавность интерфейса (дизайн не меняется):**"
+            echo
+            echo "- **Фон окна рисуется один раз** в растр и перерисовывается только при смене размера, темы или дизайна. Раньше сотни примитивов и градиентов пересчитывались на каждую перерисовку — в том числе на каждую строку журнала и на каждое обновление статистики туннеля."
+            echo "- **Карта маршрута**: кварталы и улицы больше не пересчитываются каждый кадр (раньше — сотни прямоугольников и генератор случайных чисел на кадр). Анимируется только линия маршрута."
+            echo "- **Кольцо подбора/подключения** больше не создаёт градиенты заново каждый кадр, геометрия «микросхемы» считается при изменении размера, вращение ограничено ~30 кадрами в секунду (вспышка подключения осталась 60)."
+            echo "- **В трее и свёрнутом окне кадровые циклы спят** — 0 % CPU в фоне; раньше анимация продолжала тикать невидимой."
+            echo "- **Секундный таймер убран с главной вкладки**: время работы обновляет только карточка метрик, а не всё дерево интерфейса."
+            echo "- **Журнал**: кольцевой буфер вместо копирования 1500 строк на каждое сообщение; автопрокрутка только если вы уже внизу списка — можно спокойно читать старые строки во время подбора."
+            echo "- **Масштаб интерфейса** применяется, когда ввод процента закончен (350 мс), а не на каждую цифру."
+            echo "- **Новый переключатель «Меньше движения»** (Настройки → Приложение и Windows): статичное кольцо без вращения и без бегущей линии — для слабых ПК и встроенной графики. Также включается переменной окружения \`WILYSCOUT_REDUCE_ANIMATIONS=1\`."
+            echo
+              echo "> **Приватный черновик (вариант C)** — GitHub Draft, недоступен другим для скачивания (виден только соавторам репозитория, апдейтер его пропускает). Отдельно от стабильного \`desktop-windows-preview\` и публичного \`desktop-windows-draft\` (1.10.54)."
+              echo "> Пресет «Обход РФ» переписан: в ОС всего 2 маршрута (\`0.0.0.0/1\`), российские адреса (полный RIPE-список 8690 IPv4) форвардятся напрямую через физическую карту TCP/UDP-прокси внутри приложения с per-flow \`/32\` bypass-маршрутами. Зарубежные — через WARP/второй выход. IPv6 в этой версии идёт напрямую через ОС (форвардер v1 — только IPv4)."
+              echo
+              echo "**Новое в 1.10.56 (из beta3-21):**"
+              echo
+              echo "- **MASQUE (Cloudflare CONNECT-IP)** — полноценный туннель поверх обычного HTTPS/443: собственный HTTP/2-клиент, самоподписанный клиентский сертификат ECDSA (собирается в DER без BouncyCastle), проверка сервера по пину ключа. Спасает там, где провайдер пропускает только «белый список» и режет UDP до WireGuard. Настройки → MASQUE → «Зарегистрировать»."
+              echo "- **Диагностика сети** — отдельно проверяется обычный интернет (DNS/TCP/TLS/HTTPS по стадиям) и доступность серверов WARP, поэтому видно, виноват провайдер или настройки. Настройки → «Диагностика сети»."
+              echo "- **Статус маршрутов на главном экране** — сразу видно, какой режим действует и что уходит в туннель."
+              echo "- **Пустой выбор списков больше не отключает туннель** — используется набор по умолчанию («Россия · всё»), как в Android-бете 3-20."
+              echo "- **Окно быстрого старта** при первом запуске (можно вернуть из настроек)."
+              echo "- **Напоминание об окончании бесплатного ProtonVPN** — сразу в журнале и баннером, а не молчанием второго выхода."
+            elif [ "$TAG" = "desktop-windows-draft" ]; then
+              echo
+              echo "> **Черновая Windows-сборка** (отдельно от стабильного \`desktop-windows-preview\`): все анимации из Android v1.10.51-beta3 (Премиум-микросхема/щит/волна, Нежный-лепестки/орбиты, Стекло-двойные кометы/блик, живая карта маршрута, плавная гармошка настроек) + ручной ввод масштаба шрифта/интерфейса 70–200% в реальном времени."
+            fi
+            echo
+            echo "Подбирает рабочую точку Cloudflare WARP и профиль шума AmneziaWG, поднимает"
+            echo "собственный системный туннель одной кнопкой (встроенное ядро :core + подписанный драйвер Wintun),"
+            echo "включает встроенный обход DPI (ByeDPI) и подбор бесплатных Fake-TLS MTProto-прокси для Telegram."
+            echo
+            echo "**По умолчанию включён «Пресет обхода РФ»:** зарубежные сайты и сервисы идут через туннель, а российские (банки, Госуслуги, Яндекс, VK, маркетплейсы) и локальная сеть — напрямую. Настройки из старого каталога WarpScout переносятся автоматически."
+            echo
+            echo "| Файл | Описание |"
+            echo "|---|---|"
+            echo "| \`WilyScout-$VERSION-windows-x64.msi\` | **Установщик Windows** (ярлык в меню Пуск, встроенные JRE, Wintun и ByeDPI) |"
+            echo "| \`WilyScout-$VERSION-windows-x64-portable.zip\` | Портативная версия — распакуй и запусти \`WilyScout.exe\` |"
+            echo
+            echo "**Что нужно:** только Windows 10/11 (x64). Java, AmneziaWG и сторонние драйверы устанавливать не нужно — всё уже внутри."
+          } > notes.md
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # Пересоздаём релиз с тем же тегом, чтобы обновился published_at:
+            # иначе Android-релизы в том же репозитории вытесняют desktop-windows-preview
+            # за пределы первых 10 релизов в GitHub API (и старые версии <= 1.10.34 перестают его видеть).
+            gh release delete "$TAG" --cleanup-tag --yes || true
+          fi
+          if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
+            gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --draft
+          else
+            gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --prerelease
+          fi
