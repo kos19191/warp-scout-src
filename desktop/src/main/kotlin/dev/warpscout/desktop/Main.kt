@@ -45,6 +45,28 @@ import javax.swing.SwingUtilities
  * • Подключает системный трей и корректно останавливает туннель при выходе.
  */
 fun main(args: Array<String>) {
+    // JNA распаковывает собственную нативную библиотеку в каталог на запись. По умолчанию это
+    // `java.io.tmpdir` — при работающем от администратора процессе каталог во временных файлах
+    // с чужими правами это готовый путь для подмены DLL. С 1.10.77 распаковываем строго в
+    // каталог данных приложения; биндинги (wininet/advapi32/kernel32) — только из System32.
+    runCatching {
+        val nativeCache = File(
+            System.getenv("APPDATA")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home"),
+            "WilyScout/native"
+        )
+        nativeCache.mkdirs()
+        System.setProperty("jna.tmpdir", nativeCache.absolutePath)
+        System.setProperty("jna.boot.library.path", nativeCache.absolutePath)
+    }
+    if (WindowsAutostart.isWindows()) {
+        // «C:\Windows\System32» первым: подмена wininet.dll/advapi32.dll рядом с exe не сработает.
+        val system32 = File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32")
+        System.setProperty(
+            "jna.library.path",
+            listOf(system32.absolutePath, System.getenv("PATH").orEmpty()).joinToString(File.pathSeparator)
+        )
+    }
+
     // Отключаем кэширование DNS в JVM (по умолчанию 30 с), чтобы проверки сайтов и выходного IP
     // сразу после поднятия/переключения туннеля не получали устаревший/подменённый DNS провайдера.
     runCatching {

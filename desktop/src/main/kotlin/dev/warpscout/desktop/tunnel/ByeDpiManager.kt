@@ -469,6 +469,12 @@ object ByeDpiLocator {
         val binName = if (isLinux) "ciadpi" else "ciadpi.exe"
         val resPath = if (isLinux) LINUX_RESOURCE_PATH else WIN_RESOURCE_PATH
 
+        // Хеш встроенного бинарника: им проверяются ВСЕ найденные копии (1.10.77).
+        val bundled = runCatching {
+            ByeDpiLocator::class.java.getResourceAsStream(resPath)?.use { it.readBytes() }
+        }.getOrNull()
+        val expectedHash = bundled?.let { sha256(it) }
+
         val jpackageDir = System.getProperty("jpackage.app-path")?.let { File(it).parentFile }
         val candidates = buildList {
             if (jpackageDir != null) {
@@ -488,25 +494,34 @@ object ByeDpiLocator {
             }
         }
         for (f in candidates) {
-            if (f.isFile && f.length() > 10_000L) {
-                if (isLinux && !f.canExecute()) runCatching { f.setExecutable(true) }
-                return f
-            }
+            if (!f.isFile || f.length() <= 10_000L) continue
+            // Копия рядом с exe или в кеше должна совпадать с встроенной по хешу: иначе это чужой
+            // бинарник (старый, подменённый или от другой установки) — такой не запускаем.
+            if (expectedHash != null && runCatching { sha256(f.readBytes()) }.getOrNull() != expectedHash) continue
+            if (isLinux && !f.canExecute()) runCatching { f.setExecutable(true) }
+            return f
         }
 
-        val stream = ByeDpiLocator::class.java.getResourceAsStream(resPath) ?: return null
+        val bytes = bundled ?: return null
         return runCatching {
             nativeCacheDir.mkdirs()
             val target = File(nativeCacheDir, binName)
-            val bytes = stream.use { it.readBytes() }
             if (bytes.size < 10_000) return@runCatching null
-            if (!target.exists() || target.length() != bytes.size.toLong()) {
+            val expected = expectedHash ?: sha256(bytes)
+            // 1.10.77: сверка по хешу, а не по размеру — ciadpi.exe запускается как отдельный процесс,
+            // и подмена файла того же размера раньше прошла бы незамеченной.
+            if (!target.isFile || target.length() != bytes.size.toLong() || sha256(target.readBytes()) != expected) {
                 target.writeBytes(bytes)
             }
+            if (sha256(target.readBytes()) != expected) return@runCatching null
             if (isLinux) target.setExecutable(true)
             target
         }.getOrNull()
     }
+
+    private fun sha256(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
 }
 
 /**
