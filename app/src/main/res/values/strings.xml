@@ -90,6 +90,13 @@
     <string name="netmem_delete_confirm">Забыть сеть «%1$s»? Сотрутся запомненная точка и заметки о шуме на ней.</string>
     <string name="netmem_any">любая</string>
 
+    <string name="lang_label">Язык</string>
+    <string name="lang_note">Системный — как в телефоне. Выбор применяется сразу.</string>
+    <string name="lang_system">Системный</string>
+    <string name="lang_ru">Русский</string>
+    <string name="lang_en">English</string>
+    <string name="lang_changed">язык интерфейса: English</string>
+
     <string name="switch_status_icon">Показывать значок приложения сверху</string>
     <string name="switch_status_icon_note">Значок появится рядом с часами, пока туннель работает. Выключено — значок скрыт; системный значок VPN Android остаётся.</string>
 

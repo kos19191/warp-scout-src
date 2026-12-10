@@ -469,6 +469,11 @@ data class ServiceSettings(
      * Передаётся снимком в процесс `:vpn`, чтобы сервис не читал устаревший кеш SharedPreferences.
      */
     val considerWhitelist: Boolean = false,
+    /**
+     * Язык интерфейса (с 1.10.52): "" — системный, "ru", "en". Сервису — чтобы уведомления и
+     * строки статуса писались на выбранном языке (SharedPreferences между процессами не читаем).
+     */
+    val appLanguage: String = "",
 ) {
 
     /** Решение для автозапуска после загрузки/обновления с учётом явного разрешения после ручной остановки. */
@@ -515,6 +520,7 @@ data class ServiceSettings(
         "dpiCustom" to JsonVal.str(dpiCustom),
         "showStatusIcon" to JsonVal.bool(showStatusIcon),
         "considerWhitelist" to JsonVal.bool(considerWhitelist),
+        "appLanguage" to JsonVal.str(appLanguage),
     ).render()
 
     companion object {
@@ -580,6 +586,8 @@ data class ServiceSettings(
                 dpiCustom = obj.str("dpiCustom").orEmpty(),
                 showStatusIcon = obj.bool("showStatusIcon") ?: false,
                 considerWhitelist = obj.bool("considerWhitelist") ?: false,
+                // Нет поля (снимок от прежней версии) — язык системный, как было.
+                appLanguage = obj.str("appLanguage").orEmpty(),
             )
         }
     }

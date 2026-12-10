@@ -2751,6 +2751,21 @@
                         style="@style/Text.Caption"
                         android:text="@string/design_note" />
 
+                    <!-- Язык (1.10.52): Системный / Русский / English. Тег — лимит android:id исчерпан. -->
+                    <TextView
+                        style="@style/SettingsSubHeader"
+                        android:text="@string/lang_label" />
+
+                    <Spinner
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:tag="langSpinner" />
+
+                    <TextView
+                        style="@style/Text.Caption"
+                        android:text="@string/lang_note" />
+
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchStatusIcon"
                         android:layout_width="match_parent"

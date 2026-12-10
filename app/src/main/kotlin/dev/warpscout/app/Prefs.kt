@@ -1214,6 +1214,15 @@ class Prefs(private val context: Context) {
         set(v) = sp.edit().putInt("themeMode", v.coerceIn(THEME_SYSTEM, THEME_DARK)).apply()
 
     /**
+     * Язык интерфейса (с 1.10.52): [LANG_SYSTEM] — как в системе, [LANG_RU] — русский,
+     * [LANG_EN] — English. Применяется через [Lang.applyFromPrefs] (AppCompatDelegate per-app
+     * locales); процесс туннеля узнаёт язык из снимка [ServiceSettings] (поле appLanguage).
+     */
+    var appLanguage: Int
+        get() = sp.getInt("appLanguage", LANG_SYSTEM).coerceIn(LANG_SYSTEM, LANG_EN)
+        set(v) = sp.edit().putInt("appLanguage", v.coerceIn(LANG_SYSTEM, LANG_EN)).apply()
+
+    /**
      * Дизайн (с 1.10.49-beta7): [DESIGN_PREMIUM] — по умолчанию (так решил человек: «по умолчанию новую
      * поставь»), [DESIGN_CLASSIC] — прежний вид; с 1.10.49-beta8 ещё [DESIGN_SOFT] («Нежный») и
      * [DESIGN_GLASS] («Стекло»). Тема (светлая/тёмная) — отдельно, [themeMode]. Неизвестное значение
@@ -1733,6 +1742,12 @@ class Prefs(private val context: Context) {
             dpiCustom = dpiCustom,
             showStatusIcon = showStatusIcon,
             considerWhitelist = considerWhitelist,
+            // Язык интерфейса (с 1.10.52): сервис пишет уведомления и статусы на нём же.
+            appLanguage = when (appLanguage) {
+                LANG_RU -> "ru"
+                LANG_EN -> "en"
+                else -> ""
+            },
         )
     }
 
@@ -1796,6 +1811,10 @@ class Prefs(private val context: Context) {
         const val THEME_SYSTEM = 0
         const val THEME_LIGHT = 1
         const val THEME_DARK = 2
+
+        const val LANG_SYSTEM = 0
+        const val LANG_RU = 1
+        const val LANG_EN = 2
 
         /** Файл отметки начальных экранов (с 1.10.44-beta6): не настройки — сброс и копия его не трогают. */
         const val WELCOME_FILE = "warpscout_welcome"

@@ -13,6 +13,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import dev.warpscout.app.ConfigShortlist
 import dev.warpscout.app.EndpointMemory
+import dev.warpscout.app.Lang
 import dev.warpscout.app.NoiseMemory
 import dev.warpscout.app.NetworkDiagnostics
 import dev.warpscout.app.R
@@ -3531,9 +3532,9 @@ class WarpVpnService : VpnService() {
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
         val n = NotificationCompat.Builder(this, TelegramChoiceMemory.ASK_CHANNEL)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentTitle(uiText(title))
+            .setContentText(uiText(text))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(uiText(text)))
             .setSmallIcon(R.drawable.ic_stat_wilyscout)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOnlyAlertOnce(true)
@@ -3816,9 +3817,9 @@ class WarpVpnService : VpnService() {
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
         val n = NotificationCompat.Builder(this, TelegramChoiceMemory.ASK_CHANNEL)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentTitle(uiText(title))
+            .setContentText(uiText(text))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(uiText(text)))
             // Лиса в щите, как у уведомлений подбора: пустой значок туннеля здесь не годится.
             .setSmallIcon(R.drawable.ic_stat_wilyscout)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -5014,6 +5015,31 @@ class WarpVpnService : VpnService() {
             ?: dev.warpscout.core.state.ServiceSettings()
 
     /**
+     * Английский ли язык интерфейса для уведомлений и статусов (с 1.10.52): читаем из снимка
+     * настроек с кешем на минуту — постNotification зовётся на каждый чих, а файл настроек
+     * перечитывать на каждый вызов ради смены языка незачем.
+     */
+    @Volatile
+    private var langCheckedAt = 0L
+
+    @Volatile
+    private var langEnglish = false
+
+    private fun notifEnglish(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - langCheckedAt > 60_000L) {
+            langCheckedAt = now
+            langEnglish = Lang.serviceEnglish(
+                runCatching { serviceSettings().appLanguage }.getOrDefault("")
+            )
+        }
+        return langEnglish
+    }
+
+    /** Перевод строки уведомления/статуса, собранной кодом (с 1.10.52). */
+    private fun uiText(text: String): String = Lang.trService(notifEnglish(), text)
+
+    /**
      * Серверы второго выхода по порядку (с 1.10.31). Proton Free — список из настроек: ключ клиента
      * тот же, меняются ключ и адрес сервера (см. ProtonFree). Иначе — один сервер из конфига.
      * Имя пустое — свой сервер из конфига.
@@ -5394,13 +5420,15 @@ class WarpVpnService : VpnService() {
         // Закрытый экземпляр уведомлений не публикует: иначе в шторке оставалось «туннель поднят»
         // от сервиса, которого уже нет.
         if (destroyed) return
+        // Текст собран кодом на русском — в шторку уходит на языке интерфейса (с 1.10.52).
+        val shown = uiText(text)
         // startForeground обязаны быть вызваны в течение ~5 с после startForegroundService, а теперь
         // весь путь у нас на worker-потоке — поэтому просто кидаем задачу на главный (он свободен).
         if (Thread.currentThread() !== mainLooperThread) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post { postNotificationNow(text) }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { postNotificationNow(shown) }
             return
         }
-        postNotificationNow(text)
+        postNotificationNow(shown)
     }
 
     private val mainLooperThread: Thread get() = android.os.Looper.getMainLooper().thread

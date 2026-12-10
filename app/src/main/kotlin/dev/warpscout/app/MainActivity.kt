@@ -309,6 +309,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             designKind = Prefs.DESIGN_CLASSIC
         }
         super.onCreate(savedInstanceState)
+        // Язык (с 1.10.52): autoStoreLocales обычно применяет его сам; это подстраховка после
+        // восстановления настроек из копии — там AppCompat-хранилище локали пусто, а выбор есть.
+        runCatching { Lang.applyFromPrefs(this) }
         // Первым делом: если приложение падало, это должно попасть в журнал, а не исчезнуть.
         CrashLog.install(this)
         // Журнал общий с процессом туннеля: строки обоих процессов сходятся в одном файле.
@@ -424,6 +427,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             runCatching { setupThemeToggle() }
             runCatching { setupDesignToggle() }
+            runCatching { setupLanguage() }
             runCatching { applyDesign() }.onFailure { t ->
                 TunnelDebug.error("оформление «Премиум» не настроилось: " + SafeMode.describe(t))
             }
@@ -4945,7 +4949,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.textLogHint.setText(R.string.journal_empty)
         }
         binding.textLogHint.visibility = View.GONE
-        binding.textLog.text = log.toString()
+        // Журнал подбора хранится на русском (его строки ещё и разбираются логикой), переводим
+        // только показываемый текст (с 1.10.52).
+        binding.textLog.text = Lang.trBlock(this, log.toString())
         refreshLogBox()
         // Новые строки дописываются в конец: окно должно оставаться у них, пока человек сам не
         // отлистал вверх почитать — иначе текст выдёргивался бы из-под пальца.
@@ -5021,7 +5027,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return when {
             ep.isNotBlank() && snap.dataCheckAt > 0L && now - snap.dataCheckAt < 15_000L ->
                 getString(R.string.simple_act_data, ep)
-            serviceActivityPrefixes.any { st.startsWith(it) } -> st.replaceFirstChar { it.uppercaseChar() }
+            serviceActivityPrefixes.any { st.startsWith(it) } ->
+                Lang.tr(this, st.replaceFirstChar { it.uppercaseChar() })
             ep.isNotBlank() && (snap.isStarting || snap.busy) -> getString(R.string.simple_act_handshake, ep)
             else -> ""
         }
@@ -7996,7 +8003,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         // Экран открыт и обновляется несколько раз в секунду: переписываем только изменившееся,
         // иначе каждые 700 мс заново строится список подсказок и переверстывается текст.
-        val full = "$status\n$dump"
+        // Журнал в дампе хранится на русском — его же разбирает TunnelTrouble.advise ниже; переводим
+        // только показываемый текст (с 1.10.52), хранимый и экспортируемый остаётся исходным.
+        val full = "$status\n${Lang.trBlock(this, dump)}"
         if (binding.textTunnelState.text.toString() != full) {
             binding.textTunnelState.text = full
             // Новые шаги дописываются в конец: если человек не отлистал выше, держимся за хвост,
@@ -11495,6 +11504,36 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     // ------------------------------------------------ дизайн (с 1.10.49-beta7; «Нежный» и «Стекло» — с beta8)
 
     /**
+     * «Оформление» → «Язык» (с 1.10.52): Системный / Русский / English. Выбор применяет
+     * [Lang.applyFromPrefs] — AppCompat сам пересоздаёт экран в новой локали; строки кода
+     * (статусы, журнал) переводит [Lang.tr] в местах показа. Процесс туннеля узнаёт язык из
+     * снимка настроек — поэтому после смены обновляем и его (pushToService через запись Prefs).
+     */
+    private fun setupLanguage() {
+        val spinner = binding.root.findViewWithTag<android.widget.Spinner>("langSpinner") ?: return
+        val langs = listOf(Prefs.LANG_SYSTEM, Prefs.LANG_RU, Prefs.LANG_EN)
+        val names = listOf(R.string.lang_system, R.string.lang_ru, R.string.lang_en)
+        spinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            names.map { getString(it) }
+        )
+        spinner.setSelection(langs.indexOf(prefs.appLanguage).coerceAtLeast(0), false)
+        spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val lang = langs.getOrNull(position) ?: return
+                if (lang == prefs.appLanguage) return
+                prefs.appLanguage = lang
+                // Снимок для процесса туннеля: его уведомления и статусы пишутся на этом языке.
+                runCatching { dev.warpscout.app.status.ServiceSettingsStore.syncFromPrefs(this@MainActivity) }
+                if (lang == Prefs.LANG_EN) TunnelDebug.stage(getString(R.string.lang_changed))
+                Lang.applyFromPrefs(this@MainActivity)
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+    }
+
+    /**
      * «Оформление» → «Дизайн» и «Цвет» (с 1.10.49-beta7; с 1.10.49-beta8 дизайнов четыре, а у «Нежного» и
      * «Стекла» ещё и цвет). Выбор сохраняется сразу, экран пересоздаётся чуть позже: тема окна задаётся
      * только при создании экрана. Туннель и подбор это переживают, открытая вкладка остаётся.
@@ -12058,7 +12097,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return out
     }
 
-    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+    private fun toast(text: String) = Toast.makeText(this, Lang.tr(this, text), Toast.LENGTH_LONG).show()
 
     private fun askNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 &&
