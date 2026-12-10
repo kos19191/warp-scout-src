@@ -7,8 +7,8 @@ permissions:
   contents: write
 
 jobs:
-  build-and-append:
-    name: "Stable 1.10.51 bugfix из кода беты 1.10.52.11"
+  build-and-publish:
+    name: "Stable 1.10.51.1 (bugfix) из кода беты 1.10.52.11"
     runs-on: ubuntu-latest
     steps:
       # Источник — ТЕКУЩАЯ ветка (в отличие от stable50-vpnfix, который доставал тег v1.10.50):
@@ -33,7 +33,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: "Стабильный канал, версия 1.10.51.bugfix"
+      - name: "Стабильный канал, версия 1.10.51.1"
         run: python3 tools/patch_stable51_bugfix.py .
 
       # Release-вариант (R8 + shrinkResources) — как у бет с 1.10.52.9: меньше APK, плавнее кадры.
@@ -54,7 +54,7 @@ jobs:
           [ "$PKG" = "dev.warpscout.app.tunnel" ] || { echo "::error::ожидался dev.warpscout.app.tunnel, получен $PKG"; exit 1; }
           VER=$(printf '%s\n' "$BADGING" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" | head -1)
           echo "версия: $VER"
-          [ "$VER" = "1.10.51.bugfix" ] || { echo "::error::ожидалась 1.10.51.bugfix, получена $VER"; exit 1; }
+          [ "$VER" = "1.10.51.1" ] || { echo "::error::ожидалась 1.10.51.1, получена $VER"; exit 1; }
           # Подпись — закреплённый ключ: иначе обновление поверх не встанет на телефоне.
           APKSIGNER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
           [ -x "$APKSIGNER" ] || APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name apksigner -type f | sort | tail -1)
@@ -62,31 +62,34 @@ jobs:
           echo "$OUT" | grep -qi '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' \
             || { echo '::error::APK подписан не закреплённым ключом'; exit 1; }
           mkdir -p out
-          cp "$APK" out/WilyScout-1.10.51-bugfix.apk
-          (cd out && sha256sum WilyScout-1.10.51-bugfix.apk > SHA256SUMS-bugfix.txt)
+          # Имена файлов строго как ждёт апдейтер: WilyScout-<версия тега>.apk и SHA256SUMS.txt.
+          cp "$APK" out/WilyScout-1.10.51.1.apk
+          (cd out && sha256sum WilyScout-1.10.51.1.apk > SHA256SUMS.txt)
 
-      - name: "Доложить в релиз v1.10.51, ничего не перезаписывая"
+      # Отдельный релиз v1.10.51.1 с флагом Latest: «Проверить обновления» в 1.10.51 смотрит
+      # releases/latest, видит «1.10.51.1» > «1.10.51» и предлагает скачать — обновление из
+      # приложения. Тег создаётся самим релизом (события push для тега не возникает, сборка
+      # по тегу v* не перезапускается).
+      - name: "Релиз v1.10.51.1 (Latest) с APK и контрольной суммой"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          RELEASE="repos/${GITHUB_REPOSITORY}/releases/tags/v1.10.51"
-          gh api "$RELEASE" >/dev/null
-          EXISTING=$(gh api "$RELEASE" --jq '[.assets[].name] | .[]')
-          for name in WilyScout-1.10.51-bugfix.apk SHA256SUMS-bugfix.txt; do
-            if printf '%s\n' "$EXISTING" | grep -Fxq "$name"; then
-              echo "::error title=asset collision::$name уже есть в релизе; перезапись запрещена"
-              exit 1
-            fi
-          done
-          gh release upload v1.10.51 out/WilyScout-1.10.51-bugfix.apk out/SHA256SUMS-bugfix.txt
-          gh api "$RELEASE" --jq '.body' > out/release-notes.md
-          if ! grep -Fq 'WilyScout-1.10.51-bugfix.apk' out/release-notes.md; then
-            cat >> out/release-notes.md <<'NOTES'
+          if gh release view v1.10.51.1 >/dev/null 2>&1; then
+            echo "::error title=release exists::v1.10.51.1 уже существует; пересборка под тем же номером запрещена"
+            exit 1
+          fi
+          cat > out/release-notes.md <<'NOTES'
+          WilyScout 1.10.51.1 — исправленная сборка линейки 1.10.51: внутри код беты 1.10.52.11 на стабильном канале.
 
-          ---
+          WilyScout подбирает доступную точку Cloudflare WARP и подключает VPN. Для отдельных приложений и сайтов можно настроить основной и второй выход.
 
-          **Исправленная сборка для ручной установки:** `WilyScout-1.10.51-bugfix.apk` (versionCode 239, в приложении видна как «1.10.51.bugfix»). Внутри — весь код беты 1.10.52.11 на стабильном канале: тот же пакет `dev.warpscout.app.tunnel` и тот же ключ подписи, поэтому ставится поверх 1.10.51 с сохранением настроек, точек и ключей. Кнопка «Проверить обновления» эту сборку не предлагает — установка ручная, открытием APK. Исходный `WilyScout-1.10.51.apk` сохранён.
+          | Файл | Что внутри |
+          |---|---|
+          | `WilyScout-1.10.51.1.apk` | приложение (Application ID `dev.warpscout.app.tunnel`) |
+          | `SHA256SUMS.txt` | контрольная сумма SHA-256 APK |
+
+          **Как обновить.** Из 1.10.51 — кнопкой «Проверить обновления» в приложении: она предложит эту сборку и скачает в «Загрузки». Или откройте APK из этого релиза поверх установленного. Настройки, ключи и подобранный конфиг сохраняются.
 
           Что нового относительно 1.10.51 — коротко:
 
@@ -97,13 +100,16 @@ jobs:
           - **Настройки.** Режим «как идут приложения» — явная кнопка; выбор выхода браузера и переключатели сайтов/списков сохраняются правильно; выбор «все приложения» честно спрашивает про ограничения; пояснение про Clone App.
           - **«Мои конфиги».** Несколько профилей WARP с короткими именами, отдельный аккаунт или текущий ключ, выбор точек Wi-Fi/мобильной сети, ручной Endpoint, экспорт в файл или ZIP, выбор маршрутов (AllowedIPs).
           - **Прочее.** WhatsApp проверяется по серверам приложения (автовыбор выхода больше не считает его сломанным); опциональный подбор IPv6-точек WARP (по умолчанию выключен); исправлено окно создания конфига.
+
+          **Требования.** Android 8.0 и новее. При первом подключении система спросит разрешение на VPN, на Android 13 и новее — ещё на уведомления. Сборка подписана debug-ключом: для установки из файла, не для магазина приложений.
           NOTES
-            gh release edit v1.10.51 --notes-file out/release-notes.md
-          fi
-          gh release view v1.10.51 --json url,assets --jq '{url, assets: [.assets[].name]}'
+          gh release create v1.10.51.1 --title "WilyScout 1.10.51.1" --notes-file out/release-notes.md \
+            --target "${{ github.sha }}" --latest \
+            out/WilyScout-1.10.51.1.apk out/SHA256SUMS.txt
+          gh release view v1.10.51.1 --json url,isLatest,assets --jq '{url, isLatest, assets: [.assets[].name]}'
 
       - uses: actions/upload-artifact@v4
         with:
           name: stable51-bugfix
-          path: out/WilyScout-1.10.51-bugfix.apk
+          path: out/WilyScout-1.10.51.1.apk
           if-no-files-found: error
