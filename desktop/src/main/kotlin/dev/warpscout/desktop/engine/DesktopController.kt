@@ -33,7 +33,6 @@ import dev.warpscout.core.net.WgProber
 import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.report.Report
 import dev.warpscout.core.tune.AutoTuner
-import dev.warpscout.core.tune.CachedStart
 import dev.warpscout.core.tune.ProgressSink
 import dev.warpscout.core.tune.Shortlist
 import dev.warpscout.core.tune.TuningSpec
@@ -42,6 +41,7 @@ import dev.warpscout.desktop.storage.DesktopSettings
 import dev.warpscout.desktop.storage.DesktopStore
 import dev.warpscout.desktop.storage.NetworkDpiProfile
 import dev.warpscout.desktop.storage.ShortlistEntry
+import dev.warpscout.desktop.storage.TuneCache
 import dev.warpscout.desktop.storage.TunnelBackendMode
 import dev.warpscout.desktop.tunnel.ByeDpiManager
 import dev.warpscout.desktop.tunnel.ByeDpiPac
@@ -92,6 +92,13 @@ enum class LogLevel { INFO, OK, WARN, ERROR }
 
 /** Сколько строк журнала держим в памяти (как в 1.10.76 — 1500). */
 private const val MAX_LOG_ENTRIES = 1500
+
+/** Файл журнала не растёт бесконечно (1.10.78): при превышении остаётся хвост на [LOG_KEEP_BYTES]. */
+private const val LOG_MAX_BYTES = 2L * 1024L * 1024L
+private const val LOG_KEEP_BYTES = 512 * 1024
+
+/** Через сколько минут повторять плановый подбор, отложенный из-за включённого туннеля (1.10.78). */
+private const val RETRY_DELAY_MIN = 30L
 
 data class LogEntry(
     val timestampMs: Long,
@@ -237,6 +244,12 @@ class DesktopController(
     private val connectInFlight = AtomicBoolean(false)
     private val shutdownDone = AtomicBoolean(false)
     private var scheduledTune: ScheduledFuture<*>? = null
+    /**
+     * Отложенный плановый подбор (1.10.78): туннель был включён, поэтому подбор перенесён на
+     * [RETRY_DELAY_MS]. Без этого «каждые 6 часов» при постоянно включённом туннеле не срабатывало
+     * бы никогда — подбор откладывался бы и на следующем круге тоже.
+     */
+    private var retryTune: ScheduledFuture<*>? = null
     private var networkWatchTask: ScheduledFuture<*>? = null
     @Volatile
     private var lastNetworkKey: String? = null
@@ -294,7 +307,10 @@ class DesktopController(
 
     init {
         val loaded = store.loadSettings()
-        val shortlist = store.loadShortlist()
+        // 1.10.78: топ-3, как в Android-бете, живёт неделю. Записи старше — не замены, а история:
+        // сеть режет адреса выборочно, и «переключиться» на точку недельной давности только создаёт
+        // видимость выбора. Показываем и используем только свежие.
+        val shortlist = store.loadShortlist().filter { TuneCache.shortlistEntryAlive(it.checkedAtMs) }
         val activeConf = store.loadActiveConfigText() ?: shortlist.getOrNull(loaded.activeShortlistIndex)?.confText
         val stamps = AllowLists.cachedIds(listStore)
 
@@ -1026,7 +1042,24 @@ class DesktopController(
             val wasUp = currentTunnelUp
             val wasActiveOrBusy = wasUp || currentTunnelBusy
             try {
-                if (wasActiveOrBusy && !silentBackground) {
+                // 1.10.78 (перенесено из Android-беты 1.10.52.9): плановый подбор раньше **не**
+                // приостанавливал поднятый туннель, а проверку «изнутри туннеля» в этом режиме как раз
+                // отключал (`verifyThroughTunnel && (!wasUp || !silentBackground)`). Итог: точки
+                // мерились через собственный туннель, вердикты были искажены, а результат ещё и
+                // записывался как «лучший». Теперь при поднятом туннеле плановый подбор, как в
+                // Android, просто не мешает: соединение не трогаем и сообщаем, что перенесли.
+                if (silentBackground && wasActiveOrBusy) {
+                    appendLog(
+                        "Плановый подбор отложен: туннель сейчас работает, а мерить точки через него " +
+                            "нельзя — результат был бы неверным. Проверю позже.",
+                        LogLevel.WARN
+                    )
+                    _state.update { it.copy(scanning = false, scanStep = "Отложено: туннель включён") }
+                    onTrayNotify("Плановый подбор отложен", "Туннель включён — подберу точку, когда он будет выключен.")
+                    scheduleTuneRetry()
+                    return@execute
+                }
+                if (wasActiveOrBusy) {
                     appendLog("Приостанавливаю текущий туннель на время чистого сканирования…")
                     nativeTunnel.requestCancel()
                     externalAwgTunnel.requestCancel()
@@ -1036,7 +1069,16 @@ class DesktopController(
 
                 val settings = _state.value.settings
                 val engine = resolveFreshEngine()
+                // 1.10.78: быстрый старт привязан к сети, поэтому сеть нужна до сборки задания.
+                // Наблюдатель мог ещё не сработать (первый запуск, только что включили ПК).
+                if (_state.value.currentNetwork == null) {
+                    runCatching { refreshCurrentNetwork(triggerAutoOnChange = false) }
+                }
                 val spec = buildTuningSpec(settings, skipCache = skipCache)
+                if (!skipCache && spec.cachedStart == null) {
+                    val why = TuneCache.skipReason(settings, _state.value.currentNetwork?.key)
+                    if (why.isNotBlank()) appendLog("Быстрый старт пропущен: $why")
+                }
                 if (skipCache && !silentBackground) {
                     val reason = when {
                         forceFullScan -> "запрошен полный переподбор"
@@ -1147,6 +1189,9 @@ class DesktopController(
                         lastTuneDurationSec = durSec,
                         lastTuneEndpoint = bestEndpoint,
                         lastTuneJunk = bestJunk,
+                        // 1.10.78: метка сети, на которой точка действительно проверялась. Без неё
+                        // быстрый старт подсовывал точку с другой сети (Wi-Fi → мобильная).
+                        lastTuneNetwork = _state.value.currentNetwork?.key.orEmpty(),
                         lastTuneSummary = summary,
                         lastAccountSource = result.accountSource,
                         // Только добавляем: то, что перестало работать раньше, не забываем.
@@ -2545,9 +2590,13 @@ class DesktopController(
             profile.withJunkSet(AwgJunk.of(s.awgJc, s.awgJmin, s.awgJmax))
         }
 
-        val cachedStart = if (skipCache) null else s.lastTuneEndpoint.takeIf { it.isNotBlank() }?.let { epStr ->
-            runCatching { CachedStart(WgConf.parseEndpoint(epStr), s.lastTuneJunk) }.getOrNull()
-        }
+        // 1.10.78: кеш быстрого старта — только сутки и только на той же сети (правила в TuneCache,
+        // как в Android-бете 1.10.52.9). Раньше точка бралась из настроек безусловно.
+        val cachedStart = if (skipCache) null else TuneCache.cachedStart(
+            settings = s,
+            networkKey = _state.value.currentNetwork?.key,
+            profiles = profiles
+        )
 
         // В shortlist/отчётах храним компактный AllowedIPs, а при подключении и экспорте всегда
         // применяется актуальный режим маршрутизации пользователя (включая пресет обхода РФ).
@@ -2598,9 +2647,32 @@ class DesktopController(
         return out.toList()
     }
 
+    /**
+     * Повтор отложенного планового подбора (1.10.78): через полчаса, один раз.
+     *
+     * Почему не «просто подождать конца основного периода»: при включённом весь день туннеле подбор
+     * откладывался бы на каждом круге и не случился бы никогда. Полчаса — тот же порядок, что
+     * `Result.retry()` у WorkManager в Android; повтор не копятся: новый отменяет предыдущий.
+     */
+    private fun scheduleTuneRetry() {
+        retryTune?.cancel(false)
+        retryTune = scheduler.schedule(
+            {
+                if (!_state.value.scanning && _state.value.settings.autoScheduleHours > 0) {
+                    appendLog("Повторяю отложенный плановый подбор…")
+                    runScan(autoConnectAfter = false, silentBackground = true)
+                }
+            },
+            RETRY_DELAY_MIN,
+            TimeUnit.MINUTES
+        )
+    }
+
     private fun rescheduleBackgroundTune(s: DesktopSettings) {
         scheduledTune?.cancel(false)
         scheduledTune = null
+        retryTune?.cancel(false)
+        retryTune = null
         if (s.autoScheduleHours <= 0) return
         val hours = s.autoScheduleHours.toLong()
         scheduledTune = scheduler.scheduleAtFixedRate(
@@ -2673,7 +2745,34 @@ class DesktopController(
         }
         runCatching {
             store.paths.logsDir.mkdirs()
-            store.paths.logFile.appendText("[${Formatters.timeOf(entry.timestampMs)}] [${level.name}] $message\n", Charsets.UTF_8)
+            val file = store.paths.logFile
+            file.appendText("[${Formatters.timeOf(entry.timestampMs)}] [${level.name}] $message\n", Charsets.UTF_8)
+            // 1.10.78: раньше файл рос безлимитно — за месяцы работы это десятки мегабайт, а толку от
+            // старых строк нет. Держим последние [LOG_KEEP_BYTES]: этого хватает на разбор вчерашнего дня.
+            if (file.length() > LOG_MAX_BYTES) trimLogFile(file)
+        }
+    }
+
+    /**
+     * Обрезает файл журнала до хвоста на [LOG_KEEP_BYTES], начиная с целой строки: половина строки в
+     * начале выглядела бы как «журнал повреждён». Пишем через временный файл, чтобы при убийстве
+     * процесса посреди обрезки на месте журнала не остался ноль байт.
+     */
+    private fun trimLogFile(file: File) {
+        runCatching {
+            val bytes = file.readBytes()
+            if (bytes.size <= LOG_KEEP_BYTES) return
+            val start = (bytes.size - LOG_KEEP_BYTES.toInt()).coerceAtLeast(0)
+            var lineStart = start
+            while (lineStart < bytes.size && bytes[lineStart] != '\n'.code.toByte()) lineStart++
+            if (lineStart < bytes.size) lineStart++
+            val tail = bytes.copyOfRange(lineStart, bytes.size)
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeBytes(tail)
+            if (!tmp.renameTo(file)) {
+                file.writeBytes(tail)
+                tmp.delete()
+            }
         }
     }
 }

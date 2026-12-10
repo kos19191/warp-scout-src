@@ -225,6 +225,12 @@ data class DesktopSettings(
     val lastTuneDurationSec: Int = 0,
     val lastTuneEndpoint: String = "",
     val lastTuneJunk: String = "",
+    /**
+     * Сеть, на которой точка из [lastTuneEndpoint] действительно проверялась (1.10.78).
+     * Пусто у настроек, записанных до 1.10.78: там метки не было, и быстрый старт работал
+     * «на любой сети», то есть мог подсунуть точку с домашнего Wi-Fi в мобильной сети.
+     */
+    val lastTuneNetwork: String = "",
     val lastTuneSummary: String = "",
     val lastAccountSource: String = "",
     /**
