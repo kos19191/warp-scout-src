@@ -1,11 +1,13 @@
 package dev.warpscout.desktop.ui
 
-import java.nio.file.Path
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotSame
-import kotlin.test.assertTrue
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotSame
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
 
 /**
  * Тесты кэша растров 1.10.77: именно этот слой убирает перерисовку статичных частей
@@ -20,7 +22,7 @@ class VisualMotionCacheTest {
         val first = holder.get(320, 200, "key-a")
         assertTrue(holder.fresh, "первый растр должен быть нарисован")
         val second = holder.get(320, 200, "key-a")
-        assertEquals(first, second, "тот же размер и ключ — тот же растр")
+        assertSame(first, second, "тот же размер и ключ — тот же растр")
         assertFalse(holder.fresh, "перерисовки быть не должно")
     }
 
@@ -29,7 +31,7 @@ class VisualMotionCacheTest {
         val holder = BitmapCacheHolder()
         val first = holder.get(320, 200, "dark")
         val afterTheme = holder.get(320, 200, "light")
-        assertEquals(first, afterTheme, "смена только ключа переиспользует тот же буфер")
+        assertSame(first, afterTheme, "смена только ключа переиспользует тот же буфер")
         assertTrue(holder.fresh, "после смены ключа растр надо перерисовать")
     }
 
@@ -63,8 +65,8 @@ class VisualMotionCacheTest {
     }
 
     @Test
-    fun `reduce motion setting survives save and load`(@TempDir dir: Path) {
-        val paths = dev.warpscout.desktop.storage.DesktopPaths(dir.toFile())
+    fun `reduce motion setting survives save and load`(@TempDir dir: File) {
+        val paths = dev.warpscout.desktop.storage.DesktopPaths(dir)
         val store = dev.warpscout.desktop.storage.DesktopStore(paths)
         store.saveSettings(dev.warpscout.desktop.storage.DesktopSettings(reduceMotion = true))
         assertTrue(store.loadSettings().reduceMotion, "переключатель «Меньше движения» должен сохраняться")
