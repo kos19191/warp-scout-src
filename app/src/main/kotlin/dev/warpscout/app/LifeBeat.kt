@@ -88,6 +88,23 @@ object LifeBeat {
     @Volatile
     private var lastStackAt = 0L
 
+    /** Когда пульс писался в прошлый раз: по срыву интервала видно заморозку всего процесса. */
+    @Volatile
+    private var lastWriteAt = 0L
+
+    /**
+     * Процесс в кэше: система такие замораживает, и тогда спят все потоки разом, а «главный
+     * поток занят» со стеком в nativePollOnce — ложная тревога (журнал 10.12, приложение было
+     * в фоне). IMPORTANCE_CACHED и выше — это кэш/фон без видимой активности.
+     */
+    private fun processCached(): Boolean {
+        val state = android.app.ActivityManager.RunningAppProcessInfo()
+        return runCatching {
+            android.app.ActivityManager.getMyMemoryState(state)
+            state.importance >= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+        }.getOrDefault(false)
+    }
+
     /** Верхние кадры главного потока: имя метода виновника, без адресов и внутренностей. */
     private fun mainStack(): String {
         val frames = runCatching { Looper.getMainLooper().thread.stackTrace }.getOrNull() ?: return "    ?"
@@ -101,20 +118,28 @@ object LifeBeat {
         val max = rt.maxMemory() / (1024 * 1024)
         val native = runCatching { Debug.getNativeHeapAllocatedSize() / (1024 * 1024) }.getOrDefault(-1L)
         val lag = now - lastMainTick
+        // Весь процесс был заморожен (кэш): поток пульса сам проспал дольше своего интервала,
+        // значит и главный поток отстал ровно настолько же — это не ANR, а заморозка системой
+        // (журнал 10.12: «главный поток занят» со стеком в nativePollOnce у приложения в фоне).
+        val writerDelay = if (lastWriteAt > 0L) now - lastWriteAt else beatMs
+        lastWriteAt = now
+        val frozen = writerDelay > beatMs + 2_500L || processCached()
         val line = StringBuilder()
             .append(if (tag.isBlank()) "" else tag + ": ")
             .append("жив: память ").append(used).append('/').append(max).append(" МБ")
-            .append(", нативная ").append(native).append(" МБ")
-            .append(", потоков ").append(Thread.activeCount())
+        // «нативная 0 МБ» ничего не говорит: без собственного нативного кода куча процесса
+        // честно нулевая (в журнале 10.12 — все строки с нулём). Печатаем только ненулевую.
+        if (native > 0) line.append(", нативная ").append(native).append(" МБ")
+        line.append(", потоков ").append(Thread.activeCount())
             .append(", шаг «").append(step.ifBlank { "—" }).append('»')
         // Отметка старше шага отметок — главный поток занят: именно это система и называет ANR.
         val lagLimit = tickMs + 2_500L
-        if (lag > lagLimit) line.append(", главный поток занят ").append(lag).append(" мс")
+        if (lag > lagLimit && !frozen) line.append(", главный поток занят ").append(lag).append(" мс")
         TunnelDebug.stage(line.toString())
         // Зависший главный поток — это ANR, и система закрывает такое приложение. Чтобы не гадать,
         // какой именно код держит поток, печатаем его стек: по этим строкам видно виновника
         // (beta4-10.26). Стек другого потока безопасно читать нечасто: не чаще двух пульсов подряд.
-        if (lag > lagLimit && now - lastStackAt > maxOf(4_000L, beatMs * 2)) {
+        if (lag > lagLimit && !frozen && now - lastStackAt > maxOf(4_000L, beatMs * 2)) {
             lastStackAt = now
             runCatching { TunnelDebug.stage("главный поток сейчас:\n" + mainStack()) }
         }

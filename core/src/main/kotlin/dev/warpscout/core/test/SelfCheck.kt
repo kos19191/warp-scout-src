@@ -1089,6 +1089,33 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             server.close()
         }
 
+        // Замер tcp:// — «сервер приложения отвечает» без HTTP (с 1.10.52.10, для WhatsApp:
+        // его веб-адреса на любой не-браузерный запрос отвечают HTTP 400 через оба выхода).
+        val tcpServer = java.net.ServerSocket(0)
+        Thread {
+            while (!tcpServer.isClosed) runCatching { tcpServer.accept().close() }
+        }.apply { isDaemon = true; start() }
+        try {
+            val deadSocket = java.net.ServerSocket(0)
+            val deadPort = deadSocket.localPort
+            deadSocket.close()
+            fun tcp(port: Int, alt: String? = null, inTunnel: (String) -> Boolean = { true }) = a.fetch(
+                AppAuto.Probe("Тест", "tcp://127.0.0.1:$port", altUrl = alt),
+                resolve = local, inTunnel = inTunnel, opener = plain
+            )
+            val tcpOk = tcp(tcpServer.localPort)
+            check("замер tcp: соединение есть — сервис доступен", tcpOk.ok && !tcpOk.unknown, tcpOk.toString())
+            val tcpBad = tcp(deadPort)
+            check("замер tcp: порт закрыт — показательный отказ", !tcpBad.ok && !tcpBad.unknown, tcpBad.toString())
+            val tcpAlt = tcp(deadPort, alt = "tcp://127.0.0.1:${tcpServer.localPort}")
+            check("замер tcp: основной молчит — запасной адрес выручает",
+                tcpAlt.ok && tcpAlt.note.contains("основной адрес"), tcpAlt.toString())
+            val tcpOutside = tcp(tcpServer.localPort, inTunnel = { false })
+            check("замер tcp: адрес мимо туннеля — не показателен", tcpOutside.unknown && !tcpOutside.ok, tcpOutside.toString())
+        } finally {
+            runCatching { tcpServer.close() }
+        }
+
         // Автоправила таблицы: только новые соединения, только IPv4; снятое правило — доживание.
         val insta = 10400
         val other = 10500

@@ -339,7 +339,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
             prefs = Prefs(this)
             // На каждом входе в приложение и каждый раздел начинать с закрытых сворачиваемых пунктов.
-            prefs.settingsOpen = emptySet()
+            // Исключение — пересоздание ради дизайна/цвета (с 1.10.52.10): оно не «вход», человек
+            // выбирает тему и цвет за один заход, и раздел должен остаться открытым.
+            val keepOpen = designOpenKeep
+            designOpenKeep = null
+            if (keepOpen != null) {
+                prefs.settingsOpen = keepOpen
+                suppressAccordionClose = true
+            } else {
+                prefs.settingsOpen = emptySet()
+            }
             // Убедиться, что ежедневный фоновый подбор действительно зарегистрирован: WorkManager
             // сохраняет работу между перезагрузками, а KEEP не сдвигает её срок при каждом открытии.
             runCatching {
@@ -587,6 +596,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     override fun onResume() {
         super.onResume()
         screenResumed = true
+        // Экран достроен: дальше выбор вкладки — действие человека, разделы сворачиваются как обычно.
+        suppressAccordionClose = false
         // Пульс интерфейса: последние секунды жизни перед внешним закрытием (beta4-10.24).
         runCatching { LifeBeat.start(this) }
         // Хронология «был на экране / ушёл в фон» — по ней в отчёте видно, закрыли приложение на
@@ -977,7 +988,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
-    private val TG_MEDIA_GAP_FOR_UI_MS = 5 * 60_000L
+    /** Каденс проверки медиа в сервисе (TG_MEDIA_GAP_MS в WarpVpnService): «свежее» — в пределах двух интервалов. */
+    private val TG_MEDIA_GAP_FOR_UI_MS = 2 * 60_000L
 
     /** Сколько строк причины прошлого падения писать в журнал при запуске (beta4-10.30). */
     private val CRASH_STACK_LINES = 20
@@ -1267,6 +1279,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     )
 
     /**
+     * Пересоздание ради дизайна: пока строится экран, показ вкладки не сворачивает восстановленные
+     * разделы. Флаг ставит buildUi (он вызывает showPage дважды: setupNav и applyDesign→navIcons),
+     * снимает onResume — дальше смахивание/нажатие вкладки сворачивают разделы как обычно.
+     */
+    @Volatile
+    private var suppressAccordionClose = false
+
+    /**
      * Показать раздел.
      *
      * Внутри `runCatching`: переключение разделов — самое частое действие, и оно не должно уметь
@@ -1277,7 +1297,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         runCatching {
             val safe = index.coerceIn(0, pages.size - 1)
             selectedTab = safe
-            when (safe) {
+            if (!suppressAccordionClose) when (safe) {
                 TAB_SCAN -> {
                     checksAccordion?.closeAll()
                     endpointsAccordion?.closeAll()
@@ -8618,24 +8638,45 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Меню выхода приложения: «Само» автоматизирует failover, фиксированные выходы — ручные. */
     private fun showExitMenu(anchor: View, pkg: String, current: Int, onPick: (Int) -> Unit) {
-        val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
-        val menu = popup.menu
-        // Номера пунктов — правило + 1: пункт с номером 0 у меню значит «без номера».
-        // Пункты — ровно три и коротко (1.10.51-beta4-10.16): «Само», «WARP», «Второй выход».
-        // Пояснения к ним больше не пишем: в строке приложения и в меню видно одно и то же слово.
-        menu.add(0, AppExit.AUTO + 1, 0, getString(R.string.app_exit_menu_auto))
-        menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
-        menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
-        menu.setGroupCheckable(0, true, true)
-        menu.findItem(current + 1)?.isChecked = true
-        popup.setOnMenuItemClickListener { item ->
-            runCatching { onPick(item.itemId - 1) }.onFailure { t ->
-                TunnelDebug.error("выход приложения: " + SafeMode.describe(t))
-                banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
-            }
-            true
+        // Три явные кнопки вместо текстового PopupMenu (с 1.10.52.10): выбор выхода выглядит
+        // кнопкой всюду — и в строке приложения, и здесь. Стиль тот же, что у кнопки в строке
+        // (item_exit_button.xml); текущий выбор отмечен галочкой. anchor больше не нужен:
+        // диалог центрируется сам.
+        val options = listOf(
+            AppExit.AUTO to getString(R.string.app_exit_menu_auto),
+            AppExit.WARP to getString(R.string.app_exit_menu_warp),
+            AppExit.SECOND to getString(R.string.app_exit_menu_second),
+        )
+        val density = resources.displayMetrics.density
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * density).toInt()
+            setPadding(pad, (8 * density).toInt(), pad, (8 * density).toInt())
         }
-        popup.show()
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle(labelOfPackage(pkg))
+            .setView(col)
+            .setNegativeButton(R.string.close_label, null)
+            .create()
+        options.forEachIndexed { index, (rule, label) ->
+            val button = layoutInflater.inflate(R.layout.item_exit_button, col, false) as com.google.android.material.button.MaterialButton
+            button.text = if (rule == current) "✓ $label" else label
+            button.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                if (index > 0) topMargin = (8 * density).toInt()
+            }
+            button.setOnClickListener {
+                dialog.dismiss()
+                runCatching { onPick(rule) }.onFailure { t ->
+                    TunnelDebug.error("выход приложения: " + SafeMode.describe(t))
+                    banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
+                }
+            }
+            col.addView(button)
+        }
+        dialog.show()
     }
 
     /**
@@ -11251,6 +11292,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private val designRestart = Runnable {
+        // Запоминаем раскрытые разделы до recreate(): холодный вход открывает всё закрытым,
+        // а смена темы/цвета — не вход (см. buildUi).
+        designOpenKeep = runCatching { prefs.settingsOpen }.getOrNull()
         runCatching { if (!isFinishing && !isDestroyed) recreate() }.onFailure { t ->
             TunnelDebug.error("смена дизайна: экран не пересоздался — " + SafeMode.describe(t))
         }
@@ -11782,6 +11826,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private companion object {
+
+        /**
+         * Раскрытые разделы настроек, переживающие пересоздание ради дизайна/цвета (с 1.10.52.10).
+         * Статикой, потому что recreate() убивает экземпляр: старое в [designRestart] кладётся,
+         * новое в buildUi забирается. null — обычный вход, начинаем с закрытых разделов.
+         */
+        @Volatile
+        private var designOpenKeep: Set<String>? = null
         /**
          * Журнал подбора и флаг «Остановить» живут дольше экрана: подбор идёт в своём потоке и
          * переживает пересоздание активности (поворот, смена темы, возврат в приложение).

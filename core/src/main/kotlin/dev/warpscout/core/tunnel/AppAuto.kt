@@ -66,10 +66,12 @@ object AppAuto {
         Probe("YouTube", "https://www.youtube.com/"),
         Probe("Instagram", "https://www.instagram.com/"),
         Probe("Facebook", "https://www.facebook.com/robots.txt"),
-        // HTTP 400 от web.whatsapp.com — это ответ самого WhatsApp на «не тот» запрос (журнал 06.12:
-        // «WhatsApp ✗ HTTP 400» через оба выхода). Тогда смотрим сайт whatsapp.com: он отвечает
-        // как обычный сайт, и по нему видно, доходит ли до сервиса вообще.
-        Probe("WhatsApp", "https://web.whatsapp.com/", altUrl = "https://www.whatsapp.com/"),
+        // HTTP 400 от веб-адресов WhatsApp — это ответ их фронтенда на «не тот» запрос, а не
+        // неработа сети (журналы 06.12 и 10.12: «WhatsApp ✗ HTTP 400» через оба выхода и у
+        // web.whatsapp.com, и у www.whatsapp.com). Поэтому с 1.10.52.10 меряем то, чем пользуется
+        // само приложение, — серверы g.whatsapp.net / mmg.whatsapp.net: соединение и TLS
+        // (так же, как давно делает проверка доступности в Presets).
+        Probe("WhatsApp", "tcp://g.whatsapp.net:443", altUrl = "tcp://mmg.whatsapp.net:443"),
         Probe("X", "https://x.com/"),
         Probe("Discord", "https://discord.com/api/v9/gateway"),
         Probe("ChatGPT", "https://chatgpt.com/cdn-cgi/trace", SmartDnsCheck.UNSUPPORTED),
@@ -171,10 +173,41 @@ object AppAuto {
     ): Measure {
         val first = fetchOnce(probe, resolve, inTunnel, opener, maxBytes, maxMs, readTimeoutMs, now)
         val alt = probe.altUrl ?: return first
-        if (first.ok || first.unknown || !first.note.startsWith("HTTP 4")) return first
+        if (first.ok || first.unknown) return first
         // Основной адрес отказал кодом 4xx — это ответ сервиса, а не сети. Проверяем запасной.
+        // Для tcp-замеров HTTP-кодов нет: любой показательный отказ основного адреса ведёт на запасной.
+        val isTcp = probe.url.startsWith("tcp://")
+        if (!isTcp && !first.note.startsWith("HTTP 4")) return first
         val second = fetchOnce(probe.copy(url = alt, altUrl = null), resolve, inTunnel, opener, maxBytes, maxMs, readTimeoutMs, now)
         return if (second.ok) second.copy(note = second.note + " (по $alt; основной адрес ответил «${first.note}»)") else second
+    }
+
+    /**
+     * Замер tcp://адрес: соединение (у приложения — с TLS и сверкой сертификата, см. [tlsOpener])
+     * к боевому серверу сервиса, без HTTP-запроса. Нужен там, где веб-адреса сервиса отвечают
+     * отказом на любой не-браузерный запрос (WhatsApp: HTTP 400 даже через рабочий выход).
+     * Тело не читаем, поэтому скорости нет (kbps = −1) — замер решает «доступен ли сервис»,
+     * а для сравнения путей есть [Measure.ms].
+     */
+    private fun tcpProbe(
+        probe: Probe,
+        resolve: (String) -> List<String>,
+        inTunnel: (String) -> Boolean,
+        opener: Opener,
+        took: () -> Long,
+    ): Measure {
+        val t = Target.of(probe.url) ?: return Measure(false, -1, took(), "адрес не разобран", unknown = true)
+        val ip = runCatching { resolve(t.host) }.getOrDefault(emptyList())
+            .map { it.trim() }
+            .firstOrNull { isV4(it) }
+            ?: return Measure(false, -1, took(), "${t.host} не разрешился в адрес IPv4", unknown = true)
+        if (!inTunnel(ip)) return Measure(false, -1, took(), "${t.host} ($ip) идёт мимо туннеля", unknown = true)
+        return try {
+            opener.open(ip, t.host, t.port, CONNECT_MS).close()
+            Measure(true, -1, took(), "соединение ✓")
+        } catch (e: Exception) {
+            Measure(false, -1, took(), "соединение с ${t.host}: ${brief(e)}")
+        }
     }
 
     private fun fetchOnce(
@@ -190,6 +223,7 @@ object AppAuto {
         val started = now()
         fun took(): Long = (now() - started).coerceAtLeast(0L)
         val scheme = runCatching { URI(probe.url).scheme.orEmpty().lowercase() }.getOrDefault("")
+        if (scheme == "tcp") return tcpProbe(probe, resolve, inTunnel, opener, ::took)
         var current = probe.url
         for (hop in 0 until MAX_HOPS) {
             val t = Target.of(current) ?: return Measure(false, -1, took(), "адрес не разобран", unknown = true)
@@ -328,10 +362,11 @@ object AppAuto {
             fun of(url: String): Target? = runCatching {
                 val u = URI(url)
                 val scheme = u.scheme.orEmpty().lowercase()
-                if (scheme != "https" && scheme != "http") return@runCatching null
+                // tcp — замер «сервер приложения отвечает» без HTTP: соединение и TLS-рукопожатие.
+                if (scheme != "https" && scheme != "http" && scheme != "tcp") return@runCatching null
                 val host = u.host.orEmpty()
                 if (host.isEmpty()) return@runCatching null
-                val default = if (scheme == "https") 443 else 80
+                val default = if (scheme == "https" || scheme == "tcp") 443 else 80
                 val port = if (u.port > 0) u.port else default
                 val path = u.rawPath.orEmpty().ifEmpty { "/" } + (u.rawQuery?.let { "?$it" } ?: "")
                 Target(scheme, host, port, path, if (port == default) host else "$host:$port")

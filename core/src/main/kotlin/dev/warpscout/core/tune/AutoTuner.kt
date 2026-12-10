@@ -667,7 +667,12 @@ class AutoTuner(
     if (!progress.isCancelled() && spec.verifyThroughTunnel && tunnel != null && !whitelistMode && ordered.isNotEmpty() && spec.resources.isNotEmpty()) {
         // С 1.10.49-beta2 — не «три лучших по баллу» (это часто три московские точки одного
         // семейства), а лучший от каждого семейства адресов, затем новые подсети (см. [PointMix]).
+        // Сильнейшего по баллу проверяем ПОСЛЕДНИМ (с 1.10.52.10): он чаще всего и побеждает, и
+        // тогда финальное применение — перезапуск на той же точке, что только что поднята
+        // проверкой: tun не рвётся (parkTun), рукопожатие доли секунды, а в журнале нет зигзага
+        // «A → B → снова A» с двумя лишними переподключениями (журнал 10.12, 10:50:39–45).
         val toVerify = PointMix.forVerification(ordered, spec.verifyTop.coerceAtLeast(1))
+            .let { list -> if (list.size > 1) list.drop(1) + list.first() else list }
         progress.log(
             "Проверяю внутри туннеля до ${toVerify.size} кандидатов: " +
                 toVerify.joinToString(", ") { it.config.endpoint.render() } + "…"
