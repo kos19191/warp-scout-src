@@ -53,6 +53,10 @@ object SafeMode {
      * Это ответ на «приложение вылетает при запуске, журнал открыть не успеваю»: причина всегда
      * оказывается на экране, и её можно скопировать или отправить. [onContinue] — что делать
      * дальше, если человек нажмёт «Продолжить» (обычно — строить интерфейс как обычно).
+     *
+     * С beta4-10.30 при запуске так не показывается ничего (просьба 07.12): причина прошлого
+     * падения уходит только в журнал. Аварийный экран остаётся для настоящего сбоя — когда не
+     * собрался уже текущий запуск (см. [show]).
      */
     fun showReport(activity: Activity, report: String, onContinue: (() -> Unit)?) {
         render(activity, report, onContinue)
@@ -112,6 +116,8 @@ object SafeMode {
             setBackgroundColor(ContextCompat.getColor(activity, R.color.colorSurface))
             addView(column)
         }
+        // Текст и кнопки — не под строкой состояния и панелью навигации (с 1.10.47, см. SystemBars).
+        runCatching { SystemBars.keepClear(scroll) }
         runCatching { activity.setContentView(scroll) }
     }
 
@@ -142,7 +148,7 @@ object SafeMode {
     private fun copyToClipboard(activity: Activity, text: String) {
         runCatching {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("WarpScout", text))
+            cm.setPrimaryClip(ClipData.newPlainText("WilyScout", text))
         }
     }
 

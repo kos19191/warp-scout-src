@@ -1,0 +1,115 @@
+/* Три концепта из пользовательских референсов. Только браузерные макеты, не Android-темы. */
+
+/* Stealth — малозаметная тёмная телеметрия, холодный cyan и фиолетовый второй сигнал. */
+.app[data-design="stealth"] .card {
+  border-radius: 17px;
+  border-color: var(--card-border);
+  -webkit-backdrop-filter: blur(16px) saturate(125%);
+  backdrop-filter: blur(16px) saturate(125%);
+}
+.app[data-design="stealth"] .brand .s { color: var(--accent); }
+.app[data-design="stealth"] .icon-btn { color: var(--accent); }
+.app[data-design="stealth"] .pill { border-radius: 8px; letter-spacing: .01em; }
+.app[data-design="stealth"] .btn.primary {
+  color: #071019;
+  background: linear-gradient(105deg, var(--accent), var(--accent2));
+  box-shadow: 0 0 22px var(--glow), inset 0 1px 0 rgba(255,255,255,.38);
+}
+.app[data-design="stealth"] .route-card .ri,
+.app[data-design="stealth"] .mini .mh svg { filter: drop-shadow(0 0 7px var(--glow)); }
+.app[data-design="stealth"] .sh { letter-spacing: .12em; text-transform: uppercase; font-size: 11px; }
+.app[data-design="stealth"] .sh::after { background: linear-gradient(90deg,var(--accent),var(--accent2),transparent); opacity: .48; }
+.app[data-design="stealth"] .navbar { border: 1px solid var(--card-border); border-radius: 17px; margin: 0 10px 7px; }
+.app[data-design="stealth"] .navbar button.on::before { background: var(--accent-soft); box-shadow: 0 0 14px var(--glow); }
+.app[data-design="stealth"] .step .si { box-shadow: 0 0 9px var(--glow); }
+.app[data-design="stealth"] .tag.warp, .app[data-design="stealth"] .exit.warp {
+  color: var(--accent2); background: rgba(154,120,255,.09); border-color: rgba(154,120,255,.28);
+}
+
+/* Aurora Glass — светлая приборная панель с матовыми поверхностями и бирюзово-коралловым переливом. */
+.app[data-design="aurora"] .card {
+  border-radius: 25px;
+  -webkit-backdrop-filter: blur(21px) saturate(150%);
+  backdrop-filter: blur(21px) saturate(150%);
+  background-image: linear-gradient(135deg,rgba(255,255,255,.39),rgba(255,255,255,0) 58%);
+}
+.app[data-design="aurora"][data-theme="dark"] .card {
+  background-image: linear-gradient(135deg,rgba(255,255,255,.10),rgba(255,255,255,0) 58%);
+}
+.app[data-design="aurora"] .logo {
+  border-radius: 15px; background: var(--card-solid); padding: 4px;
+  box-shadow: 0 5px 16px var(--glow); filter: none;
+}
+.app[data-design="aurora"] .brand .s {
+  background: linear-gradient(90deg,var(--accent),var(--accent2));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.app[data-design="aurora"] .btn { border-radius: 999px; }
+.app[data-design="aurora"] .btn.primary {
+  color: #14211f; background: linear-gradient(100deg,var(--accent),var(--accent2));
+  box-shadow: 0 8px 20px var(--glow);
+}
+/* Keep the pale Aurora buttons readable; white labels on this light gradient fail contrast. */
+.app[data-design="aurora"][data-theme="light"] .btn.primary { color: #14211f; text-shadow: none; }
+
+.app[data-design="aurora"] .btn.tonal { border: 1px solid var(--card-border); background: var(--card); }
+.app[data-design="aurora"] .navbar { border: 1px solid var(--card-border); border-radius: 24px; margin: 0 11px 7px; }
+.app[data-design="aurora"] .navbar button.on::before { border-radius: 17px; background: var(--accent-soft); box-shadow: none; }
+.app[data-design="aurora"] .sh { text-transform: none; letter-spacing: 0; font-size: 14px; font-weight: 700; }
+.app[data-design="aurora"] .sh::after { background: linear-gradient(90deg,var(--accent),var(--accent2),transparent); opacity: .35; }
+.app[data-design="aurora"] .mini .mh svg,
+.app[data-design="aurora"] .fold-h .fi { border-radius: 12px; background: var(--accent-soft); padding: 6px; }
+.app[data-design="aurora"] .route-card { box-shadow: var(--card-shadow); }
+.app[data-design="aurora"] .sheet { border-radius: 28px 28px 0 0; }
+
+/* Signal — почти чёрный экран VPN с выразительным оранжевым status/CTA, как в третьем референсе. */
+.app[data-design="signal"] { background-image: radial-gradient(ellipse at 50% 47%,rgba(255,91,44,.09),transparent 48%); }
+.app[data-design="signal"] .card {
+  border-radius: 19px; border-color: rgba(255,130,73,.13);
+  box-shadow: 0 12px 30px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.045);
+}
+.app[data-design="signal"] .brand .s { color: var(--accent); }
+.app[data-design="signal"] .orb[data-state="on"] .power { filter: drop-shadow(0 0 12px var(--glow)); }
+.app[data-design="signal"] .orb .rate .ra { color: var(--accent); }
+.app[data-design="signal"] .orb .rate .ra.u { color: var(--accent2); }
+.app[data-design="signal"] .orb .rate > div:not(.div) {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  align-items: center;
+  justify-items: start;
+  width: 178px;
+  margin-inline: auto;
+  gap: 8px;
+}
+.app[data-design="signal"] .orb .rate span { font-variant-numeric: tabular-nums; }
+.app[data-design="signal"] .btn.primary {
+  color: #24110b; background: linear-gradient(105deg,#ff8455,#ff6237);
+  box-shadow: 0 0 25px var(--glow), inset 0 1px 0 rgba(255,255,255,.28);
+}
+.app[data-design="signal"] .btn.tonal { border-color: var(--accent-line); background: var(--accent-soft); }
+.app[data-design="signal"] .navbar { border: 1px solid var(--card-border); border-radius: 20px; margin: 0 10px 7px; }
+.app[data-design="signal"] .navbar button.on::before { background: var(--accent-soft); box-shadow: 0 0 13px var(--glow); }
+.app[data-design="signal"] .sh::after { background: linear-gradient(90deg,var(--accent),transparent); }
+.app[data-design="signal"] .pill { border-radius: 999px; }
+
+/* Контрастные маркеры выбора в панели управления макетом. */
+.panel .seg button.on.stealth, .mbar .seg button.on.stealth { border-color:#57e9f5; color:#9cf7ff; background:rgba(87,233,245,.12); }
+.panel .seg button.on.aurora, .mbar .seg button.on.aurora { border-color:#74e4cf; color:#aaf2e3; background:rgba(116,228,207,.12); }
+.panel .seg button.on.signal, .mbar .seg button.on.signal { border-color:#ff7043; color:#ffab8e; background:rgba(255,112,67,.13); }
+body[data-design="stealth"] .stage { background:radial-gradient(1000px 700px at 55% 42%,#102334,#05090e); }
+body[data-design="aurora"] .stage { background:radial-gradient(1000px 700px at 55% 42%,#24363b,#101a20); }
+body[data-design="signal"] .stage { background:radial-gradient(1000px 700px at 55% 42%,#2b1711,#070606); }
+body[data-design="stealth"] .panel h1 span { color:#57e9f5; }
+body[data-design="aurora"] .panel h1 span { color:#74e4cf; }
+body[data-design="signal"] .panel h1 span { color:#ff7043; }
+body[data-design="stealth"] .play { background:linear-gradient(105deg,#57e9f5,#9a78ff); color:#071019; box-shadow:0 0 18px rgba(87,233,245,.26); }
+body[data-design="aurora"] .play { background:linear-gradient(105deg,#74e4cf,#e6a776); color:#14211f; box-shadow:0 0 18px rgba(116,228,207,.24); }
+body[data-design="signal"] .play { background:linear-gradient(105deg,#ff7043,#f24821); color:#fff; box-shadow:0 0 18px rgba(255,91,44,.3); }
+body[data-design="stealth"] .note[data-for="stealth"],
+body[data-design="aurora"] .note[data-for="aurora"],
+body[data-design="signal"] .note[data-for="signal"] { display:block; }
+
+@media (max-width:760px) {
+  .mseg { flex-wrap:wrap; }
+  .mseg button { flex:1 1 27%; padding:6px 3px; font-size:11px; }
+}

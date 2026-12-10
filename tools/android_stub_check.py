@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Оффлайн-проверка Android-слоя без Gradle и без Android SDK.
 
-`./gradlew :app:assembleScoutDebug` требует SDK, которого в песочнице нет. Но «нет SDK» — не
+`./gradlew :app:assembleTunnelDebug` требует SDK, которого в песочнице нет. Но «нет SDK» — не
 повод отдавать Kotlin, который никогда не видел компилятора. Скрипт делает два независимых шага:
 
 1. валидация ресурсов: парсит все XML, ищет дубликаты имён внутри одного типа (на этом
@@ -33,8 +33,9 @@ ROOT = Path(__file__).resolve().parent.parent
 RES = ROOT / "app/src/main/res"
 KOTLIN_DIRS = [ROOT / "app/src/main/kotlin", ROOT / "app/src/scout/kotlin", ROOT / "app/src/tunnel/kotlin"]
 # Типы ресурсов, которые живут в values*.xml тегом, а не отдельным файлом.
-VALUE_KINDS = ["string", "color", "dimen", "style", "bool", "integer"]
-FILE_KINDS = {"drawable": ["drawable", "drawable-night", "mipmap"], "xml": ["xml"], "layout": ["layout"], "menu": ["menu"]}
+VALUE_KINDS = ["string", "plurals", "color", "dimen", "style", "bool", "integer"]
+# res/color — списки цветов с состояниями (с 1.10.49-beta7: кнопка дизайна «Премиум»): @color/… как и values.
+FILE_KINDS = {"drawable": ["drawable", "drawable-night", "mipmap"], "xml": ["xml"], "layout": ["layout"], "menu": ["menu"], "color": ["color"]}
 # mipmap-anydpi-v26 и подобные: адаптивные иконки живут в каталогах с квалификаторами.
 QUALIFIED_DIRS = {"mipmap": "mipmap", "drawable": "drawable"}
 
@@ -53,6 +54,10 @@ FRAMEWORK = {
     "ImageView": "android.widget.ImageView", "ProgressBar": "android.widget.ProgressBar",
     "View": "android.view.View", "Space": "android.widget.Space",
     "RadioGroup": "android.widget.RadioGroup", "RadioButton": "android.widget.RadioButton",
+    # Без полного имени тип в заглушке не находился («cannot access class 'ListView'»).
+    "ListView": "android.widget.ListView", "GridView": "android.widget.GridView",
+    "ImageButton": "android.widget.ImageButton", "Switch": "android.widget.Switch",
+    "SeekBar": "android.widget.SeekBar", "WebView": "android.webkit.WebView",
     "include": "android.view.View", "merge": "android.view.View", "fragment": "android.view.View",
 }
 
@@ -214,8 +219,10 @@ def check_resources() -> list[str]:
                 problems.append(f"{where}: висячая ссылка @{kind}/{name}")
 
     kt = "\n".join(p.read_text(encoding="utf-8") for d in KOTLIN_DIRS if d.is_dir() for p in d.rglob("*.kt"))
+    # В R точки имён становятся подчёркиваниями: стиль Theme.WarpScout.Welcome — R.style.Theme_WarpScout_Welcome.
+    r_names = {k: {n.replace(".", "_") for n in v} for k, v in names.items()}
     for kind, name in re.findall(r"(?<![a-zA-Z.])R\.(string|id|layout|style|dimen|color|drawable|xml|menu)\.([a-zA-Z_0-9]+)", kt):
-        if name not in names.get(kind, set()):
+        if name not in r_names.get(kind, set()):
             problems.append(f"Kotlin: R.{kind}.{name} нигде не определён")
     # foregroundServiceType: приложение имеет право объявить только типы из разрешённого
     # перечисления (проверено по ServiceInfo в android.jar); «vpn» среди них нет — на 34+
@@ -333,7 +340,8 @@ def write_stubs(dirn: Path, declared: dict[str, list[tuple[str, str]]], names: d
             continue
         r.append(f"    public static final class {kind} {{")
         r.append(f"        private {kind}() {{}}")
-        for i, n in enumerate(sorted(kinds[kind])):
+        # Как у aapt2: точки в имени (стили Theme.WarpScout.*) — подчёркивания в поле R.
+        for i, n in enumerate(sorted({x.replace(".", "_") for x in kinds[kind]})):
             r.append(f"        public static final int {n} = 0x7f0a{i:04d};")
         r.append("    }")
     r.append("}")
@@ -364,6 +372,10 @@ def write_stubs(dirn: Path, declared: dict[str, list[tuple[str, str]]], names: d
             b.append(f"    public void {setter}({t} v) {{ this.{field_name(name)} = v; }}")
         b += ["", f"    public static {cls} inflate(android.view.LayoutInflater in) {{",
               f"        android.view.View v = in.inflate(R.layout.{layout}, null);",
+              f"        return new {cls}(({root_type}) v, v);", "    }",
+              # Как у настоящего ViewBinding: строки списков надуваются с родителем (ListView, RecyclerView).
+              f"    public static {cls} inflate(android.view.LayoutInflater in, android.view.ViewGroup parent, boolean attach) {{",
+              f"        android.view.View v = in.inflate(R.layout.{layout}, parent, attach);",
               f"        return new {cls}(({root_type}) v, v);", "    }",
               f"    public static {cls} bind(android.view.View v) {{ return new {cls}(({root_type}) v, v); }}",
               "}"]
@@ -404,7 +416,8 @@ def main() -> int:
     # (раньше здесь стоял /home/user/... и CI на чистом раннере падал с FileNotFoundError).
     ap.add_argument("--stub-dir", default=str(Path(tempfile.mkdtemp(prefix="warpscout-stubs-"))))
     ap.add_argument("--out", default=str(Path(tempfile.mkdtemp(prefix="warpscout-out-"))))
-    ap.add_argument("--flavors", default="scout,tunnel")
+    # С 1.10.48 сборка одна — tunnel (WilyScout).
+    ap.add_argument("--flavors", default="tunnel")
     args = ap.parse_args()
 
     declared = ids_by_layout()
