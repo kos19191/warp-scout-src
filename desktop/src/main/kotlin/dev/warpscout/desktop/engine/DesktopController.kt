@@ -2175,6 +2175,15 @@ class DesktopController(
         )
     }
 
+    /**
+     * Записать в журнал строку извне контроллера (1.10.78) — например, падение при построении
+     * интерфейса из `main()`. Публичный вход нужен потому, что `appendLog` приватный, а падение
+     * случается выше уровня контроллера.
+     */
+    fun appendExternal(message: String, level: LogLevel = LogLevel.ERROR) {
+        appendLog(message, level)
+    }
+
     fun clearLogs() {
         _state.update { it.copy(logs = ArrayDeque()) }
         runCatching { store.paths.logFile.writeText("") }

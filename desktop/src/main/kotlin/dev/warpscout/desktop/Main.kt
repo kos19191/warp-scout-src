@@ -17,6 +17,8 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.delay
 import dev.warpscout.desktop.engine.DesktopController
+import dev.warpscout.desktop.engine.CrashLog
+import dev.warpscout.desktop.engine.SafeMode
 import dev.warpscout.desktop.storage.DesktopPaths
 import dev.warpscout.desktop.storage.DesktopStore
 import dev.warpscout.desktop.tray.DesktopTray
@@ -136,6 +138,14 @@ fun main(args: Array<String>) {
         return
     }
 
+    // 1.10.78: перехват падений ставим ДО создания окна. Раньше падение при построении интерфейса
+    // давало «приложение не запускается и в журнале пусто» — теперь причина остаётся в crashes.txt и
+    // показывается окном при следующем запуске.
+    CrashLog.install(paths.root)
+    CrashLog.lastCrashHeadline()?.let { headline ->
+        println("WilyScout: предыдущее падение — $headline")
+    }
+
     val store = DesktopStore(paths)
     var trayRef: DesktopTray? = null
     lateinit var controller: DesktopController
@@ -187,6 +197,23 @@ fun main(args: Array<String>) {
         runCatching { singleInstance.release() }
     })
 
+    // 1.10.78: если вчерашнее падение случилось при построении интерфейса, сначала показываем отчёт —
+    // иначе человек снова получит «не запускается» без причины. Кнопка «Продолжить» ведёт дальше.
+    val previousCrash = runCatching { CrashLog.lastCrash() }.getOrNull()
+    if (previousCrash != null) {
+        SafeMode.show(
+            report = "Прошлый запуск завершился ошибкой.\n\n$previousCrash\n\n" +
+                "Если это повторяется, пришлите этот текст: по нему видно, на каком этапе всё ломается.",
+            title = "WilyScout — прошлый запуск завершился ошибкой",
+            onContinue = {
+                CrashLog.clear()
+                CrashLog.stage("после отчёта о прошлом падении")
+            }
+        )
+    }
+    CrashLog.stage("запуск интерфейса")
+
+    try {
     application {
         var windowVisible by remember { mutableStateOf(!startMinimized) }
         var awtFrame by remember { mutableStateOf<Frame?>(null) }
@@ -391,6 +418,13 @@ fun main(args: Array<String>) {
                 windowVisible = windowOnScreen
             )
         }
+    }
+    } catch (t: Throwable) {
+        // Интерфейс не построился. В журнал — коротко, на экран — причина целиком: без этого окно
+        // просто исчезает, и «приложение не запускается» никак не проверить.
+        val stage = CrashLog.lastOfThisRunStage.ifBlank { "построение интерфейса" }
+        runCatching { controller.appendExternal("Падение при запуске ($stage): ${CrashLog.describe(t)}") }
+        SafeMode.show(CrashLog.report(t, stage))
     }
 }
 

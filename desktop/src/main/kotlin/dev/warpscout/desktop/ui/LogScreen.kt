@@ -1,6 +1,8 @@
 package dev.warpscout.desktop.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,6 +40,12 @@ fun LogScreen(state: DesktopUiState, controller: DesktopController) {
         if (q.isEmpty()) state.logs.toList() else state.logs.filter { q in it.message.lowercase() }
     }
     val listState = rememberLazyListState()
+    // 1.10.78: падения из crashes.txt в обычный журнал не попадают (их пишет другой обработчик),
+    // поэтому включаем их отдельной кнопкой — иначе причина «не запускается» оставалась невидимой.
+    var showCrashes by remember { mutableStateOf(false) }
+    val crashes = remember(showCrashes) {
+        if (showCrashes) dev.warpscout.desktop.engine.CrashLog.lastCrash() else null
+    }
 
     // 1.10.77: автопрокрутка только если пользователь и так внизу журнала.
     // Раньше каждая новая строка (а подбор пишет их потоком) дёргала список вниз —
@@ -101,6 +109,13 @@ fun LogScreen(state: DesktopUiState, controller: DesktopController) {
             ) {
                 Icon(Icons.Rounded.Save, contentDescription = "Сохранить журнал")
             }
+            IconButton(onClick = { showCrashes = !showCrashes }) {
+                Icon(
+                    Icons.Rounded.BugReport,
+                    contentDescription = "Падения приложения",
+                    tint = if (showCrashes) warp.accentOrange else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             IconButton(onClick = { controller.clearLogs() }) {
                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Очистить журнал")
             }
@@ -115,7 +130,45 @@ fun LogScreen(state: DesktopUiState, controller: DesktopController) {
                 .background(warp.surfaceLow)
                 .padding(10.dp)
         ) {
-            if (filtered.isEmpty()) {
+            if (showCrashes) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (crashes.isNullOrBlank()) {
+                        Text(
+                            "Падений не зафиксировано. Сюда попадают необработанные ошибки, из-за которых окно закрывается.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Падения (последние 3)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = warp.warn
+                            )
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = {
+                                DesktopPlatform.copyToClipboard(crashes.orEmpty())
+                                controller.showBanner("Отчёт о падениях скопирован")
+                            }) { Text("Скопировать") }
+                        }
+                        val scroll = rememberScrollState()
+                        Text(
+                            text = crashes.orEmpty(),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(scroll)
+                        )
+                    }
+                }
+            } else if (filtered.isEmpty()) {
                 Text(
                     "Журнал пуст. Нажмите кнопку подключения на «Главной» или запустите подбор — каждый шаг появится здесь.",
                     style = MaterialTheme.typography.bodySmall,
