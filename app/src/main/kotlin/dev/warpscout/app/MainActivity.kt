@@ -750,11 +750,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // до телефона не дошли (журнал 23.11: те же 683 маршрута с 1.10.30 до 1.10.32).
         binding.editTunnelSites.setText(prefs.tunnelSites)
         binding.switchSecondViaWarp.isChecked = prefs.secondViaWarp
-        binding.appsModeSpinner.adapter = ArrayAdapter(
-            this, android.R.layout.simple_spinner_dropdown_item,
-            listOf(R.string.apps_all, R.string.apps_only, R.string.apps_except).map { getString(it) }
-        )
-        binding.appsModeSpinner.setSelection(appsModePosition(prefs.appsMode), false)
+        // Режим приложений — кнопка с меню (с 1.10.52.10): слушатель в setupApps().
+        showAppsModeButton()
         binding.checkListChecks.isChecked = prefs.checkByLists
         binding.textTargetNote.text = prefs.confTargetEnum().note
         updatePoolSummary(persist = false)
@@ -1759,46 +1756,67 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * `VpnService.Builder.addAllowedApplication/addDisallowedApplication` — это настройка туннеля,
      * а не что-то, что можно менять на лету.
      */
+    /** Подписи режима приложений в порядке пунктов меню (все / только выбранные / все, кроме). */
+    private fun appsModeLabels(): List<String> =
+        listOf(R.string.apps_all, R.string.apps_only, R.string.apps_except).map { getString(it) }
+
+    /** Кнопка режима приложений показывает текущий режим (с 1.10.52.10 — вместо Spinner). */
+    private fun showAppsModeButton() {
+        runCatching { binding.appsModeButton.text = appsModeLabels()[appsModePosition(prefs.appsMode)] }
+    }
+
+    /** Выбор режима приложений на странице «Приложения»: при необходимости — диалог про весь трафик. */
+    private fun applyAppsModeChoice(selectedMode: Int) {
+        if (selectedMode == prefs.appsMode) return
+        fun applyMode(full: Boolean) {
+            if (full) {
+                prefs.featBrowserSites = false
+                prefs.routesMode = 0
+                prefs.tunnelSitesSwitchOn = false
+                binding.switchBrowserSites.isChecked = false
+                binding.spinnerRoutes.setSelection(routeSpinnerPosition(0), false)
+            }
+            prefs.appsMode = selectedMode
+            showAppsModeButton()
+            runCatching {
+                val rules = prefs.appExitsActive().keys
+                if (rules.isNotEmpty()) prefs.appsSelected = alignWithExits(prefs.appsMode, prefs.appsSelected, rules)
+            }
+            syncListLinkedApps(updateUi = false)
+            rebuildAppsList()
+            updateAppsState()
+            markSettingsDirty(getString(R.string.dirty_apps_mode))
+        }
+        val ask = dev.warpscout.core.config.TunnelPanelRoutes.askAllApps(
+            prefs.appsMode == Prefs.APPS_ALL, selectedMode == Prefs.APPS_ALL,
+            prefs.routesMode == 2, prefs.tunnelSitesSwitchOn, prefs.featBrowserSites
+        )
+        if (ask) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.all_apps_full_title)
+                .setMessage(R.string.all_apps_full_message)
+                .setPositiveButton(R.string.all_apps_full_yes) { _, _ -> applyMode(true) }
+                .setNegativeButton(R.string.all_apps_full_no) { _, _ -> applyMode(false) }
+                .setOnCancelListener { applyMode(false) }
+                .show()
+        } else applyMode(false)
+    }
+
     private fun setupApps() {
         refreshInstalledApps()
-        binding.appsModeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val selectedMode = appsModeForPosition(position)
-                if (selectedMode == prefs.appsMode) return
-                fun applyMode(full: Boolean) {
-                    if (full) {
-                        prefs.featBrowserSites = false
-                        prefs.routesMode = 0
-                        prefs.tunnelSitesSwitchOn = false
-                        binding.switchBrowserSites.isChecked = false
-                        binding.spinnerRoutes.setSelection(routeSpinnerPosition(0), false)
-                    }
-                    prefs.appsMode = selectedMode
-                    runCatching {
-                        val rules = prefs.appExitsActive().keys
-                        if (rules.isNotEmpty()) prefs.appsSelected = alignWithExits(prefs.appsMode, prefs.appsSelected, rules)
-                    }
-                    syncListLinkedApps(updateUi = false)
-                    rebuildAppsList()
-                    updateAppsState()
-                    markSettingsDirty(getString(R.string.dirty_apps_mode))
-                }
-                val ask = dev.warpscout.core.config.TunnelPanelRoutes.askAllApps(
-                    prefs.appsMode == Prefs.APPS_ALL, selectedMode == Prefs.APPS_ALL,
-                    prefs.routesMode == 2, prefs.tunnelSitesSwitchOn, prefs.featBrowserSites
-                )
-                if (ask) {
-                    android.app.AlertDialog.Builder(this@MainActivity)
-                        .setTitle(R.string.all_apps_full_title)
-                        .setMessage(R.string.all_apps_full_message)
-                        .setPositiveButton(R.string.all_apps_full_yes) { _, _ -> applyMode(true) }
-                        .setNegativeButton(R.string.all_apps_full_no) { _, _ -> applyMode(false) }
-                        .setOnCancelListener { applyMode(false) }
-                        .show()
-                } else applyMode(false)
+        // Режим приложений — явная кнопка с меню (с 1.10.52.10): строка Spinner с маленькой
+        // стрелкой не выглядела нажимаемой. Логика выбора прежняя.
+        binding.appsModeButton.setOnClickListener { anchor ->
+            val labels = appsModeLabels()
+            val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
+            labels.forEachIndexed { index, label -> popup.menu.add(0, index, index, label) }
+            popup.menu.setGroupCheckable(0, true, true)
+            popup.menu.getItem(appsModePosition(prefs.appsMode))?.isChecked = true
+            popup.setOnMenuItemClickListener { item ->
+                applyAppsModeChoice(appsModeForPosition(item.itemId))
+                true
             }
-
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            popup.show()
         }
         binding.checkAppsSystem.setOnCheckedChangeListener { _, _ -> rebuildAppsList() }
         binding.editAppSearch.doAfterTextChanged { rebuildAppsList() }
@@ -2403,7 +2421,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         suppressSettingsReconnect = true
         runCatching {
-            binding.appsModeSpinner.setSelection(appsModePosition(prefs.appsMode), false)
+            binding.appsModeButton.text = appsModeLabels()[appsModePosition(prefs.appsMode)]
             rebuildAppsList()
             updateAppsState()
         }
@@ -8638,45 +8656,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     /** Меню выхода приложения: «Само» автоматизирует failover, фиксированные выходы — ручные. */
     private fun showExitMenu(anchor: View, pkg: String, current: Int, onPick: (Int) -> Unit) {
-        // Три явные кнопки вместо текстового PopupMenu (с 1.10.52.10): выбор выхода выглядит
-        // кнопкой всюду — и в строке приложения, и здесь. Стиль тот же, что у кнопки в строке
-        // (item_exit_button.xml); текущий выбор отмечен галочкой. anchor больше не нужен:
-        // диалог центрируется сам.
-        val options = listOf(
-            AppExit.AUTO to getString(R.string.app_exit_menu_auto),
-            AppExit.WARP to getString(R.string.app_exit_menu_warp),
-            AppExit.SECOND to getString(R.string.app_exit_menu_second),
-        )
-        val density = resources.displayMetrics.density
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = (20 * density).toInt()
-            setPadding(pad, (8 * density).toInt(), pad, (8 * density).toInt())
-        }
-        val dialog = android.app.AlertDialog.Builder(this)
-            .setTitle(labelOfPackage(pkg))
-            .setView(col)
-            .setNegativeButton(R.string.close_label, null)
-            .create()
-        options.forEachIndexed { index, (rule, label) ->
-            val button = layoutInflater.inflate(R.layout.item_exit_button, col, false) as com.google.android.material.button.MaterialButton
-            button.text = if (rule == current) "✓ $label" else label
-            button.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                if (index > 0) topMargin = (8 * density).toInt()
+        val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
+        val menu = popup.menu
+        // Номера пунктов — правило + 1: пункт с номером 0 у меню значит «без номера».
+        // Пункты — ровно три и коротко (1.10.51-beta4-10.16): «Само», «WARP», «Второй выход».
+        // Пояснения к ним больше не пишем: в строке приложения и в меню видно одно и то же слово.
+        menu.add(0, AppExit.AUTO + 1, 0, getString(R.string.app_exit_menu_auto))
+        menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
+        menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
+        menu.setGroupCheckable(0, true, true)
+        menu.findItem(current + 1)?.isChecked = true
+        popup.setOnMenuItemClickListener { item ->
+            runCatching { onPick(item.itemId - 1) }.onFailure { t ->
+                TunnelDebug.error("выход приложения: " + SafeMode.describe(t))
+                banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
             }
-            button.setOnClickListener {
-                dialog.dismiss()
-                runCatching { onPick(rule) }.onFailure { t ->
-                    TunnelDebug.error("выход приложения: " + SafeMode.describe(t))
-                    banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
-                }
-            }
-            col.addView(button)
+            true
         }
-        dialog.show()
+        popup.show()
     }
 
     /**
@@ -10276,7 +10273,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.sheetTitle.visibility = visibility
             sheet.sheetHint.visibility = visibility
             sheet.sheetKindGroup.visibility = visibility
-            sheet.appsModeSpinner.visibility = visibility
+            sheet.appsModeButton.visibility = visibility
             sheet.appsExitHint.visibility = if (exitsOn && !compact) View.VISIBLE else View.GONE
         }
 
@@ -10463,43 +10460,53 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             adapter.notifyDataSetChanged()
             refreshAutoSites()
         }
-        sheet.appsModeSpinner.adapter = ArrayAdapter(
-            this, android.R.layout.simple_spinner_dropdown_item,
-            listOf(R.string.apps_all, R.string.apps_only, R.string.apps_except).map { getString(it) }
-        )
-        sheet.appsModeSpinner.setSelection(appsModePosition(mode), false)
-        sheet.appsModeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val next = appsModeForPosition(position)
-                if (next == mode) return
-                val askFull = dev.warpscout.core.config.TunnelPanelRoutes.askAllApps(
-                    mode == Prefs.APPS_ALL, next == Prefs.APPS_ALL,
-                    sheet.sheetListsOn.isChecked, sheet.sheetSitesOn.isChecked, browserSites
-                )
-                mode = next
-                if (askFull) {
-                    android.app.AlertDialog.Builder(this@MainActivity)
-                        .setTitle(R.string.all_apps_full_title)
-                        .setMessage(R.string.all_apps_full_message)
-                        .setPositiveButton(R.string.all_apps_full_yes) { _, _ ->
-                            sheet.sheetSitesOn.isChecked = false
-                            sheet.sheetListsOn.isChecked = false
-                            browserSites = false
-                            refresh()
-                        }
-                        .setNegativeButton(R.string.all_apps_full_no) { _, _ -> refresh() }
-                        .setOnCancelListener { refresh() }
-                        .show()
-                }
-                if (exitsOn && exits.isNotEmpty() && mode != Prefs.APPS_ALL) {
-                    val aligned = alignWithExits(mode, selected, exits.keys)
-                    selected.clear()
-                    selected.addAll(aligned)
-                }
-                refresh()
+        // Режим приложений — кнопка с меню (с 1.10.52.10): строка Spinner с маленькой стрелкой
+        // не выглядела нажимаемой. Логика выбора та же, что была у спиннера.
+        val modeLabels = listOf(R.string.apps_all, R.string.apps_only, R.string.apps_except).map { getString(it) }
+        fun refreshModeButton() {
+            sheet.appsModeButton.text = modeLabels[appsModePosition(mode)]
+        }
+        fun applyModeChoice(next: Int) {
+            if (next == mode) return
+            val askFull = dev.warpscout.core.config.TunnelPanelRoutes.askAllApps(
+                mode == Prefs.APPS_ALL, next == Prefs.APPS_ALL,
+                sheet.sheetListsOn.isChecked, sheet.sheetSitesOn.isChecked, browserSites
+            )
+            mode = next
+            refreshModeButton()
+            if (askFull) {
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle(R.string.all_apps_full_title)
+                    .setMessage(R.string.all_apps_full_message)
+                    .setPositiveButton(R.string.all_apps_full_yes) { _, _ ->
+                        sheet.sheetSitesOn.isChecked = false
+                        sheet.sheetListsOn.isChecked = false
+                        browserSites = false
+                        refresh()
+                    }
+                    .setNegativeButton(R.string.all_apps_full_no) { _, _ -> refresh() }
+                    .setOnCancelListener { refresh() }
+                    .show()
             }
-
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            if (exitsOn && exits.isNotEmpty() && mode != Prefs.APPS_ALL) {
+                val aligned = alignWithExits(mode, selected, exits.keys)
+                selected.clear()
+                selected.addAll(aligned)
+            }
+            refresh()
+        }
+        refreshModeButton()
+        sheet.appsModeButton.setOnClickListener { anchor ->
+            val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
+            // Пункты — те же три режима в прежнем порядке; текущий отмечен галочкой.
+            modeLabels.forEachIndexed { index, label -> popup.menu.add(0, index, index, label) }
+            popup.menu.setGroupCheckable(0, true, true)
+            popup.menu.getItem(appsModePosition(mode))?.isChecked = true
+            popup.setOnMenuItemClickListener { item ->
+                applyModeChoice(appsModeForPosition(item.itemId))
+                true
+            }
+            popup.show()
         }
         sheet.appsSearch.doAfterTextChanged { refresh() }
         sheet.appsSystemCheck.setOnCheckedChangeListener { _, _ -> refresh() }
@@ -10834,7 +10841,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // слушатели на выставление кодом не реагируют (иначе была бы плашка «изменено»).
         runCatching {
             suppressSettingsReconnect = true
-            binding.appsModeSpinner.setSelection(appsModePosition(now.appsMode), false)
+            binding.appsModeButton.text = appsModeLabels()[appsModePosition(now.appsMode)]
             rebuildAppsList()
             updateAppsState()
             binding.editTunnelSites.setText(now.sites)

@@ -254,10 +254,12 @@ class RouteScreen(
         row.orientation = LinearLayout.HORIZONTAL
         row.setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
         row.setOnClickListener { onGroupClick(g.pkgs.toSet()) }
-        // Та же кнопка-«табличка», что и выбор выхода в списке приложений (единый стиль, с
-        // 1.10.52.10): нажатие обрабатывает вся строка, поэтому сама кнопка клики не ест.
-        val tag = android.view.LayoutInflater.from(ctx)
-            .inflate(R.layout.item_exit_button, row, false) as com.google.android.material.button.MaterialButton
+        val tag = TextView(ctx)
+        val color = when (g.kind) {
+            KIND_SECOND -> pal.accent
+            KIND_WARP -> pal.blue
+            else -> pal.onSurfaceVariant
+        }
         tag.text = s(
             when (g.kind) {
                 KIND_SECOND -> R.string.route_tag_second
@@ -265,8 +267,15 @@ class RouteScreen(
                 else -> R.string.route_tag_direct
             }
         )
-        tag.isClickable = false
-        tag.isFocusable = false
+        tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        tag.setTypeface(tag.typeface, android.graphics.Typeface.BOLD)
+        tag.setTextColor(color)
+        tag.setPadding(dp(9f), dp(4f), dp(9f), dp(4f))
+        tag.background = GradientDrawable().apply {
+            cornerRadius = dp(8f).toFloat()
+            setColor(withAlpha(color, 0.12f))
+            setStroke(dp(1f), withAlpha(color, 0.38f))
+        }
         row.addView(tag, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val col = LinearLayout(ctx)
         col.orientation = LinearLayout.VERTICAL

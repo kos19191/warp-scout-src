@@ -85,11 +85,23 @@
             android:text="@string/apps_mode_label"
             android:textAppearance="?attr/textAppearanceLabelLarge" />
 
-        <Spinner
-            android:id="@+id/appsModeSpinner"
+        <!--
+          Режим приложений — явная кнопка единого стиля (с 1.10.52.10), а не текстовый Spinner:
+          строка с маленькой стрелкой не выглядела нажимаемой. Нажатие открывает то же меню
+          из трёх режимов (см. bindTunnelingPanel).
+        -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/appsModeButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="48dp" />
+            android:minHeight="48dp"
+            android:gravity="start|center_vertical"
+            android:textAlignment="viewStart"
+            app:icon="@drawable/ic_chevron_down"
+            app:iconGravity="end"
+            app:strokeColor="#FFFF8A00"
+            app:strokeWidth="2dp" />
 
         <LinearLayout
             android:id="@+id/appsListBox"
