@@ -6901,8 +6901,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 // раньше (с 1.10.51-beta4-4); если сервис сдастся раньше, startAndAwait выйдет сам.
                 // Первой точке после остановки туннеля даём ещё пару секунд (с 1.10.52.11): сеть
                 // в этот момент только перестраивает маршруты, и обычные 5 с поджимали.
-                var awaitMs = if (NetIdentity.isSlowRadio(NetIdentity.currentRadio(this))) 7_500L else 5_000L
-                if (i == 0 && preStopped) awaitMs += POST_TEARDOWN_SETTLE_MS
+                var awaitMs = if (NetIdentity.isSlowRadio(NetIdentity.currentRadio(this))) 7_500 else 5_000
+                if (i == 0 && preStopped) awaitMs += POST_TEARDOWN_SETTLE_MS.toInt()
                 val ok = runCatching { tunnel.startAndAwait(cfg, awaitMs, connectMark) { stopRequested() } }.getOrDefault(false)
                 if (stopRequested(fresh = true)) break
                 if (ok) {
@@ -6946,7 +6946,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     }
                     runCatching { Thread.sleep(CONTROL_RETRY_WAIT_MS) }
                     if (!stopRequested(fresh = true)) {
-                        val awaitMs = if (NetIdentity.isSlowRadio(NetIdentity.currentRadio(this))) 7_500L else 5_000L
+                        val awaitMs = if (NetIdentity.isSlowRadio(NetIdentity.currentRadio(this))) 7_500 else 5_000
                         val ok = runCatching { tunnel.startAndAwait(control, awaitMs, connectMark) { stopRequested() } }
                             .getOrDefault(false)
                         if (ok && !stopRequested(fresh = true)) {
