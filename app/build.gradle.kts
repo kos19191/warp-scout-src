@@ -14,9 +14,10 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
-        // Beta4-10.2: tunneling panel saves exactly what is ticked (apps, lists, direct), no auto re-ticks.
-        versionCode = 235
-        versionName = "1.10.52.8"
+        // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+        // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+        versionCode = 236
+        versionName = "1.10.52.9"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -90,17 +91,14 @@ android {
         }
         release {
             isMinifyEnabled = true
+            // 1.10.52.9: неиспользуемые ресурсы выкидываем — в APK едет только нужное.
+            isShrinkResources = true
             if (beta) applicationIdSuffix = ".beta"
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Подпись релиза: либо переменные окружения, либо debug-ключ (см. README).
-            val ks = file("release.keystore")
-            if (ks.exists()) {
-                signingConfig = signingConfigs.getByName("debug").also {
-                    it.storeFile = ks
-                    it.storePassword = System.getenv("WARPSCOUT_STOREPASS") ?: "android"
-                    it.keyAlias = System.getenv("WARPSCOUT_KEYALIAS") ?: "androiddebugkey"
-                    it.keyPassword = System.getenv("WARPSCOUT_KEYPASS") ?: "android"
-                }
+            // Подпись релиза — тот же закреплённый ключ (app/debug.keystore), что у debug-сборок:
+            // иначе обновление «поверх» ранее установленных версий перестало бы ставиться.
+            if (file("debug.keystore").exists()) {
+                signingConfig = signingConfigs.getByName("pinned")
             }
         }
     }
@@ -141,9 +139,9 @@ android {
 
 dependencies {
     implementation(project(":core"))
-    // HTTP/2 CONNECT streams for the TCP MASQUE reserve path; CoreTLS remains pinned to the
-    // Cloudflare MASQUE peer key and uses client certificate authentication.
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // OkHttp убран в 1.10.52.9: он нужен был только MASQUE H2/TCP, а тот выключен в beta4-10.44
+    // (сеть режет TLS до Cloudflare), а в 52.9 его закомментированные файлы удалены из дерева —
+    // они остались в истории git. Минус ~1,5–2 МБ в APK.
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

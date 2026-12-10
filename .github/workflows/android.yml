@@ -272,11 +272,13 @@ jobs:
           set -o pipefail
           python3 tools/android_stub_check.py 2>&1 | tee /tmp/stubcheck.log
 
-      - name: "Сборка отладочных APK"
+      - name: "Сборка релизных APK"
         run: |
           set -o pipefail
           # С 1.10.48 сборка одна — tunnel (приложение WilyScout); scout больше не собирается.
-          ./gradlew --no-daemon :app:assembleTunnelDebug 2>&1 | tee /tmp/apk.log
+          # С 1.10.52.9 собираем release-вариант (R8 minify + shrinkResources): меньше APK, быстрее
+          # запуск и плавнее кадры, чем у debuggable-сборки. Подпись — тот же закреплённый ключ.
+          ./gradlew --no-daemon :app:assembleTunnelRelease 2>&1 | tee /tmp/apk.log
 
       - name: "Идентификатор APK: бета отдельно от стабильной версии"
         run: |
@@ -358,7 +360,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: warpscout-debug-apk
+          name: warpscout-apk
           path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
 
@@ -423,7 +425,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: warpscout-debug-apk
+          name: warpscout-apk
           path: apk
 
       - name: "Имена, версия и контрольные суммы"

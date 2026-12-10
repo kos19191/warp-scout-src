@@ -233,6 +233,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var connecting = false
 
     /**
+     * Подбор готовится к запуску: туннель гасится в фоне (с 1.10.52.9). Повторный запуск в это
+     * время игнорируем — иначе два фоновых «остановить и подобрать» пошли бы параллельно.
+     */
+    private var scanPreparing = false
+
+    /**
      * «Отменить подключение» нажато: перебор точек не стартует следующую и гасит текущую попытку.
      * Раньше кнопка все ~45 с перебора была неактивна, а выключение плиткой не останавливало
      * перебор — следующая точка стартовала и снимала отметку «выключил сам».
@@ -1016,7 +1022,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     // MASQUE убран из приложения (1.10.51-beta4-10.15): сеть режет TLS до Cloudflare по SNI
     // consumer-masque.cloudflareclient.com — журнал 06.12, 17:01: TCP встаёт за 78 мс, дальше тишина
-    // на всех адресах. Транспорт MasqueH2Channel оставлен в коде, но путей, ведущих в него, больше нет.
+    // на всех адресах. Закомментированный код MASQUE (MasqueH2Channel, MasqueDataPlane,
+    // MasqueKeySource, MasqueAccountProvisioner) удалён из дерева в 1.10.52.9 вместе с зависимостью
+    // OkHttp — он целиком остался в истории git (тег v1.10.52.8 и раньше).
 
 
     /**
@@ -3764,6 +3772,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         autoConnectAfterScan = autoConnect
         scanAutoConnect = autoConnect
         persistUi()
+        if (scanPreparing) {
+            // Остановка туннеля перед подбором идёт в фоне (с 1.10.52.9) — покажем, что уже заняты.
+            banner(getString(R.string.scan_busy_scan))
+            return
+        }
         // Туннель, который мы сейчас погасим ради замеров, вернём в конце подбора — чем бы тот ни
         // кончился (см. restoreTunnelAfterScan). Запоминаем до остановки: после неё isUp уже false.
         // «Держит» — тоже считается: туннель, который ждёт повтора, поднялся бы посреди замеров.
@@ -3772,12 +3785,29 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // «живых 0 из 120» — это не сеть, а самообман. Перед подбором туннель гасим.
         if (tunnelWasUp) {
             banner(getString(R.string.banner_scan_stops_tunnel))
-            tunnel.stop()
-            runCatching { tunnel.waitStopped(3000) }
-            tunnelStartedAtLocal = 0L
-            exitRegion = ""
             binding.btnTunnel.setText(R.string.btn_tunnel_on)
+            // Остановка ждёт до 3 с (waitStopped). С 1.10.52.9 это больше не ложится на главный
+            // поток (в журналах beta4-10.35 этот шаг стоил 3,2 с замершего экрана): гасим в фоне,
+            // а сам подбор запускаем на главном потоке после остановки.
+            scanPreparing = true
+            Thread({
+                tunnel.stop()
+                runCatching { tunnel.waitStopped(3000) }
+                tunnelHandler.post {
+                    scanPreparing = false
+                    if (isFinishing || isDestroyed) return@post
+                    tunnelStartedAtLocal = 0L
+                    exitRegion = ""
+                    launchScan(autoConnect, mode, tunnelWasUp = true)
+                }
+            }).apply { isDaemon = true; name = "warpscout-scan-stop" }.start()
+            return
         }
+        launchScan(autoConnect, mode, tunnelWasUp = false)
+    }
+
+    /** Запуск подбора после всех проверок и остановки туннеля. Только на главном потоке. */
+    private fun launchScan(autoConnect: Boolean, mode: Int, tunnelWasUp: Boolean) {
         runStartedAt = System.currentTimeMillis()
         endpointBeforeRun = prefs.lastTunedEndpoint
         log.setLength(0)

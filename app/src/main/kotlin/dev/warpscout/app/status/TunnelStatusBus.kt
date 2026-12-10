@@ -147,8 +147,10 @@ object TunnelStatusBus {
         // уведомлении он не замирает на устаревшей картинке.
         val before = current
         if ((before.up || before.busy || before.wanted) && System.currentTimeMillis() - before.updatedAt > REREAD_MS) {
-            val disk = read(context)
-            if (disk != null && disk.updatedAt != before.updatedAt) applySnapshot(context, disk)
+            // С 1.10.52.9 файл читается в фоне, а не на вызывающем (чаще всего главном) потоке:
+            // чтение диска в середине кадра рвало анимации. Свежий снимок придёт слушателям
+            // через applySnapshot мгновением позже.
+            scheduleReread(context)
         }
         val status = current
         if (!status.up && !status.busy && !status.wanted) return status
@@ -216,8 +218,40 @@ object TunnelStatusBus {
         return DEATH_NONE
     }
 
-    /** Перечитать снимок с диска (после возврата в приложение или по кнопке «обновить»). */
-    fun refresh(context: Context) = applySnapshot(context.applicationContext, read(context))
+    /** Перечитать снимок с диска (после возврата в приложение или по кнопке «обновить»).
+     *  С 1.10.52.9 — в фоне: чтение файла не должно останавливать главный поток. */
+    fun refresh(context: Context) = scheduleReread(context, force = true)
+
+    /** Фоновое перечитывание снимка: одно за раз, без диска на главном потоке (1.10.52.9). */
+    private val rereadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "warpscout-status-reread").apply { isDaemon = true }
+    }
+    private val rereadScheduled = AtomicBoolean(false)
+
+    /** Когда в последний раз уходили читать файл: защита от дождя перечитываний. */
+    @Volatile
+    private var lastRereadAt = 0L
+
+    /**
+     * Запланировать перечитывание снимка в фоне. Без [force] — не чаще раза в
+     * [LIVENESS_THROTTLE_MS]; новый снимок применяется, только если он новее текущего.
+     */
+    private fun scheduleReread(context: Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastRereadAt < LIVENESS_THROTTLE_MS) return
+        if (!rereadScheduled.compareAndSet(false, true)) return
+        lastRereadAt = now
+        val app = context.applicationContext
+        rereadExecutor.execute {
+            try {
+                val disk = read(app)
+                val cur = current
+                if (disk != null && (force || disk.updatedAt != cur.updatedAt)) applySnapshot(app, disk)
+            } finally {
+                rereadScheduled.set(false)
+            }
+        }
+    }
 
     /**
      * Записать снимок и разослать уведомление. Вызывается **только** из процесса сервиса

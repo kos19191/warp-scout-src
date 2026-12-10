@@ -113,7 +113,12 @@ class PowerOrbView @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
-            if (!value) {
+            if (value) {
+                // Новый показ — снова полная плотность; адаптация сама проредит, если не успеваем.
+                waveStepFactor = 1f
+                waveLastFrameNs = 0L
+                waveSlowFrames = 0
+            } else {
                 waveDots = FloatArray(0)
                 waveDotsFor = -1
             }
@@ -134,17 +139,51 @@ class PowerOrbView @JvmOverloads constructor(
             invalidate()
         }
 
-    /** Сетка живёт своим тиком: кадры не зависят от системного «масштаба анимаций» (у части прошивок он 0). */
+    /**
+     * Кадры сетки — по Choreographer (с 1.10.52.9), то есть ровно в такт vsync дисплея. Раньше был
+     * свой таймер на 33 мс: кадры не совпадали с кадрами системы и рвались, когда главный поток был
+     * занят. Если анимации в системе выключены, сетка рисует один неподвижный кадр — как и остальные
+     * облики кнопки (см. [OrbPainter.draw], параметр animate).
+     */
     private var waveTicking = false
-    private val waveTick = object : Runnable {
-        override fun run() {
-            if (!waveConnect || !isAttachedToWindow || !isShown) {
-                waveTicking = false
-                return
-            }
-            invalidate()
-            postDelayed(this, 33L)
+
+    /** Время прошлого кадра сетки (наносекунды vsync); 0 — кадров ещё не было. */
+    private var waveLastFrameNs = 0L
+
+    /** Сколько кадров подряд пришли позже нормы — по ним решаем, что сетку пора проредить. */
+    private var waveSlowFrames = 0
+
+    /** Когда сетку прореживали в последний раз (uptime, мс): не чаще раза в секунду. */
+    private var waveLastThinAt = 0L
+
+    /**
+     * Множитель шага между точками сетки. Растёт (сетка редеет, кадр дешевле), если кадры не
+     * успевают за vsync; на новом показе сетки снова 1. Так анимация остаётся плавной на слабом
+     * железе ценой плотности точек, а не ценой рывков.
+     */
+    private var waveStepFactor = 1f
+
+    private val waveFrame = android.view.Choreographer.FrameCallback { frameTimeNanos ->
+        if (!waveConnect || !isAttachedToWindow || !isShown || !ValueAnimator.areAnimatorsEnabled()) {
+            waveTicking = false
+            return@FrameCallback
         }
+        // Адаптация плотности: 8 кадров подряд позже ~26 мс (пропуск vsync) — прореживаем сетку,
+        // не чаще раза в секунду и не сильнее, чем в 2,2 раза.
+        if (waveLastFrameNs != 0L) {
+            val gapMs = (frameTimeNanos - waveLastFrameNs) / 1_000_000L
+            if (gapMs > 26L) waveSlowFrames++ else waveSlowFrames = 0
+            val nowUp = android.os.SystemClock.uptimeMillis()
+            if (waveSlowFrames >= 8 && nowUp - waveLastThinAt > 1_000L && waveStepFactor < 2.2f) {
+                waveSlowFrames = 0
+                waveLastThinAt = nowUp
+                waveStepFactor = (waveStepFactor * 1.3f).coerceAtMost(2.2f)
+                waveDotsFor = -1
+            }
+        }
+        waveLastFrameNs = frameTimeNanos
+        invalidate()
+        android.view.Choreographer.getInstance().postFrameCallback(this)
     }
 
     /** Точки сетки: (радиус в долях половины кнопки, cos, sin, медь?) на точку. */
@@ -232,7 +271,9 @@ class PowerOrbView @JvmOverloads constructor(
             // так её размер на экране не меняется, а облаку есть где разойтись.
             val cx = width / 2f
             val cy = height / 2f
-            drawWaveGrid(canvas, cx, cy, size / 2f, android.os.SystemClock.uptimeMillis())
+            // Анимации выключены в системе — волна рисуется неподвижной (фаза 0), без бегущих кадров.
+            val nowMs = if (ValueAnimator.areAnimatorsEnabled()) android.os.SystemClock.uptimeMillis() else 0L
+            drawWaveGrid(canvas, cx, cy, size / 2f, nowMs)
             val k = orbScale.coerceIn(0.05f, 1f)
             canvas.save()
             canvas.translate(cx, cy)
@@ -339,16 +380,22 @@ class PowerOrbView @JvmOverloads constructor(
     private fun updateSpinner() {
         val visible = isAttachedToWindow && isShown
         if (waveConnect) {
-            // Волна живёт только на экране и только пока идёт настройка второго выхода. Кадры — свои,
-            // не ValueAnimator: у части прошивок «масштаб анимаций» выключен, и системный аниматор
-            // (а с ним и сетка) просто не тикает — на телефоне выглядело как «правки не заработали».
-            if (visible && !waveTicking) {
+            // Волна живёт только на экране и только пока идёт настройка второго выхода. Кадры — по
+            // Choreographer (с 1.10.52.9), в такт vsync: раньше был свой таймер на 33 мс, и на занятом
+            // главном потоке кадры шли толчками. При выключенных в системе анимациях сетка рисуется
+            // один раз неподвижной — уважение к настройке человека и экономия батареи.
+            val animate = ValueAnimator.areAnimatorsEnabled()
+            if (visible && animate && !waveTicking) {
                 waveTicking = true
-                postDelayed(waveTick, 33L)
-            } else if (!visible && waveTicking) {
+                waveLastFrameNs = 0L
+                waveSlowFrames = 0
+                android.view.Choreographer.getInstance().postFrameCallback(waveFrame)
+            } else if ((!visible || !animate) && waveTicking) {
                 waveTicking = false
-                removeCallbacks(waveTick)
+                android.view.Choreographer.getInstance().removeFrameCallback(waveFrame)
             }
+            // Без системных анимаций один кадр всё равно нужен: иначе сетка не появится вовсе.
+            if (visible && !animate) invalidate()
             return
         }
         val need = if (premium) {
@@ -393,7 +440,7 @@ class PowerOrbView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         waveTicking = false
-        removeCallbacks(waveTick)
+        android.view.Choreographer.getInstance().removeFrameCallback(waveFrame)
         spinner?.cancel()
         spinner = null
         progressAnim?.cancel()
@@ -436,10 +483,11 @@ class PowerOrbView @JvmOverloads constructor(
      * один вызов на группу, а не 5 000 отдельных. Собирается заново только при смене размера.
      */
     private fun ensureWaveDots(outer: Float) {
-        val key = (outer * 10f).toInt()
+        val key = (outer * 10f).toInt() + (waveStepFactor * 100f).toInt() * 100_000
         if (key == waveDotsFor && waveDots.isNotEmpty()) return
         waveDotsFor = key
-        val step = 2.6f * resources.displayMetrics.density
+        // [waveStepFactor] > 1 — сетка прорежена адаптацией: кадры не успевали за vsync (1.10.52.9).
+        val step = 2.6f * resources.displayMetrics.density * waveStepFactor
         // Диск кнопки — 0.76 радиуса (см. drawOrb) и ещё [orbScale]. Сетка начинается ровно от внешнего
         // контура кнопки и никогда не заходит на неё: изгиб колец уводит точку внутрь до −9,1 %
         // (0,92 от изгиба и 0,988 от высоты волны), поэтому внутреннее кольцо сдвинуто на этот запас.
