@@ -120,6 +120,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * подключилось → подбор»).
      */
     private val AUTO_RESCAN_GAP_MS = 10 * 60 * 1000L
+
+    /** Пауза после остановки туннеля перед первой точкой перебора (с 1.10.52.11). */
+    private val POST_TEARDOWN_SETTLE_MS = 1_500L
+
+    /** Если все точки молчат, но одна работала в пределах этого срока — даём контрольную попытку. */
+    private val RECENT_WORKING_MS = 60_000L
+
+    /** Пауза перед контрольной попыткой после «все молчат» (с 1.10.52.11). */
+    private val CONTROL_RETRY_WAIT_MS = 7_000L
     private val lists by lazy { AllowListsRepo(this) }
     private var lastConfigFile: File? = null
 
@@ -1496,7 +1505,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         when (action) {
             AboutGuide.TroubleshootAction.RESCAN_AND_CONNECT -> {
                 showPage(TAB_START)
-                startScan(autoConnect = true)
+                startScan(autoConnect = true, source = "справка «Не работает?»")
             }
             AboutGuide.TroubleshootAction.CHECK_AVAILABILITY -> {
                 if (tunnel.supported && tunnel.isUp) {
@@ -1505,7 +1514,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     checkAvailabilityNow()
                 } else {
                     showPage(TAB_START)
-                    startScan(autoConnect = true)
+                    startScan(autoConnect = true, source = "справка «Не работает?»")
                 }
             }
             AboutGuide.TroubleshootAction.RECONNECT_CURRENT -> {
@@ -1516,7 +1525,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 val cfg = currentConfig()
                 if (cfg == null) {
                     showPage(TAB_START)
-                    startScan(autoConnect = true)
+                    startScan(autoConnect = true, source = "справка «Не работает?»")
                     return
                 }
                 if (engine.running) {
@@ -1538,7 +1547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             AboutGuide.TroubleshootAction.RESCAN_FOR_STABILITY -> {
                 binding.radioTunnelPriorityStability.isChecked = true
                 showPage(TAB_START)
-                startScan(autoConnect = true)
+                startScan(autoConnect = true, source = "справка «Не работает?»")
             }
             AboutGuide.TroubleshootAction.OPEN_SECOND_EXIT -> openTroubleshootSecondExit()
         }
@@ -3772,6 +3781,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         mode: Int = Engine.SCAN_CURRENT,
         requestVpnPermission: Boolean = true,
         ignoreForeignVpn: Boolean = false,
+        /**
+         * Кто попросил подбор (с 1.10.52.11) — пишется в оба журнала при старте. Раньше старт
+         * нигде не фиксировался, и по выгрузке было непонятно, сколько раз подбор запускался
+         * подряд (журнал 10.12 14:25: «остановлен человеком» ×4 — и ни строки о перезапусках).
+         */
+        source: String = "кнопка «Подобрать»",
     ) {
         if (connecting) {
             banner(getString(R.string.scan_busy_connecting))
@@ -3794,7 +3809,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             )
             if (foreignVpn != null) {
                 warnForeignVpn(foreignVpn) {
-                    startScan(autoConnect, mode, requestVpnPermission, ignoreForeignVpn = true)
+                    startScan(autoConnect, mode, requestVpnPermission, ignoreForeignVpn = true, source = source)
                 }
                 return
             }
@@ -3802,7 +3817,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Разрешение запрашиваем до отключения текущего туннеля и до запуска сетевых проб.
         // После ответа Android автоматически продолжаем именно тот поиск, который попросил человек.
         if (requestVpnPermission && tunnel.supported && !tunnel.ensurePermission(this)) {
-            pendingVpnPermissionAction = { startScan(autoConnect, mode, requestVpnPermission = true) }
+            pendingVpnPermissionAction = { startScan(autoConnect, mode, requestVpnPermission = true, source = source) }
             banner(getString(R.string.vpn_permission_requesting))
             return
         }
@@ -3836,19 +3851,30 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     if (isFinishing || isDestroyed) return@post
                     tunnelStartedAtLocal = 0L
                     exitRegion = ""
-                    launchScan(autoConnect, mode, tunnelWasUp = true)
+                    launchScan(autoConnect, mode, tunnelWasUp = true, source)
                 }
             }).apply { isDaemon = true; name = "warpscout-scan-stop" }.start()
             return
         }
-        launchScan(autoConnect, mode, tunnelWasUp = false)
+        launchScan(autoConnect, mode, tunnelWasUp = false, source)
     }
 
     /** Запуск подбора после всех проверок и остановки туннеля. Только на главном потоке. */
-    private fun launchScan(autoConnect: Boolean, mode: Int, tunnelWasUp: Boolean) {
+    private fun launchScan(autoConnect: Boolean, mode: Int, tunnelWasUp: Boolean, source: String = "кнопка «Подобрать»") {
         runStartedAt = System.currentTimeMillis()
         endpointBeforeRun = prefs.lastTunedEndpoint
-        log.setLength(0)
+        // Журнал подбора накапливается между запусками (с 1.10.52.11): раньше каждый старт затирал
+        // его целиком, и в выгрузке оставался только последний заход — по нему было не видно, что
+        // перед ним подбор уже стартовал и останавливался (журнал 10.12 14:25: четыре строки
+        // «остановлен человеком» — и ни одной о перезапусках). Запуски отделяем строкой-заголовком.
+        if (log.isNotEmpty()) log.append("\n")
+        log.append("── подбор ").append(
+            java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        ).append(" · ").append(source)
+            .append(if (autoConnect) " · подключить после" else "").append(" ──\n")
+        TunnelDebug.stage(
+            "подбор: старт ($source" + (if (autoConnect) ", подключить после" else "") + ")"
+        )
         binding.textLog.text = ""
         cancelled.set(false)
         refreshLogBox()
@@ -4073,7 +4099,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // страницу к индикатору, чтобы было видно, что кнопка сработала.
             showPage(TAB_START)
             binding.pageStart.post { binding.pageStart.smoothScrollTo(0, 0) }
-            startScan(autoConnect = true)
+            startScan(autoConnect = true, source = "настройки автоматики")
         }
 
         binding.btnQuickConfig.setOnClickListener { quickGenerate() }
@@ -4757,6 +4783,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         override fun log(message: String) = runOnUiThread {
             if (log.isNotEmpty()) log.append('\n')
             log.append(message)
+            // Журнал подбора теперь накапливается между запусками (с 1.10.52.11) — подрезаем его
+            // густо: 30 тыс. знаков — это день-два подборов, дальше старое уходит.
             if (log.length > 30000) log.delete(0, log.length - 30000)
             // Строки — на экран, который сейчас на виду: подбор мог запустить прежний экран, уже
             // пересозданный (поворот, смена темы, возврат в приложение).
@@ -6127,7 +6155,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                             leave()
                             // Подбор гасит туннель на время замеров и возвращает его сам (на новой
                             // точке, если найдёт), — см. restoreTunnelAfterScan.
-                            startScan(autoConnect = false, mode = scanMode)
+                            startScan(autoConnect = false, mode = scanMode, source = "список точек")
                         }
                     },
                     wrap().apply { topMargin = dp(4) }
@@ -6710,7 +6738,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             banner(getString(R.string.banner_no_config_scanning))
             animateShield()
-            startScan(autoConnect = true, mode = firstScanMode())
+            startScan(autoConnect = true, mode = firstScanMode(), source = "кнопка «Включить» (нет конфига)")
             return
         }
         // Битый ключ аккаунта: журнал Samsung, 07.12, 17:49:23 — «PrivateKey не разбирается как
@@ -6781,6 +6809,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // startForeground() за отведённые пять секунд, за что система убивает приложение.
         if (engine.running) {
             banner(getString(R.string.connect_busy_scan))
+            // И в журнал (с 1.10.52.11): без этой строки «мёртвый» клик по точке во время подбора
+            // не оставлял следа — в журнале 10.12 14:25:41 видно «переключение из топа» и тишину.
+            TunnelDebug.stage("подключение отложено: идёт подбор — перебор не начат")
             return
         }
         animateShield()
@@ -6813,9 +6844,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         Thread {
             // Если туннель уже поднят (переподключение по «Сохранить и применить»), сначала гасим
             // текущую сессию: иначе сервис ответит «уже поднимается» и попытки пройдут впустую.
-            if (tunnel.isUp || tunnel.active) {
+            val preStopped = tunnel.isUp || tunnel.active
+            if (preStopped) {
                 runCatching { tunnel.stop() }
                 runCatching { tunnel.waitStopped(3000) }
+                // Сеть пару секунд «отходит» от разобранного туннеля: маршрут по умолчанию уже не
+                // tun, но ещё не всегда готов. Первая точка сразу после этого молчала чаще других
+                // (журнал 10.12 14:24–14:25: минуту назад рабочий 8.6.112.6:5279 не ответил ни на
+                // одну из 5 инициаций за 2600 мс, а 14:26 та же сеть взяла точку за 204 мс).
+                runCatching { Thread.sleep(POST_TEARDOWN_SETTLE_MS) }
             }
             // Выключили ли туннель руками после начала перебора. Снимок читаем с диска (его пишет
             // процесс сервиса), но не чаще раза в 400 мс: ожидание подъёма спрашивает каждые 150 мс.
@@ -6834,6 +6871,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             var winner: WarpConfig? = null
             val failures = StringBuilder()
             var preferredWhy = ""
+            // Контрольный повтор, если молчали ВСЕ точки (с 1.10.52.11): «сеть молчит» бывает
+            // минутной просадкой после разбора туннеля, а не блокировкой. Одна из точек работала
+            // меньше минуты назад — ждём несколько секунд и пробуем её ещё раз, и только потом
+            // объявляем «сетевую блокировку»/авто-подбор.
+            var controlTried = false
             // Внимание: здесь НЕЛЬЗЯ проверять cancelled — это флаг отмены скана. Он остаётся true
             // после любого нажатия «Стоп» и раньше тихо обрывал подключение на первой же итерации.
             for ((i, cfg) in candidates.withIndex()) {
@@ -6857,7 +6899,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 TunnelDebug.stage("точка $n/${candidates.size}: ${cfg.endpoint.render()}, шум ${cfg.junk.name}")
                 // На H+/3G/2G сервис ждёт рукопожатия до 5,4 с — не обрубаем попытку интерфейсом
                 // раньше (с 1.10.51-beta4-4); если сервис сдастся раньше, startAndAwait выйдет сам.
-                val awaitMs = if (NetIdentity.isSlowRadio(NetIdentity.currentRadio(this))) 7_500 else 5_000
+                // Первой точке после остановки туннеля даём ещё пару секунд (с 1.10.52.11): сеть
+                // в этот момент только перестраивает маршруты, и обычные 5 с поджимали.
+                var awaitMs = if (NetIdentity.isSlowRadio(NetIdentity.currentRadio(this))) 7_500 else 5_000
+                if (i == 0 && preStopped) awaitMs += POST_TEARDOWN_SETTLE_MS
                 val ok = runCatching { tunnel.startAndAwait(cfg, awaitMs, connectMark) { stopRequested() } }.getOrDefault(false)
                 if (stopRequested(fresh = true)) break
                 if (ok) {
@@ -6874,7 +6919,48 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 runCatching { tunnel.stop() }
                 runCatching { tunnel.waitStopped(2500) }
             }
-            val cancelled = stopRequested(fresh = true)
+            var cancelled = stopRequested(fresh = true)
+            if (!cancelled && winner == null && !controlTried) {
+                // Ни одна точка не ответила. Если какая-то из очереди работала в последнюю минуту,
+                // это сильнее похоже на просадку сети после разбора туннеля, чем на её блокировку:
+                // ждём несколько секунд и даём ей контрольную попытку (журнал 10.12: «сетевая
+                // блокировка» в 14:25 снималась сама через минуту-две). «Работала недавно» — это
+                // последняя подобранная точка свежего подбора или прежняя точка живого туннеля.
+                val recentMark = System.currentTimeMillis() - RECENT_WORKING_MS
+                val control = candidates.firstOrNull {
+                    failedPoints[pointKey(it)] == null &&
+                        (prefs.lastTunedAt >= recentMark && prefs.lastTunedEndpoint == it.endpoint.render() ||
+                            liveBefore.isNotBlank() && liveBefore == it.endpoint.render())
+                }
+                if (control != null) {
+                    controlTried = true
+                    TunnelDebug.stage(
+                        "все точки молчат, но ${control.endpoint.render()} работал меньше минуты назад — " +
+                            "контрольная попытка через ${CONTROL_RETRY_WAIT_MS / 1000} с"
+                    )
+                    runOnUiThread {
+                        if (!::binding.isInitialized) return@runOnUiThread
+                        connectActivityText = getString(R.string.simple_act_try, 1, 1, control.endpoint.render())
+                        updateSimple()
+                        binding.textStatus.text = getString(R.string.tunnel_trying, 1, 1, control.endpoint.render())
+                    }
+                    runCatching { Thread.sleep(CONTROL_RETRY_WAIT_MS) }
+                    if (!stopRequested(fresh = true)) {
+                        val awaitMs = if (NetIdentity.isSlowRadio(NetIdentity.currentRadio(this))) 7_500 else 5_000
+                        val ok = runCatching { tunnel.startAndAwait(control, awaitMs, connectMark) { stopRequested() } }
+                            .getOrDefault(false)
+                        if (ok && !stopRequested(fresh = true)) {
+                            winner = control
+                            TunnelDebug.stage("контрольная попытка удалась: ${control.endpoint.render()}")
+                        } else {
+                            failedPoints[pointKey(control)] = System.currentTimeMillis()
+                            runCatching { tunnel.stop() }
+                            runCatching { tunnel.waitStopped(2500) }
+                        }
+                    }
+                }
+            }
+            cancelled = stopRequested(fresh = true)
             if (cancelled) {
                 if (connectCancel) {
                     // «Отменить подключение»: текущую попытку гасим как ручное выключение — сервис
@@ -6952,7 +7038,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                         TunnelDebug.stage("известные точки не работают — подбираю новые и подключусь к лучшей")
                         prefs.endpointCursor = prefs.endpointCursor + 1
                         banner(getString(R.string.banner_auto_rescan))
-                        runCatching { startScan(autoConnect = true) }
+                        runCatching { startScan(autoConnect = true, source = "авто-подбор после молчания точек") }
                         return@runOnUiThread
                     }
                     updateEndpointNote()
@@ -8061,6 +8147,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.textStatus.setText(R.string.status_cancelled)
             return
         }
+        // Остановка уже запрошена — повторное нажатие не открывает окно заново, а говорит, что
+        // подбор останавливается (с 1.10.52.11). Раньше каждое нажатие открывало окно снова, и в
+        // журнале росла пачка «остановлен человеком» без единого старта между ними: так было и
+        // при нажатии кольца на упрощённом экране — оно жмёт btnStop через performClick(), а на
+        // выключенную после первой остановки кнопку это не смотрит (журнал 10.12 14:25: ×4).
+        if (cancelled.get()) {
+            binding.btnStop.isEnabled = false
+            binding.btnStop.setText(R.string.btn_stopping)
+            binding.textStatus.setText(R.string.status_stopping)
+            banner(getString(R.string.btn_stopping))
+            return
+        }
         // Флаг мог остаться от окна, которого на экране уже нет (сбой показа, чужой дизайн/тема):
         // тогда «Остановить» выглядело мёртвым — нажатие ничего не делало. Если окна нет, останавливаем
         // сразу (beta4-10.43, жалоба с vivo «начал подбор — не остановить»).
@@ -8091,7 +8189,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Остановить подбор прямо сейчас — то, что раньше делало нажатие кнопки. */
     private fun stopScanNow() {
         stopAskShown = false
-        cancelled.set(true)
+        // Повторное нажатие не повторяет остановку: одна строка в журнал — одна остановка.
+        val already = cancelled.getAndSet(true)
         engine.cancel()
         if (!uiReady()) return
         if (engine.running) {
@@ -8104,7 +8203,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.btnStop.visibility = View.GONE
             binding.textStatus.setText(R.string.status_cancelled)
         }
-        TunnelDebug.stage("подбор остановлен человеком")
+        if (!already) TunnelDebug.stage("подбор остановлен человеком")
     }
 
     private fun onSimpleOrbClick() {
@@ -9524,7 +9623,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             banner(getString(R.string.scan_preparing))
             tunnelHandler.post {
                 if (isFinishing || isDestroyed) return@post
-                startScan(autoConnect = true, mode = firstScanMode())
+                startScan(autoConnect = true, mode = firstScanMode(), source = "первый запуск")
             }
         }
 
@@ -11664,7 +11763,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 this,
                 onScan = {
                     showPage(TAB_START)
-                    startScan(autoConnect = true)
+                    startScan(autoConnect = true, source = "экран «Маршрут»")
                 },
                 onToggleSecond = {
                     val next = !prefs.secondExitOn
