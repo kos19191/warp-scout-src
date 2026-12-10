@@ -61,6 +61,23 @@ object NoiseMemory {
         synchronized(lock) { runCatching { file(context).delete() } }
     }
 
+    /** Все записи о шуме — для экрана «Память сетей» (1.10.52). */
+    fun events(context: Context): List<NoiseBook.Event> = synchronized(lock) { read(file(context)) }
+
+    /**
+     * Забыть всё про сеть [net] (экран «Память сетей», 1.10.52): убрать её записи, чтобы шум,
+     * замерзавший на забытой сети, не мешал другим сетям с похожим ключом.
+     */
+    fun forgetNet(context: Context, net: String) {
+        if (net.isBlank()) return
+        synchronized(lock) {
+            val target = file(context)
+            val events = read(target)
+            val kept = events.filterNot { it.net == net }
+            if (kept.size != events.size) write(target, kept)
+        }
+    }
+
     private fun file(context: Context): File = File(context.applicationContext.filesDir, FILE)
 
     private fun read(f: File): List<NoiseBook.Event> = runCatching {

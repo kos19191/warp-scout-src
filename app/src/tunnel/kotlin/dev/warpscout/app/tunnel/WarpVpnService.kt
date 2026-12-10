@@ -61,6 +61,7 @@ import dev.warpscout.core.tunnel.DataPlane
 import dev.warpscout.core.tunnel.ExitRouter
 import dev.warpscout.core.tunnel.PacketQueueIn
 import dev.warpscout.core.tunnel.SharedPacketOut
+import dev.warpscout.core.tunnel.TetherProbe
 import dev.warpscout.core.tunnel.TunDispatcher
 import dev.warpscout.core.tunnel.SocketUdpChannel
 import dev.warpscout.core.tunnel.AppExit
@@ -531,6 +532,14 @@ class WarpVpnService : VpnService() {
 
     /** Номер сессии TcpGuard для этого tun (см. TcpGuard.sessionBegin). Под замком [life]. */
     private var guardSession = 0L
+
+    /**
+     * Зонд раздачи этой сессии (с 1.10.52, бета) и его хук в TcpGuard: [TetherProbe] смотрит,
+     * попадает ли в tun трафик устройств за точкой доступа. Итог пишется в журнал при закрытии
+     * сессии (см. closeAll). Под замком [life].
+     */
+    private var tetherProbe: TetherProbe? = null
+    private var tetherProbeHook: ((ByteArray, Int, Int) -> Unit)? = null
 
     /** Ожидание повтора второго выхода (см. waitSecondRetry): включённый экран будит его раньше. */
     private val secondRetryLock = Object()
@@ -1367,6 +1376,31 @@ class WarpVpnService : VpnService() {
         }
         // Сессию уже закрыли, пока мы её начинали: писать сбросы в её tun нельзя.
         if (!guardMine) tcpGuard.sessionEnd(guardId)
+        // Зонд раздачи (1.10.52, бета): каждый пакет из tun проходит мимо зонда; чужой источник
+        // (не адрес самого tun) значит, что прошивка завернула в туннель трафик устройства за
+        // точкой доступа. Свои адреса — те же, что выставлены в builderFor выше.
+        runCatching {
+            val probeV6 = cfg.account.ipv6?.takeIf { cfg.enableIpv6Address && it.isNotBlank() }
+                ?: "fd00:5753:636f:7574::1/128".takeIf { primaryProton }
+            val probe = TetherProbe(
+                cfg.account.ipv4.substringBefore('/'),
+                probeV6?.substringBefore('/'),
+                isFullTunnel(cfg),
+            ) { line -> TunnelDebug.stage(line) }
+            val hook: (ByteArray, Int, Int) -> Unit = { b, o, l -> probe.observe(b, o, l) }
+            // Под тем же замком, под которым сессию закрывают: поздняя попытка хук не ставит.
+            synchronized(life) {
+                if (tun === pfd) {
+                    tetherProbe = probe
+                    tetherProbeHook = hook
+                    tcpGuard.packetProbe = hook
+                }
+            }
+            TunnelDebug.stage(
+                "зонд раздачи: слушаю (${if (isFullTunnel(cfg)) "весь трафик" else "раздельные маршруты"}); " +
+                    "интерфейсы: ${TetherProbe.interfacesLine()}"
+            )
+        }.onFailure { TunnelDebug.problem("зонд раздачи: не включился (${it.javaClass.simpleName})") }
         // Второй выход внутри WARP: его датаграммы — обычные пакеты основного туннеля (к адресу
         // своего сервера), а ответы сервера основной туннель отдаёт ему, а не в tun.
         val innerChannel = if (secondReady && secondPlan?.inner == true && secondPlan.local4 != null &&
@@ -5509,9 +5543,15 @@ class WarpVpnService : VpnService() {
         var s: DatagramSocket? = null
         var t: ParcelFileDescriptor? = null
         var g = 0L
+        var probe: TetherProbe? = null
         synchronized(life) {
             g = guardSession
             guardSession = 0L
+            probe = tetherProbe
+            tetherProbe = null
+            val hook = tetherProbeHook
+            tetherProbeHook = null
+            if (hook != null && tcpGuard.packetProbe === hook) tcpGuard.packetProbe = null
             d = dispatcher
             dispatcher = null
             p2 = plane2
@@ -5530,6 +5570,9 @@ class WarpVpnService : VpnService() {
             tun = null
         }
         runCatching { d?.stop() }
+        // Зонд раздачи (1.10.52): итог сессии — был ли в туннеле чужой трафик (точка доступа).
+        // Без чужих пакетов строка не нужна: их отсутствие читается по строке «зонд раздачи: слушаю».
+        probe?.let { if (it.foreign > 0) runCatching { TunnelDebug.stage(it.summary()) } }
         // Обход DPI в туннеле (с 1.10.49-beta3): итог сессии — сколько напрямую, сколько через туннель.
         (d?.tap as? DpiRelay)?.let { relay ->
             if (relay.opened.get() > 0 || relay.quicBlocked.get() > 0) runCatching { TunnelDebug.stage(relay.summary()) }

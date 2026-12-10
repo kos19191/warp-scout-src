@@ -74,6 +74,22 @@
     <string name="switch_scan_ipv6_endpoints">Проверять IPv6-адреса серверов WARP</string>
     <string name="scan_ipv6_endpoints_note">Дополнительно к IPv4 при следующем подборе, если у сети есть IPv6. Не управляет IPv6-адресом внутри туннеля. Свой список точек не меняется.</string>
 
+    <string name="btn_network_memory">Память сетей</string>
+    <string name="network_memory_note">Сети, для которых запомнены рабочие точки и шум. Список можно посмотреть, сети — переименовать или забыть.</string>
+    <string name="network_memory_title">Память сетей</string>
+    <string name="network_memory_empty">Пока пусто. Сеть запомнится после первого удачного подключения на ней.</string>
+    <string name="network_memory_intro">Приложение различает сети без доступа к местоположению: Wi-Fi — по адресу шлюза, мобильную — по коду оператора. Дайте сети имя, чтобы узнавать её.</string>
+    <string name="netmem_current">текущая сеть</string>
+    <string name="netmem_endpoint">Точка: %1$s</string>
+    <string name="netmem_frozen">Замерзает: %1$s</string>
+    <string name="netmem_works">Работает: %1$s</string>
+    <string name="netmem_rename">Переименовать</string>
+    <string name="netmem_rename_title">Имя сети</string>
+    <string name="netmem_rename_hint">Например: Дом, Работа, МТС</string>
+    <string name="netmem_delete">Забыть</string>
+    <string name="netmem_delete_confirm">Забыть сеть «%1$s»? Сотрутся запомненная точка и заметки о шуме на ней.</string>
+    <string name="netmem_any">любая</string>
+
     <string name="switch_status_icon">Показывать значок приложения сверху</string>
     <string name="switch_status_icon_note">Значок появится рядом с часами, пока туннель работает. Выключено — значок скрыт; системный значок VPN Android остаётся.</string>
 

@@ -61,20 +61,12 @@ object EndpointMemory {
                 all.remove(kind)
                 all[kind] = endpoint
             }
-            runCatching {
-                val dir = target.parentFile ?: return
-                dir.mkdirs()
-                val text = all.entries
-                    .toList()
-                    .takeLast(MAX_ENTRIES)
-                    .joinToString("\n") { (key, ep) -> "$key|$ep" } + "\n"
-                val tmp = File(dir, target.name + ".tmp")
-                tmp.writeText(text)
-                if (!tmp.renameTo(target)) {
-                    target.delete()
-                    if (!tmp.renameTo(target)) tmp.copyTo(target, overwrite = true)
-                }
+            while (all.size > MAX_ENTRIES) {
+                // Список сетей снова полон — вытесняем самую давнюю запись.
+                val eldest = all.keys.firstOrNull() ?: break
+                all.remove(eldest)
             }
+            writeAll(target, all)
         }
     }
 
@@ -97,16 +89,7 @@ object EndpointMemory {
                 }
             }
             if (!changed) return
-            runCatching {
-                val dir = target.parentFile ?: return
-                val text = all.entries.joinToString("\n") { (key, ep) -> "$key|$ep" } + "\n"
-                val tmp = File(dir, target.name + ".tmp")
-                tmp.writeText(text)
-                if (!tmp.renameTo(target)) {
-                    target.delete()
-                    if (!tmp.renameTo(target)) tmp.copyTo(target, overwrite = true)
-                }
-            }
+            writeAll(target, all)
         }
     }
 
@@ -115,8 +98,52 @@ object EndpointMemory {
         synchronized(lock) { runCatching { file(context).delete() } }
     }
 
+    /**
+     * Все запомненные пары «сеть → точка» — для экрана «Память сетей» (1.10.52). Порядок — от
+     * давних к свежим, как в файле.
+     */
+    fun entries(context: Context): Map<String, String> = synchronized(lock) { read(file(context)) }
+
+    /**
+     * Забыть сеть целиком (экран «Память сетей», 1.10.52): убрать её точный ключ, а если других
+     * сетей этого вида не осталось — и общий ключ вида («Wi-Fi»): он почти наверняка записан с
+     * этой сети, иначе после «забыть домашний Wi-Fi» его точка всё равно пробовалась бы первой на
+     * любом Wi-Fi.
+     */
+    fun forgetNet(context: Context, key: String) {
+        if (key.isBlank()) return
+        val kind = NetIdentity.kindPart(key)
+        synchronized(lock) {
+            val target = file(context)
+            val all = LinkedHashMap(read(target))
+            var changed = all.remove(key) != null
+            if (key.contains(NetIdentity.SEP) &&
+                all.keys.none { it != kind && it.startsWith(kind + NetIdentity.SEP) }
+            ) {
+                changed = all.remove(kind) != null || changed
+            }
+            if (changed) writeAll(target, all)
+        }
+    }
+
     private fun file(context: Context): File =
         File(context.applicationContext.filesDir, FILE)
+
+    /** Атомарная запись всей карты: через временный файл, чтобы чтение не увидело половину строки. */
+    private fun writeAll(target: File, all: Map<String, String>) {
+        runCatching {
+            val dir = target.parentFile ?: return
+            dir.mkdirs()
+            val text = if (all.isEmpty()) "" else
+                all.entries.joinToString("\n") { (key, ep) -> "$key|$ep" } + "\n"
+            val tmp = File(dir, target.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) tmp.copyTo(target, overwrite = true)
+            }
+        }
+    }
 
     private fun read(f: File): Map<String, String> = runCatching {
         if (!f.exists()) return@runCatching emptyMap()

@@ -1623,6 +1623,139 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     /**
+     * «Память сетей» (с 1.10.52): какие сети приложение различает и что на них запомнило — рабочую
+     * точку ([EndpointMemory]) и замерзающий шум ([NoiseMemory]). Сети можно переименовать
+     * («Дом», «Работа» — имя Wi-Fi без доступа к местоположению недоступно, поэтому по умолчанию
+     * показан ключ: шлюз или код оператора) и забыть по одной. Диалог перестраивается после каждого
+     * действия, поэтому список всегда актуален.
+     */
+    private fun showNetworkMemoryDialog() {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        /** Ключ сети человеческим языком: имя, если человек его дал, иначе вид и уточнение. */
+        fun displayName(key: String): String {
+            val named = NetworkNames.nameFor(this, key)
+            if (named.isNotEmpty()) return named
+            val kind = NetIdentity.kindPart(key)
+            val detail = key.substringAfter(NetIdentity.SEP, "")
+            return if (detail.isEmpty()) {
+                "$kind (${getString(R.string.netmem_any)})"
+            } else {
+                "$kind ${NetIdentity.SEP} $detail"
+            }
+        }
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.network_memory_title)
+            .setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setPositiveButton(R.string.close_label, null)
+            .create()
+
+        fun textLine(text: String, small: Boolean = false, topPad: Int = 2): TextView =
+            TextView(this).apply {
+                this.text = text
+                setPadding(dp(24), dp(topPad), dp(24), 0)
+                setTextAppearance(
+                    if (small) com.google.android.material.R.style.TextAppearance_Material3_BodySmall
+                    else com.google.android.material.R.style.TextAppearance_Material3_BodyMedium
+                )
+            }
+
+        fun rebuild() {
+            box.removeAllViews()
+            val endpoints = EndpointMemory.entries(this)
+            val noiseNets = NoiseMemory.events(this).map { it.net }.toSet()
+            val keys = (endpoints.keys + noiseNets).toMutableList()
+            if (keys.isEmpty()) {
+                box.addView(textLine(getString(R.string.network_memory_empty), topPad = 12))
+                return
+            }
+            box.addView(textLine(getString(R.string.network_memory_intro), small = true, topPad = 8))
+            val current = NetIdentity.currentKey(this)
+            keys.sortWith(
+                compareBy({ it != current }, { NetIdentity.kindPart(it) != NetIdentity.WIFI }, { it })
+            )
+            keys.forEachIndexed { index, key ->
+                if (index > 0) {
+                    box.addView(
+                        com.google.android.material.divider.MaterialDivider(this).apply {
+                            val m = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                            )
+                            m.topMargin = dp(8)
+                            m.bottomMargin = dp(4)
+                            layoutParams = m
+                        }
+                    )
+                }
+                var title = displayName(key)
+                if (key == current) title += " — " + getString(R.string.netmem_current)
+                box.addView(textLine(title, topPad = 8))
+                endpoints[key]?.let { ep ->
+                    box.addView(textLine(getString(R.string.netmem_endpoint, ep), small = true))
+                }
+                val frozen = runCatching { NoiseMemory.frozen(this, key) }.getOrDefault(emptySet())
+                if (frozen.isNotEmpty()) {
+                    box.addView(textLine(getString(R.string.netmem_frozen, frozen.joinToString(", ")), small = true))
+                }
+                runCatching { NoiseMemory.preferred(this, key) }.getOrNull()?.let { pref ->
+                    box.addView(textLine(getString(R.string.netmem_works, pref), small = true))
+                }
+                // Действия: переименовать (задать своё имя ключу) и забыть сеть целиком.
+                val actions = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(dp(16), 0, dp(16), dp(4))
+                }
+                val rename = com.google.android.material.button.MaterialButton(
+                    this, null, android.R.attr.borderlessButtonStyle
+                ).apply { setText(R.string.netmem_rename) }
+                val forget = com.google.android.material.button.MaterialButton(
+                    this, null, android.R.attr.borderlessButtonStyle
+                ).apply { setText(R.string.netmem_delete) }
+                rename.setOnClickListener {
+                    val input = android.widget.EditText(this).apply {
+                        setText(NetworkNames.nameFor(this@MainActivity, key))
+                        hint = getString(R.string.netmem_rename_hint)
+                        setSingleLine()
+                    }
+                    val holder = android.widget.FrameLayout(this).apply {
+                        setPadding(dp(20), dp(8), dp(20), 0)
+                        addView(input)
+                    }
+                    com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.netmem_rename_title)
+                        .setView(holder)
+                        .setPositiveButton(R.string.btn_save_plain) { _, _ ->
+                            NetworkNames.setName(this, key, input.text?.toString().orEmpty())
+                            rebuild()
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                }
+                forget.setOnClickListener {
+                    com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                        .setMessage(getString(R.string.netmem_delete_confirm, displayName(key)))
+                        .setPositiveButton(R.string.netmem_delete) { _, _ ->
+                            EndpointMemory.forgetNet(this, key)
+                            NoiseMemory.forgetNet(this, key)
+                            NetworkNames.clear(this, key)
+                            rebuild()
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                }
+                actions.addView(rename)
+                actions.addView(forget)
+                box.addView(actions)
+            }
+        }
+        rebuild()
+        dialog.show()
+    }
+
+    /**
      * Открыть «Настройки» на разделе [key]: раскрыть его и прокрутить так, чтобы [target] (иначе
      * заголовок раздела) встал к верху экрана. Прокручиваем после раскладки: только что раскрытый
      * раздел ещё не измерен, и до неё и место элемента, и длина страницы — прежние.
@@ -4162,6 +4295,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (isChecked == prefs.showStatusIcon) return@setOnCheckedChangeListener
             prefs.showStatusIcon = isChecked
             if (tunnel.active) tunnel.refreshNotification()
+        }
+        // «Память сетей» (1.10.52): тег вместо id — у разметки лимит android:id исчерпан.
+        binding.root.findViewWithTag<View>("btnNetworkMemory")?.setOnClickListener {
+            runCatching { showNetworkMemoryDialog() }
+                .onFailure { t -> TunnelDebug.error("память сетей: " + SafeMode.describe(t)) }
         }
         binding.editCustomDns.doAfterTextChanged { text ->
             val value = text?.toString()?.trim().orEmpty()

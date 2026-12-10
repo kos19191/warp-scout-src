@@ -2210,6 +2210,21 @@
                         android:text="@string/scan_ipv6_endpoints_note"
                         android:textAppearance="?attr/textAppearanceBodySmall" />
 
+                    <!-- «Память сетей» (1.10.52): тег вместо id — у activity_main.xml лимит id исчерпан. -->
+                    <com.google.android.material.button.MaterialButton
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:tag="btnNetworkMemory"
+                        android:text="@string/btn_network_memory" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/network_memory_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
                     <TextView
                         style="@style/SettingsSubHeader"
                         android:text="@string/section_junk" />

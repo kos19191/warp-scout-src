@@ -134,6 +134,15 @@ class TcpGuard(
     var sessionStart = 0L
         private set
 
+    /**
+     * Наблюдатель сырых пакетов, приходящих ИЗ tun (зонд раздачи, с 1.10.52). Вызывается на каждый
+     * пакет до разбора и фильтров, поэтому видит и UDP, который [up] пропускает мимо. null —
+     * наблюдателя нет (обычное состояние). Исключения наблюдателя гасятся: зонд не должен мешать
+     * трафику.
+     */
+    @Volatile
+    var packetProbe: ((p: ByteArray, off: Int, len: Int) -> Unit)? = null
+
     /** Куда писать сбросы — в tun текущей сессии. null — некуда (туннеля нет). */
     @Volatile
     private var output: ((ByteArray) -> Unit)? = null
@@ -392,6 +401,7 @@ class TcpGuard(
             while (true) {
                 val n = raw.read(b, off, len)
                 if (n <= 0) return n
+                runCatching { packetProbe?.invoke(b, off, n) }
                 val drop = try {
                     up(b, off, n)
                 } catch (e: Exception) {
