@@ -24,6 +24,12 @@ import java.util.concurrent.Executors
 data class KeySourceConfig(
     val mirrors: List<String> = MIRRORS,
     val timeoutMs: Int = 3500,
+    /**
+     * Потолок на все зеркала вместе (1.10.77). Пять зеркал опрашиваются одновременно, поэтому
+     * нормальный провал — один таймаут; бюджет страхует от «висящего» прокси, из-за которого
+     * подбор раньше молчал минутами.
+     */
+    val totalBudgetMs: Long = 12_000L,
     val requireIpv6: Boolean = false
 ) {
     companion object {
@@ -82,6 +88,16 @@ class KeySource(
     class AllMirrorsFailed(msg: String) : RuntimeException(msg)
 
     /**
+     * Отдельный тип для «сеть вообще недоступна» (1.10.77).
+     *
+     * Журнал `[17:57] → [18:01] → Эвристический режим → ArrayIndexOutOfBoundsException` с 4-минутным
+     * провалом означает не «нет ключа», а «зеркала даже не открылись»: в офисе с прокси, в сети с
+     * принудительным прокси без пароля приложения или при живом но нерабочем системном прокси запрос
+     * уходит в никуда. Раньше это тонуло в общей ошибке ключа; теперь причина называется прямо.
+     */
+    class NetworkUnavailable(msg: String) : RuntimeException(msg)
+
+    /**
      * Ключа WARP нет вовсе: ни свежего, ни из кеша, ни ручного. Без него туннель не поднять,
      * поэтому подбор останавливается с этим сообщением, а не уходит в «эвристики» (1.10.74).
      */
@@ -106,9 +122,23 @@ class KeySource(
             for (mirror in mirrors) {
                 done.submit(Callable { fetchFrom(mirror) })
             }
+            // Общий дедлайн (1.10.77). Раньше здесь стоял безусловный `done.take()`: если системный
+            // прокси «висит» (принял соединение и молчит), подбор ждал минутами — в журнале это
+            // выглядело как 4 минуты тишины между «Старт подбора» и «Эвристический режим».
+            // Теперь на все зеркала вместе отводится фиксированное время, и мы честно говорим, что не успели.
+            val deadline = System.nanoTime() + config.totalBudgetMs * 1_000_000L
             repeat(mirrors.size) {
+                val leftMs = (deadline - System.nanoTime()) / 1_000_000L
+                if (leftMs <= 0L) {
+                    errors.add("не дождались ответа за ${config.totalBudgetMs} мс (похоже на прокси, который не отвечает)")
+                    throw AllMirrorsFailed("зеркала не ответили: ${errors.joinToString("; ")}")
+                }
                 val future = try {
-                    done.take()
+                    done.poll(leftMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        ?: run {
+                            errors.add("не дождались ответа за ${config.totalBudgetMs} мс (похоже на прокси, который не отвечает)")
+                            throw AllMirrorsFailed("зеркала не ответили: ${errors.joinToString("; ")}")
+                        }
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw AllMirrorsFailed("опрос зеркал прерван")
@@ -166,10 +196,19 @@ class KeySource(
         } catch (e: Exception) {
             freshError = e
         }
+        // Сеть «не отвечает вообще» — отдельный диагноз, но только когда нет и кеша: кеш рабочий
+        // (ключ живёт, пока его не отозвали), поэтому при нём просто продолжаем без зеркал.
+        val looksOffline = store.load().isNullOrBlank() && isNetworkDown(freshError)
         // Ключ, вставленный руками, — это осознанный выбор пользователя: он важнее кеша и регистрации.
         manual?.let { return it }
         cached()?.let { return it }
         // Совсем ничего: пробуем официальную регистрацию Cloudflare (1.10.75).
+        if (looksOffline) {
+            throw NetworkUnavailable(
+                "зеркала ключей не открываются: похоже, нет доступа в интернет или мешает прокси. " +
+                    "Проверьте подключение к сети и настройки прокси, затем повторите подбор"
+            )
+        }
         registerOfficial()?.let { return it }
         throw AllMirrorsFailed(
             "нет ни свежего ключа (${freshError?.message?.take(160)}), ни кеша, ни официальной регистрации, ни ручного"
@@ -179,6 +218,23 @@ class KeySource(
     fun cached(): WarpAccount? = store.load()?.let { parseAccount(it, "cache") }
 
     companion object {
+
+        /**
+         * Похоже ли, что сеть недоступна целиком: таймаут/отказ соединения/DNS/неизвестный хост —
+         * по всем зеркалам, а не «сервер ответил ошибкой».
+         */
+        fun isNetworkDown(error: Throwable?): Boolean {
+            if (error == null) return false
+            val text = (error.message ?: "").lowercase()
+            if (text.isEmpty()) return false
+            val networkish = listOf(
+                "connection timed out", "timed out", "connect timed out", "unknownhost", "nodename nor servname",
+                "connection refused", "network is unreachable", "no route to host", "connection reset",
+                "proxy", "sslhandshake", "время ожидания", "не отвечает", "не открываются"
+            )
+            // Все зеркала провалились «сетевым» образом — значит, дело в сети, а не в самих зеркалах.
+            return networkish.any { text.contains(it) }
+        }
 
         /** Сколько зеркал опрашивать одновременно: их пять, лишние потоки не нужны. */
         private const val MAX_PARALLEL = 5
@@ -284,5 +340,30 @@ class KeySource(
         }
 
         fun looksLikeCurve25519(b64: String): Boolean = runCatching { Crypto.unBase64(b64).size == 32 }.getOrDefault(false)
+
+        /**
+         * Почему вставленный текст не годится как ключ (1.10.77) — для сообщения пользователю.
+         *
+         * Без этого человек видел либо «не разобрать», либо позже «ошибку подбора», хотя причина —
+         * обрезка строки (44 символа base64 → 32 байта; 43 или 45 — уже не ключ), лишние кавычки при
+         * копировании или случайные два ключа подряд одинаковой длины.
+         */
+        fun explainManualKey(text: String): String {
+            val trimmed = text.trim().trim('"', '\'').trim()
+            if (trimmed.isEmpty()) return "пусто — вставьте приватный ключ и PublicKey сервера"
+            val keys = Regex("""[A-Za-z0-9+/]{40,}={0,2}""").findAll(trimmed).map { it.value }.toList()
+            return when {
+                keys.isEmpty() ->
+                    "не нашли ни одного ключа base64. Нужны две строки по 44 символа (32 байта): приватный ключ устройства и PublicKey сервера"
+                keys.size == 1 ->
+                    "найден только один ключ. Нужны оба: приватный ключ (PrivateKey) и PublicKey сервера"
+                keys.any { !looksLikeCurve25519(it) } -> {
+                    val bad = keys.first { !looksLikeCurve25519(it) }
+                    "ключ «${bad.take(8)}…» длиной ${bad.length} символов не 32 байта. " +
+                        "Скорее всего, строка обрезана при копировании — ключ должен быть 44 символа base64"
+                }
+                else -> "ключи выглядят верно, но не удалось прочитать формат (JSON генератора или wg-конфиг тоже подходят)"
+            }
+        }
     }
 }

@@ -760,8 +760,11 @@ class DesktopController(
         }
         val account = dev.warpscout.core.keys.KeySource.parseManual(trimmed)
         if (account == null) {
-            appendLog("Ключ WARP не разобран: нужны приватный ключ и публичный ключ сервера (по 32 байта base64), JSON генератора или wg-конфиг", LogLevel.ERROR)
-            showBanner("Не удалось разобрать ключ: проверьте, что вставлены приватный ключ и PublicKey сервера", isError = true)
+            // 1.10.77: говорим конкретную причину (обрезанная строка, один ключ вместо двух, сборка JSON),
+            // а не общее «не разобрать» — раньше опечатка всплывала уже как «ошибка подбора».
+            val why = dev.warpscout.core.keys.KeySource.explainManualKey(trimmed)
+            appendLog("Ключ WARP не принят: $why", LogLevel.ERROR)
+            showBanner("Ключ WARP не принят: $why".take(300), isError = true)
             return
         }
         updateSettings { it.copy(manualWarpKey = trimmed) }
@@ -1177,6 +1180,20 @@ class DesktopController(
                 val shouldConnect = autoConnectAfter || (wasUp && !silentBackground) || (silentBackground && settings.autoApplyScheduled)
                 if (shouldConnect && bestConfText != null) {
                     connectActive()
+                }
+            } catch (e: KeySource.NetworkUnavailable) {
+                // 1.10.77: «нет сети/мешает прокси» — это не «нет ключа». Раньше оба случая выглядели
+                // одинаково и человек (у которого интернет есть) не понимал, что делать.
+                appendLog("Подбор остановлен: ${e.message}", LogLevel.ERROR)
+                appendLog(
+                    "Ключ WARP получить не удалось, но кеш пуст — поднимать нечего. " +
+                        "Проверьте: 1) интернет в браузере, 2) прокси (Настройки Windows → Сеть), " +
+                        "3) при необходимости вставьте ключ вручную в Настройках → «Ключ WARP».",
+                    LogLevel.WARN
+                )
+                _state.update { it.copy(scanning = false, scanStep = "Нет сети или прокси") }
+                if (!silentBackground) {
+                    showBanner("Нет доступа к зеркалам ключей — проверьте интернет и прокси", isError = true)
                 }
             } catch (e: KeySource.KeyUnavailable) {
                 // Без ключа WARP подбор невозможен в принципе: раньше это выглядело как
@@ -2097,6 +2114,22 @@ class DesktopController(
         false
     }
 
+    /**
+     * Подробная строка о памяти (1.10.77): «приложение ест ~300 МБ» — это не одна цифра.
+     *
+     * heap — объекты Java (журнал, кеши, списки); metaspace — классы (Compose/Skiko/JNA);
+     * direct/mapped — нативные буферы Skia/сетевых буферов, их JVM-профилировщики не показывают,
+     * а в диспетчере задач они видны как «память процесса». Поэтому считаем всё вместе.
+     */
+    fun logMemoryBreakdown() {
+        appendLog(memoryLine())
+        appendLog(
+            "Расшифровка: heap — данные приложения (журнал, кеши списков и ключей), " +
+                "metaspace — загруженные классы и иконки, direct/mapped — нативные буферы отрисовки и сети. " +
+                "Потолок heap задан в сборке (-Xmx448m), поэтому рост не бесконечен."
+        )
+    }
+
     fun clearLogs() {
         _state.update { it.copy(logs = ArrayDeque()) }
         runCatching { store.paths.logFile.writeText("") }
@@ -2613,7 +2646,20 @@ class DesktopController(
         val meta = runCatching {
             mb(java.lang.management.ManagementFactory.getMemoryMXBean().nonHeapMemoryUsage.used)
         }.getOrDefault(0L)
-        return "Память: heap $used/$committed МБ (потолок $max), metaspace $meta МБ, потоков ${Thread.activeCount()}"
+        val direct = runCatching {
+            val pool = java.lang.management.ManagementFactory.getPlatformMXBean(
+                com.sun.management.BufferPoolMXBean::class.java, "direct"
+            )
+            mb(pool.memoryUsed)
+        }.getOrDefault(0L)
+        val mapped = runCatching {
+            val pool = java.lang.management.ManagementFactory.getPlatformMXBean(
+                com.sun.management.BufferPoolMXBean::class.java, "mapped"
+            )
+            mb(pool.memoryUsed)
+        }.getOrDefault(0L)
+        return "Память: heap $used/$committed МБ (потолок $max), metaspace $meta МБ, " +
+            "direct $direct МБ, mapped $mapped МБ, потоков ${Thread.activeCount()}"
     }
 
     private fun appendLog(message: String, level: LogLevel = LogLevel.INFO) {

@@ -446,6 +446,12 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
                     modifier = Modifier.weight(1f)
                 ) { Text("Проверить фильтрацию") }
             }
+            // 1.10.77: «приложение ест ~300 МБ» нужно разложить на heap / metaspace / нативные буферы,
+            // а не гадать. Строка уходит в журнал вместе с потолком heap из сборки.
+            OutlinedButton(
+                onClick = { controller.logMemoryBreakdown(); controller.showBanner("Разбивка памяти добавлена в журнал") },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Показать расход памяти в журнале") }
             if (state.diagBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }

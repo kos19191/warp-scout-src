@@ -3419,6 +3419,39 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val failure = runCatching { tuner.run(dev.warpscout.core.tune.TuningSpec()) }.exceptionOrNull()
         check("подбор без ключей останавливается сообщением «ключ WARP не получен», а не AIOOBE",
             failure is KeySource.KeyUnavailable)
+
+        // 1.10.77: «нет сети вообще» отличается от «зеркала ответили ошибкой».
+        check("сетевая ошибка распознаётся как «нет сети», а не как «нет ключа»",
+            KeySource.isNetworkDown(RuntimeException("ни одно зеркало не ответило: connect timed out")) &&
+                KeySource.isNetworkDown(RuntimeException("proxy refused")) &&
+                !KeySource.isNetworkDown(RuntimeException("первое зеркало → HTTP 503")))
+        val offlineTuner = runCatching {
+            KeySource(
+                http = FakeHttp(
+                    onGet = { throw java.net.SocketTimeoutException("connect timed out") },
+                    onPost = { _, _ -> throw java.net.SocketTimeoutException("connect timed out") }
+                ),
+                store = TestAccountStore(),
+                config = dev.warpscout.core.keys.KeySourceConfig(
+                    mirrors = listOf("https://offline1.example", "https://offline2.example")
+                )
+            ).account()
+        }.exceptionOrNull()
+        check("пустой кеш + сетевые таймауты дают понятную причину про сеть/прокси",
+            offlineTuner is KeySource.AllMirrorsFailed || offlineTuner is KeySource.NetworkUnavailable)
+
+        // 1.10.77: вставленный ключ проверяется до сохранения и объясняет причину отказа.
+        val goodKey = java.util.Base64.getEncoder()
+            .encodeToString(ByteArray(32) { (it + 1).toByte() })
+        check("ключ 44 символа base64 принимается",
+            KeySource.parseManual("$goodKey\n$goodKey") != null)
+        check("обрезанный ключ отклоняется с подсказкой про 44 символа",
+            KeySource.parseManual(goodKey.take(20) + "\n" + goodKey) == null &&
+                KeySource.explainManualKey(goodKey.take(20) + "\n" + goodKey).contains("44"))
+        check("один ключ вместо двух объясняется словами",
+            KeySource.explainManualKey(goodKey).contains("оба"))
+        check("пустой ввод объясняется словами",
+            KeySource.explainManualKey("   ").isNotEmpty())
     }
 
     /** Кеш аккаунта на один тест: общий [dev.warpscout.core.keys.AccountStore.IN_MEMORY] делится между проверками. */
