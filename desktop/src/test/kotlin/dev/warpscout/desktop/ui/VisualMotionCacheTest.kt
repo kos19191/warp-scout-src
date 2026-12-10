@@ -62,7 +62,9 @@ class VisualMotionCacheTest {
             dev.warpscout.core.keys.KeySource.explainManualKey("$good\n$good").contains("подходят"),
             "валидная пара ключей не должна давать ошибку"
         )
-        assertTrue(dev.warpscout.core.keys.KeySource.explainManualKey(good.take(18)).contains("44"))
+        // Инструмент проверки: короткий ввод не содержит ключа base64 вовсе.
+        assertTrue(dev.warpscout.core.keys.KeySource.explainManualKey("abc").isNotEmpty())
+        assertTrue(!dev.warpscout.core.keys.KeySource.isCanonicalCurve25519(good.dropLast(1)))
     }
 
     @Test

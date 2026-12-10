@@ -360,8 +360,8 @@ class KeySource(
             if (!clean.endsWith("=") || clean.length != 44) return false
             val raw = runCatching { Crypto.unBase64(clean) }.getOrNull() ?: return false
             if (raw.size != 32) return false
-            // Последний символ без «=» кодирует всего 2 значащих бита. Если они не нулевые,
-            // под «=» спрятаны лишние данные — строка обрезана или склеена из двух ключей.
+            // Последний символ перед «=» кодирует всего 2 значащих бита: остальные 4 обязаны быть
+            // нулями. Иначе под «=» спрятаны лишние данные — строка обрезана или склеена из двух ключей.
             val tailBits = B64_ALPHABET.indexOf(clean[42])
             if (tailBits < 0 || (tailBits and 0x0F) != 0) return false
             val canonical = java.util.Base64.getEncoder().encodeToString(raw)
