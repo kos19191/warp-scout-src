@@ -1,0 +1,109 @@
+name: stable51-bugfix
+
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-append:
+    name: "Stable 1.10.51 bugfix из кода беты 1.10.52.11"
+    runs-on: ubuntu-latest
+    steps:
+      # Источник — ТЕКУЩАЯ ветка (в отличие от stable50-vpnfix, который доставал тег v1.10.50):
+      # весь нужный код уже в ней, патч лишь переводит сборку на стабильный канал.
+      - name: "Исходники ветки (код беты 1.10.52.11)"
+        uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: "Android SDK 35"
+        run: |
+          set -x
+          command -v sdkmanager || echo "sdkmanager not found in PATH"
+          sdkmanager --version || true
+          yes | sdkmanager --licenses >/tmp/sdk-licenses.log 2>&1 || echo "licenses rc=$?"
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/tmp/sdk-install.log 2>&1 || echo "install rc=$?"
+          tail -5 /tmp/sdk-install.log || true
+          ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms" || true
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: "Стабильный канал, версия 1.10.51.bugfix"
+        run: python3 tools/patch_stable51_bugfix.py .
+
+      # Release-вариант (R8 + shrinkResources) — как у бет с 1.10.52.9: меньше APK, плавнее кадры.
+      - name: "Сборка стабильного APK"
+        run: ./gradlew --no-daemon :app:assembleTunnelRelease
+
+      - name: "Пакет, версия и подпись готового APK"
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk -name '*tunnel*.apk' | head -1)"
+          [ -n "$APK" ] || { echo '::error::tunnel APK не найден'; exit 1; }
+          AAPT2="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/aapt2"
+          [ -x "$AAPT2" ] || AAPT2=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name aapt2 -type f | sort | tail -1)
+          BADGING=$("$AAPT2" dump badging "$APK")
+          PKG=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+          echo "пакет: $PKG"
+          # Стабильный канал — без «.beta»: иначе сборка не встанет поверх 1.10.51.
+          [ "$PKG" = "dev.warpscout.app.tunnel" ] || { echo "::error::ожидался dev.warpscout.app.tunnel, получен $PKG"; exit 1; }
+          VER=$(printf '%s\n' "$BADGING" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" | head -1)
+          echo "версия: $VER"
+          [ "$VER" = "1.10.51.bugfix" ] || { echo "::error::ожидалась 1.10.51.bugfix, получена $VER"; exit 1; }
+          # Подпись — закреплённый ключ: иначе обновление поверх не встанет на телефоне.
+          APKSIGNER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
+          [ -x "$APKSIGNER" ] || APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name apksigner -type f | sort | tail -1)
+          OUT=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$OUT" | grep -qi '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' \
+            || { echo '::error::APK подписан не закреплённым ключом'; exit 1; }
+          mkdir -p out
+          cp "$APK" out/WilyScout-1.10.51-bugfix.apk
+          (cd out && sha256sum WilyScout-1.10.51-bugfix.apk > SHA256SUMS-bugfix.txt)
+
+      - name: "Доложить в релиз v1.10.51, ничего не перезаписывая"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          RELEASE="repos/${GITHUB_REPOSITORY}/releases/tags/v1.10.51"
+          gh api "$RELEASE" >/dev/null
+          EXISTING=$(gh api "$RELEASE" --jq '[.assets[].name] | .[]')
+          for name in WilyScout-1.10.51-bugfix.apk SHA256SUMS-bugfix.txt; do
+            if printf '%s\n' "$EXISTING" | grep -Fxq "$name"; then
+              echo "::error title=asset collision::$name уже есть в релизе; перезапись запрещена"
+              exit 1
+            fi
+          done
+          gh release upload v1.10.51 out/WilyScout-1.10.51-bugfix.apk out/SHA256SUMS-bugfix.txt
+          gh api "$RELEASE" --jq '.body' > out/release-notes.md
+          if ! grep -Fq 'WilyScout-1.10.51-bugfix.apk' out/release-notes.md; then
+            cat >> out/release-notes.md <<'NOTES'
+
+          ---
+
+          **Исправленная сборка для ручной установки:** `WilyScout-1.10.51-bugfix.apk` (versionCode 239, в приложении видна как «1.10.51.bugfix»). Внутри — весь код беты 1.10.52.11 на стабильном канале: тот же пакет `dev.warpscout.app.tunnel` и тот же ключ подписи, поэтому ставится поверх 1.10.51 с сохранением настроек, точек и ключей. Кнопка «Проверить обновления» эту сборку не предлагает — установка ручная, открытием APK. Исходный `WilyScout-1.10.51.apk` сохранён.
+
+          Что нового относительно 1.10.51 — коротко:
+
+          - **Восстановление связи.** Обрыв «туннель есть, а данных нет» чинится за ~15–30 с вместо полутора минут; Telegram переезжает на второй выход за ~2 минуты вместо пяти и более.
+          - **Меньше ложных «сетевых блокировок».** Если все точки молчат, но меньше минуты назад одна работала, — контрольная попытка вместо мгновенного авто-подбора; отменённый вами подбор не перезапускается сам в ту же минуту; перебор мягче к только что сменившейся сети.
+          - **Подбор без зигзага.** Победившая точка применяется без лишнего перезапуска «A → B → снова A»; журнал подбора накапливается между запусками.
+          - **Скорость и плавность.** Сборка release (R8): APK почти вдвое меньше, запуск быстрее; анимация сетки идёт в такт экрану; экран не замирает при подборе и остановке туннеля.
+          - **Настройки.** Режим «как идут приложения» — явная кнопка; выбор выхода браузера и переключатели сайтов/списков сохраняются правильно; выбор «все приложения» честно спрашивает про ограничения; пояснение про Clone App.
+          - **«Мои конфиги».** Несколько профилей WARP с короткими именами, отдельный аккаунт или текущий ключ, выбор точек Wi-Fi/мобильной сети, ручной Endpoint, экспорт в файл или ZIP, выбор маршрутов (AllowedIPs).
+          - **Прочее.** WhatsApp проверяется по серверам приложения (автовыбор выхода больше не считает его сломанным); опциональный подбор IPv6-точек WARP (по умолчанию выключен); исправлено окно создания конфига.
+          NOTES
+            gh release edit v1.10.51 --notes-file out/release-notes.md
+          fi
+          gh release view v1.10.51 --json url,assets --jq '{url, assets: [.assets[].name]}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable51-bugfix
+          path: out/WilyScout-1.10.51-bugfix.apk
+          if-no-files-found: error

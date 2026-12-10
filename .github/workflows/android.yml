@@ -31,6 +31,10 @@ on:
         description: "Собрать точечное исправление разрешения VPN на стабильной основе 1.10.50"
         type: boolean
         default: false
+      stable51_bugfix:
+        description: "Собрать стабильную 1.10.51.bugfix из кода текущей беты и доложить в релиз v1.10.51"
+        type: boolean
+        default: false
       restore_releases:
         description: "Восстановить выбранные APK-релизы из CI: тег, run ID, полный SHA и необязательное имя артефакта; через запятую"
         required: false
@@ -48,8 +52,8 @@ permissions:
 jobs:
   core:
     name: "Ядро: самопроверка + интеграция с фейковым эндпоинтом"
-    # Восстановление релизов и отдельная сборка стабильного 1.10.50 не требуют основной бета-сборки.
-    if: (github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == '') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable50_vpnfix != 'true')
+    # Восстановление релизов и отдельные сборки стабильных фиксов не требуют основной бета-сборки.
+    if: (github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == '') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable50_vpnfix != 'true') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable51_bugfix != 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -223,7 +227,7 @@ jobs:
 
   apk:
     name: "APK"
-    if: (github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == '') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable50_vpnfix != 'true')
+    if: (github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == '') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable50_vpnfix != 'true') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable51_bugfix != 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -408,6 +412,14 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/stable50-vpnfix.yml
+    secrets: inherit
+
+  stable51_bugfix:
+    name: "Stable 1.10.51 bugfix"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.stable51_bugfix == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/stable51-bugfix.yml
     secrets: inherit
 
   # APK, который можно скачать одной ссылкой, а не искать в артефактах прогона.
