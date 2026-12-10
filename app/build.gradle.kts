@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Канал сборки задаётся отдельно от номера: 1.10.52.8 — именно бета.
+val betaChannel = true
+
 android {
     namespace = "dev.warpscout.app"
     compileSdk = 35
@@ -12,8 +15,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Beta4-10.2: tunneling panel saves exactly what is ticked (apps, lists, direct), no auto re-ticks.
-        versionCode = 234
-        versionName = "1.10.53-beta1"
+        versionCode = 235
+        versionName = "1.10.52.8"
         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
         // сборка стоит на телефоне. Локально — «local».
         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -26,13 +29,13 @@ android {
             "BUILD_REV",
             "\"" + (System.getenv("GITHUB_SHA")?.take(7) ?: "local") + "\""
         )
-        // Бета (с 1.10.44-beta1): версия вида «1.10.44-beta1». Ставится отдельным приложением рядом с
+        // Бета задаётся betaChannel независимо от versionName. Ставится отдельным приложением рядом с
         // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
         // пре-релизов и обычную версию на телефоне не трогает.
-        buildConfigField("boolean", "BETA", versionName.orEmpty().contains("-beta").toString())
+        buildConfigField("boolean", "BETA", betaChannel.toString())
     }
 
-    val beta = defaultConfig.versionName.orEmpty().contains("-beta")
+    val beta = betaChannel
 
     flavorDimensions += "mode"
     productFlavors {

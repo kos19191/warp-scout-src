@@ -285,12 +285,16 @@ jobs:
           [ -x "$AAPT2" ] || AAPT2=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name aapt2 -type f | sort | tail -1)
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
           EXPECTED=dev.warpscout.app.tunnel
-          if [[ "$VERSION" == *-beta* ]]; then EXPECTED=dev.warpscout.app.tunnel.beta; fi
+          if grep -qE '^val betaChannel = true$' app/build.gradle.kts; then EXPECTED=dev.warpscout.app.tunnel.beta; fi
           APK=$(find app/build/outputs/apk -name '*.apk' -print -quit)
           [ -n "$APK" ] || { echo "::error::APK не найден"; exit 1; }
           ACTUAL=$("$AAPT2" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
           echo "APK package: $ACTUAL; ожидался $EXPECTED"
           [ "$ACTUAL" = "$EXPECTED" ] || { echo "::error::Неверный идентификатор APK"; exit 1; }
+          BADGING=$("$AAPT2" dump badging "$APK")
+          ACTUAL_VERSION=$(printf '%s\n' "$BADGING" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" | head -1)
+          echo "APK version: $ACTUAL_VERSION; ожидалась $VERSION"
+          [ "$ACTUAL_VERSION" = "$VERSION" ] || { echo "::error::Неверная версия APK"; exit 1; }
 
       # Главная проверка подписи — по готовым APK, а не по файлу ключа: важно, чем подписан
       # именно тот файл, который человек скачает. Отпечаток закреплён: если он изменится,
@@ -463,7 +467,7 @@ jobs:
           # версия смотрит только на releases/latest (пре-релизы туда не попадают) и бету себе не ставит;
           # «пять последних» считает только теги версий vX.Y.Z — беты их не вытесняют.
           BETA=0
-          if [[ "$TAG" == *-beta* ]]; then BETA=1; fi
+          if grep -qE '^val betaChannel = true$' app/build.gradle.kts; then BETA=1; fi
           DRAFT=0
           if [[ "${INPUT_DRAFT:-false}" == "true" ]]; then DRAFT=1; fi
           # Черновик разрешён и для обычной версии (с 1.10.51): релиз можно собрать заранее и держать

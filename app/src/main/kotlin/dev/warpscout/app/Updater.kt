@@ -139,6 +139,10 @@ object Updater {
         return Check.Latest(currentVersion)
     }
 
+    // Исключение: эта бета имеет числовой тег по просьбе пользователя. Произвольные числовые
+    // теги не принимаем: это могут быть стабильные APK с другим applicationId.
+    private fun isBetaTag(tag: String): Boolean = tag.contains("-beta") || tag == "v1.10.52.8"
+
     private fun latestBetaFromApi(): Release {
         val body = runCatching { get("$API/releases?per_page=30", api = true) }.getOrElse {
             error("бета: GitHub API сейчас не отвечает (без входа — 60 запросов в час на адрес), попробуй позже")
@@ -148,7 +152,11 @@ object Updater {
         // отсортирован по дате создания, и пересборка старой беты (или публикация черновика из
         // прошлой недели) могла «перебить» свежую версию — приложение считало себя последним.
         val json = items
-            .filter { o -> o.str("tag_name").orEmpty().contains("-beta") && o.bool("draft") != true }
+            .filter { o ->
+                val tag = o.str("tag_name").orEmpty()
+                isBetaTag(tag) && o.bool("draft") != true &&
+                    (tag.contains("-beta") || o.bool("prerelease") == true)
+            }
             .maxWithOrNull { a, b -> compareBeta(a.str("tag_name").orEmpty(), b.str("tag_name").orEmpty()) }
             ?: error("бета: на странице релизов пока нет бета-версий")
         val tag = json.str("tag_name").orEmpty()
@@ -175,6 +183,7 @@ object Updater {
     private fun latestBetaFromWeb(): Release {
         val body = get("$WEB/releases.atom", api = false)
         val tags = Regex("""/releases/tag/(v[0-9][^"'<>\s?#&]*)""").findAll(body)
+            // Atom не сообщает prerelease: числовой тег не считаем бетой без проверки через API.
             .map { it.groupValues[1] }.filter { it.contains("-beta") }.distinct().toList()
         val tag = tags.maxWithOrNull { a, b -> compareBeta(a, b) } ?: error("бета: в ленте релизов нет бета-версий")
         val version = tag.removePrefix("v")
