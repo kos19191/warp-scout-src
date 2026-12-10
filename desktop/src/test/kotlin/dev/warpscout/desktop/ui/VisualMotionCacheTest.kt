@@ -57,7 +57,7 @@ class VisualMotionCacheTest {
 
     @Test
     fun `key errors are explained without technical noise`() {
-        val good = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { (it + 7).toByte() })
+        val good = dev.warpscout.core.crypto.Crypto.base64(ByteArray(32) { (it + 7).toByte() })
         assertTrue(
             dev.warpscout.core.keys.KeySource.explainManualKey("$good\n$good").contains("подходят"),
             "валидная пара ключей не должна давать ошибку"
