@@ -236,6 +236,9 @@ class KeySource(
             return networkish.any { text.contains(it) }
         }
 
+        /** Алфавит base64 (стандартный) — для проверки значащих бит последнего символа. */
+        private const val B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
         /** Сколько зеркал опрашивать одновременно: их пять, лишние потоки не нужны. */
         private const val MAX_PARALLEL = 5
 
@@ -348,14 +351,22 @@ class KeySource(
          *
          * Почему мало проверки размера: обрезанная на один символ строка (`43` символа вместо `44`)
          * по-прежнему даёт 32 байта — последний байт молча получается испорченным. Такой ключ
-         * принимался, а рукопожатие потом падало. Сравниваем с канонической перекодировкой.
+         * принимался, а рукопожатие потом падало. Здесь проверяем длину, «=», значащие биты
+         * последнего символа и точное совпадение с канонической перекодировкой.
          */
-        fun isCanonicalCurve25519(b64: String): Boolean = runCatching {
-            val raw = Crypto.unBase64(b64)
-            if (raw.size != 32) return@runCatching false
-            val canonical = java.util.Base64.getEncoder().encodeToString(raw).trimEnd('=')
-            canonical == b64.trim().trim('"', '\'').filter { !it.isWhitespace() }.trimEnd('=')
-        }.getOrDefault(false)
+        fun isCanonicalCurve25519(b64: String): Boolean {
+            val clean = b64.trim().trim('"', '\'').filter { !it.isWhitespace() }
+            // WireGuard-ключи — ровно 256 бит: 32 байта, то есть 43 символа base64 плюс «=».
+            if (!clean.endsWith("=") || clean.length != 44) return false
+            val raw = runCatching { Crypto.unBase64(clean) }.getOrNull() ?: return false
+            if (raw.size != 32) return false
+            // Последний символ без «=» кодирует всего 2 значащих бита. Если они не нулевые,
+            // под «=» спрятаны лишние данные — строка обрезана или склеена из двух ключей.
+            val tailBits = B64_ALPHABET.indexOf(clean[42])
+            if (tailBits < 0 || (tailBits and 0x0F) != 0) return false
+            val canonical = java.util.Base64.getEncoder().encodeToString(raw)
+            return canonical == clean
+        }
 
         /**
          * Почему вставленный текст не годится как ключ (1.10.77) — для сообщения пользователю.
@@ -375,8 +386,9 @@ class KeySource(
                     "найден только один ключ. Нужны оба: приватный ключ (PrivateKey) и PublicKey сервера"
                 // Валидной считается пара, где хотя бы один вариант строки канонический
                 // (на случай лишних пробелов/переносов при вставке).
-                keys.all { !isCanonicalCurve25519(it) } -> {
-                    val bad = keys.first { !looksLikeCurve25519(it) }
+                keys.any { !isCanonicalCurve25519(it) } -> {
+                    // Показываем именно испорченную строку: так видно, что обрезана одна из двух.
+                    val bad = keys.firstOrNull { !isCanonicalCurve25519(it) }?.trimEnd('=') ?: keys.first()
                     "ключ «${bad.take(8)}…» длиной ${bad.length} символов не 32 байта. " +
                         "Скорее всего, строка обрезана при копировании — ключ должен быть 44 символа base64"
                 }
