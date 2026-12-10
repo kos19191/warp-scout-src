@@ -66,17 +66,27 @@ jobs:
           cp "$APK" out/WilyScout-1.10.51.1.apk
           (cd out && sha256sum WilyScout-1.10.51.1.apk > SHA256SUMS.txt)
 
+      # Сначала артефакт: если шаг релиза упадёт, APK останется в прогоне для ручной публикации.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable51-bugfix
+          path: out/WilyScout-1.10.51.1.apk
+          if-no-files-found: error
+
       # Отдельный релиз v1.10.51.1 с флагом Latest: «Проверить обновления» в 1.10.51 смотрит
       # releases/latest, видит «1.10.51.1» > «1.10.51» и предлагает скачать — обновление из
       # приложения. Тег создаётся самим релизом (события push для тега не возникает, сборка
-      # по тегу v* не перезапускается).
+      # по тегу v* не перезапускается). Ошибки gh дублируем аннотациями: blob-логи прогона
+      # извне не читаются.
       - name: "Релиз v1.10.51.1 (Latest) с APK и контрольной суммой"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          err() { echo "::error title=stable51::${1:0:180}"; }
+          note() { echo "::notice title=stable51::${1:0:180}"; }
           if gh release view v1.10.51.1 >/dev/null 2>&1; then
-            echo "::error title=release exists::v1.10.51.1 уже существует; пересборка под тем же номером запрещена"
+            err "релиз v1.10.51.1 уже существует — пересборка под тем же номером запрещена"
             exit 1
           fi
           cat > out/release-notes.md <<'NOTES'
@@ -103,13 +113,20 @@ jobs:
 
           **Требования.** Android 8.0 и новее. При первом подключении система спросит разрешение на VPN, на Android 13 и новее — ещё на уведомления. Сборка подписана debug-ключом: для установки из файла, не для магазина приложений.
           NOTES
-          gh release create v1.10.51.1 --title "WilyScout 1.10.51.1" --notes-file out/release-notes.md \
-            --target "${{ github.sha }}" --latest \
-            out/WilyScout-1.10.51.1.apk out/SHA256SUMS.txt
-          gh release view v1.10.51.1 --json url,isLatest,assets --jq '{url, isLatest, assets: [.assets[].name]}'
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: stable51-bugfix
-          path: out/WilyScout-1.10.51.1.apk
-          if-no-files-found: error
+          wc -c out/release-notes.md out/WilyScout-1.10.51.1.apk out/SHA256SUMS.txt 2>/tmp/wc.err || {
+            while IFS= read -r line; do err "файлы: $line"; done < /tmp/wc.err
+            exit 1
+          }
+          note "создаю релиз (target ${GITHUB_SHA:0:7})"
+          if ! gh release create v1.10.51.1 --title "WilyScout 1.10.51.1" \
+                 --notes-file out/release-notes.md --target "$GITHUB_SHA" \
+                 out/WilyScout-1.10.51.1.apk out/SHA256SUMS.txt 2>/tmp/create.err; then
+            while IFS= read -r line; do err "create: $line"; done < /tmp/create.err
+            exit 1
+          fi
+          ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/v1.10.51.1" --jq .id) \
+            || { err "релиз создан, но не читается по тегу"; exit 1; }
+          # Latest — явно через API: флаг --latest у gh разных версий ведёт себя по-разному.
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/$ID" -F make_latest=true >/dev/null \
+            || err "make_latest=true не сработал — проверьте флаг Latest вручную"
+          gh release view v1.10.51.1 --json url,assets --jq '{url, assets: [.assets[].name]}' || true
