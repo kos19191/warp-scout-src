@@ -18,6 +18,18 @@ import java.util.concurrent.TimeUnit
 interface UdpChannel {
     fun send(packet: ByteArray)
     fun receive(): ByteArray?
+
+    /**
+     * Прочитать датаграмму прямо в [buf]; вернуть длину или 0 при таймауте.
+     * Реализация по умолчанию — через [receive]: тестовые/виртуальные каналы могут не
+     * поддерживать запись в чужой буфер, и им достаточно старого метода.
+     */
+    fun receiveInto(buf: ByteArray): Int {
+        val packet = receive() ?: return 0
+        val n = minOf(packet.size, buf.size)
+        System.arraycopy(packet, 0, buf, 0, n)
+        return n
+    }
     fun close()
 }
 
@@ -42,6 +54,11 @@ class SocketUdpChannel(
     private val txPacket = java.net.DatagramPacket(ByteArray(1), 0)
 
     init {
+        // Буферы сокета побольше (с 1.10.49-beta1, как в версии для компьютера): при одновременной
+        // загрузке медиа пакеты приходят пачками, и маленький буфер их терял. Система ограничит
+        // своим максимумом.
+        runCatching { socket.receiveBufferSize = 4 * 1024 * 1024 }
+        runCatching { socket.sendBufferSize = 4 * 1024 * 1024 }
         if (!socket.isConnected) socket.connect(InetSocketAddress(endpoint.host, endpoint.port))
         socket.soTimeout = timeoutMs
     }
@@ -54,13 +71,26 @@ class SocketUdpChannel(
     }
 
     override fun receive(): ByteArray? = try {
-        rxPacket.setLength(rxBuf.size)
-        socket.receive(rxPacket)
-        // Копия нужна: буфер приёма переиспользуется, а расшифровка идёт уже после возврата.
-        // Но это одна копия размера пакета вместо 64 КБ мусора на каждый пакет.
-        rxPacket.data.copyOfRange(0, rxPacket.length)
+        val n = receiveInto(rxBuf)
+        if (n <= 0) null else rxBuf.copyOf(n)
     } catch (e: java.net.SocketTimeoutException) {
         null
+    }
+
+    /**
+     * Читает датаграмму прямо в [buf] и возвращает её длину (0 — таймаут).
+     *
+     * Зачем: раньше каждая входящая датаграмма копировалась в новый массив, хотя следующий шаг
+     * (расшифровка) умеет работать по диапазону. На канале 100 Мбит/с это около 8000 лишних
+     * массивов в секунду; приём — основной путь загрузки, поэтому копию убрали.
+     */
+    override fun receiveInto(buf: ByteArray): Int = try {
+        rxPacket.setLength(0)
+        rxPacket.data = buf
+        socket.receive(rxPacket)
+        rxPacket.length
+    } catch (e: java.net.SocketTimeoutException) {
+        0
     }
 
     override fun close() {
@@ -116,6 +146,38 @@ class DataPlane(
      * цифр — ровно то, чем мы занимались до сих пор.
      */
     private val vitals: (() -> String)? = null,
+    /**
+     * «Похоже, сессия молчит» — мягкий сигнал (см. [StallDetector.isSuspect]): ушло несколько
+     * пакетов, а в ответ за 15 с ничего. Сам туннель не рвём: сверху по нему проверяют связь
+     * настоящим запросом и переподключаются, только если и он не прошёл.
+     */
+    private val onSuspect: ((String) -> Unit)? = null,
+    /**
+     * Ждать, пока в tun появятся данные (до N мс): true — есть что читать. null — прежняя пауза
+     * 20 мс между пустыми чтениями.
+     *
+     * Зачем. Дескриптор tun неблокирующий, и пустое чтение раньше означало «поспать 20 мс и
+     * попробовать снова» — 50 пробуждений в секунду даже в полной тишине: ночью это 110 с
+     * процессора (Диагностика-8). Сервис передаёт сюда `poll()` по дескриптору tun: поток спит,
+     * пока не придёт пакет, и просыпается сразу, когда он пришёл.
+     */
+    private val tunReady: ((Long) -> Boolean)? = null,
+    /**
+     * Свежую сессию без данных признавать мёртвой быстрее (с 1.10.44-beta3, см.
+     * [StallDetector.isFreshDead]): сервис включает это для второго выхода — там следующий сервер
+     * ждёт в списке, а TikTok без второго выхода стоит без интернета.
+     */
+    private val freshStall: Boolean = false,
+    /**
+     * Через сколько молчания признавать сессию мёртвой (по умолчанию [StallDetector.WINDOW_MS]).
+     *
+     * Меняют только те выходы, где ошибка дешева: второй выход Double-Hop при обрыве просто
+     * возвращает трафик в WARP, а 45 с ожидания пользователь воспринимает как «интернета нет»
+     * (журнал 07.12: 21:27 и 21:53 — по 45 с тишины, потом «Второй выход отключился»).
+     */
+    private val stallWindowMs: Long = StallDetector.WINDOW_MS,
+    /** Сколько пакетов должно уйти без ответа для решения о смерти (по умолчанию [StallDetector.MIN_PACKETS]). */
+    private val stallMinPackets: Int = StallDetector.MIN_PACKETS,
     private val log: (String) -> Unit = {},
     /**
      * Зовётся, когда сокет перестал отправлять пакеты (ENETUNREACH/EPERM после смены сети или
@@ -143,6 +205,11 @@ class DataPlane(
     var failureReason: String? = null
         private set
 
+    /** Сессию остановило правило «свежая, а данных нет» ([freshStall]): сервер их не пропускает. */
+    @Volatile
+    var freshDead: Boolean = false
+        private set
+
     /** Сколько раз сессия успешно пересогласовывалась после старта. */
     @Volatile
     var rekeyCount: Int = 0
@@ -161,6 +228,27 @@ class DataPlane(
     @Volatile
     var bytesDown: Long = 0L
         private set
+
+    /**
+     * Сколько ответов пришло на пробу данных ([sendDataProbe]). По ним сервис решает, работает ли
+     * точка: рукопожатие само по себе этого не доказывает (журнал 22.11: «вверх 5542, вниз 0»).
+     */
+    @Volatile
+    var probeReplies: Int = 0
+        private set
+
+    /** За сколько пришёл первый ответ на пробу данных, мс (-1 — ещё не пришёл). */
+    @Volatile
+    var probeReplyMs: Long = -1L
+        private set
+
+    /** Порт и номер запроса последней пробы: по ним её ответ отличается от трафика приложений. */
+    @Volatile
+    private var probePort: Int = 0
+    @Volatile
+    private var probeTxId: Int = -1
+    @Volatile
+    private var probeSentAt: Long = 0L
 
     @Volatile
     private var sessionStartedAt: Long = 0L
@@ -204,8 +292,26 @@ class DataPlane(
     @Volatile
     private var stallReported: Boolean = false
 
+    /** О подозрении — тоже один раз на поток пакетов без ответа (сбрасывается любым ответом). */
+    @Volatile
+    private var suspectReported: Boolean = false
+
     /** Сколько раз подряд не удалось пересогласовать сессию (rekey). */
     private var rekeyFailures = 0
+
+    /** Про «rekey не проходит, а данные идут» уже написали — до следующего удачного rekey молчим. */
+    private var slowRekeySaid = false
+
+    /**
+     * Будильник таймера (с 1.10.40). Таймер спит до ближайшего события, в тишине — до минуты. Если
+     * трафик пошёл после простоя, а сессия уже старше [NetSettings.rekeyAfterMs], отправитель будит
+     * его: rekey идёт в фоне по старой, ещё действующей сессии, а не на отправителе (раньше
+     * отправитель сам ждал рукопожатия, и все пакеты стояли — на H/H+ по 2,6 с каждые 5 с).
+     */
+    private val timerWake = Object()
+    private var timerKicked = false
+    @Volatile
+    private var timerSleepingIdle = false
 
     /** Сколько раз ПОДРЯД не удалось отправить пакет: несколько подряд = сеть ушла. */
     private val sendFailures = java.util.concurrent.atomic.AtomicInteger(0)
@@ -215,6 +321,14 @@ class DataPlane(
     private var session: Wg.Session? = null
     private var peerIndex: Int = 0
     private var localIndex: Int = 0
+
+    /**
+     * Прежняя сессия — для приёма после rekey (с 1.10.49-beta1, как в версии для компьютера): сервер
+     * ещё одно RTT шлёт пакеты в старую сессию, пока до него не дойдёт наш первый пакет новой. Раньше
+     * они терялись — каждые две минуты короткий провал, на котором и спотыкался Telegram.
+     */
+    private var prevSession: Wg.Session? = null
+    private var prevLocalIndex: Int = 0
 
     /** Ответы на наши инициации (тип 2/3): один читатель — сюда, ожидающий — оттуда. */
     private val handshakeInbox = LinkedBlockingQueue<ByteArray>(16)
@@ -238,6 +352,50 @@ class DataPlane(
 
     /** Возраст текущей сессии: по нему видно, жива ли она вообще. */
     fun sessionAgeMs(): Long = if (sessionStartedAt == 0L) 0 else System.currentTimeMillis() - sessionStartedAt
+
+    /**
+     * Пустой keepalive вне расписания — для дозора сервиса.
+     *
+     * Дозор проверяет соседние точки нашим же ключом, но со своего сокета. Сервер WireGuard вправе
+     * принять такую инициацию за «роуминг» и слать данные туда, откуда она пришла (сокет пробы уже
+     * закрыт). Один транспортный пакет текущей сессии сразу после пробы возвращает адрес на место.
+     * Нет сессии или туннель остановлен — ничего не делаем. Следующий плановый keepalive от этого
+     * только сдвигается, лишних пробуждений радио нет.
+     */
+    fun keepaliveNow() {
+        if (stopped || !handshakeOk) return
+        runCatching { sendKeepalive() }
+    }
+
+    /**
+     * Проба данных: DNS-запрос к 1.1.1.1 прямо в сессию, мимо tun и маршрутов телефона (см.
+     * [DataProbe]). Ответ не уходит в tun, а считается в [probeReplies].
+     *
+     * Зачем мимо tun: в раздельном режиме и с «только выбранными приложениями» запрос из сокета мог
+     * пойти мимо туннеля и «доказать» связь, которой нет. Здесь пакет шифруется текущей сессией —
+     * ответ на него приходит, только если данные через эту точку действительно идут.
+     *
+     * @return false — сессии нет (туннель не поднят или остановлен), проба не ушла.
+     */
+    fun sendDataProbe(): Boolean {
+        if (stopped || !handshakeOk) return false
+        val src = DataProbe.ipv4Of(config.account.ipv4) ?: DataProbe.ipv4Of("172.16.0.2") ?: return false
+        val port = DataProbe.randomPort(Crypto.random)
+        val txId = Crypto.random.nextInt(0x10000)
+        val query = DataProbe.dnsQuery(src, port, txId)
+        val pkt = synchronized(lock) {
+            val s = session ?: return false
+            val (bytes, next) = Wg.buildTransport(peerIndex, s, query)
+            session = next
+            bytes
+        }
+        // Порт и номер — до отправки: ответ может прийти раньше, чем вернётся send().
+        probeTxId = txId
+        probePort = port
+        probeSentAt = System.currentTimeMillis()
+        sendTracked(pkt)
+        return true
+    }
 
     /**
      * Пересогласование по требованию: «сессия старая, но трафика не было — не буди радио зря».
@@ -334,6 +492,7 @@ class DataPlane(
             burstPackets = 0
             burstStartAt = 0L
             stallReported = false
+            suspectReported = false
             val type = if (pkt.size >= 4) Crypto.readLe32(pkt, 0) else -1
             when (type) {
                 // Ответ на инициацию (в том числе на rekey) или cookie reply — отдаём ожидающему.
@@ -363,7 +522,13 @@ class DataPlane(
         val n = sendFailures.incrementAndGet()
         val name = error.javaClass.simpleName
         if (n == 1) log("отправка не удалась: $name: ${error.message}")
-        if (n >= 5) {
+        // «Сеть недоступна» — не потеря пакета, а смена сети (Wi-Fi → мобильная, слетел маршрут):
+        // ждать ещё четыре неудачи незачем, за это время пользователь успевает решить, что VPN сломан
+        // (порт beta4-10.47). Наверху это переподключение.
+        val unreachable = error.message?.contains("ENETUNREACH", ignoreCase = true) == true ||
+            error.message?.contains("Network is unreachable", ignoreCase = true) == true ||
+            error.message?.contains("EPERM", ignoreCase = true) == true
+        if (unreachable || n >= 5) {
             sendFailures.set(0)
             val reason = "сокет не отправляет пакеты ($name) — похоже, сменилась сеть"
             log(reason)
@@ -374,12 +539,26 @@ class DataPlane(
     private fun deliver(pkt: ByteArray) {
         val plain = synchronized(lock) {
             val s = session ?: return
-            val idx = localIndex
-            val opened = Wg.openTransport(pkt, idx, s) ?: return
-            session = opened.second
-            opened.first
+            val opened = Wg.openTransport(pkt, localIndex, s)
+            if (opened != null) {
+                session = opened.second
+                opened.first
+            } else {
+                val ps = prevSession ?: return
+                val old = Wg.openTransport(pkt, prevLocalIndex, ps) ?: return
+                prevSession = old.second
+                old.first
+            }
         }
         if (plain.isEmpty()) return
+        // Ответ на нашу пробу данных — не для приложений: считаем его и в tun не пишем. Иначе
+        // система ответила бы на него «порт закрыт», и этот ответ ушёл бы обратно в туннель.
+        val port = probePort
+        if (port != 0 && DataProbe.isReply(plain, port, probeTxId)) {
+            if (probeReplyMs < 0L) probeReplyMs = (System.currentTimeMillis() - probeSentAt).coerceAtLeast(0L)
+            probeReplies += 1
+            return
+        }
         try {
             tunOutput.write(plain)
             tunOutput.flush()
@@ -431,7 +610,11 @@ class DataPlane(
 
         sendOne()
         nextSendAt = startedAt + spacing
-        var deadline = startedAt + spacing * (attempts - 1) + settings.timeoutMs
+        // Пересогласование ждёт дольше подъёма (с 1.10.40, см. NetSettings.rekeyWaitMs): старая сессия
+        // ещё действует, а ответ, пришедший после конца окна, пропал бы — новое окно ждёт уже свои
+        // инициации. При подъёме окно прежнее: молчащую точку надо менять быстро.
+        val waitMs = if (initial) settings.timeoutMs.toLong() else maxOf(settings.timeoutMs.toLong(), settings.rekeyWaitMs)
+        var deadline = startedAt + spacing * (attempts - 1) + waitMs
         while (!stopped && System.currentTimeMillis() < deadline) {
             val now = System.currentTimeMillis()
             if (sent < attempts && now >= nextSendAt) {
@@ -444,7 +627,12 @@ class DataPlane(
                     // журнале здесь стояло «5 инициаций за 17946 мс без ответа» — 15 секунд
                     // тишины на ровном месте, и всё это время сессия не годилась для трафика.
                     // Три секунды сверх последней отправки — запас на самый медленный RTT.
-                    val tail = System.currentTimeMillis() + maxOf(3_000L, spacing * 2)
+                    // То же и для rekey (1.10.51-beta4-10.10): в журнале было «rekey ждал
+                    // 59 410 мс» — почти минута без интернета при авто-переподключении.
+                    // Для rekey сверх этого даём 15 секунд: окно вдвое длиннее, и ответ на уже
+                    // отправленные инициации может прийти с задержкой сети — но не минуту.
+                    val tail = System.currentTimeMillis() +
+                        maxOf(3_000L, spacing * 2) + if (initial) 0L else 15_000L
                     if (tail < deadline) deadline = tail
                 }
             }
@@ -521,6 +709,13 @@ class DataPlane(
 
     private fun install(s: Wg.Session, peer: Int, local: Int, initial: Boolean) {
         synchronized(lock) {
+            if (!initial && session != null) {
+                prevSession = session
+                prevLocalIndex = localIndex
+            } else {
+                prevSession = null
+                prevLocalIndex = 0
+            }
             session = s
             peerIndex = peer
             localIndex = local
@@ -551,8 +746,14 @@ class DataPlane(
     private fun rekey(force: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
         if (!force && now - lastRekeyAttemptAt < settings.rekeyRetryMs) return false
+        // Какая сессия была, когда решили пересогласовать. Таймер и отправитель могут решить это
+        // одновременно: один делает handshake, второй ждёт замка — и раньше, дождавшись, делал
+        // второй handshake подряд (Диагностика-8: 03:28:27 и 07:18:22, два rekey с разницей
+        // 0,12 с). Если сессию за это время уже сменили, она свежая, и второй handshake не нужен.
+        val sessionAtCall = sessionStartedAt
         return synchronized(rekeyLock) {
             if (stopped) return@synchronized false
+            if (sessionStartedAt != sessionAtCall) return@synchronized true
             val again = System.currentTimeMillis()
             if (!force && again - lastRekeyAttemptAt < settings.rekeyRetryMs) return@synchronized false
             lastRekeyAttemptAt = again
@@ -573,6 +774,10 @@ class DataPlane(
             // ближайшего события (keepalive или rekey), то есть просыпаемся раз в 25–60 секунд.
             // Для батареи это разница между «процесс постоянно на процессоре» и «спит».
             val now = System.currentTimeMillis()
+            // Статистика — в начале каждого пробуждения. Раньше она стояла в конце цикла, куда
+            // ветки rekey и простоя не доходят (`continue`): при живом трафике первая строка
+            // появилась только через 1 ч 43 мин и была подписана «за 5 мин» (Диагностика-8).
+            logStatsIfDue(now)
             val age = if (sessionStartedAt == 0L) 0 else now - sessionStartedAt
             val keepaliveSeconds = config.persistentKeepalive ?: 0
             val nextKeepaliveAt = if (keepaliveSeconds > 0) {
@@ -595,7 +800,7 @@ class DataPlane(
             if (now < nextEvent) {
                 val sleep = (nextEvent - now).coerceIn(250L, 60_000L)
                 try {
-                    Thread.sleep(sleep)
+                    sleepTimer(sleep)
                 } catch (e: InterruptedException) {
                     return
                 }
@@ -607,19 +812,22 @@ class DataPlane(
                 // попросит пересогласование сам (см. tunToUdp).
                 warnedExpiry = false
                 val sleep = (nextKeepaliveAt - now).coerceIn(250L, 60_000L)
+                timerSleepingIdle = true
                 try {
-                    Thread.sleep(sleep)
+                    sleepTimer(sleep)
                 } catch (e: InterruptedException) {
                     return
+                } finally {
+                    timerSleepingIdle = false
                 }
                 continue
             }
 
             if (age >= settings.rekeyAfterMs && now - lastAttemptAt >= settings.rekeyRetryMs) {
                 lastAttemptAt = now
-                if (age >= 180_000 && !warnedExpiry) {
+                if (age >= settings.rejectAfterMs && !warnedExpiry) {
                     warnedExpiry = true
-                    log("сессия старше 180 с — сервер её уже мог выбросить, пересогласовываю")
+                    log("сессия старше ${settings.rejectAfterMs / 1000} с — сервер её уже мог выбросить, пересогласовываю")
                 }
                 if (!rekey(force = true)) {
                     lastRekeyFailure = failureReason ?: "rekey не удался"
@@ -627,15 +835,35 @@ class DataPlane(
                     log("rekey не удался: ${lastRekeyFailure}")
                     // Два провала пересогласования подряд — сессия мертва, хотя туннель числится
                     // поднятым. Именно так выглядит «подключено, но ничего не открывается».
+                    //
+                    // Но не тогда, когда сервер, пока мы ждали ответа на rekey, слал данные по нынешней
+                    // сессии, а она ещё не просрочена (с 1.10.40): путь жив, просто ответ идёт дольше
+                    // окна — так бывает на H/H+ под нагрузкой. Раньше такой туннель рвали (журнал 23.11,
+                    // 15:13 и 15:50), а переподъём на медленной сети стоил секунды и обрыв всех
+                    // соединений. Просроченную сессию сервер уже не примет — тогда рвём, как раньше.
                     if (rekeyFailures >= 2) {
-                        rekeyFailures = 0
-                        val reason = "сессия не пересогласовывается: $lastRekeyFailure"
-                        log(reason)
-                        onFatal?.invoke(reason)
+                        val after = System.currentTimeMillis()
+                        val alive = lastRxAt >= now
+                        val sessionAge = if (sessionStartedAt == 0L) 0L else after - sessionStartedAt
+                        if (alive && sessionAge < settings.rejectAfterMs) {
+                            if (!slowRekeySaid) {
+                                slowRekeySaid = true
+                                log(
+                                    "rekey не проходит ($rekeyFailures раза подряд), но данные по нынешней сессии идут — " +
+                                        "сеть медленная, туннель не рву: пробую ещё, пока сессии нет ${settings.rejectAfterMs / 1000} с"
+                                )
+                            }
+                        } else {
+                            rekeyFailures = 0
+                            val reason = "сессия не пересогласовывается: $lastRekeyFailure"
+                            log(reason)
+                            onFatal?.invoke(reason)
+                        }
                     }
                 } else {
                     warnedExpiry = false
                     rekeyFailures = 0
+                    slowRekeySaid = false
                 }
                 continue
             }
@@ -651,38 +879,46 @@ class DataPlane(
             // ровно те моменты, когда сессия восстанавливается после сбоя.
             val untilRetry = (lastAttemptAt + settings.rekeyRetryMs) - System.currentTimeMillis()
             if (untilRetry > 0) runCatching { Thread.sleep(untilRetry.coerceAtMost(1_000L)) }
-
-            // Раз в пять минут — честные цифры в журнал: сколько было пробуждений радио и рукопожатий.
-            // Без этого «батарея садится» обсуждается догадками, а не фактами.
-            if (now >= nextStatsAt) {
-                nextStatsAt = now + STATS_EVERY_MS
-                // «за 5 мин» было неправдой: в глубоком сне система не даёт потоку проснуться
-                // вовремя, и между строками проходило по 19 минут — а подпись оставалась прежней.
-                // Человек читал «cpu 17 с за 5 мин» и делал вывод в шесть раз строже реального.
-                val spanMin = if (statsMarkAt == 0L) (STATS_EVERY_MS / 60_000).toInt()
-                else ((now - statsMarkAt) / 60_000).toInt().coerceAtLeast(1)
-                statsMarkAt = now
-                val idle = if (lastUserTrafficAt == 0L) now - startedAt else now - lastUserTrafficAt
-                val extra = vitals?.invoke().orEmpty()
-                // Цифры за интервал, а не накопленные: «keepalive 30» за час ничего не говорит о
-                // том, что было в эти пять минут.
-                val ka = keepalivesSent - keepaliveMark
-                val hs = handshakesDone - handshakeMark
-                val upKb = (bytesUp - bytesUpMark) / 1024
-                val downKb = (bytesDown - bytesDownMark) / 1024
-                keepaliveMark = keepalivesSent.toLong()
-                handshakeMark = handshakesDone.toLong()
-                bytesUpMark = bytesUp
-                bytesDownMark = bytesDown
-                log(
-                    "$STATS_PREFIX за $spanMin мин: keepalive $ka, " +
-                        "рукопожатий $hs, вверх $upKb КБ, вниз $downKb КБ, " +
-                        "трафика нет ${idle / 1000} с, " +
-                        Keepalive.describe(keepaliveIntervalMs(now), screenOn(), idle) +
-                        (if (extra.isNotBlank()) ", $extra" else "")
-                )
-            }
         }
+    }
+
+    /**
+     * Раз в пять минут — честные цифры в журнал: сколько было пробуждений радио и рукопожатий.
+     * Без этого «батарея садится» обсуждается догадками, а не фактами.
+     */
+    private fun logStatsIfDue(now: Long) {
+        if (nextStatsAt == 0L) {
+            // Первое пробуждение — точка отсчёта, а не строка с нулями.
+            nextStatsAt = now + STATS_EVERY_MS
+            statsMarkAt = startedAt
+            return
+        }
+        if (now < nextStatsAt) return
+        nextStatsAt = now + STATS_EVERY_MS
+        // «за 5 мин» было неправдой: в глубоком сне система не даёт потоку проснуться вовремя, и
+        // между строками проходило по 19 минут — а подпись оставалась прежней. Длину интервала
+        // считаем от прошлой строки, а для первой — от старта туннеля.
+        val spanMin = ((now - (if (statsMarkAt == 0L) startedAt else statsMarkAt)) / 60_000).toInt().coerceAtLeast(1)
+        statsMarkAt = now
+        val idle = if (lastUserTrafficAt == 0L) now - startedAt else now - lastUserTrafficAt
+        val extra = vitals?.invoke().orEmpty()
+        // Цифры за интервал, а не накопленные: «keepalive 30» за час ничего не говорит о
+        // том, что было в эти пять минут.
+        val ka = keepalivesSent - keepaliveMark
+        val hs = handshakesDone - handshakeMark
+        val upKb = (bytesUp - bytesUpMark) / 1024
+        val downKb = (bytesDown - bytesDownMark) / 1024
+        keepaliveMark = keepalivesSent.toLong()
+        handshakeMark = handshakesDone.toLong()
+        bytesUpMark = bytesUp
+        bytesDownMark = bytesDown
+        log(
+            "$STATS_PREFIX за $spanMin мин: keepalive $ka, " +
+                "рукопожатий $hs, вверх $upKb КБ, вниз $downKb КБ, " +
+                "трафика нет ${idle / 1000} с, " +
+                Keepalive.describe(keepaliveIntervalMs(now), screenOn(), idle) +
+                (if (extra.isNotBlank()) ", $extra" else "")
+        )
     }
 
     /**
@@ -718,9 +954,25 @@ class DataPlane(
         return false
     }
 
+    /** Сон таймера до [ms] мс; [kickTimer] будит раньше. Прерывание — штатная остановка, как у sleep. */
+    private fun sleepTimer(ms: Long) {
+        synchronized(timerWake) {
+            if (!timerKicked) timerWake.wait(ms)
+            timerKicked = false
+        }
+    }
+
+    private fun kickTimer() {
+        synchronized(timerWake) {
+            timerKicked = true
+            timerWake.notifyAll()
+        }
+    }
+
     private fun tunToUdp() {
         val mtu = config.mtu.coerceIn(576, 1420)
-        val buf = ByteArray(mtu)
+        // Запас буфера сверх MTU нужен для Windows/Wintun, чтобы пакет > MTU не обрезался пополам.
+        val buf = ByteArray(maxOf(mtu, 2048))
         while (!stopped) {
             val n = try {
                 tunInput.read(buf)
@@ -729,16 +981,40 @@ class DataPlane(
             }
             if (n < 0) break
             if (n == 0) {
-                // Пустое чтение на неблокирующем дескрипторе — не повод крутить цикл: 20 мс паузы
-                // стоят дешевле, чем поток, который жжёт процессор вхолостую.
-                runCatching { Thread.sleep(20) }
+                // Пустое чтение на неблокирующем дескрипторе — не повод крутить цикл. Если сервис
+                // дал способ дождаться данных (poll по tun), спим до пакета; иначе — прежние 20 мс.
+                // Ожидание ограничено секундами: остановка закрывает tun, и поток должен выйти сам,
+                // даже если система не разбудила его закрытием.
+                val waitTun = tunReady
+                if (waitTun == null) {
+                    runCatching { Thread.sleep(20) }
+                } else if (!runCatching { waitTun(TUN_WAIT_MS) }.getOrDefault(false)) {
+                    // poll не сработал (дескриптор закрыт или прерван) — не крутимся впустую.
+                    if (!stopped) runCatching { Thread.sleep(20) }
+                }
                 continue
             }
             // Первый пакет после долгой тишины: сессия, скорее всего, уже выброшена сервером
             // (REJECT_AFTER_TIME), и отправлять им бессмысленно. Пересогласовываем здесь, на
             // отправителе: таймер в это время спит и радио не будит, а ожидание ответа (0,2–0,4 с)
             // случается ровно тогда, когда пользователь и так ждёт загрузки.
-            if (sessionAgeMs() > settings.rekeyAfterMs) rekey()
+            //
+            // С 1.10.40 — только для просроченной сессии. Раньше отправитель ждал rekey уже со 150 с,
+            // пока сессия ещё действовала: на медленной сети пакеты стояли на всё окно рукопожатия
+            // при каждой попытке. Действующая сессия везёт пакеты дальше, а rekey делает таймер —
+            // если он спал, пока было тихо, будим его.
+            val age = sessionAgeMs()
+            if (age >= settings.rejectAfterMs) {
+                rekey()
+            } else if (age >= settings.rekeyAfterMs) {
+                val now = System.currentTimeMillis()
+                if (timerSleepingIdle || lastUserTrafficAt == 0L || now - lastUserTrafficAt >= settings.rekeyAfterMs) {
+                    // Сначала отметка «трафик идёт», потом будильник: проснувшись, таймер должен
+                    // увидеть трафик, а не тишину, — иначе он снова уснул бы до keepalive.
+                    lastUserTrafficAt = now
+                    kickTimer()
+                }
+            }
             // Без копии: буфер tun переиспользуется, а длина передаётся отдельно. Раньше под
             // каждый пакет делался ByteArray(n) только ради того, чтобы «подрезать» буфер.
             val packet: ByteArray? = synchronized(lock) {
@@ -783,7 +1059,23 @@ class DataPlane(
         val sent = burstPackets + 1
         burstPackets = sent
         if (sent == 1) burstStartAt = now
-        if (!StallDetector.isStalled(now, lastRxAt, burstStartAt, sent)) return
+        // Мягкий порог раньше жёсткого: мало пакетов без ответа — повод проверить связь, а не рвать.
+        if (!suspectReported && onSuspect != null && StallDetector.isSuspect(now, lastRxAt, burstStartAt, sent)) {
+            suspectReported = true
+            val anchor = maxOf(lastRxAt, burstStartAt)
+            val quiet = if (anchor > 0L) (now - anchor) / 1000 else 0L
+            runCatching { onSuspect?.invoke("ушло $sent пакетов, ответа нет $quiet с") }
+        }
+        // По сессии ещё не пришло ни байта данных — ждём меньше (с 1.10.44-beta3, только где включено).
+        if (freshStall && bytesDown == 0L && StallDetector.isFreshDead(now, lastRxAt, burstStartAt, sent)) {
+            stallReported = true
+            freshDead = true
+            val reason = StallDetector.explainFresh(now, lastRxAt, burstStartAt, sent)
+            log(reason)
+            onFatal?.invoke(reason)
+            return
+        }
+        if (!StallDetector.isStalled(now, lastRxAt, burstStartAt, sent, stallWindowMs, stallMinPackets)) return
         stallReported = true
         val reason = StallDetector.explain(now, lastRxAt, burstStartAt, sent)
         log(reason)
@@ -806,5 +1098,11 @@ class DataPlane(
          * видно, что именно жгло процессор и модем.
          */
         private const val STATS_EVERY_MS = 5 * 60_000L
+
+        /**
+         * Сколько ждать данных в tun за один заход. Пакет будит поток сразу; это лишь верхняя
+         * граница сна, чтобы остановленный plane гарантированно вышел из цикла.
+         */
+        private const val TUN_WAIT_MS = 5_000L
     }
 }

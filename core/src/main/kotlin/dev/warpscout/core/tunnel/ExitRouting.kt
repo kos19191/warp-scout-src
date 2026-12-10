@@ -109,10 +109,22 @@ object IpPacket {
     /** 4 — IPv4, 6 — IPv6, 0 — не IP. */
     fun version(raw: ByteArray): Int = if (raw.isEmpty()) 0 else (raw[0].toInt() shr 4) and 0x0F
 
-    fun dst(raw: ByteArray): ByteArray? = when (version(raw)) {
-        4 -> if (raw.size < 20) null else raw.copyOfRange(16, 20)
-        6 -> if (raw.size < 40) null else raw.copyOfRange(24, 40)
-        else -> null
+    fun dst(raw: ByteArray): ByteArray? = dst(raw, raw.size)
+
+    /**
+     * Адрес назначения из первых [len] байт буфера.
+     *
+     * Длина нужна, когда пакет читают в переиспользуемый буфер: за его концом лежат байты
+     * предыдущего, более длинного пакета, и проверка «хватает ли 20 байт» по размеру массива
+     * пропустила бы обрезанный пакет.
+     */
+    fun dst(raw: ByteArray, len: Int): ByteArray? {
+        val n = minOf(len, raw.size)
+        return when (version(raw)) {
+            4 -> if (n < 20) null else raw.copyOfRange(16, 20)
+            6 -> if (n < 40) null else raw.copyOfRange(24, 40)
+            else -> null
+        }
     }
 
     fun protocol(raw: ByteArray): Int = when (version(raw)) {
@@ -129,16 +141,66 @@ object IpPacket {
  */
 class PacketQueueIn(private val name: String) : InputStream() {
 
-    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val lock = Object()
+    private val slots = Array(CAPACITY) { ByteArray(DEFAULT_SLOT) }
+    private val lengths = IntArray(CAPACITY)
+    private var head = 0
+    private var tail = 0
+    private var count = 0
+
     @Volatile
     private var closed = false
 
-    fun offer(packet: ByteArray) {
-        if (!closed) queue.offer(packet)
+    fun offer(packet: ByteArray) = offer(packet, packet.size)
+
+    /**
+     * Записать пакет [src] длиной [len] в предвыделенный слот кольца.
+     *
+     * Кольцо на 512 слотов вместо `LinkedBlockingQueue`: очередь принимает каждый пакет из tun, а
+     * раньше под каждый заводился узел очереди и массив — на быстром канале это тысячи объектов в
+     * секунду в самом горячем месте. Слоты выделяются один раз, дальше только копирование.
+     */
+    fun offer(src: ByteArray, len: Int) {
+        if (closed || len <= 0 || len > src.size) return
+        synchronized(lock) {
+            if (closed || count >= CAPACITY) return
+            var slot = slots[tail]
+            if (slot.size < len) {
+                slot = ByteArray(len)
+                slots[tail] = slot
+            }
+            System.arraycopy(src, 0, slot, 0, len)
+            lengths[tail] = len
+            tail = (tail + 1) and MASK
+            val wasEmpty = count == 0
+            count++
+            if (wasEmpty) lock.notifyAll()
+        }
     }
 
     /** Очередь закрыта — выход больше не обслуживается (диспетчер тогда вернётся к основному). */
     fun isClosed(): Boolean = closed
+
+    /**
+     * Выход на паузе (с 1.10.50-beta1): его серверы не ответили, и сервис повторит позже. Диспетчер
+     * отправляет пакеты в основной выход, как при закрытой очереди, а читатели очереди не выходят —
+     * следующая попытка читает ту же очередь. Пакеты, что лежали в очереди, выбрасываются.
+     */
+    @Volatile
+    var paused: Boolean = false
+        set(value) {
+            field = value
+            if (value) {
+                synchronized(lock) {
+                    head = 0
+                    tail = 0
+                    count = 0
+                }
+            }
+        }
+
+    /** Пакеты можно отдавать этому выходу: очередь открыта и не на паузе. */
+    fun usable(): Boolean = !closed && !paused
 
     override fun read(): Int {
         val buf = ByteArray(1)
@@ -147,20 +209,89 @@ class PacketQueueIn(private val name: String) : InputStream() {
     }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
-        while (true) {
-            if (closed && queue.isEmpty()) return -1
-            val packet = queue.poll(250, TimeUnit.MILLISECONDS) ?: continue
-            val n = minOf(len, packet.size)
-            System.arraycopy(packet, 0, b, off, n)
+        synchronized(lock) {
+            while (count == 0) {
+                if (closed) return -1
+                try {
+                    lock.wait(250L)
+                } catch (_: InterruptedException) {
+                    return -1
+                }
+            }
+            val n = minOf(len, lengths[head])
+            System.arraycopy(slots[head], 0, b, off, n)
+            head = (head + 1) and MASK
+            count--
             return n
         }
     }
 
     override fun close() {
         closed = true
+        synchronized(lock) { lock.notifyAll() }
+    }
+
+    /**
+     * Отдельный читатель очереди (с 1.10.31): его закрытие не закрывает саму очередь. Второй выход
+     * меняет сервер (автопоиск Proton Free) — data plane прежнего сервера при остановке закрывает
+     * свой вход, и без этого очередь закрылась бы вместе с ним: диспетчер вернул бы сайты второго
+     * выхода в WARP на время смены сервера.
+     */
+    fun view(): InputStream = object : InputStream() {
+
+        @Volatile
+        private var viewClosed = false
+
+        override fun read(): Int {
+            val buf = ByteArray(1)
+            val n = read(buf, 0, 1)
+            return if (n <= 0) -1 else buf[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            synchronized(lock) {
+                while (count == 0) {
+                    if (viewClosed || closed) return -1
+                    try {
+                        lock.wait(250L)
+                    } catch (_: InterruptedException) {
+                        return -1
+                    }
+                }
+                if (viewClosed) return -1
+                val n = minOf(len, lengths[head])
+                System.arraycopy(slots[head], 0, b, off, n)
+                head = (head + 1) and MASK
+                count--
+                return n
+            }
+        }
+
+        override fun close() {
+            viewClosed = true
+            synchronized(lock) { lock.notifyAll() }
+        }
     }
 
     override fun toString(): String = "PacketQueueIn($name)"
+
+    companion object {
+        private const val CAPACITY = 512
+        private const val MASK = CAPACITY - 1
+        private const val DEFAULT_SLOT = 2048
+    }
+}
+
+/**
+ * Перехват пакетов из tun до раскладки по выходам (с 1.10.49-beta3: обход DPI в туннеле — см.
+ * dev.warpscout.core.dpi.DpiRelay). Зовётся из потока диспетчера на каждый пакет — должен быть быстрым.
+ */
+fun interface PacketTap {
+    /** true — пакет забран: в выходы его не отдавать. */
+    fun take(packet: ByteArray, len: Int): Boolean
+
+    /** Диспетчер остановлен: свои соединения закрыть. */
+    fun close() {}
 }
 
 /** Один выход в tun для нескольких data plane: записи не должны перемешиваться. */
@@ -183,13 +314,114 @@ class SharedPacketOut(private val out: OutputStream) : OutputStream() {
  */
 class TunDispatcher(
     private val tun: InputStream,
-    private val router: ExitRouter,
+    router: ExitRouter,
     private val lanes: List<PacketQueueIn>,
+    /**
+     * Ждать данных в tun (см. `DataPlane.tunReady`). Дескриптор tun неблокирующий: пустое чтение
+     * возвращает 0, и раньше диспетчер принимал его за конец потока и останавливался сразу после
+     * запуска — второй выход в раздельном режиме молча не работал.
+     */
+    private val tunReady: ((Long) -> Boolean)? = null,
     private val log: (String) -> Unit = {}
 ) : Runnable {
 
     @Volatile
     private var stopped = false
+
+    /**
+     * Таблица «адрес → выход». Меняется на лету (с 1.10.31): адреса сайтов второго выхода
+     * обновляются раз в сутки, и ради новой таблицы рвать работающий туннель незачем.
+     */
+    @Volatile
+    var router: ExitRouter = router
+
+    /**
+     * Выход по приложениям (с 1.10.39, см. [AppExitTable]): правило приложения перекрывает решение
+     * по адресу. null — правил нет: ровно прежний путь, без вопросов системе.
+     */
+    @Volatile
+    var appExits: AppExitTable? = null
+
+    /**
+     * Обход DPI в туннеле (с 1.10.49-beta3, см. [PacketTap]): видит пакет первым и забирает соединения,
+     * которые туннель ведёт сам — напрямую с приёмом. null — обхода нет: прежний путь.
+     */
+    @Volatile
+    var tap: PacketTap? = null
+
+    /** Выходов больше одного: есть второй выход (диспетчер бывает и с одним — ради обхода DPI). */
+    val multiLane: Boolean get() = lanes.size > 1
+
+    /**
+     * Соединения замеров автовыбора выхода (с 1.10.43, см. AppAuto): «свой порт|адрес|порт» → выход.
+     * Замер сравнивает сервис через WARP и через второй выход, и направлять его по адресу назначения
+     * нельзя: тем же адресом в эти секунды пользуется само приложение (у Instagram сайт и приложение —
+     * на одних адресах), и его живые соединения переехали бы на другой выход и оборвались. Поэтому
+     * правило — ровно на соединение замера; пока замеров нет, пакеты здесь не разбираются вовсе.
+     */
+    private val pinned = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    @Volatile
+    private var anyPinned = false
+
+    /** Закрепить соединение замера ([localPort] → [remoteIp]:[remotePort], TCP по IPv4) за выходом [lane]. */
+    @Synchronized
+    fun pin(localPort: Int, remoteIp: String, remotePort: Int, lane: Int) {
+        pinned[pinKey(localPort, remoteIp, remotePort)] = lane
+        anyPinned = true
+    }
+
+    @Synchronized
+    fun unpin(localPort: Int, remoteIp: String, remotePort: Int) {
+        pinned.remove(pinKey(localPort, remoteIp, remotePort))
+        anyPinned = pinned.isNotEmpty()
+    }
+
+    /**
+     * То же для любого адреса — IPv4 и IPv6 (с 1.10.50-beta1). Обходу DPI запасной путь «через туннель»
+     * нужен и по IPv6: журнал 26.11 — без закрепления соединение YouTube к адресу Google по IPv6 уходило
+     * по адресу во второй выход, а у сервера Proton IPv6 нет, — «ни напрямую, ни через туннель».
+     */
+    fun pinAddr(localPort: Int, remote: java.net.InetAddress, remotePort: Int, lane: Int) =
+        pin(localPort, addrKey(remote.address), remotePort, lane)
+
+    fun unpinAddr(localPort: Int, remote: java.net.InetAddress, remotePort: Int) =
+        unpin(localPort, addrKey(remote.address), remotePort)
+
+    private fun pinKey(localPort: Int, remoteIp: String, remotePort: Int): String = "$localPort|${remoteIp.trim()}|$remotePort"
+
+    /** Выход закреплённого соединения; −1 — пакет не из закреплённых (только TCP: замеры и обход ходят так). */
+    internal fun pinnedLane(p: ByteArray, len: Int): Int {
+        if (len < 20 || len > p.size) return -1
+        return when ((p[0].toInt() ushr 4) and 0x0F) {
+            4 -> {
+                val ihl = (p[0].toInt() and 0x0F) * 4
+                if (ihl < 20 || len < ihl + 4 || (p[9].toInt() and 0xFF) != 6) return -1
+                if ((((p[6].toInt() and 0x1F) shl 8) or (p[7].toInt() and 0xFF)) != 0) return -1
+                val sport = ((p[ihl].toInt() and 0xFF) shl 8) or (p[ihl + 1].toInt() and 0xFF)
+                val dport = ((p[ihl + 2].toInt() and 0xFF) shl 8) or (p[ihl + 3].toInt() and 0xFF)
+                val ip = "${p[16].toInt() and 0xFF}.${p[17].toInt() and 0xFF}.${p[18].toInt() and 0xFF}.${p[19].toInt() and 0xFF}"
+                pinned[pinKey(sport, ip, dport)] ?: -1
+            }
+
+            6 -> {
+                if (len < 44 || (p[6].toInt() and 0xFF) != 6) return -1
+                val sport = ((p[40].toInt() and 0xFF) shl 8) or (p[41].toInt() and 0xFF)
+                val dport = ((p[42].toInt() and 0xFF) shl 8) or (p[43].toInt() and 0xFF)
+                pinned[pinKey(sport, addrKey(p.copyOfRange(24, 40)), dport)] ?: -1
+            }
+
+            else -> -1
+        }
+    }
+
+    /** Ключ адреса: IPv4 — «a.b.c.d» (как у замеров), IPv6 — 32 шестнадцатеричные цифры. */
+    private fun addrKey(addr: ByteArray): String =
+        if (addr.size == 4) {
+            "${addr[0].toInt() and 0xFF}.${addr[1].toInt() and 0xFF}.${addr[2].toInt() and 0xFF}.${addr[3].toInt() and 0xFF}"
+        } else {
+            addr.joinToString("") { String.format(java.util.Locale.US, "%02x", it.toInt() and 0xFF) }
+        }
 
     var sentPrimary: Long = 0L
         private set
@@ -198,9 +430,25 @@ class TunDispatcher(
     var dropped: Long = 0L
         private set
 
+    /** Пакетов, забранных обходом DPI ([tap]). */
+    var tapped: Long = 0L
+        private set
+
+    /**
+     * Пакеты приложений «только второй выход» (TikTok, с 1.10.44-beta1, см. [AppExitTable.lastStrict]),
+     * придержанные, пока второй выход не работал: в WARP их не отдаём.
+     */
+    @Volatile
+    var strictHeld: Long = 0L
+        private set
+
+    /** Про придержанные пакеты в журнал — один раз за сессию. */
+    private var strictSaid = false
+
     fun stop() {
         stopped = true
         lanes.forEach { runCatching { it.close() } }
+        runCatching { tap?.close() }
     }
 
     override fun run() {
@@ -211,23 +459,57 @@ class TunDispatcher(
             } catch (e: Exception) {
                 -1
             }
-            if (n <= 0) break
-            val packet = buf.copyOf(n)
-            val dst = IpPacket.dst(packet)
+            if (n < 0) break
+            if (n == 0) {
+                // Пусто — ждём пакет, а не выходим: 0 у неблокирующего tun значит «пока нечего».
+                val waitTun = tunReady
+                if (waitTun == null || !runCatching { waitTun(5_000L) }.getOrDefault(false)) {
+                    if (!stopped) runCatching { Thread.sleep(20) }
+                }
+                continue
+            }
+            // Копии нет: ring копирует пакет в свой слот, tap читает по (buf, n), маршрутизация
+            // смотрит только байты назначения. Раньше здесь на каждый пакет выделялся массив.
+            val t = tap
+            if (t != null && runCatching { t.take(buf, n) }.getOrDefault(false)) {
+                tapped++
+                continue
+            }
+            val dst = IpPacket.dst(buf, n)
             if (dst == null) {
                 dropped++
                 continue
             }
-            val wanted = router.route(dst)
+            val byAddress = router.route(dst)
+            val pin = if (anyPinned) pinnedLane(buf, n) else -1
+            val table = appExits
+            val wanted = if (pin >= 0) pin else table?.decide(buf, n, byAddress) ?: byAddress
+            // «Только второй выход» (TikTok, с 1.10.44-beta1): второй выход лёг — пакет не уходит в
+            // WARP, а придерживается (приложение повторит само). Иначе TikTok увидел бы российский адрес
+            // московской площадки WARP и снова запомнил бы регион.
+            if (pin < 0 && wanted == 1 && table != null && table.lastStrict &&
+                (lanes.size < 2 || !lanes[1].usable())
+            ) {
+                strictHeld++
+                if (!strictSaid) {
+                    strictSaid = true
+                    log(
+                        "${table.strictNames()}: второй выход сейчас не работает — пакеты придерживаю, " +
+                            "через WARP не пускаю (иначе увидит российский адрес и запомнит регион)"
+                    )
+                }
+                continue
+            }
             // Если второй выход отказал (сессию не поднял или умер), его подсети не теряются:
             // трафик возвращается в основной туннель — регион будет не тот, зато сайт работает.
+            // Так же и приложения с «Второй выход» (решил человек 23.11): идут через WARP.
             val lane = when {
                 wanted !in lanes.indices -> 0
-                lanes[wanted].isClosed() -> 0
+                !lanes[wanted].usable() -> 0
                 else -> wanted
             }
             if (lane in lanes.indices) {
-                lanes[lane].offer(packet)
+                lanes[lane].offer(buf, n)
                 if (lane == 0) sentPrimary++ else sentSecondary++
             } else {
                 dropped++
