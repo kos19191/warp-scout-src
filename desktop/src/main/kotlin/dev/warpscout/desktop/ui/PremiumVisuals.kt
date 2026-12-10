@@ -725,10 +725,12 @@ fun HeroPowerRing(
 
     // Геометрия «микросхемы» строится при изменении размера в remember, а не внутри draw-скопа:
     // запись в состояние из отрисовки вызывала лишнюю рекомпозицию прямо посреди кадра.
-    val premGeo = remember(ringSize, warp.designStyle) {
-        val px = with(LocalDensity.current) { ringSize.toPx() }
-        if (px > 0f && warp.designStyle == DesignStyle.PREMIUM) PremiumCircuitGeometry.build(px, px) else null
+    val density = LocalDensity.current
+    val ringPx = with(density) { ringSize.toPx() }
+    val premGeo = remember(ringPx, warp.designStyle) {
+        if (ringPx > 0f && warp.designStyle == DesignStyle.PREMIUM) PremiumCircuitGeometry.build(ringPx, ringPx) else null
     }
+    val shieldBitmap = rememberFoxShieldBitmap()
 
     Box(
         modifier = Modifier
