@@ -363,15 +363,24 @@ class DirectRuForwarderTest {
     /** Разбор клиентских опций: SACK находится, отсутствие — нет (1.10.79). */
     @Test
     fun `tcp option parser finds SACK only when present`() {
+        // Как в настоящем SYN от Windows: MSS (2), NOP, NOP, SACK-permitted (4), NOP, WS (3).
+        val syn = byteArrayOf(
+            2, 4, 0x05, 0xB4,
+            1, 1,
+            4, 2,
+            1,
+            3, 3, 8
+        )
         val withSack = DirectRuForwarder.buildIpv4TcpPacket(
             srcIp = ipBytes("172.16.0.2"), dstIp = ipBytes("127.0.0.1"),
-            srcPort = 1000, dstPort = 2000, seq = 1, ack = 1, flags = 0x10, window = 65535,
-            payload = ByteArray(0), identification = 1,
-            options = byteArrayOf(5, 10, 0, 0, 0, 1, 18, 0, 0, 0, 0, 1)
+            srcPort = 1000, dstPort = 2000, seq = 1, ack = 0, flags = 0x02, window = 65535,
+            payload = ByteArray(0), identification = 1, options = syn
         )
         val ihl = (withSack[0].toInt() and 0x0F) * 4
         val dataOffset = ((withSack[ihl + 12].toInt() ushr 4) and 0x0F) * 4
-        assertTrue(DirectRuForwarder.hasTcpOption(withSack, ihl, dataOffset, kind = 4))
+        assertTrue(DirectRuForwarder.hasTcpOption(withSack, ihl, dataOffset, kind = 4), "SACK-permitted")
+        assertTrue(DirectRuForwarder.hasTcpOption(withSack, ihl, dataOffset, kind = 2), "MSS")
+        assertFalse(DirectRuForwarder.hasTcpOption(withSack, ihl, dataOffset, kind = 5), "блок SACK")
 
         val plain = DirectRuForwarder.buildIpv4TcpPacket(
             srcIp = ipBytes("172.16.0.2"), dstIp = ipBytes("127.0.0.1"),
@@ -379,5 +388,6 @@ class DirectRuForwarderTest {
             payload = ByteArray(0), identification = 1
         )
         assertFalse(DirectRuForwarder.hasTcpOption(plain, 20, 20, kind = 4))
+        assertFalse(DirectRuForwarder.hasTcpOption(plain, 20, 20, kind = 5))
     }
 }

@@ -235,7 +235,11 @@ class DirectRuForwarder(
         val flow = tcpFlows[key] ?: return // пакеты без SYN — дроп
         val window = u16(packet, ihl + 14)
         // SACK у клиента виден по его же опции в любом пакете: если он её присылает, он её и понимает.
-        flow.clientSentSack = flow.clientSentSack || hasTcpOption(packet, ihl, dataOffset, kind = 4)
+        // Клиент умеет SACK, если объявил опцию 4 (SACK-permitted) или сразу прислал блок (5).
+        if (!flow.clientSentSack) {
+            flow.clientSentSack = hasTcpOption(packet, ihl, dataOffset, kind = 4) ||
+                hasTcpOption(packet, ihl, dataOffset, kind = 5)
+        }
         flow.onClientPacket(seq, ackNo, flags, payload, window)
     }
 
@@ -449,11 +453,16 @@ class DirectRuForwarder(
                         unackedToClient.addAndGet(n)
                         val stillOpen = synchronized(this) {
                             if (closed.get()) return@synchronized false
+                            // 1.10.79: окно объявляем и в пакетах с данными — иначе клиент узнаёт о
+                            // нулевом окне только из чистого ACK, а при сплошном потоке данных такой
+                            // ACK может и не поспеть. Раньше здесь стояло жёсткое 65535.
+                            val advertised = freeWindowBytes()
+                            lastOfferedWindow = advertised
                             val pkt = buildIpv4TcpPacket(
                                 srcIp = dstIp, dstIp = srcIp,
                                 srcPort = dstPort, dstPort = srcPort,
                                 seq = serverNextSeq, ack = clientNextSeq,
-                                flags = 0x18, window = 65535,
+                                flags = 0x18, window = advertised,
                                 payload = chunk,
                                 identification = nextId()
                             )
