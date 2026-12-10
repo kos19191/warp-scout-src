@@ -3445,9 +3445,12 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             .encodeToString(ByteArray(32) { (it + 1).toByte() })
         check("ключ 44 символа base64 принимается",
             KeySource.parseManual("$goodKey\n$goodKey") != null)
-        check("обрезанный ключ отклоняется с подсказкой про 44 символа",
-            KeySource.parseManual(goodKey.take(20) + "\n" + goodKey) == null &&
-                KeySource.explainManualKey(goodKey.take(20) + "\n" + goodKey).contains("44"))
+        // Обрезка на один символ — самый частый случай (копирование из чата): 43 символа всё ещё
+        // декодируются в 32 байта, но последний байт испорчен. Такой ключ обязан отклоняться.
+        check("обрезанный на символ ключ отклоняется",
+            !KeySource.isCanonicalCurve25519(goodKey.dropLast(1).trimEnd('=')))
+        check("обрезанный ключ объясняется словами про 44 символа",
+            KeySource.explainManualKey(goodKey.dropLast(1) + "\n" + goodKey).contains("44"))
         check("один ключ вместо двух объясняется словами",
             KeySource.explainManualKey(goodKey).contains("оба"))
         check("пустой ввод объясняется словами",

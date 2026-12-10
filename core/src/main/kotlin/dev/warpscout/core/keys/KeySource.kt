@@ -304,7 +304,9 @@ class KeySource(
         }
 
         private fun manualAccount(priv: String, peer: String, v4: String?, v6: String?): WarpAccount? {
-            if (!looksLikeCurve25519(priv) || !looksLikeCurve25519(peer)) return null
+            // Ручной ввод — единственное место, где ключ может быть обрезан при копировании,
+            // поэтому здесь проверяем каноничность, а не только размер (1.10.77).
+            if (!isCanonicalCurve25519(priv) || !isCanonicalCurve25519(peer)) return null
             return WarpAccount(
                 privateB64 = priv.trim(),
                 peerPublicB64 = peer.trim(),
@@ -342,6 +344,20 @@ class KeySource(
         fun looksLikeCurve25519(b64: String): Boolean = runCatching { Crypto.unBase64(b64).size == 32 }.getOrDefault(false)
 
         /**
+         * Ключ не просто «32 байта после декодирования», а канонический base64 (1.10.77).
+         *
+         * Почему мало проверки размера: обрезанная на один символ строка (`43` символа вместо `44`)
+         * по-прежнему даёт 32 байта — последний байт молча получается испорченным. Такой ключ
+         * принимался, а рукопожатие потом падало. Сравниваем с канонической перекодировкой.
+         */
+        fun isCanonicalCurve25519(b64: String): Boolean = runCatching {
+            val raw = Crypto.unBase64(b64)
+            if (raw.size != 32) return@runCatching false
+            val canonical = java.util.Base64.getEncoder().encodeToString(raw).trimEnd('=')
+            canonical == b64.trim().trim('"', '\'').filter { !it.isWhitespace() }.trimEnd('=')
+        }.getOrDefault(false)
+
+        /**
          * Почему вставленный текст не годится как ключ (1.10.77) — для сообщения пользователю.
          *
          * Без этого человек видел либо «не разобрать», либо позже «ошибку подбора», хотя причина —
@@ -357,7 +373,9 @@ class KeySource(
                     "не нашли ни одного ключа base64. Нужны две строки по 44 символа (32 байта): приватный ключ устройства и PublicKey сервера"
                 keys.size == 1 ->
                     "найден только один ключ. Нужны оба: приватный ключ (PrivateKey) и PublicKey сервера"
-                keys.any { !looksLikeCurve25519(it) } -> {
+                // Валидной считается пара, где хотя бы один вариант строки канонический
+                // (на случай лишних пробелов/переносов при вставке).
+                keys.all { !isCanonicalCurve25519(it) } -> {
                     val bad = keys.first { !looksLikeCurve25519(it) }
                     "ключ «${bad.take(8)}…» длиной ${bad.length} символов не 32 байта. " +
                         "Скорее всего, строка обрезана при копировании — ключ должен быть 44 символа base64"

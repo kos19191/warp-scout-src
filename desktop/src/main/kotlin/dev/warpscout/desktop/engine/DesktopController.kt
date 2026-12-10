@@ -2646,18 +2646,18 @@ class DesktopController(
         val meta = runCatching {
             mb(java.lang.management.ManagementFactory.getMemoryMXBean().nonHeapMemoryUsage.used)
         }.getOrDefault(0L)
-        val direct = runCatching {
-            val pool = java.lang.management.ManagementFactory.getPlatformMXBean(
-                com.sun.management.BufferPoolMXBean::class.java, "direct"
-            )
-            mb(pool.memoryUsed)
+        // BufferPoolMXBean живёт в java.management (com.sun.management), но в урезанном JRE его может
+        // не быть — поэтому читаем по имени и через рефлексию: диагностика не должна ронять приложение.
+        fun poolUsedMb(name: String): Long = runCatching {
+            val beanClass = Class.forName("com.sun.management.BufferPoolMXBean")
+            val pool = java.lang.management.ManagementFactory::class.java
+                .getMethod("getPlatformMXBean", Class::class.java, String::class.java)
+                .invoke(null, beanClass, name)
+            val used = beanClass.getMethod("getMemoryUsed").invoke(pool) as Long
+            mb(used)
         }.getOrDefault(0L)
-        val mapped = runCatching {
-            val pool = java.lang.management.ManagementFactory.getPlatformMXBean(
-                com.sun.management.BufferPoolMXBean::class.java, "mapped"
-            )
-            mb(pool.memoryUsed)
-        }.getOrDefault(0L)
+        val direct = poolUsedMb("direct")
+        val mapped = poolUsedMb("mapped")
         return "Память: heap $used/$committed МБ (потолок $max), metaspace $meta МБ, " +
             "direct $direct МБ, mapped $mapped МБ, потоков ${Thread.activeCount()}"
     }
