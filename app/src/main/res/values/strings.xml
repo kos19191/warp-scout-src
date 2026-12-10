@@ -1379,4 +1379,5 @@ TELEGRAM
     <string name="all_apps_full_no">Нет, оставить ограничения</string>
     <string name="all_apps_partial">Все приложения · ограничения маршрутов включены: адреса вне маршрутов могут идти напрямую.</string>
     <string name="clone_app_hint">Если клон работает внутри Clone App, в режиме выбранных приложений может понадобиться отметить сам Clone App. Другой профиль Android может не использовать этот VPN.</string>
+    <string name="sites_auto_loading">Обновляем подсети и сайты…</string>
 </resources>

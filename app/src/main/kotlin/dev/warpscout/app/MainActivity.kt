@@ -141,6 +141,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var embeddedPanelBusy = false
     private var embeddedPanelDirty = false
     private var embeddedPanelBuiltAt = 0L
+    private var embeddedPanelChoice: TunnelChoice? = null
+    private var embeddedPanelAppKey = 0
+    private var embeddedPanelExitsOn = false
+    private val previewExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "warpscout-route-preview").apply { isDaemon = true }
+    }
+    private var backupCheckKey = ""
+    private var backupCheckAt = 0L
 
     /**
      * Выбор файла конфига второго выхода (с 1.10.39): файл .conf, скачанный с сайта Proton, — без
@@ -532,6 +540,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         runCatching { routeScreen?.dismiss() }
         routeScreen = null
         stopTunnelPolling()
+        previewExecutor.shutdownNow()
+        embeddedAutoRefresh = null
+        sheetAutoRefresh = null
         if (shown === this) shown = null
         if (UpdateFlow.ui === this) UpdateFlow.ui = null
         super.onDestroy()
@@ -6541,7 +6552,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     refreshRoutesState()
                     updateTunnelSummary()
                     runCatching { sheetAutoRefresh?.invoke() }
-                    if (selectedTab == TAB_ROUTES) refreshEmbeddedTunnelingPanel()
+                    runCatching { embeddedAutoRefresh?.invoke() }
                 }.onFailure { t -> TunnelDebug.error("обновить списки: " + SafeMode.describe(t)) }
             }
         }.apply { isDaemon = true; name = "warpscout-lists" }.start()
@@ -8213,20 +8224,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             R.string.simple_backup_title_net,
             getString(if (group == ConfigShortlist.GROUP_MOBILE) R.string.net_mobile else R.string.net_wifi)
         )
-        var backup = prefs.backupFor(group)
+        val backup = prefs.backupFor(group)
         if (backup.isNotBlank() && (!up || backup != endpoint)) {
             val bm = marks[backup.trim()]
             if (bm != null && bm.fails > 0 && bm.failAt >= bm.okAt) {
-                val replacement = ConfigShortlist.forGroup(this, group).firstOrNull { cand ->
-                    val ep = cand.endpoint.trim()
-                    if (ep.isBlank() || ep == backup.trim() || (up && ep == endpoint)) return@firstOrNull false
-                    val cm = marks[ep]
-                    cm == null || cm.fails == 0 || cm.okAt > cm.failAt
-                }?.endpoint
-                if (!replacement.isNullOrBlank()) {
-                    prefs.setBackupFor(group, replacement)
-                    backup = replacement
-                }
+                scheduleBackupReplacement(group, backup, endpoint, up, snap?.marks.orEmpty(), marks)
             }
         }
         if (backup.isBlank()) {
@@ -8352,6 +8354,39 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         if (since <= 0L) return "00:00:00"
         val sec = ((System.currentTimeMillis() - since) / 1000L).coerceAtLeast(0L)
         return String.format(java.util.Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
+    }
+
+    /** Чтение тройки — не во время рисования; результат применяем только к прежнему состоянию. */
+    private fun scheduleBackupReplacement(
+        group: String, backup: String, endpoint: String, up: Boolean,
+        marksText: String, marks: Map<String, PointMark>
+    ) {
+        val key = "$group|$backup|$endpoint|$up|$marksText"
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (key == backupCheckKey && now - backupCheckAt < 30_000L) return
+        backupCheckKey = key
+        backupCheckAt = now
+        Thread({
+            val replacement = runCatching {
+                ConfigShortlist.forGroup(applicationContext, group).firstOrNull { candidate ->
+                    val ep = candidate.endpoint.trim()
+                    val cm = marks[ep]
+                    ep.isNotBlank() && ep != backup.trim() && (!up || ep != endpoint) &&
+                        (cm == null || cm.fails == 0 || cm.okAt > cm.failAt)
+                }?.endpoint
+            }.getOrNull()
+            if (replacement.isNullOrBlank()) return@Thread
+            runOnUiThread {
+                if (isDestroyed || backupCheckKey != key || prefs.backupFor(group) != backup) return@runOnUiThread
+                val current = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+                val currentUp = runCatching { tunnel.isUp }.getOrDefault(false)
+                val currentGroup = ConfigShortlist.group(runCatching { TuningCache.transportOf(this) }.getOrDefault(""))
+                if (currentGroup != group || current?.marks.orEmpty() != marksText || currentUp != up ||
+                    (currentUp && current?.endpoint != endpoint)) return@runOnUiThread
+                prefs.setBackupFor(group, replacement)
+                updateSimple()
+            }
+        }, "warpscout-backup-choice").apply { isDaemon = true }.start()
     }
 
     /** Перечитываем выходы приложений из снимка VPN-процесса, пока экран открыт. */
@@ -9854,6 +9889,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * её закрытии.
      */
     private var sheetAutoRefresh: (() -> Unit)? = null
+    private var embeddedAutoRefresh: (() -> Unit)? = null
 
     /**
      * Обновляет встроенную панель «Туннелирование» во вкладке расширенного режима — использует
@@ -9870,22 +9906,27 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * закончиться, а следом уже стояло следующее — экран переставал отвечать, система закрывала
      * приложение (ANR), и в журнале оставалось только «главный поток занят 20033 мс».
      *
-     * Теперь: на другой вкладке не строим (соберём при переходе), а повторные просьбы склеиваем —
-     * одно построение за раз, не чаще раза в полсекунды.
+     * Теперь: на другой вкладке не строим; существующую панель сохраняем, пока настройки и
+     * доступные приложения не изменились. Обновление предпросмотра списков не перестраивает её.
      */
     private fun refreshEmbeddedTunnelingPanel() {
         if (!uiReady()) return
-        if (selectedTab != TAB_ROUTES) {
-            embeddedPanelDirty = true
-            return
-        }
+        if (selectedTab != TAB_ROUTES) return
         if (embeddedPanelBusy) {
             embeddedPanelDirty = true
             return
         }
+        val choice = currentTunnelChoice()
+        val appKey = appEntries.map { it.pkg to it.label }.hashCode()
+        val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
+        val existingHost = binding.root.findViewWithTag<android.widget.FrameLayout>("embeddedTunnelingHost") ?: return
+        if (!embeddedPanelDirty && existingHost.childCount > 0 && embeddedPanelChoice == choice &&
+            embeddedPanelAppKey == appKey && embeddedPanelExitsOn == exitsOn) return
         embeddedPanelBusy = true
+        embeddedPanelDirty = false
         try {
-            val host = binding.root.findViewWithTag<android.widget.FrameLayout>("embeddedTunnelingHost") ?: return
+            val host = existingHost
+            embeddedAutoRefresh = null
             host.removeAllViews()
             val sheet = dev.warpscout.app.databinding.SheetAppsBinding.inflate(layoutInflater, host, false)
             host.addView(sheet.root)
@@ -9895,8 +9936,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 initialKind = embeddedTunnelKind,
                 onKindChanged = { embeddedTunnelKind = it },
                 onCancel = null,
-                onSaved = { markEmbeddedPanelDirty() }
+                onSaved = null
             )
+            embeddedPanelChoice = choice
+            embeddedPanelAppKey = appKey
+            embeddedPanelExitsOn = exitsOn
         } catch (t: Throwable) {
             TunnelDebug.error("встроенное «Туннелирование»: " + SafeMode.describe(t))
         } finally {
@@ -9904,7 +9948,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             embeddedPanelBuiltAt = System.currentTimeMillis()
         }
         if (embeddedPanelDirty) {
-            embeddedPanelDirty = false
             tunnelHandler.postDelayed({ if (uiReady() && selectedTab == TAB_ROUTES) refreshEmbeddedTunnelingPanel() }, 600L)
         }
     }
@@ -10086,6 +10129,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return render(firstBuckets) to render(secondBuckets)
     }
 
+    private fun currentTunnelChoice(): TunnelChoice = TunnelChoice(
+        appsMode = prefs.appsMode, apps = prefs.appsSelected, routes = prefs.routesMode,
+        sitesOn = prefs.tunnelSitesSwitchOn, browserSites = prefs.featBrowserSites,
+        sites = prefs.tunnelSites, secondSites = prefs.secondDomains,
+        block = dev.warpscout.core.lists.AllowLists.normalizeBlockSelection(prefs.allowBlockIds),
+        direct = prefs.allowDirectIds, exits = prefs.appExits, secondLists = prefs.secondSources,
+    )
+
     /**
      * Единый контроллер окна «Туннелирование» для упрощённого (шторка) и расширенного (вкладка)
      * режимов: 3 кнопки сверху (Приложения / Сайты / Списки), прокрутка внутри окна, поиск во всех
@@ -10101,19 +10152,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     ): (Boolean) -> Unit {
         if (!embedded) appRowExitStatusViews.clear()
         val allow = dev.warpscout.core.lists.AllowLists
-        var start = TunnelChoice(
-            appsMode = prefs.appsMode,
-            apps = prefs.appsSelected,
-            routes = prefs.routesMode,
-            sitesOn = prefs.tunnelSitesSwitchOn,
-            browserSites = prefs.featBrowserSites,
-            sites = prefs.tunnelSites,
-            secondSites = prefs.secondDomains,
-            block = allow.normalizeBlockSelection(prefs.allowBlockIds),
-            direct = prefs.allowDirectIds,
-            exits = prefs.appExits,
-            secondLists = prefs.secondSources,
-        )
+        var start = currentTunnelChoice()
         var mode = start.appsMode
         var browserSites = start.browserSites
         // Видно в журнале, с чем открылась панель: если «галочка вернулась», по этой строке сразу
@@ -10133,7 +10172,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val sheetExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
         val listRows = LinkedHashMap<String, Pair<dev.warpscout.core.lists.AllowList, View>>()
         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
-        var cachedLists = lists.cached()
         var keyboardCompact = false
 
         if (embedded) {
@@ -10189,23 +10227,42 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Иконки — в общем кэше процесса (AppIcons, 10.44).
         var visibleApps: List<AppEntry> = emptyList()
 
+        val previewGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+        var previewPending: Runnable? = null
         fun refreshAutoSites() {
-            val curBlock = allow.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet())
-            val curDirect = directChecks.filter { it.value.isChecked }.keys.toSet()
-            val (firstTxt, secondTxt) = buildAutoRoutesPreview(
-                mode = mode,
-                allApps = apps,
-                selectedApps = selected,
-                exits = exits,
-                listsActive = sheet.sheetListsOn.isChecked || browserHoldsRoutes(),
-                blockSelected = curBlock,
-                directSelected = curDirect,
-                secondLists = listSecond,
-                cached = cachedLists,
-                query = sheet.sheetSitesSearch.text?.toString().orEmpty(),
-            )
-            sheet.sheetAutoFirstText.text = firstTxt
-            sheet.sheetAutoSecondText.text = secondTxt
+            val version = previewGeneration.incrementAndGet()
+            previewPending?.let { tunnelHandler.removeCallbacks(it) }
+            val loading = getString(R.string.sites_auto_loading)
+            if (sheet.sheetAutoFirstText.text.toString() != loading) sheet.sheetAutoFirstText.text = loading
+            if (sheet.sheetAutoSecondText.text.toString() != loading) sheet.sheetAutoSecondText.text = loading
+            val requestMode = mode
+            val requestApps = apps.toList()
+            val requestSelected = selected.toSet()
+            val requestExits = exits.toMap()
+            val requestListsActive = sheet.sheetListsOn.isChecked || browserHoldsRoutes()
+            val requestBlock = allow.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet())
+            val requestDirect = directChecks.filter { it.value.isChecked }.keys.toSet()
+            val requestSecond = listSecond.toSet()
+            val requestQuery = sheet.sheetSitesSearch.text?.toString().orEmpty()
+            val task = Runnable {
+                if (isDestroyed || previewExecutor.isShutdown) return@Runnable
+                runCatching { previewExecutor.execute {
+                    if (previewGeneration.get() != version || Thread.currentThread().isInterrupted) return@execute
+                    val result = runCatching {
+                        buildAutoRoutesPreview(requestMode, requestApps, requestSelected, requestExits,
+                            requestListsActive, requestBlock, requestDirect, requestSecond, lists.cached(), requestQuery)
+                    }
+                    runOnUiThread {
+                        if (isDestroyed || !sheet.root.isAttachedToWindow || previewGeneration.get() != version) return@runOnUiThread
+                        result.onSuccess { (first, second) ->
+                            sheet.sheetAutoFirstText.text = first
+                            sheet.sheetAutoSecondText.text = second
+                        }.onFailure { TunnelDebug.error("предпросмотр маршрутов: " + SafeMode.describe(it)) }
+                    }
+                } }.onFailure { if (!isDestroyed) TunnelDebug.error("очередь предпросмотра: " + SafeMode.describe(it)) }
+            }
+            previewPending = task
+            tunnelHandler.postDelayed(task, 120L)
         }
 
         fun visibleList(): List<AppEntry> {
@@ -10397,7 +10454,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.sheetPanelSites.visibility = if (kind == KIND_SITES) View.VISIBLE else View.GONE
             sheet.sheetPanelLists.visibility = if (kind == KIND_LISTS) View.VISIBLE else View.GONE
             if (kind == KIND_SITES) {
-                cachedLists = lists.cached()
                 refreshAutoSites()
             }
             onKindChanged?.invoke(kind)
@@ -10509,11 +10565,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         sheet.sheetRefreshListsBtn.setOnClickListener { refreshLists() }
         // Список скачался, пока окно открыто, — подсети и домены в «Сайтах» показываем свежими.
-        if (!embedded) {
-            sheetAutoRefresh = {
-                cachedLists = lists.cached()
-                refreshAutoSites()
-            }
+        if (embedded) {
+            embeddedAutoRefresh = { refreshAutoSites() }
+        } else {
+            sheetAutoRefresh = { refreshAutoSites() }
         }
 
         sheet.appsCancel.setOnClickListener { onCancel?.invoke() }
@@ -10543,9 +10598,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 // и так живёт постоянно.
                 flashSaved(sheet.appsSave)
                 if (embedded) {
-                    sheet.appsSave.postDelayed({
-                        if (uiReady()) refreshEmbeddedTunnelingPanel()
-                    }, 1_800L)
+                    embeddedPanelChoice = currentTunnelChoice()
+                    embeddedPanelAppKey = appEntries.map { it.pkg to it.label }.hashCode()
+                    embeddedPanelExitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
                 } else {
                     updateSimple()
                 }

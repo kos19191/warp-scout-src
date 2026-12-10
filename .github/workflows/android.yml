@@ -278,6 +278,20 @@ jobs:
           # С 1.10.48 сборка одна — tunnel (приложение WilyScout); scout больше не собирается.
           ./gradlew --no-daemon :app:assembleTunnelDebug 2>&1 | tee /tmp/apk.log
 
+      - name: "Идентификатор APK: бета отдельно от стабильной версии"
+        run: |
+          set -euo pipefail
+          AAPT2="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/aapt2"
+          [ -x "$AAPT2" ] || AAPT2=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name aapt2 -type f | sort | tail -1)
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+          EXPECTED=dev.warpscout.app.tunnel
+          if [[ "$VERSION" == *-beta* ]]; then EXPECTED=dev.warpscout.app.tunnel.beta; fi
+          APK=$(find app/build/outputs/apk -name '*.apk' -print -quit)
+          [ -n "$APK" ] || { echo "::error::APK не найден"; exit 1; }
+          ACTUAL=$("$AAPT2" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+          echo "APK package: $ACTUAL; ожидался $EXPECTED"
+          [ "$ACTUAL" = "$EXPECTED" ] || { echo "::error::Неверный идентификатор APK"; exit 1; }
+
       # Главная проверка подписи — по готовым APK, а не по файлу ключа: важно, чем подписан
       # именно тот файл, который человек скачает. Отпечаток закреплён: если он изменится,
       # обновление «поверх» перестанет ставиться («Пакет конфликтует с существующим пакетом»),
