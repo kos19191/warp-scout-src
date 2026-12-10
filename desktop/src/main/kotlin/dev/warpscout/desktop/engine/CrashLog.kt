@@ -112,8 +112,8 @@ object CrashLog {
     /** Отчёт для человека: что случилось, где, чем это приложение было. */
     fun report(error: Throwable, stage: String): String = buildString {
         append("Этап: ").append(stage.ifBlank { "неизвестно" }).append('\n')
-        append("Версия: ").append(BuildInfo.current.version).append('\n')
-        append("Сборка: ").append(BuildInfo.current.buildTimeUtc).append('\n')
+        append("Версия: ").append(dev.warpscout.desktop.update.BuildInfo.current.version).append('\n')
+        append("Сборка: ").append(dev.warpscout.desktop.update.BuildInfo.current.buildTimeUtc).append('\n')
         append("Каталог данных: ").append(rootPath.ifBlank { "<неизвестен>" }).append('\n')
         append("Java: ").append(System.getProperty("java.version").orEmpty())
         append(" · ").append(System.getProperty("os.name").orEmpty())
