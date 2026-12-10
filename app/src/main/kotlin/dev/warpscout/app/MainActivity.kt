@@ -309,8 +309,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             designKind = Prefs.DESIGN_CLASSIC
         }
         super.onCreate(savedInstanceState)
-        // Язык (с 1.10.52): autoStoreLocales обычно применяет его сам; это подстраховка после
-        // восстановления настроек из копии — там AppCompat-хранилище локали пусто, а выбор есть.
+        // Язык (с 1.10.52): на Android 13+ система сама помнит выбранную локаль приложения, на
+        // прежних применяем её из настроек здесь, до первой разметки (AppCompat пересоздаст экран).
+        // `android:autoStoreLocales` в манифесте не используем: CI собирает ресурсы старым
+        // android.jar, в котором этого атрибута ещё нет.
         runCatching { Lang.applyFromPrefs(this) }
         // Первым делом: если приложение падало, это должно попасть в журнал, а не исчезнуть.
         CrashLog.install(this)
