@@ -364,13 +364,7 @@ class DirectRuForwarderTest {
     @Test
     fun `tcp option parser finds SACK only when present`() {
         // Как в настоящем SYN от Windows: MSS (2), NOP, NOP, SACK-permitted (4), NOP, WS (3).
-        val syn = byteArrayOf(
-            2, 4, 0x05, 0xB4,
-            1, 1,
-            4, 2,
-            1,
-            3, 3, 8
-        )
+        val syn = byteArrayOf(2, 4, 5, 180.toByte(), 1, 1, 4, 2, 1, 3, 3, 8)
         val withSack = DirectRuForwarder.buildIpv4TcpPacket(
             srcIp = ipBytes("172.16.0.2"), dstIp = ipBytes("127.0.0.1"),
             srcPort = 1000, dstPort = 2000, seq = 1, ack = 0, flags = 0x02, window = 65535,
