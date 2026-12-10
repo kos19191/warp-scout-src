@@ -22,7 +22,7 @@ while read -r TAG RUN SHA ARTIFACT REST; do
   VERSION=""
   case "$TAG" in
     v*)
-      if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta[0-9]+)?$ ]]; then
+      if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta[0-9]+(-[0-9]+\.[0-9]+)?)?$ ]]; then
         err "неподдерживаемый тег Android-релиза: $TAG"; echo "::endgroup::"; continue
       fi
       VERSION="${TAG#v}"
