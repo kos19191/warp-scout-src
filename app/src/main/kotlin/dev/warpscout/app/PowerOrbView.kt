@@ -183,7 +183,7 @@ class PowerOrbView @JvmOverloads constructor(
         }
         waveLastFrameNs = frameTimeNanos
         invalidate()
-        android.view.Choreographer.getInstance().postFrameCallback(this)
+        android.view.Choreographer.getInstance().postFrameCallback(waveFrame)
     }
 
     /** Точки сетки: (радиус в долях половины кнопки, cos, sin, медь?) на точку. */
