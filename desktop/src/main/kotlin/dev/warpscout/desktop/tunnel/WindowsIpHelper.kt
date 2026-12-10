@@ -336,6 +336,62 @@ object WindowsIpHelper {
         return rc == NO_ERROR || rc == ERROR_OBJECT_ALREADY_EXISTS
     }
 
+    /**
+     * Маршрут через физический шлюз для произвольного префикса (1.10.79).
+     *
+     * Нужен для «Обхода РФ» через стек Windows: российские подсети получают маршрут через физическую
+     * карту (а не через Wintun), и тогда работает обычный TCP-стек Windows — со своим окном,
+     * повторами и SACK, без нашего форвардера. `/32`-версия — частный случай этого метода.
+     */
+    fun addRouteViaGateway(destCidr: String, gateway: PhysicalGateway, metric: Int = 5): Boolean {
+        val slash = destCidr.indexOf('/')
+        if (slash <= 0) return false
+        val ipLong = CidrMath.parseIpv4(destCidr.substring(0, slash).trim()) ?: return false
+        val prefix = destCidr.substring(slash + 1).trim().toIntOrNull() ?: return false
+        if (prefix !in 0..32) return false
+        val hopLong = CidrMath.parseIpv4(gateway.nextHop) ?: 0L
+        val api = loadApi()
+        val buf = Memory(ROW_SIZE.toLong()).apply { clear() }
+        api.InitializeIpForwardEntry(buf)
+        if (gateway.interfaceLuid != 0L) {
+            buf.setLong(OFF_INTERFACE_LUID, gateway.interfaceLuid)
+        } else {
+            buf.setInt(OFF_INTERFACE_INDEX, gateway.interfaceIndex)
+        }
+        buf.setShort(OFF_DEST_FAMILY, AF_INET)
+        buf.write(OFF_DEST_V4, ipv4Bytes(ipLong), 0, 4)
+        buf.setByte(OFF_DEST_PREFIX_LEN, prefix.toByte())
+        buf.setShort(OFF_NEXTHOP_FAMILY, AF_INET)
+        buf.write(OFF_NEXTHOP_V4, ipv4Bytes(hopLong), 0, 4)
+        buf.setInt(OFF_METRIC, metric)
+        val rc = api.CreateIpForwardEntry2(buf)
+        return rc == NO_ERROR || rc == ERROR_OBJECT_ALREADY_EXISTS
+    }
+
+    /** Удаляет маршрут через физический шлюз, ранее добавленный [addRouteViaGateway]. */
+    fun deleteRouteViaGateway(destCidr: String, gateway: PhysicalGateway): Boolean {
+        val slash = destCidr.indexOf('/')
+        if (slash <= 0) return false
+        val ipLong = CidrMath.parseIpv4(destCidr.substring(0, slash).trim()) ?: return false
+        val prefix = destCidr.substring(slash + 1).trim().toIntOrNull() ?: return false
+        val hopLong = CidrMath.parseIpv4(gateway.nextHop) ?: 0L
+        val api = loadApi()
+        val buf = Memory(ROW_SIZE.toLong()).apply { clear() }
+        api.InitializeIpForwardEntry(buf)
+        if (gateway.interfaceLuid != 0L) {
+            buf.setLong(OFF_INTERFACE_LUID, gateway.interfaceLuid)
+        } else {
+            buf.setInt(OFF_INTERFACE_INDEX, gateway.interfaceIndex)
+        }
+        buf.setShort(OFF_DEST_FAMILY, AF_INET)
+        buf.write(OFF_DEST_V4, ipv4Bytes(ipLong), 0, 4)
+        buf.setByte(OFF_DEST_PREFIX_LEN, prefix.toByte())
+        buf.setShort(OFF_NEXTHOP_FAMILY, AF_INET)
+        buf.write(OFF_NEXTHOP_V4, ipv4Bytes(hopLong), 0, 4)
+        val rc = api.DeleteIpForwardEntry2(buf)
+        return rc == NO_ERROR || rc == ERROR_NOT_FOUND
+    }
+
     /** Удаляет `/32` bypass-маршрут, ранее добавленный через [addHostBypassRoute]. */
     fun deleteHostBypassRoute(destIp: String, gateway: PhysicalGateway): Boolean {
         val ipLong = CidrMath.parseIpv4(destIp) ?: return false

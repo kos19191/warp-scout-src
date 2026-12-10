@@ -103,6 +103,12 @@ class NativeWintunTunnelManager(
     @Volatile
     private var activeForwarder: DirectRuForwarder? = null
 
+    /** Маршруты «Обхода РФ» через физический шлюз, которые надо снять при закрытии (1.10.79). */
+    private var activeDirectRouteCidrs: List<String> = emptyList()
+
+    /** Локальный DNS-разделитель зон для пресета «Обход РФ» (1.10.79). */
+    private var activeDnsSplitter: LocalDnsSplitter? = null
+
     @Volatile
     private var activeUseDirectRu: Boolean = false
 
@@ -532,6 +538,11 @@ class NativeWintunTunnelManager(
             // В этом случае откатываемся на обычные маршруты ОС (пресет как раньше, без форвардера).
             val gatewayUsable = skipNetConfig || physicalGateway != null
             val useDirectRuHere = activeUseDirectRu && gatewayUsable
+            // 1.10.79: если платформа умеет ставить маршруты напрямую через физический шлюз, российский
+            // трафик ведёт обычный стек ОС, а форвардер остаётся только для UDP (там своё окно и
+            // повторы не нужны). Это и есть «надёжный вариант»: никакого userspace-TCP на пути.
+            val directRoutesMode = useDirectRuHere && netConfig?.supportsDirectRoutes() == true &&
+                physicalGateway != null
             val effectiveCfg = if (useDirectRuHere) {
                 cfg.copy(allowedIps = "0.0.0.0/0", enableIpv6Address = false)
             } else if (activeUseDirectRu) {
@@ -551,8 +562,25 @@ class NativeWintunTunnelManager(
             if (disableIpv6ForSecond) {
                 onLog("[Второй выход] Сервер только IPv4 — отключаю IPv6 на адаптере, чтобы исключить утечку в WARP")
             }
-            if (useDirectRuHere) {
+            if (directRoutesMode) {
+                onLog("[Обход РФ] Российские подсети идут обычным стеком Windows по маршрутам через физическую карту (без userspace-прокси); форвардер обслуживает только UDP и особые случаи")
+            } else if (useDirectRuHere) {
                 onLog("[прямой RU] Пресет «Обход РФ» через форвардер внутри приложения: в ОС 2 маршрута (0.0.0.0/1), российские адреса — напрямую через физическую карту, IPv6 — напрямую через ОС")
+            }
+            // 1.10.79: в пресете «Обход РФ» первым DNS ставим локальный разделитель зон: российские
+            // домены он спрашивает у 77.88.8.8 (адрес вашего региона), остальные — у обычных серверов
+            // из настроек. Не поднялся — работаем как раньше, без него.
+            var dnsForAdapter = cfg.dns
+            if (directRoutesMode) {
+                runCatching { activeDnsSplitter?.stop() }
+                val splitter = LocalDnsSplitter(settings = cfg.dns, log = onLog)
+                if (splitter.start()) {
+                    activeDnsSplitter = splitter
+                    dnsForAdapter = listOf("127.0.0.1") + cfg.dns
+                    onLog("[DNS] Российские зоны (Яндекс, VK, банки, Госуслуги…) разрешаются через 77.88.8.8 — регион будет ваш; остальное — как в настройках")
+                } else {
+                    activeDnsSplitter = null
+                }
             }
             if (!skipNetConfig) {
                 val cfgRes = netConfig.configureAdapter(
@@ -560,7 +588,7 @@ class NativeWintunTunnelManager(
                     ipv4 = cfg.account.ipv4,
                     ipv6 = if (useIpv6) cfg.account.ipv6 else null,
                     mtu = cfg.mtu,
-                    dnsServers = cfg.dns,
+                    dnsServers = dnsForAdapter,
                     adapterLuid = tun.adapterLuid
                 )
                 if (!cfgRes.ok) {
@@ -675,7 +703,11 @@ class NativeWintunTunnelManager(
                     tun = tun.input,
                     routerRef = activeExitRouterRef,
                     lanes = lanes,
-                    directHandler = { pkt -> forwarder.handlePacket(pkt) },
+                    // В режиме маршрутов ОС TCP российских адресов сюда вообще не приходит (его ведёт
+                    // стек Windows), остаётся только UDP — и именно его отдаём форвардеру.
+                    directHandler = { pkt ->
+                        if (directRoutesMode) forwarder.handleUdpOnly(pkt) else forwarder.handlePacket(pkt)
+                    },
                     isDirectDst = { dst ->
                         dst.size == 4 && !activeTunnelOnly.contains(dst) && RuBypassRoutes.isRussianOrLanIpv4(dst)
                     },
@@ -874,6 +906,43 @@ class NativeWintunTunnelManager(
                     onLog("Предупреждение при установке маршрутов: ${routeRes.combined.take(160)}")
                 }
             }
+            if (directRoutesMode) {
+                val gw = physicalGateway
+                if (gw != null) {
+                    val ruCidrs = RuBypassRoutes.russianIpv4Cidrs
+                    val t0 = System.currentTimeMillis()
+                    val added = runCatching { netConfig.addDirectRoutes(ruCidrs, gw) }.getOrDefault(0)
+                    if (added > 0) {
+                        activeDirectRouteCidrs = ruCidrs
+                        // «Свои сайты» должны идти через туннель даже если они российские. Правило
+                        // самое длинное совпадение префикса: их /32 короче российского /16, поэтому
+                        // их маршруты ставим на Wintun (через applyRoutes), а не через шлюз.
+                        val ownCidrs = activeTunnelOnlyCidrs.filter { '/' in it }
+                        if (ownCidrs.isNotEmpty()) {
+                            val ownRes = runCatching {
+                                netConfig.applyRoutes(
+                                    adapterName = ADAPTER_NAME,
+                                    allowedIpsCsv = "",
+                                    extraCidrs = ownCidrs,
+                                    enableIpv6 = false,
+                                    adapterLuid = tun.adapterLuid,
+                                    excludeIpv4s = emptyList()
+                                )
+                            }.getOrNull()
+                            if (ownRes == null || !ownRes.ok) {
+                                onLog("[свои сайты] Не удалось вернуть ${ownCidrs.size} адресов в туннель — они пойдут напрямую")
+                            }
+                        }
+                        onLog(
+                            "[Обход РФ] Российские подсети — напрямую, обычным стеком Windows: " +
+                                "$added маршрутов за ${System.currentTimeMillis() - t0} мс"
+                        )
+                    } else {
+                        onLog("[Обход РФ] Не удалось поставить RU-маршруты через шлюз — работаю через форвардер")
+                    }
+                }
+            }
+
             if (!skipNetConfig) {
                 runCatching { netConfig.flushDns() }
             }
@@ -985,6 +1054,16 @@ class NativeWintunTunnelManager(
 
     private fun teardownActiveSession() {
         activeConfig = null
+        // 1.10.79: снимаем маршруты «Обхода РФ» через физический шлюз. Раньше они либо оставались
+        // висеть (и трафик после закрытия шёл мимо провайдера через несуществующий адаптер), либо
+        // удалялись только вместе с Wintun-адаптером, к которому не относятся.
+        runCatching { activeDnsSplitter?.stop() }
+        activeDnsSplitter = null
+        if (activeDirectRouteCidrs.isNotEmpty()) {
+            val cidrs = activeDirectRouteCidrs
+            activeDirectRouteCidrs = emptyList()
+            if (!skipNetConfig) runCatching { netConfig.removeDirectRoutes(cidrs, physicalGateway) }
+        }
         runCatching { activeDispatcher?.stop() }
         activeDispatcher = null
         runCatching { activeForwarder?.stop() }

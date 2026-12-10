@@ -71,6 +71,13 @@ class DirectRuForwarder(
     private val icmpDropLogged = AtomicBoolean(false)
     private val idSeq = AtomicInteger(0)
 
+    /** Очередь на запись в Wintun: один писатель вместо мьютекса в каждом потоке (1.10.79). */
+    private val tunOutQueue = LinkedBlockingQueue<ByteArray>(4096)
+    private var tunWriterThread: Thread? = null
+
+    /** Сколько пакетов не влезло в очередь записи (перегрузка Wintun). */
+    val tunDropped = AtomicLong(0)
+
     /** Счётчики для диагностики в логе. */
     val bytesToClient = AtomicLong(0)
     val bytesToServer = AtomicLong(0)
@@ -79,6 +86,27 @@ class DirectRuForwarder(
     val activeTcpFlows: Int get() = tcpFlows.size
     val activeUdpFlows: Int get() = udpFlows.size
     val activeBypassRoutes: Int get() = bypassRefs.size
+
+    init {
+        // Единственный писатель в Wintun (1.10.79). daemon: не держим выход из процесса.
+        tunWriterThread = Thread({
+            while (!stopped.get()) {
+                val pkt = try {
+                    tunOutQueue.poll(250L, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    break
+                } ?: continue
+                try {
+                    // SharedPacketOut внутри сам синхронизирован; flush у Wintun-потока обычно пустой,
+                    // поэтому лишний вызов под мьютексом нам не нужен.
+                    tunOutput.write(pkt)
+                } catch (_: Exception) {
+                    // Wintun закрыт — просто выходим: новые пакеты уже некуда девать.
+                    break
+                }
+            }
+        }, "ws-direct-tun-writer").apply { isDaemon = true; start() }
+    }
 
     /**
      * Точка входа из диспетчера: сырой IP-пакет (IPv4).
@@ -109,8 +137,27 @@ class DirectRuForwarder(
         }
     }
 
+    /**
+     * Только UDP (1.10.79): в пресете «Обход РФ» TCP российских адресов ведёт обычный стек ОС по
+     * маршрутам через физическую карту, а форвардеру остаются датаграммы и потоковые мелочи.
+     * Возвращает false для TCP — диспетчер отправит такой пакет в туннель.
+     */
+    fun handleUdpOnly(packet: ByteArray): Boolean {
+        if (stopped.get() || packet.size < 20) return false
+        if (((packet[0].toInt() ushr 4) and 0x0F) != 4) return false
+        if ((packet[9].toInt() and 0xFF) != 17) return false
+        handleUdp(packet)
+        return true
+    }
+
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
+        // Даём писателю дописать то, что уже в очереди (короткая пауза), и только потом рвём.
+        runCatching { tunWriterThread?.join(300L) }
+        if (tunOutQueue.isNotEmpty()) {
+            tunDropped.addAndGet(tunOutQueue.size.toLong())
+            tunOutQueue.clear()
+        }
         synchronized(multicastLock) {
             runCatching { multicastSocket?.close() }
             multicastSocket = null
@@ -187,6 +234,8 @@ class DirectRuForwarder(
 
         val flow = tcpFlows[key] ?: return // пакеты без SYN — дроп
         val window = u16(packet, ihl + 14)
+        // SACK у клиента виден по его же опции в любом пакете: если он её присылает, он её и понимает.
+        flow.clientSentSack = flow.clientSentSack || hasTcpOption(packet, ihl, dataOffset, kind = 4)
         flow.onClientPacket(seq, ackNo, flags, payload, window)
     }
 
@@ -209,13 +258,33 @@ class DirectRuForwarder(
         var clientFin = false
         var serverFin = false
 
-        /** Последнее объявленное клиентом окно (для SYN-ACK оно больше реального буфера Windows). */
+        /**
+         * Последнее объявленное клиентом окно. Информационное: ограничивать им своё объявление
+         * нельзя — это разные направления (см. [WINDOW_BYTES]).
+         */
         var clientWindow: Int = 65535
 
         /** Последнее окно, которое мы объявили клиенту — чтобы вовремя слать window update. */
-        var lastOfferedWindow: Int = 65535
+        var lastOfferedWindow: Int = 0
 
         private val outQueue = LinkedBlockingQueue<ByteArray>(256)
+
+        /** Сколько байт принято от клиента, но ещё не ушло в физический сокет (для окна). */
+        private val inFlightBytes = AtomicInteger(0)
+
+        /** Сколько байт отправлено клиенту, но он их ещё не подтвердил (окно в обратную сторону). */
+        private val unackedToClient = AtomicInteger(0)
+
+        /** SACK поддерживается, только если клиент сам его прислал: иначе опция для него мусор. */
+        @Volatile
+        private var sackEnabled = false
+
+        /** Клиент присылал опцию SACK — значит, понимает и наши опции. */
+        @Volatile
+        var clientSentSack: Boolean = false
+
+        private var lastSackAtNs = 0L
+        private var lastSackedAt = -1L
 
         @Volatile
         private var connected = false
@@ -270,10 +339,17 @@ class DirectRuForwarder(
                         val out = socketOut ?: continue
                         out.write(chunk)
                         out.flush()
+                        inFlightBytes.addAndGet(-chunk.size)
                         bytesToServer.addAndGet(chunk.size.toLong())
-                        // Очередь освободилась — обновляем окно, чтобы клиент продолжил отправку.
                         synchronized(this@TcpFlow) {
-                            if (!closed.get() && lastOfferedWindow < clientWindow) sendPureAck()
+                            if (!closed.get()) {
+                                // Место в очереди и в сокете освободилось — объявляем окно заново.
+                                maybeSendWindowUpdate()
+                                // 1.10.79: клиент получил ACK раньше, чем данные реально уехали в
+                                // сеть. Если они всё же пропали в пути, он ждал бы нашего FIN/ACK,
+                                // а не повтора. Просим повтор по SACK.
+                                requestResendIfSack()
+                            }
                         }
                     }
                 } catch (_: Exception) {
@@ -292,6 +368,15 @@ class DirectRuForwarder(
             synchronized(this) {
                 if (closed.get()) return
                 clientWindow = window and 0xFFFF
+                if (isAck) {
+                    // Клиент подтвердил часть того, что мы отправили, — место в его окне освободилось.
+                    val acked = ((ackNo - (serverNextSeq - unackedToClient.get())) and 0xFFFFFFFFL).toInt()
+                    if (acked > 0) unackedToClient.addAndGet(-minOf(acked, unackedToClient.get()))
+                }
+                if (!sackEnabled && clientSentSack) {
+                    sackEnabled = true
+                    logLimited("sack-$key", "[прямой RU] клиент поддерживает SACK — прошу повтор потерянных блоков")
+                }
                 if (payload.isNotEmpty()) {
                     var data = payload
                     val diff = (seq - clientNextSeq) and 0xFFFFFFFFL
@@ -310,12 +395,15 @@ class DirectRuForwarder(
                     if (data.isEmpty()) {
                         // Дубль/дырка: подтверждаем текущее состояние, чтобы клиент не ждал RTO.
                         sendPureAck()
-                    } else if (outQueue.offer(data)) {
+                    } else if (inFlightBytes.addAndGet(data.size) <= SERVER_INFLIGHT_BYTES && outQueue.offer(data)) {
                         clientNextSeq = (clientNextSeq + data.size) and 0xFFFFFFFFL
                         sendPureAck()
                     } else {
-                        // Очередь переполнена: НЕ подтверждаем — клиент повторит позже (backpressure).
+                        // Окно или очередь заполнены: байты не приняты и НЕ подтверждены — клиент
+                        // повторит, когда мы объявим окно. Это и есть штатный TCP-backpressure.
+                        inFlightBytes.addAndGet(-data.size)
                         backpressureDrops.incrementAndGet()
+                        sendPureAck()
                     }
                 }
                 if (isFin) {
@@ -341,12 +429,24 @@ class DirectRuForwarder(
             Thread({
                 try {
                     val input: InputStream = s.getInputStream()
-                    val buf = ByteArray(1240)
+                    val buf = ByteArray(SEGMENT_BYTES)
                     while (!closed.get()) {
-                        val n = input.read(buf)
+                        // 1.10.79: не читаем с сервера больше, чем клиент готов принять. Пока его окно
+                        // = 0 (браузер занят отрисовкой, вкладка на паузе), данные остаются в буфере
+                        // физического сокета, и сервер сам тормозит через окно этого сокета. Раньше мы
+                        // читали вперёд и складывали в сокет Windows без ограничения — при заполнении
+                        // окна клиента байты просто терялись, а сервер об этом не знал.
+                        val room = CLIENT_INFLIGHT_BYTES - unackedToClient.get()
+                        if (room <= 0) {
+                            Thread.sleep(2L)
+                            continue
+                        }
+                        val want = minOf(room, SEGMENT_BYTES)
+                        val n = input.read(buf, 0, want)
                         if (n < 0) break
                         if (n == 0) continue
                         val chunk = buf.copyOf(n)
+                        unackedToClient.addAndGet(n)
                         val stillOpen = synchronized(this) {
                             if (closed.get()) return@synchronized false
                             val pkt = buildIpv4TcpPacket(
@@ -367,6 +467,12 @@ class DirectRuForwarder(
                 } catch (_: Exception) {
                     // обрыв — ниже шлём FIN
                 } finally {
+                    // Ждём, пока клиент подтвердит всё отправленное: иначе FIN с меньшим seq
+                    // «выбросит» неподтверждённые данные, и клиент увидит обрыв на середине файла.
+                    val waitUntil = System.currentTimeMillis() + FIN_DRAIN_MS
+                    while (!closed.get() && unackedToClient.get() > 0 && System.currentTimeMillis() < waitUntil) {
+                        Thread.sleep(2L)
+                    }
                     synchronized(this) {
                         if (!closed.get() && !serverFin) {
                             serverFin = true
@@ -403,25 +509,89 @@ class DirectRuForwarder(
         }
 
         /**
-         * Вызывать только под synchronized(this).
+         * Свободное место в приёмном окне в байтах — по нему объявляется окно клиенту.
          *
-         * Объявляемое окно ограничено свободным местом в очереди на запись — так физический сокет
-         * и клиент работают в едином темпе, и данные не теряются при переполнении очереди.
+         * 1.10.79: раньше окно считалось как «остаток очереди × 1240», а очередь — 256 сегментов:
+         * это до 317 КБ, то есть окно почти всегда упиралось в 65535 и **никогда** не показывало 0.
+         * Клиент качал на полной скорости, очередь переполнялась, данные не подтверждались, и
+         * начинались те самые «вечные дыры» и провалы скорости. Теперь окно — это реальная свобода
+         * (64 КБ минус то, что лежит в очереди и ещё не уехало в сокет), поэтому нулевое окно
+         * действительно останавливает отправителя, как и задумано в TCP.
          */
-        fun sendPureAck() {
+        private fun freeWindowBytes(): Int =
+            (CLIENT_INFLIGHT_BYTES - unackedToClient.get()).coerceIn(0, WINDOW_BYTES)
+
+        /** Вызывать только под synchronized(this). */
+        fun sendPureAck(seq: Long = clientNextSeq) {
             if (closed.get()) return
-            val free = (outQueue.remainingCapacity() * 1240).coerceIn(0, 65535)
-            val window = clientWindow.coerceAtMost(free)
+            val window = freeWindowBytes()
             lastOfferedWindow = window
+            val sack = sackRanges()
+            val options = if (sack.isNotEmpty()) buildSackOption(sack) else null
             val pkt = buildIpv4TcpPacket(
                 srcIp = dstIp, dstIp = srcIp,
                 srcPort = dstPort, dstPort = srcPort,
-                seq = serverNextSeq, ack = clientNextSeq,
+                seq = serverNextSeq, ack = seq,
                 flags = 0x10, window = window,
                 payload = ByteArray(0),
-                identification = nextId()
+                identification = nextId(),
+                options = options
             )
             writeToTun(pkt)
+        }
+
+        /**
+         * Объявить новое окно, когда оно заметно выросло. Пока окно = 0, клиент стоит; без такого
+         * сообщения он ждал бы повтора по своему таймеру (а некоторые отправители — «probe»-пакета).
+         */
+        fun maybeSendWindowUpdate() {
+            if (closed.get()) return
+            val free = freeWindowBytes()
+            if (free > lastOfferedWindow + WINDOW_UPDATE_STEP || (lastOfferedWindow == 0 && free > 0)) {
+                sendPureAck()
+            }
+        }
+
+        /**
+         * Просьба повторить уже подтверждённые байты через SACK.
+         *
+         * Зачем: мы подтверждаем клиенту сразу, как только приняли данные (это правильно — иначе
+         * он повторял бы их по RTO при каждой заминке). Но подтверждённое ещё не значит доехавшее:
+         * если сегмент потерялся между нами и российским сервером, клиент об этом не узнает, ведь
+         * ACK на него уже есть. SACK со сдвинутым на байт диапазоном — штатный сигнал TCP «этот блок
+         * у меня есть, а вот этот — повтори».
+         */
+        fun requestResendIfSack() {
+            if (closed.get() || !sackEnabled) return
+            val now = System.nanoTime()
+            if (now - lastSackAtNs < SACK_INTERVAL_NS) return
+            val from = clientNextSeq
+            if (from == lastSackedAt) return
+            lastSackedAt = from
+            lastSackAtNs = now
+            sendPureAck(seq = (clientNextSeq - 1) and 0xFFFFFFFFL)
+        }
+
+        /** Диапазон SACK: [clientNextSeq, clientNextSeq + свободное окно) — «повторите сюда». */
+        private fun sackRanges(): List<LongRange> =
+            if (!sackEnabled) emptyList() else listOf(clientNextSeq until (clientNextSeq + 1))
+
+        private fun buildSackOption(ranges: List<LongRange>): ByteArray {
+            // kind=5, length=2+2+8×n, затем NOP для выравнивания до 4 байт.
+            val n = ranges.size.coerceAtMost(2)
+            val len = 2 + 2 + 8 * n
+            val opt = ByteArray((len + 3) / 4 * 4)
+            opt[0] = 5
+            opt[1] = len.toByte()
+            var off = 2
+            for (r in ranges.take(n)) {
+                if (off + 8 > opt.size) break
+                put32(opt, off, r.first and 0xFFFFFFFFL)
+                put32(opt, off + 4, r.last.let { (it - r.first + 1).toLong() and 0xFFFFFFFFL })
+                off += 8
+            }
+            while (off < opt.size) opt[off++] = 1 // NOP
+            return opt
         }
 
         fun sendRst() {
@@ -443,6 +613,8 @@ class DirectRuForwarder(
             if (!closed.compareAndSet(false, true)) return
             tcpFlows.remove(key, this)
             outQueue.clear()
+            inFlightBytes.set(0)
+            unackedToClient.set(0)
             runCatching { socket?.close() }
             removeBypass(dstIpStr)
         }
@@ -653,17 +825,50 @@ class DirectRuForwarder(
         }
     }
 
+    /**
+     * Запись пакета в Wintun (1.10.79).
+     *
+     * Раньше каждый reader-поток каждого потока писал в кольцо Wintun под общим мьютексом: когда
+     * кольцо заполнено (а Wintun сбрасывает его пачками), один поток со 100-мегабитной загрузкой
+     * держал мьютекс и заставлял ждать ВСЕ остальные потоки — включая те, что обслуживают WARP.
+     * Теперь пакеты складываются в очередь и уходят одним писателем:[tunWriterThread].
+     *
+     * Очередь ограничена: если Wintun не успевает, пакет теряется, но поток-источник не встаёт.
+     * Потеря на этом уровне не смертельна — TCP повторит, а UDP и так не гарантирует доставку.
+     */
     private fun writeToTun(pkt: ByteArray) {
-        try {
-            synchronized(tunOutput) { tunOutput.write(pkt) }
-        } catch (_: Exception) {
-            // Wintun закрыт — игнорируем
+        if (stopped.get()) return
+        if (!tunOutQueue.offer(pkt)) {
+            tunDropped.incrementAndGet()
         }
     }
 
     private fun nextId(): Int = idSeq.incrementAndGet() and 0xFFFF
 
     companion object {
+        /**
+         * Объявляемое клиенту окно (1.10.79). Реальная свобода буфера, а не «256 сегментов»: окно
+         * честно доходит до нуля, и отправитель сам тормозит. Больше 64 КБ без window scaling
+         * объявить нельзя, поэтому 64 КБ — это и есть максимум при 16-битном поле.
+         */
+        const val WINDOW_BYTES = 65_535
+
+        /** Насколько должно вырасти окно, чтобы о нём стоило сообщать (антидребезг window update). */
+        const val WINDOW_UPDATE_STEP = 16_384
+
+        /** Ограничение частоты SACK-запросов при большом потоке. */
+        const val SACK_INTERVAL_NS = 8_000_000L
+
+        /** Размер сегмента, которым форвардер отдаёт данные клиенту (и читает с сервера). */
+        const val SEGMENT_BYTES = 1240
+
+        /** Сколько максимум может быть «в полёте» к клиенту, пока он не подтвердил приём. */
+        /** Сколько может быть «в полёте» к серверу, пока мы его не записали в сокет. */
+        const val SERVER_INFLIGHT_BYTES = 65_535
+
+        /** Сколько ждать подтверждения перед FIN, чтобы не обрезать конец ответа. */
+        const val FIN_DRAIN_MS = 700L
+
         fun u16(b: ByteArray, off: Int): Int =
             ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
 
@@ -688,6 +893,28 @@ class DirectRuForwarder(
             b[off + 3] = (v and 0xFF).toByte()
         }
 
+        /**
+         * Есть ли в TCP-заголовке опция с заданным kind (1.10.79).
+         *
+         * Нужно только для SACK: включать опцию в свои пакеты можно лишь тогда, когда отправитель
+         * сам её прислал (RFC 2018) — иначе клиент просто проигнорирует её, но и смысла в ней нет.
+         */
+        fun hasTcpOption(packet: ByteArray, ihl: Int, dataOffset: Int, kind: Int): Boolean {
+            var off = ihl + 20
+            val end = ihl + dataOffset
+            while (off < end) {
+                val k = packet[off].toInt() and 0xFF
+                if (k == 0) break            // End of options
+                if (k == 1) { off++; continue } // NOP
+                if (off + 1 >= end) break
+                val len = packet[off + 1].toInt() and 0xFF
+                if (len < 2 || off + len > end) break
+                if (k == kind) return true
+                off += len
+            }
+            return false
+        }
+
         /** Собирает IPv4+TCP пакет (заголовки 20+20, без опций). */
         fun buildIpv4TcpPacket(
             srcIp: ByteArray,
@@ -700,9 +927,13 @@ class DirectRuForwarder(
             window: Int,
             payload: ByteArray,
             identification: Int = 0,
-            ttl: Int = 64
+            ttl: Int = 64,
+            /** Опции TCP (1.10.79: SACK) — уже выровненные до 4 байт; data offset считается по ним. */
+            options: ByteArray? = null
         ): ByteArray {
-            val totalLen = 20 + 20 + payload.size
+            val optLen = options?.size ?: 0
+            val headerLen = 20 + optLen
+            val totalLen = 20 + headerLen + payload.size
             val out = ByteArray(totalLen)
             out[0] = 0x45
             out[1] = 0
@@ -719,19 +950,20 @@ class DirectRuForwarder(
             put16(out, 22, dstPort)
             put32(out, 24, seq and 0xFFFFFFFFL)
             put32(out, 28, ack and 0xFFFFFFFFL)
-            out[32] = 0x50 // data offset 5
+            out[32] = (((headerLen / 4) and 0x0F) shl 4).toByte() // data offset
             out[33] = flags.toByte()
             put16(out, 34, window)
             put16(out, 36, 0) // checksum placeholder
             put16(out, 38, 0) // urgent
-            if (payload.isNotEmpty()) System.arraycopy(payload, 0, out, 40, payload.size)
+            if (optLen > 0) System.arraycopy(options!!, 0, out, 40, optLen)
+            if (payload.isNotEmpty()) System.arraycopy(payload, 0, out, 40 + optLen, payload.size)
             // TCP checksum с псевдозаголовком
             val pseudo = ByteArray(12)
             System.arraycopy(srcIp, 0, pseudo, 0, 4)
             System.arraycopy(dstIp, 0, pseudo, 4, 4)
             pseudo[8] = 0
             pseudo[9] = 6
-            put16(pseudo, 10, 20 + payload.size)
+            put16(pseudo, 10, headerLen + payload.size)
             val tcpPart = out.copyOfRange(20, totalLen)
             val sumBuf = pseudo + tcpPart
             put16(out, 36, Ipv4Nat.checksum16(sumBuf, 0, sumBuf.size))

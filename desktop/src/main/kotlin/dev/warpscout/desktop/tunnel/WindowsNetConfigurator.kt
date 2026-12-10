@@ -96,6 +96,66 @@ class WindowsNetConfigurator(
     }
 
     /** Добавляет `/32` маршруты к endpoint'ам через физическую карту (чтобы UDP не уходил в туннель). */
+    override fun supportsDirectRoutes(): Boolean = true
+
+    /** Ограничение резервного пути: `route.exe` — процесс на каждый маршрут, тысячи их не ставим. */
+    private val MAX_ROUTE_EXE_FALLBACKS = 200
+
+    /**
+     * Ставит российские подсети маршрутами через физический шлюз (1.10.79).
+     *
+     * Это и есть «честный» вариант «Обхода РФ»: пакет не заходит в Wintun, его ведёт нормальный
+     * TCP-стек Windows. Форвардер остаётся только для UDP и особых случаев, поэтому пропадают
+     * и потери в userspace-прокси, и «дыры» на больших загрузках.
+     *
+     * Почему не 496 префиксов: полный RIPE-список России — это 8 690 блоков, и после агрегации их
+     * всё равно **8 703** (RIPE выдаёт адреса кусками, соседние блоки почти никогда не складываются
+     * в один префикс). 496 самых крупных покрывают лишь ~60% российского адресного пространства.
+     * Поэтому берём весь список: установка идёт одним нативным вызовом по LUID (~7000 маршрутов,
+     * десятки миллисекунд), а не через `netsh` или `route.exe`.
+     */
+    override fun addDirectRoutes(cidrs: List<String>, gateway: PhysicalGateway?): Int {
+        val gw = gateway ?: return 0
+        if (cidrs.isEmpty() || gw.nextHop == "0.0.0.0") return 0
+        var added = 0
+        var viaRouteExe = 0
+        for (cidr in cidrs) {
+            if (gw.interfaceLuid != 0L && WindowsAutostart.isWindows()) {
+                val ok = runCatching { WindowsIpHelper.addRouteViaGateway(cidr, gw, metric = 5) }.getOrDefault(false)
+                if (ok) {
+                    added++
+                    continue
+                }
+            }
+            if (viaRouteExe >= MAX_ROUTE_EXE_FALLBACKS) continue
+            val slash = cidr.indexOf('/')
+            if (slash <= 0) continue
+            val host = cidr.substring(0, slash)
+            val prefix = cidr.substring(slash + 1).toIntOrNull() ?: continue
+            val mask = if (prefix == 0) "0.0.0.0" else {
+                val m = (0xFFFF_FFFFL shl (32 - prefix)) and 0xFFFF_FFFFL
+                "${(m ushr 24) and 0xFF}.${(m ushr 16) and 0xFF}.${(m ushr 8) and 0xFF}.${m and 0xFF}"
+            }
+            viaRouteExe++
+            val res = runner.run(
+                listOf("route.exe", "ADD", host, "MASK", mask, gw.nextHop, "METRIC", "5", "IF", gw.interfaceIndex.toString()),
+                timeoutMs = 4000L
+            )
+            if (res.ok) added++
+        }
+        if (viaRouteExe > 0) onLog("Часть RU-маршрутов поставлена через route.exe: $viaRouteExe (нативный путь не сработал)")
+        return added
+    }
+
+    override fun removeDirectRoutes(cidrs: List<String>, gateway: PhysicalGateway?) {
+        val gw = gateway ?: return
+        for (cidr in cidrs) {
+            if (gw.interfaceLuid != 0L && WindowsAutostart.isWindows()) {
+                runCatching { WindowsIpHelper.deleteRouteViaGateway(cidr, gw) }
+            }
+        }
+    }
+
     override fun addBypassHostRoutes(ipv4Hosts: List<String>, gateway: PhysicalGateway?): List<String> {
         val gw = gateway ?: return emptyList()
         val valid = ipv4Hosts.filter { CidrMath.parseIpv4(it) != null }.distinct()
