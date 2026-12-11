@@ -1412,4 +1412,36 @@ TELEGRAM
     <string name="all_apps_partial">Все приложения · ограничения маршрутов включены: адреса вне маршрутов могут идти напрямую.</string>
     <string name="clone_app_hint">Если клон работает внутри Clone App, в режиме выбранных приложений может понадобиться отметить сам Clone App. Другой профиль Android может не использовать этот VPN.</string>
     <string name="sites_auto_loading">Обновляем подсети и сайты…</string>
+    <!-- этап 3: «Резервный выход» — свои серверы для приложений -->
+    <string name="reserve_exit_btn">Резервный выход</string>
+    <string name="reserve_title">Резервный выход</string>
+    <string name="reserve_hint">Свои серверы VLESS/Trojan и WireGuard — выходы для приложений. Назначаются в «Туннелировании»: приложению или всему трафику сразу.</string>
+    <string name="reserve_add_auto">Найти самому</string>
+    <string name="reserve_add_auto_warn">Бесплатные серверы из открытых подборок: их владелец видит, на какие сайты вы ходите (содержимое — нет). Не для банков и личной почты.</string>
+    <string name="reserve_add_link">Вставить ссылку</string>
+    <string name="reserve_add_sub">Подписка по ссылке</string>
+    <string name="reserve_add_file">Из файла</string>
+    <string name="reserve_link_hint">vless://… или trojan://… или конфиг WireGuard</string>
+    <string name="reserve_paste">Вставить</string>
+    <string name="reserve_add">Добавить</string>
+    <string name="reserve_invalid_link">Не похоже на ссылку vless/trojan или конфиг WireGuard</string>
+    <string name="reserve_sub_hint">Ссылка на подписку вашего сервиса: список серверов скачивается сам и потом обновляется тапом по ней.</string>
+    <string name="reserve_sub_hint_url">https://…</string>
+    <string name="reserve_sub_bad_url">Нужна ссылка https:// на подписку</string>
+    <string name="reserve_sub_fetching">Скачиваю подписку…</string>
+    <string name="reserve_sub_added">Подписка добавлена: %1$s</string>
+    <string name="reserve_sub_fail">Подписка не открылась: %1$s</string>
+    <string name="reserve_sub_updated">Подписка обновлена: серверов %1$d (новых %2$d, ушло %3$d)</string>
+    <string name="reserve_sub_stamp">обновлена %1$s · тап — обновить, долгий тап — удалить</string>
+    <string name="reserve_subs_header">Подписки</string>
+    <string name="reserve_sub_delete">Удалить подписку</string>
+    <string name="reserve_sub_delete_confirm">Удалить подписку и её профили?\n%1$s</string>
+    <string name="reserve_profiles_header">Профили</string>
+    <string name="reserve_profiles_empty">Профилей пока нет — добавьте любым способом выше</string>
+    <string name="reserve_from_sub">подписка</string>
+    <string name="reserve_assign_hint">Профиль назначается в «Туннелировании»: приложению или «всему трафику».</string>
+    <string name="reserve_auto_searching">Ищу живые серверы (до минуты)…</string>
+    <string name="reserve_auto_none">Живых серверов не нашлось — попробуйте позже</string>
+    <string name="reserve_auto_done">Добавлены самые быстрые: %1$d</string>
+    <string name="reserve_auto_name">Авто %1$s · %2$d мс</string>
 </resources>

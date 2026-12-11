@@ -1348,4 +1348,36 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="all_apps_partial">All apps · route restrictions on: addresses outside the routes may go directly.</string>
     <string name="clone_app_hint">If the clone runs inside Clone App, in selected-apps mode you may need to tick Clone App itself. Another Android profile may not use this VPN.</string>
     <string name="sites_auto_loading">Refreshing subnets and sites…</string>
+    <!-- stage 3: "Reserve exit" — own servers for per-app exits -->
+    <string name="reserve_exit_btn">Reserve exit</string>
+    <string name="reserve_title">Reserve exit</string>
+    <string name="reserve_hint">Your VLESS/Trojan and WireGuard servers — exits for apps. Assigned in "Tunneling": per app or for all traffic.</string>
+    <string name="reserve_add_auto">Find automatically</string>
+    <string name="reserve_add_auto_warn">Free servers from public lists: their owner can see which sites you visit (not the content). Not for banking or personal mail.</string>
+    <string name="reserve_add_link">Paste a link</string>
+    <string name="reserve_add_sub">Subscription link</string>
+    <string name="reserve_add_file">From a file</string>
+    <string name="reserve_link_hint">vless://… or trojan://… or a WireGuard config</string>
+    <string name="reserve_paste">Paste</string>
+    <string name="reserve_add">Add</string>
+    <string name="reserve_invalid_link">Does not look like a vless/trojan link or a WireGuard config</string>
+    <string name="reserve_sub_hint">A subscription URL from your service: the server list downloads itself and refreshes by tapping it.</string>
+    <string name="reserve_sub_hint_url">https://…</string>
+    <string name="reserve_sub_bad_url">An https:// subscription link is required</string>
+    <string name="reserve_sub_fetching">Downloading the subscription…</string>
+    <string name="reserve_sub_added">Subscription added: %1$s</string>
+    <string name="reserve_sub_fail">Subscription failed to open: %1$s</string>
+    <string name="reserve_sub_updated">Subscription updated: %1$d servers (%2$d new, %3$d gone)</string>
+    <string name="reserve_sub_stamp">updated %1$s · tap — refresh, long press — delete</string>
+    <string name="reserve_subs_header">Subscriptions</string>
+    <string name="reserve_sub_delete">Delete subscription</string>
+    <string name="reserve_sub_delete_confirm">Delete the subscription and its profiles?\n%1$s</string>
+    <string name="reserve_profiles_header">Profiles</string>
+    <string name="reserve_profiles_empty">No profiles yet — add one using any method above</string>
+    <string name="reserve_from_sub">subscription</string>
+    <string name="reserve_assign_hint">A profile is assigned in "Tunneling": to an app or to "all traffic".</string>
+    <string name="reserve_auto_searching">Looking for live servers (up to a minute)…</string>
+    <string name="reserve_auto_none">No live servers found — try again later</string>
+    <string name="reserve_auto_done">Fastest servers added: %1$d</string>
+    <string name="reserve_auto_name">Auto %1$s · %2$d ms</string>
 </resources>

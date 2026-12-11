@@ -88,7 +88,7 @@ object ProxyLink {
         var rest = t.removePrefix(scheme)
         val name = rest.substringAfter('#', "").let { urlDecode(it) }
         rest = rest.substringBefore('#')
-        val queryText = rest.substringAfter('?', "")
+        val queryText = rest.substringAfter('?', "").replace("&amp;", "&") // публичные подборки отдают HTML-сущности
         rest = rest.substringBefore('?')
         val at = rest.lastIndexOf('@')
         if (at < 0) return null
@@ -127,6 +127,10 @@ object ProxyLink {
         val net = u.query["type"] ?: u.query["network"] ?: "tcp"
         if (net.isNotEmpty() && net != "tcp") {
             return "транспорт «$net» пока не поддерживается — только голый TCP (этап 2)"
+        }
+        // mode=gun — это gRPC без явного type=grpc (так пишут часть подборок).
+        if (u.query["mode"] == "gun") {
+            return "транспорт «grpc» пока не поддерживается — только голый TCP (этап 2)"
         }
         return null
     }

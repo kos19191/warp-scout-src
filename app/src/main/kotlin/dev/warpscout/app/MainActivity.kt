@@ -4685,6 +4685,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             MyConfigs(this, prefs) { exportConfig() ?: base }.show()
         }
 
+        // Резервный выход (этап 3): отдельный пункт — свои серверы (vless/trojan/WG) для
+        // приложений и «всего трафика». Кнопку вставляем рядом с «Мои конфиги» без правки разметки.
+        (binding.btnMyConfigs.parent as? LinearLayout)?.let { parent ->
+            val idx = parent.indexOfChild(binding.btnMyConfigs)
+            parent.addView(
+                com.google.android.material.button.MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    text = getString(R.string.reserve_exit_btn)
+                    setOnClickListener {
+                        runCatching { showReserveExitSheet() }
+                            .onFailure { t -> TunnelDebug.error("резервный выход: шторка — " + SafeMode.describe(t)) }
+                    }
+                },
+                (idx + 1).coerceAtMost(parent.childCount),
+            )
+        }
+
         binding.btnExportAmnezia.setOnClickListener {
             val cfg = exportConfig() ?: return@setOnClickListener noConfig()
             val text = currentConfigText(cfg)
@@ -6091,17 +6107,29 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         dialog.setOnShowListener {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val updatedText = config.text?.toString()?.replace("\r\n", "\n")?.trim().orEmpty()
-                val parsed = runCatching { WgConf.toWarpConfig("Свой выход", updatedText) }.getOrNull()
-                if (parsed == null || ProtonFree.isProton(updatedText)) {
+                // Этап 2: прокси-ссылка тоже годится — проверяем её своим разбором (без «второго выхода»).
+                val proxyOk = if (dev.warpscout.core.proxy.ProxyLink.looksLike(updatedText)) {
+                    val r = dev.warpscout.core.proxy.ProxyLink.parse(updatedText)
+                    if (r is dev.warpscout.core.proxy.ProxyLink.Result.Bad) {
+                        config.error = getString(R.string.config_edit_invalid) + ": " + r.why
+                        return@setOnClickListener
+                    }
+                    true
+                } else false
+                val parsed = if (proxyOk) null else runCatching { WgConf.toWarpConfig("Свой выход", updatedText) }.getOrNull()
+                if (!proxyOk && (parsed == null || ProtonFree.isProton(updatedText))) {
                     config.error = getString(R.string.config_edit_invalid)
                     return@setOnClickListener
                 }
+                val fallbackName = if (proxyOk) {
+                    (dev.warpscout.core.proxy.ProxyLink.parse(updatedText) as? dev.warpscout.core.proxy.ProxyLink.Result.Ok)?.cfg?.describe().orEmpty()
+                } else parsed!!.endpoint.render()
                 val updated = entry.copy(
-                    name = name.text?.toString()?.trim().orEmpty().ifBlank { parsed.endpoint.render() },
+                    name = name.text?.toString()?.trim().orEmpty().ifBlank { fallbackName },
                     config = updatedText,
                 )
                 CustomExitConfigs.update(this, updated)
-                if (prefs.secondProfile == 0 && prefs.secondOwnConf == entry.config) {
+                if (!proxyOk && prefs.secondProfile == 0 && prefs.secondOwnConf == entry.config && parsed != null) {
                     prefs.secondOwnConf = updatedText
                     prefs.secondConf = updatedText
                     binding.editSecondConf.setText(updatedText)
@@ -8842,6 +8870,328 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         configureStandardBottomSheet(dialog)
         dialog.setOnDismissListener { updateSimple() }
         dialog.show()
+    }
+
+    // -------------------------------------------- резервный выход: свои серверы (этап 3)
+    //
+    // Отдельный пункт (не «второй выход»): профили vless://trojan:// — TCP-выходы, назначаемые
+    // приложениям в «Туннелировании» (и «всему трафику»); WG/AWG-конфиги здесь же. Способы
+    // добавить: само (открытые подборки с проверкой живости — как в Proton-приложении), ссылкой
+    // из буфера, подпиской по ссылке (сама обновляется кнопкой) и файлом. Хранилище общее —
+    // CustomExitConfigs: те же профили видны и в шторке резервных точек.
+
+    /** Открытые подборки бесплатных серверов для «Найти самому» (plain-списки ссылок). */
+    private val autosearchSources = listOf(
+        "https://raw.githubusercontent.com/MhdiTaheri/V2rayCollector/main/sub/vless",
+        "https://raw.githubusercontent.com/MhdiTaheri/V2rayCollector/main/sub/trojan",
+        "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/Eternity.txt",
+    )
+
+    private fun showReserveExitSheet() {
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
+        val scroll = android.widget.ScrollView(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(8f), dp(20f), dp(24f))
+        }
+        scroll.addView(container)
+
+        fun caption(text: CharSequence, top: Float = 2f, bottom: Float = 6f) = android.widget.TextView(this).apply {
+            this.text = text
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+            setTextColor(col(R.color.colorOnSurfaceVariant))
+            setPadding(0, dp(top), 0, dp(bottom))
+        }
+        fun bigButton(text: String, onClick: () -> Unit) = com.google.android.material.button.MaterialButton(
+            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+        ).apply {
+            this.text = text
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4f) }
+        }
+
+        fun fill() {
+            container.removeAllViews()
+            container.addView(
+                android.widget.TextView(this).apply {
+                    text = getString(R.string.reserve_title)
+                    setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleLarge)
+                    setPadding(0, 0, 0, dp(4f))
+                }
+            )
+            container.addView(caption(getString(R.string.reserve_hint)))
+
+            container.addView(bigButton(getString(R.string.reserve_add_auto)) { autoFindReserveExits { fill() } })
+            container.addView(caption(getString(R.string.reserve_add_auto_warn), top = 0f, bottom = 8f))
+            container.addView(bigButton(getString(R.string.reserve_add_link)) { showAddReserveLinkDialog { fill() } })
+            container.addView(bigButton(getString(R.string.reserve_add_sub)) { showAddReserveSubDialog { fill() } })
+            container.addView(bigButton(getString(R.string.reserve_add_file)) {
+                dialog.dismiss()
+                addCustomExitFromSheet()
+            })
+
+            val subs = runCatching { CustomExitSubs.list(this) }.getOrDefault(emptyList())
+            if (subs.isNotEmpty()) {
+                container.addView(caption(getString(R.string.reserve_subs_header), top = 14f, bottom = 2f))
+                subs.forEach { sub ->
+                    container.addView(
+                        android.widget.TextView(this).apply {
+                            val stamp = if (sub.updatedAt > 0) {
+                                java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                                    .format(java.util.Date(sub.updatedAt))
+                            } else "—"
+                            text = sub.url.take(70) + "\n" + getString(R.string.reserve_sub_stamp, stamp)
+                            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+                            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+                            isClickable = true
+                            isFocusable = true
+                            background = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, android.R.drawable.list_selector_background)
+                            setOnClickListener { refreshReserveSub(sub) { fill() } }
+                            setOnLongClickListener {
+                                confirmDeleteReserveSub(sub) { fill() }
+                                true
+                            }
+                        }
+                    )
+                }
+            }
+
+            val entries = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
+            container.addView(caption(getString(R.string.reserve_profiles_header), top = 14f, bottom = 2f))
+            if (entries.isEmpty()) {
+                container.addView(caption(getString(R.string.reserve_profiles_empty)))
+            } else {
+                entries.forEach { entry ->
+                    container.addView(
+                        android.widget.TextView(this).apply {
+                            val endpoint = when {
+                                dev.warpscout.core.proxy.ProxyLink.looksLike(entry.config) ->
+                                    (dev.warpscout.core.proxy.ProxyLink.parse(entry.config) as? dev.warpscout.core.proxy.ProxyLink.Result.Ok)?.cfg?.describe().orEmpty()
+                                else -> runCatching { WgConf.toWarpConfig("Свой выход", entry.config) }.getOrNull()?.endpoint?.render().orEmpty()
+                            }
+                            val tag = if (entry.sub.isNotBlank()) " · " + getString(R.string.reserve_from_sub) else ""
+                            text = entry.name + tag + if (endpoint.isBlank() || endpoint == entry.name) "" else "\n" + endpoint
+                            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+                            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+                            isClickable = true
+                            isFocusable = true
+                            background = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, android.R.drawable.list_selector_background)
+                            setOnClickListener { showCustomExitActions(entry) { fill(); runCatching { renderShortlist() } } }
+                        }
+                    )
+                }
+            }
+            container.addView(caption(getString(R.string.reserve_assign_hint), top = 8f))
+        }
+
+        fill()
+        dialog.setContentView(scroll)
+        configureStandardBottomSheet(dialog)
+        dialog.show()
+    }
+
+    /** «Найти самому»: скачать открытые подборки, проверить живость, добавить самые быстрые. */
+    private fun autoFindReserveExits(done: () -> Unit) {
+        banner(getString(R.string.reserve_auto_searching))
+        TunnelDebug.stage("резервный выход: автопоиск — скачиваю открытые подборки")
+        Thread({
+            val found = LinkedHashMap<String, dev.warpscout.core.proxy.ProxyLink.Config>()
+            for (url in autosearchSources) {
+                val body = runCatching { fetchText(url, 12_000, 2 * 1024 * 1024) }.getOrNull() ?: continue
+                val parsed = dev.warpscout.core.proxy.ProxyFetch.parseSubscriptionBody(body)
+                parsed.configs.forEach { cfg -> found.putIfAbsent("${cfg.proto}|${cfg.host}|${cfg.port}", cfg) }
+                TunnelDebug.stage("автопоиск: " + url.substringAfterLast('/') + " — " + dev.warpscout.core.proxy.ProxyFetch.summary(parsed))
+                if (found.size >= 60) break
+            }
+            // TLS-конфиги в приоритете (под белым списком «голый» VLESS none заметнее); перемешать,
+            // чтобы не брать подряд одну сеть.
+            val candidates = found.values.shuffled().sortedByDescending { it.tls }.take(48)
+            val best = dev.warpscout.core.proxy.ProxyProbe.probeBest(candidates, limit = 5, perTimeoutMs = 3500)
+            runOnUiThread {
+                if (best.isEmpty()) {
+                    TunnelDebug.stage("автопоиск: из ${candidates.size} проверенных никто не ответил")
+                    banner(getString(R.string.reserve_auto_none), error = true)
+                } else {
+                    best.forEach { (cfg, ms) ->
+                        CustomExitConfigs.add(
+                            this,
+                            getString(R.string.reserve_auto_name, cfg.host, ms),
+                            CustomExitSubs.renderLink(cfg),
+                        )
+                    }
+                    TunnelDebug.ok("автопоиск: добавлены " + best.joinToString { (cfg, ms) -> "${cfg.host}:${cfg.port} (${ms} мс)" })
+                    banner(getString(R.string.reserve_auto_done, best.size))
+                }
+                done()
+            }
+        }, "warpscout-autosearch").apply { isDaemon = true }.start()
+    }
+
+    /** «Вставить ссылку»: поле ввода + кнопка из буфера обмена. */
+    private fun showAddReserveLinkDialog(changed: () -> Unit) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(4f), dp(20f), 0)
+        }
+        val input = android.widget.EditText(this).apply {
+            hint = getString(R.string.reserve_link_hint)
+            minLines = 2
+            maxLines = 6
+            typeface = android.graphics.Typeface.MONOSPACE
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        box.addView(input, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.reserve_add_link)
+            .setView(box)
+            .setPositiveButton(R.string.reserve_add, null)
+            .setNeutralButton(R.string.reserve_paste, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val clip = (getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+                    ?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                if (clip.isNotBlank()) input.setText(clip.trim())
+            }
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (addReserveText(input.text?.toString().orEmpty())) {
+                    dialog.dismiss()
+                    changed()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    /**
+     * Добавить профиль из текста (ссылка vless/trojan или WG-конфиг). Возвращает true при успехе;
+     * причина отказа показывается баннером.
+     */
+    private fun addReserveText(raw: String): Boolean {
+        val text = raw.replace("\uFEFF", "").trim()
+        if (text.isEmpty()) return false
+        if (dev.warpscout.core.proxy.ProxyLink.looksLike(text)) {
+            return when (val r = dev.warpscout.core.proxy.ProxyLink.parse(text)) {
+                is dev.warpscout.core.proxy.ProxyLink.Result.Ok -> {
+                    val entry = CustomExitConfigs.add(this, r.cfg.name.ifBlank { r.cfg.describe() }, text)
+                    TunnelDebug.stage("резервный выход: добавлен по ссылке — ${r.cfg.describe()}")
+                    banner(getString(R.string.custom_exit_added) + ": " + entry.name)
+                    true
+                }
+                is dev.warpscout.core.proxy.ProxyLink.Result.Bad -> {
+                    banner(getString(R.string.custom_exit_invalid) + ": " + r.why, error = true)
+                    false
+                }
+            }
+        }
+        val parsed = runCatching { WgConf.toWarpConfig("Свой выход", text) }.getOrNull()
+        if (parsed == null || ProtonFree.isProton(text)) {
+            banner(getString(R.string.reserve_invalid_link), error = true)
+            return false
+        }
+        val entry = CustomExitConfigs.add(this, parsed.endpoint.render(), text)
+        TunnelDebug.stage("резервный выход: добавлен WG — ${parsed.endpoint.render()}")
+        banner(getString(R.string.custom_exit_added) + ": " + entry.name)
+        return true
+    }
+
+    /** «Подписка по ссылке»: ввести URL → скачать → разобрать → сохранить для обновлений. */
+    private fun showAddReserveSubDialog(changed: () -> Unit) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(4f), dp(20f), 0)
+        }
+        val input = android.widget.EditText(this).apply {
+            hint = getString(R.string.reserve_sub_hint_url)
+            maxLines = 1
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        }
+        box.addView(input, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.reserve_add_sub)
+            .setMessage(R.string.reserve_sub_hint)
+            .setView(box)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.reserve_add) { _, _ ->
+                val url = input.text?.toString()?.trim().orEmpty()
+                if (!url.startsWith("https://") && !url.startsWith("http://")) {
+                    banner(getString(R.string.reserve_sub_bad_url), error = true)
+                    return@setPositiveButton
+                }
+                banner(getString(R.string.reserve_sub_fetching))
+                Thread({
+                    val body = runCatching { fetchText(url, 12_000, 2 * 1024 * 1024) }.getOrElse {
+                        runOnUiThread { banner(getString(R.string.reserve_sub_fail, SafeMode.describe(it)), error = true) }
+                        return@Thread
+                    }
+                    val sub = CustomExitSubs.add(this, url)
+                    val result = CustomExitSubs.applyBody(this, sub, body)
+                    TunnelDebug.stage("подписка ${url.take(50)}: ${result.detail}")
+                    runOnUiThread {
+                        banner(getString(R.string.reserve_sub_added, result.detail))
+                        changed()
+                    }
+                }, "warpscout-sub-fetch").apply { isDaemon = true }.start()
+            }
+            .show()
+    }
+
+    /** Обновить подписку: выжившие серверы сохраняют id (назначения приложений не слетают). */
+    private fun refreshReserveSub(sub: CustomExitSubs.Sub, done: () -> Unit) {
+        banner(getString(R.string.reserve_sub_fetching))
+        Thread({
+            val body = runCatching { fetchText(sub.url, 12_000, 2 * 1024 * 1024) }.getOrElse {
+                runOnUiThread { banner(getString(R.string.reserve_sub_fail, SafeMode.describe(it)), error = true) }
+                return@Thread
+            }
+            val result = CustomExitSubs.applyBody(this, sub, body)
+            TunnelDebug.stage("подписка обновлена: ${result.detail} (новых ${result.added}, ушло ${result.removed})")
+            runOnUiThread {
+                banner(getString(R.string.reserve_sub_updated, result.total, result.added, result.removed))
+                done()
+            }
+        }, "warpscout-sub-refresh").apply { isDaemon = true }.start()
+    }
+
+    private fun confirmDeleteReserveSub(sub: CustomExitSubs.Sub, done: () -> Unit) {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.reserve_sub_delete)
+            .setMessage(getString(R.string.reserve_sub_delete_confirm, sub.url.take(60)))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.custom_exit_delete) { _, _ ->
+                CustomExitSubs.remove(this, sub.id)
+                done()
+            }
+            .show()
+    }
+
+    /** GET текст: таймауты и потолок размера (подборки бывают большими). */
+    private fun fetchText(url: String, timeoutMs: Int, maxBytes: Int): String {
+        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
+        conn.setRequestProperty("User-Agent", "WilyScout/1.10.52.13")
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw java.io.IOException("HTTP $code")
+            conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > maxBytes) throw java.io.IOException("слишком большой ответ")
+                }
+                return String(out.toByteArray(), Charsets.UTF_8)
+            }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     // ------------------------------------------------ выход по приложениям (с 1.10.39)

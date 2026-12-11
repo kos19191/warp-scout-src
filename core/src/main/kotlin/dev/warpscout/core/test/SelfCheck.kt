@@ -2355,6 +2355,40 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val bad = dev.warpscout.core.proxy.ProxyProto.skipVlessResponse { false }
         check("обрыв — ложь", !bad)
 
+        // Подписка: построчный текст и base64-блоб; мусор и неподдержанные схемы считаем.
+        val subBody = """
+            |vless://01234567-89ab-cdef-0123-456789abcdef@a.example.com:443?security=tls&amp;sni=x#One
+            |trojan://pw@b.example.com:443#Two
+            |vless://01234567-89ab-cdef-0123-456789abcdef@a.example.com:443?security=tls&sni=x#One (дубль)
+            |vless://01234567-89ab-cdef-0123-456789abcdef@c.example.com:443?security=reality&pbk=k
+            |vless://01234567-89ab-cdef-0123-456789abcdef@d.example.com:443?mode=gun&security=tls
+            |ss://YWVzLTI1Ni1nY206cHc=@e.example.com:8388
+            |просто текст не ссылка
+        """.trimMargin()
+        val parsed = dev.warpscout.core.proxy.ProxyFetch.parseSubscriptionBody(subBody)
+        expect("подписка: подошли", parsed.configs.size, 2)
+        check("подписка: пропущены reality/gun/ss", parsed.rejected == 3, "факт=${parsed.rejected}")
+        check("подписка: &amp; развёрнут", parsed.configs.first().sni == "x")
+        check("подписка: имена", parsed.configs.map { it.name } == listOf("One", "Two"))
+        val blob = java.util.Base64.getEncoder().encodeToString(
+            "vless://01234567-89ab-cdef-0123-456789abcdef@a1.example.com:443?security=tls#B1\ntrojan://pw@b1.example.com:443#B2".toByteArray())
+        val parsedBlob = dev.warpscout.core.proxy.ProxyFetch.parseSubscriptionBody(blob)
+        expect("подписка base64: подошли", parsedBlob.configs.size, 2)
+        check("подписка base64: имена", parsedBlob.configs.map { it.name } == listOf("B1", "B2"))
+        check("подписка: сводка", "подошли 2" in dev.warpscout.core.proxy.ProxyFetch.summary(parsed))
+
+        // Проверка живости: локальный сервер отвечает, закрытый порт — нет.
+        val srv = java.net.ServerSocket(0)
+        val acceptThread = Thread { runCatching { srv.accept().close() } }.apply { isDaemon = true; start() }
+        val liveCfg = dev.warpscout.core.proxy.ProxyLink.Config(
+            dev.warpscout.core.proxy.ProxyLink.Proto.VLESS, "x", "127.0.0.1", srv.localPort,
+            tls = false, sni = "", insecure = false, name = "t")
+        check("живость: открытый порт", dev.warpscout.core.proxy.ProxyProbe.probe(liveCfg, 2000) != null)
+        srv.close()
+        runCatching { acceptThread.join(500) }
+        val deadCfg = liveCfg.copy(port = srv.localPort)
+        check("живость: закрытый порт — нет", dev.warpscout.core.proxy.ProxyProbe.probe(deadCfg, 1200) == null)
+
         // Рукав TCP на петле: SYN → SYN-ACK → push → соединение открыто, коннектор получил адрес.
         runTcpExitLoop()
     }

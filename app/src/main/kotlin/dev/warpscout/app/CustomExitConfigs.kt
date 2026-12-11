@@ -16,6 +16,8 @@ object CustomExitConfigs {
         val id: String,
         val name: String,
         val config: String,
+        /** id подписки [CustomExitSubs], принёсшей профиль; "" — добавлен вручную. */
+        val sub: String = "",
     )
 
     fun load(context: Context): List<Entry> {
@@ -72,6 +74,7 @@ object CustomExitConfigs {
         append("id=").append(encode(entry.id)).append('\n')
         append("name=").append(encode(entry.name)).append('\n')
         append("conf=").append(encode(entry.config)).append('\n')
+        if (entry.sub.isNotBlank()) append("sub=").append(encode(entry.sub)).append('\n')
     }
 
     private fun parse(block: String): Entry? = runCatching {
@@ -82,7 +85,7 @@ object CustomExitConfigs {
         val id = decode(values["id"].orEmpty())
         val config = decode(values["conf"].orEmpty())
         if (id.isBlank() || config.isBlank()) return@runCatching null
-        Entry(id, decode(values["name"].orEmpty()).ifBlank { "Свой конфиг" }, config)
+        Entry(id, decode(values["name"].orEmpty()).ifBlank { "Свой конфиг" }, config, decode(values["sub"].orEmpty()))
     }.getOrNull()
 
     private fun encode(value: String): String = encoder.encodeToString(value.toByteArray(Charsets.UTF_8))
