@@ -29,6 +29,7 @@ import dev.warpscout.core.config.WgConf
 import dev.warpscout.core.crypto.Crypto
 import dev.warpscout.core.dpi.DpiPlan
 import dev.warpscout.core.dpi.DpiRelay
+import dev.warpscout.core.proxy.ProxyLink
 import dev.warpscout.core.dpi.DpiServices
 import dev.warpscout.core.dpi.DpiTrick
 import dev.warpscout.core.junk.AwgJunk
