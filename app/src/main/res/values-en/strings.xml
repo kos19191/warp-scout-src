@@ -1380,4 +1380,10 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="reserve_auto_none">No live servers found — try again later</string>
     <string name="reserve_auto_done">Fastest servers added: %1$d</string>
     <string name="reserve_auto_name">Auto %1$s · %2$d ms</string>
+    <string name="apps_all_own_exit">All apps — via own exit</string>
+    <string name="apps_all_reserve_exit">All apps — via reserve exit</string>
+    <string name="apps_all_custom_selected">All apps · %1$s</string>
+    <string name="apps_all_no_profiles">There are no profiles yet. Add one under Reserve exit.</string>
+    <string name="apps_all_custom_question">Which traffic should use the exit?</string>
+    <string name="apps_all_custom_explanation">All traffic disables site and list restrictions. Keeping rules sends only traffic matching them through the tunnel; other traffic may go directly. Existing individual app exit assignments will be cleared. Apply with Save.</string>
 </resources>

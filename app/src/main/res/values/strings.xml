@@ -1444,4 +1444,10 @@ TELEGRAM
     <string name="reserve_auto_none">Живых серверов не нашлось — попробуйте позже</string>
     <string name="reserve_auto_done">Добавлены самые быстрые: %1$d</string>
     <string name="reserve_auto_name">Авто %1$s · %2$d мс</string>
+    <string name="apps_all_own_exit">Все приложения — через свой выход</string>
+    <string name="apps_all_reserve_exit">Все приложения — через резервный выход</string>
+    <string name="apps_all_custom_selected">Все приложения · %1$s</string>
+    <string name="apps_all_no_profiles">Профилей пока нет. Добавьте их в разделе «Резервный выход».</string>
+    <string name="apps_all_custom_question">Какой трафик направить через выход?</string>
+    <string name="apps_all_custom_explanation">«Весь трафик» выключит ограничения по сайтам и спискам. Если оставить правила, через туннель пойдёт только подходящий им трафик, остальное может идти напрямую. Прежние индивидуальные выходы приложений будут сняты. Изменения вступят в силу после сохранения.</string>
 </resources>

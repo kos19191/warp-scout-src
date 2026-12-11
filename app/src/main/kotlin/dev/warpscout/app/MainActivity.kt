@@ -4685,22 +4685,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             MyConfigs(this, prefs) { exportConfig() ?: base }.show()
         }
 
-        // Резервный выход (этап 3): отдельный пункт — свои серверы (vless/trojan/WG) для
-        // приложений и «всего трафика». Кнопку вставляем рядом с «Мои конфиги» без правки разметки.
-        (binding.btnMyConfigs.parent as? LinearLayout)?.let { parent ->
-            val idx = parent.indexOfChild(binding.btnMyConfigs)
-            parent.addView(
-                com.google.android.material.button.MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                    text = getString(R.string.reserve_exit_btn)
-                    setOnClickListener {
-                        runCatching { showReserveExitSheet() }
-                            .onFailure { t -> TunnelDebug.error("резервный выход: шторка — " + SafeMode.describe(t)) }
-                    }
-                },
-                (idx + 1).coerceAtMost(parent.childCount),
-            )
-        }
-
         binding.btnExportAmnezia.setOnClickListener {
             val cfg = exportConfig() ?: return@setOnClickListener noConfig()
             val text = currentConfigText(cfg)
@@ -10946,6 +10930,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         var start = currentTunnelChoice()
         var mode = start.appsMode
         var browserSites = start.browserSites
+        var forceFullRoutes = false
+        sheet.reserveExitButton.setOnClickListener { showReserveExitSheet() }
         // Видно в журнале, с чем открылась панель: если «галочка вернулась», по этой строке сразу
         // понятно, лежит ли она в настройках или её рисует интерфейс.
         TunnelDebug.stage(
@@ -10977,7 +10963,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     ?: exitLabel(AppExit.AUTO)
             }
             refreshAllTrafficButton()
-            sheet.appsAllTrafficRow.visibility = View.VISIBLE
+            sheet.appsAllTrafficRow.visibility = View.GONE
             sheet.appsAllTrafficRow.setOnClickListener { anchor ->
                 showExitMenu(anchor, AppExit.ALL_PACKAGES, exits[AppExit.ALL_PACKAGES] ?: AppExit.AUTO) { picked, pickedUuid ->
                     confirmBrowserExit(AppExit.ALL_PACKAGES, picked, mode, partialRoutes = false) {
@@ -11024,8 +11010,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.sheetHint.visibility = visibility
             sheet.sheetKindGroup.visibility = visibility
             sheet.appsModeButton.visibility = visibility
+            sheet.reserveExitButton.visibility = visibility
             sheet.appsExitHint.visibility = if (exitsOn && !compact) View.VISIBLE else View.GONE
-            sheet.appsAllTrafficRow.visibility = if (exitsOn && !compact) View.VISIBLE else View.GONE
+            sheet.appsAllTrafficRow.visibility = View.GONE
         }
 
         fun enableInnerScroll(v: View) {
@@ -11159,7 +11146,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val needsList = mode != Prefs.APPS_ALL || exitsOn
             sheet.appsListBox.visibility = if (needsList) View.VISIBLE else View.GONE
             sheet.appsExitHint.visibility = if (exitsOn && !keyboardCompact) View.VISIBLE else View.GONE
-            sheet.appsAllTrafficRow.visibility = if (exitsOn && !keyboardCompact) View.VISIBLE else View.GONE
+            sheet.appsAllTrafficRow.visibility = View.GONE
             visibleApps = if (needsList) visibleList() else emptyList()
             appRowExitStatusViews.clear()
             adapter.notifyDataSetChanged()
@@ -11227,10 +11214,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // не выглядела нажимаемой. Логика выбора та же, что была у спиннера.
         val modeLabels = listOf(R.string.apps_all, R.string.apps_only, R.string.apps_except).map { getString(it) }
         fun refreshModeButton() {
-            sheet.appsModeButton.text = modeLabels[appsModePosition(mode)]
+            val allId = customs[AppExit.ALL_PACKAGES]
+            val profile = CustomExitConfigs.load(this).firstOrNull { it.id == allId }
+            sheet.appsModeButton.text = if (mode == Prefs.APPS_ALL && allId != null) {
+                getString(R.string.apps_all_custom_selected, profile?.name ?: getString(R.string.app_exit_custom_missing))
+            } else modeLabels[appsModePosition(mode)]
         }
         fun applyModeChoice(next: Int) {
-            if (next == mode) return
+            if (next == mode && customs[AppExit.ALL_PACKAGES] == null) return
+            exits.remove(AppExit.ALL_PACKAGES)
+            customs.remove(AppExit.ALL_PACKAGES)
             val askFull = dev.warpscout.core.config.TunnelPanelRoutes.askAllApps(
                 mode == Prefs.APPS_ALL, next == Prefs.APPS_ALL,
                 sheet.sheetListsOn.isChecked, sheet.sheetSitesOn.isChecked, browserSites
@@ -11263,10 +11256,53 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
             // Пункты — те же три режима в прежнем порядке; текущий отмечен галочкой.
             modeLabels.forEachIndexed { index, label -> popup.menu.add(0, index, index, label) }
+            if (Build.VERSION.SDK_INT >= 29) {
+                popup.menu.add(0, 100, 100, getString(R.string.apps_all_own_exit))
+                popup.menu.add(0, 101, 101, getString(R.string.apps_all_reserve_exit))
+            }
             popup.menu.setGroupCheckable(0, true, true)
-            popup.menu.getItem(appsModePosition(mode))?.isChecked = true
+            if (customs[AppExit.ALL_PACKAGES] == null) popup.menu.getItem(appsModePosition(mode))?.isChecked = true
             popup.setOnMenuItemClickListener { item ->
-                applyModeChoice(appsModeForPosition(item.itemId))
+                if (item.itemId == 100 || item.itemId == 101) {
+                    val profiles = CustomExitConfigs.load(this).sortedBy { it.name.lowercase() }
+                    if (profiles.isEmpty()) {
+                        android.app.AlertDialog.Builder(this)
+                            .setMessage(R.string.apps_all_no_profiles)
+                            .setPositiveButton(R.string.reserve_exit_btn) { _, _ -> showReserveExitSheet() }
+                            .setNegativeButton(android.R.string.cancel, null).show()
+                    } else {
+                        android.app.AlertDialog.Builder(this)
+                            .setTitle(if (item.itemId == 100) R.string.apps_all_own_exit else R.string.apps_all_reserve_exit)
+                            .setItems(profiles.map { it.name }.toTypedArray()) { _, index ->
+                                val profile = profiles[index]
+                                android.app.AlertDialog.Builder(this)
+                                    .setTitle(R.string.apps_all_custom_question)
+                                    .setMessage(R.string.apps_all_custom_explanation)
+                                    .setPositiveButton(R.string.all_apps_full_yes) { _, _ ->
+                                        mode = Prefs.APPS_ALL
+                                        exits.clear(); customs.clear()
+                                        exits[AppExit.ALL_PACKAGES] = AppExit.CUSTOM_BASE
+                                        customs[AppExit.ALL_PACKAGES] = profile.id
+                                        sheet.sheetSitesOn.isChecked = false
+                                        sheet.sheetListsOn.isChecked = false
+                                        browserSites = false
+                                        forceFullRoutes = true
+                                        refreshModeButton(); refresh()
+                                    }
+                                    .setNegativeButton(R.string.all_apps_full_no) { _, _ ->
+                                        mode = Prefs.APPS_ALL
+                                        exits.clear(); customs.clear()
+                                        exits[AppExit.ALL_PACKAGES] = AppExit.CUSTOM_BASE
+                                        customs[AppExit.ALL_PACKAGES] = profile.id
+                                        forceFullRoutes = false
+                                        refreshModeButton(); refresh()
+                                    }
+                                    .setNeutralButton(android.R.string.cancel, null)
+                                    .show()
+                            }
+                            .setNegativeButton(android.R.string.cancel, null).show()
+                    }
+                } else applyModeChoice(appsModeForPosition(item.itemId))
                 true
             }
             popup.show()
@@ -11414,9 +11450,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         sheet.appsCancel.setOnClickListener { onCancel?.invoke() }
         sheet.appsSave.setOnClickListener {
-            val routes = dev.warpscout.core.config.TunnelPanelRoutes.mode(
-                start.routes, sheet.sheetListsOn.isChecked, sheet.sheetSitesOn.isChecked
-            )
+            val routes = if (forceFullRoutes && !sheet.sheetListsOn.isChecked && !sheet.sheetSitesOn.isChecked) 0 else
+                dev.warpscout.core.config.TunnelPanelRoutes.mode(
+                    start.routes, sheet.sheetListsOn.isChecked, sheet.sheetSitesOn.isChecked
+                )
             val now = TunnelChoice(
                 appsMode = mode,
                 apps = selected.toSet(),
@@ -11587,13 +11624,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         prefs.featBrowserSites = now.browserSites
         // Выход приложений — тоже только изменённое (с 1.10.44-beta4): пока шторка была открыта, бета
         // могла поставить «Второй выход» по умолчанию (SecondDefaults) — его не теряем.
-        if (now.exits != start.exits) {
+        if (now.exits != start.exits || now.customExits != start.customExits) {
             val merged = prefs.appExits.toMutableMap()
             (start.exits.keys - now.exits.keys).forEach { merged.remove(it) }
             now.exits.forEach { (pkg, rule) -> if (start.exits[pkg] != rule) merged[pkg] = rule }
             // Свои назначения (uuid) сохраняем до записи правил: сеттер appExits перечитывает
             // appExitsCustom (иначе строки «pkg|c|uuid» потерялись бы).
             val mergedCustom = prefs.appExitsCustom.toMutableMap()
+            (start.customExits.keys - now.customExits.keys).forEach { mergedCustom.remove(it) }
             (start.exits.keys - now.exits.keys).forEach { mergedCustom.remove(it) }
             now.customExits.forEach { (pkg, uuid) -> mergedCustom[pkg] = uuid }
             prefs.appExitsCustom = mergedCustom
