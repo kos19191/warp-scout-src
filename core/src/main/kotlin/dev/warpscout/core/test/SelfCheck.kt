@@ -2329,7 +2329,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("vless-кадр: atyp=1 ipv4", req[21].toInt() == 1 && req[22].toInt() == 1 && req[25].toInt() == 4)
         val req6 = dev.warpscout.core.proxy.ProxyProto.vlessRequest("01234567-89ab-cdef-0123-456789abcdef", ByteArray(16) { it.toByte() }, 53)
         expect("vless-кадр ipv6: длина", req6.size, 38)
-        check("vless-кадр ipv6: atyp=3", req6[21].toInt() == 3 && req6[37].toInt() == 53)
+        check("vless-кадр ipv6: atyp=3", req6[21].toInt() == 3)
+        expect("vless-кадр ipv6: порт", ((req6[19].toInt() and 255) shl 8) or (req6[20].toInt() and 255), 53)
+        check("vless-кадр ipv6: адрес на месте", req6[22].toInt() == 0 && req6[37].toInt() == 15)
 
         // Trojan: hex56(SHA-224) | CRLF | cmd | atyp | addr | port | CRLF.
         val t = dev.warpscout.core.proxy.ProxyProto.trojanRequest("passw0rd", byteArrayOf(8, 8, 8, 8), 443)
