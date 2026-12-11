@@ -90,13 +90,38 @@ object ProxyProbe {
                 }
                 val input = socket.getInputStream()
                 socket.getOutputStream().apply { write(request); flush() }
-                // Ответ VLESS может прийти лишь после ClientHello. Снимаем его при первом
-                // чтении, а не до TLS-рукопожатия — иначе оба конца ждут друг друга.
-                val streamSocket = if (cfg.proto == ProxyLink.Proto.VLESS) object : Socket() {
-                    private val filtered = object : java.io.FilterInputStream(input) {
-                        private var headerRead = false
-                        private fun header() {
-                            if (headerRead) return
+                // Android TLS провайдер может читать системный дескриптор сокета в обход
+                // InputStream-обёртки. Прозрачный локальный мост гарантированно снимает
+                // VLESS-заголовок до TLS и на Android, и на JVM; обычный Socket отдаётся TLS.
+                val listener = java.net.ServerSocket()
+                listener.bind(InetSocketAddress(java.net.InetAddress.getByName("127.0.0.1"), 0), 1)
+                val local = Socket()
+                val bridge: Socket
+                try {
+                    local.connect(InetSocketAddress(java.net.InetAddress.getByName("127.0.0.1"), listener.localPort), timeoutMs)
+                    listener.soTimeout = timeoutMs
+                    bridge = listener.accept()
+                    check(bridge.port == local.localPort)
+                } finally {
+                    listener.close()
+                }
+                val upstream = Thread {
+                    runCatching {
+                        val from = bridge.getInputStream()
+                        val to = socket.getOutputStream()
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val n = from.read(buf)
+                            if (n < 0) break
+                            to.write(buf, 0, n)
+                            to.flush()
+                        }
+                    }
+                    runCatching { socket.shutdownOutput() }
+                }.apply { isDaemon = true; start() }
+                val downstream = Thread {
+                    runCatching {
+                        if (cfg.proto == ProxyLink.Proto.VLESS) {
                             check(ProxyProto.skipVlessResponse { b ->
                                 var offset = 0
                                 while (offset < b.size) {
@@ -106,25 +131,20 @@ object ProxyProbe {
                                 }
                                 offset == b.size
                             })
-                            headerRead = true
                         }
-                        override fun read(): Int { header(); return input.read() }
-                        override fun read(b: ByteArray, off: Int, len: Int): Int {
-                            header(); return input.read(b, off, len)
+                        val to = bridge.getOutputStream()
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            to.write(buf, 0, n)
+                            to.flush()
                         }
                     }
-                    override fun getInputStream(): java.io.InputStream = filtered
-                    override fun getOutputStream(): java.io.OutputStream = socket.getOutputStream()
-                    override fun isConnected(): Boolean = socket.isConnected
-                    override fun isClosed(): Boolean = socket.isClosed
-                    override fun getInetAddress(): java.net.InetAddress = socket.inetAddress
-                    override fun getPort(): Int = socket.port
-                    override fun getLocalPort(): Int = socket.localPort
-                    override fun setSoTimeout(timeout: Int) { socket.soTimeout = timeout }
-                    override fun getSoTimeout(): Int = socket.soTimeout
-                    override fun close() { socket.close() }
-                } else socket
-                (targetTlsFactory.createSocket(streamSocket, "cloudflare.com", 443, true) as javax.net.ssl.SSLSocket).use { tls ->
+                    runCatching { bridge.shutdownOutput() }
+                }.apply { isDaemon = true; start() }
+                try {
+                (targetTlsFactory.createSocket(local, "cloudflare.com", 443, true) as javax.net.ssl.SSLSocket).use { tls ->
                     tls.soTimeout = timeoutMs
                     tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                     tls.startHandshake()
@@ -138,7 +158,15 @@ object ProxyProbe {
                         if (c < 0 || c == 10) break
                         line.append(c.toChar())
                     }
-                    check(line.toString().startsWith("HTTP/1.1 200 ") || line.toString().startsWith("HTTP/1.0 200 "))
+                    val status = line.toString().trim().split(' ').getOrNull(1)?.toIntOrNull()
+                    check((line.startsWith("HTTP/1.1 ") || line.startsWith("HTTP/1.0 ")) && status != null && status in 200..399)
+                }
+                } finally {
+                    runCatching { local.close() }
+                    runCatching { bridge.close() }
+                    runCatching { socket.close() }
+                    runCatching { upstream.join(200) }
+                    runCatching { downstream.join(200) }
                 }
             }
             (System.nanoTime() - start) / 1_000_000

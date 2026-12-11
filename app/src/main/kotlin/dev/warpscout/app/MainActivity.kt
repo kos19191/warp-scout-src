@@ -8885,6 +8885,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/Eternity.txt",
     )
 
+    private fun selectedReserveId(): String = getSharedPreferences("reserve_quick", MODE_PRIVATE)
+        .getString("selected_id", "").orEmpty()
+
     private fun showReserveExitSheet() {
         val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
         val scroll = android.widget.ScrollView(this)
@@ -8910,6 +8913,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             ).apply { topMargin = dp(4f) }
         }
 
+        var statusView: android.widget.TextView? = null
+        var searchButton: com.google.android.material.button.MaterialButton? = null
         fun fill() {
             container.removeAllViews()
             container.addView(
@@ -8921,7 +8926,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             )
             container.addView(caption(getString(R.string.reserve_hint)))
 
-            container.addView(bigButton(getString(R.string.reserve_add_auto)) { autoFindReserveExits { fill() } })
+            val search = bigButton(if (reserveSearchRunning) getString(R.string.reserve_quick_searching) else getString(R.string.reserve_add_auto)) {
+                autoFindReserveExits(onStatus = { status ->
+                    statusView?.text = status
+                    searchButton?.isEnabled = !reserveSearchRunning
+                    searchButton?.setText(if (reserveSearchRunning) R.string.reserve_quick_searching else R.string.reserve_add_auto)
+                }) { if (dialog.isShowing) fill() }
+            }
+            search.isEnabled = !reserveSearchRunning
+            searchButton = search
+            container.addView(search)
+            statusView = caption(reserveSearchStatus, top = 0f, bottom = 4f)
+            container.addView(statusView)
             container.addView(caption(getString(R.string.reserve_add_auto_warn), top = 0f, bottom = 8f))
             container.addView(bigButton(getString(R.string.reserve_add_link)) { showAddReserveLinkDialog { fill() } })
             container.addView(bigButton(getString(R.string.reserve_add_sub)) { showAddReserveSubDialog { fill() } })
@@ -8970,78 +8986,32 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                                 else -> runCatching { WgConf.toWarpConfig("Свой выход", entry.config) }.getOrNull()?.endpoint?.render().orEmpty()
                             }
                             val tag = if (entry.sub.isNotBlank()) " · " + getString(R.string.reserve_from_sub) else ""
-                            text = shortExitName(entry) + tag + if (endpoint.isBlank()) "" else "\n" + endpoint
+                            val selected = entry.id == selectedReserveId()
+                            text = (if (selected) "✓ " else "") + shortExitName(entry) + tag + if (endpoint.isBlank()) "" else "\n" + endpoint
                             setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
                             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
                             isClickable = true
                             isFocusable = true
                             background = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, android.R.drawable.list_selector_background)
-                            setOnClickListener { showReserveProfileActions(entry) { fill(); runCatching { renderShortlist() } } }
+                            setOnClickListener {
+                                getSharedPreferences("reserve_quick", MODE_PRIVATE).edit().putString("selected_id", entry.id).apply()
+                                fill()
+                            }
+                            setOnLongClickListener {
+                                showCustomExitActions(entry) { fill(); runCatching { renderShortlist() } }
+                                true
+                            }
                         }
                     )
                 }
             }
-            container.addView(caption(getString(R.string.reserve_assign_hint), top = 8f))
+            container.addView(caption(getString(R.string.reserve_choose_hint), top = 8f))
         }
 
         fill()
         dialog.setContentView(scroll)
         configureStandardBottomSheet(dialog)
         dialog.show()
-    }
-
-    private fun showReserveProfileActions(entry: CustomExitConfigs.Entry, changed: () -> Unit) {
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle(shortExitName(entry))
-            .setItems(arrayOf(getString(R.string.reserve_choose), getString(R.string.custom_exit_edit), getString(R.string.custom_exit_delete))) { _, which ->
-                when (which) {
-                    0 -> chooseReserveProfile(entry)
-                    1 -> editCustomExit(entry, changed)
-                    else -> confirmDeleteCustomExit(entry, changed)
-                }
-            }.setNegativeButton(android.R.string.cancel, null).show()
-    }
-
-    private fun chooseReserveProfile(entry: CustomExitConfigs.Entry) {
-        if (prefs.primaryProton) {
-            banner(getString(R.string.reserve_primary_conflict), error = true)
-            return
-        }
-        if (Build.VERSION.SDK_INT < 29) {
-            banner(getString(R.string.reserve_android_required), error = true)
-            return
-        }
-        android.app.AlertDialog.Builder(this)
-            .setTitle(R.string.reserve_choose)
-            .setItems(arrayOf(getString(R.string.reserve_choose_all), getString(R.string.reserve_choose_app))) { _, which ->
-                if (which == 0) askReserveScope { full -> applyReserveProfile(entry, full, false) }
-                else {
-                    val apps = appEntries.sortedBy { it.label.lowercase() }
-                    if (apps.isEmpty()) {
-                        banner(getString(R.string.reserve_choose_apps_loading), error = true)
-                    } else android.app.AlertDialog.Builder(this)
-                        .setTitle(R.string.reserve_choose_app)
-                        .setItems(apps.map { it.label }.toTypedArray()) { _, index ->
-                            val pkg = apps[index].pkg
-                            val before = currentTunnelChoice()
-                            val next = before.copy(
-                                apps = alignWithExits(before.appsMode, before.apps, setOf(pkg)),
-                                exits = before.exits + (pkg to AppExit.CUSTOM_BASE),
-                                customExits = before.customExits + (pkg to entry.id),
-                            )
-                            saveTunnelSheet(next, before)
-                        }.setNegativeButton(android.R.string.cancel, null).show()
-                }
-            }.setNegativeButton(android.R.string.cancel, null).show()
-    }
-
-    private fun askReserveScope(choose: (Boolean) -> Unit) {
-        android.app.AlertDialog.Builder(this)
-            .setTitle(R.string.apps_all_custom_question)
-            .setMessage(R.string.apps_all_custom_explanation)
-            .setPositiveButton(R.string.all_apps_full_yes) { _, _ -> choose(true) }
-            .setNegativeButton(R.string.all_apps_full_no) { _, _ -> choose(false) }
-            .setNeutralButton(android.R.string.cancel, null).show()
     }
 
     private fun applyReserveProfile(entry: CustomExitConfigs.Entry, full: Boolean, startIfStopped: Boolean) {
@@ -9068,6 +9038,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private var reserveSearchRunning = false
+    private var reserveSearchStatus = ""
 
     private fun quickReserveConnect() {
         if (prefs.primaryProton) {
@@ -9084,11 +9055,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         val settings = getSharedPreferences("reserve_quick", MODE_PRIVATE)
         fun find(full: Boolean) {
-            reserveSearchRunning = true
             binding.simple.simpleReserveConnect.isEnabled = false
             binding.simple.simpleReserveConnect.setText(R.string.reserve_quick_searching)
             autoFindReserveExits { profiles ->
-                reserveSearchRunning = false
                 binding.simple.simpleReserveConnect.isEnabled = true
                 binding.simple.simpleReserveConnect.setText(R.string.reserve_quick_connect)
                 if (profiles.isNotEmpty()) {
@@ -9114,60 +9083,80 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     /** «Найти самому»: скачать открытые подборки, проверить живость, добавить самые быстрые. */
-    private fun autoFindReserveExits(done: (List<CustomExitConfigs.Entry>) -> Unit) {
-        banner(getString(R.string.reserve_auto_searching))
-        TunnelDebug.stage("резервный выход: автопоиск — скачиваю открытые подборки")
+    private fun autoFindReserveExits(
+        onStatus: (String) -> Unit = {},
+        done: (List<CustomExitConfigs.Entry>) -> Unit,
+    ) {
+        if (reserveSearchRunning) {
+            onStatus(reserveSearchStatus)
+            return
+        }
+        reserveSearchRunning = true
+        fun progress(message: String) {
+            reserveSearchStatus = message
+            onStatus(message)
+        }
+        fun finish(entries: List<CustomExitConfigs.Entry>, message: String) {
+            reserveSearchRunning = false
+            progress(message)
+            banner(message, error = entries.isEmpty())
+            done(entries)
+        }
+        progress(getString(R.string.reserve_search_loading))
         val cm = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val network = cm.allNetworks.firstOrNull { net ->
+        val network = cm.allNetworks.filter { net ->
             val caps = cm.getNetworkCapabilities(net)
             caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
                 (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))
-        }
+        }.sortedByDescending { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            (if (caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) 2 else 0) +
+                (if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true) 1 else 0)
+        }.firstOrNull()
         if (network == null) {
-            banner(getString(R.string.reserve_auto_none), error = true)
-            done(emptyList())
+            finish(emptyList(), getString(R.string.reserve_search_no_network))
             return
         }
         Thread({
             try {
-            val found = LinkedHashMap<String, dev.warpscout.core.proxy.ProxyLink.Config>()
-            for (url in autosearchSources) {
-                val body = runCatching { fetchText(url, 12_000, 2 * 1024 * 1024, network) }.getOrNull() ?: continue
-                val parsed = dev.warpscout.core.proxy.ProxyFetch.parseSubscriptionBody(body)
-                parsed.configs.forEach { cfg -> found.putIfAbsent("${cfg.proto}|${cfg.host}|${cfg.port}", cfg) }
-                TunnelDebug.stage("автопоиск: " + url.substringAfterLast('/') + " — " + dev.warpscout.core.proxy.ProxyFetch.summary(parsed))
-                if (found.size >= 60) break
-            }
-            // TLS-конфиги в приоритете (под белым списком «голый» VLESS none заметнее); перемешать,
-            // чтобы не брать подряд одну сеть.
-            val candidates = found.values.shuffled().sortedByDescending { it.tls }.take(48)
-            val best = dev.warpscout.core.proxy.ProxyProbe.probeBest(candidates, limit = 5, perTimeoutMs = 3500,
-                socketFactory = { network.socketFactory.createSocket() }, resolve = { network.getByName(it) })
-            runOnUiThread {
-                val added = mutableListOf<CustomExitConfigs.Entry>()
-                if (best.isEmpty()) {
-                    TunnelDebug.stage("автопоиск: из ${candidates.size} проверенных никто не ответил")
-                    banner(getString(R.string.reserve_auto_none), error = true)
-                } else {
-                    best.forEach { (cfg, ms) ->
-                        added += CustomExitConfigs.add(
-                            this,
-                            getString(R.string.reserve_auto_name, cfg.host, ms),
-                            CustomExitSubs.renderLink(cfg),
-                        )
-                    }
-                    TunnelDebug.ok("автопоиск: добавлены " + best.joinToString { (cfg, ms) -> "${cfg.host}:${cfg.port} (${ms} мс)" })
-                    banner(getString(R.string.reserve_auto_done, best.size))
+                val found = LinkedHashMap<String, dev.warpscout.core.proxy.ProxyLink.Config>()
+                var downloads = 0
+                for (url in autosearchSources) {
+                    // Сначала обычная сеть, затем системный путь (возможно, действующий VPN).
+                    val body = runCatching { fetchText(url, 8_000, 2 * 1024 * 1024, network) }
+                        .recoverCatching { fetchText(url, 8_000, 2 * 1024 * 1024) }
+                        .onFailure { TunnelDebug.stage("автопоиск: источник недоступен — " + SafeMode.describe(it)) }
+                        .getOrNull() ?: continue
+                    downloads++
+                    val parsed = dev.warpscout.core.proxy.ProxyFetch.parseSubscriptionBody(body)
+                    parsed.configs.forEach { cfg -> found.putIfAbsent("${cfg.proto}|${cfg.secret}|${cfg.host}|${cfg.port}", cfg) }
+                    TunnelDebug.stage("автопоиск: " + url.substringAfterLast('/') + " — " + dev.warpscout.core.proxy.ProxyFetch.summary(parsed))
                 }
-                done(added)
-            }
+                val all = found.values.shuffled()
+                // Не отдаём все места TLS: в бесплатных подборках часто неверные сертификаты.
+                val candidates = (all.filter { it.tls }.take(48) + all.filterNot { it.tls }.take(48)).shuffled()
+                if (candidates.isNotEmpty()) runOnUiThread {
+                    progress(getString(R.string.reserve_search_checking, candidates.size))
+                }
+                val best = dev.warpscout.core.proxy.ProxyProbe.probeBest(candidates, limit = 5, perTimeoutMs = 3500,
+                    socketFactory = { network.socketFactory.createSocket() }, resolve = { network.getByName(it) })
+                runOnUiThread {
+                    val added = best.map { (cfg, ms) ->
+                        CustomExitConfigs.add(this, getString(R.string.reserve_auto_name, cfg.host, ms), CustomExitSubs.renderLink(cfg))
+                    }
+                    val message = when {
+                        added.isNotEmpty() -> getString(R.string.reserve_auto_done, added.size)
+                        downloads == 0 -> getString(R.string.reserve_search_sources_failed)
+                        candidates.isEmpty() -> getString(R.string.reserve_search_no_supported)
+                        else -> getString(R.string.reserve_search_none_verified, candidates.size)
+                    }
+                    TunnelDebug.stage("автопоиск: $message")
+                    finish(added, message)
+                }
             } catch (t: Exception) {
                 TunnelDebug.error("автопоиск: " + SafeMode.describe(t))
-                runOnUiThread {
-                    banner(getString(R.string.reserve_auto_none), error = true)
-                    done(emptyList())
-                }
+                runOnUiThread { finish(emptyList(), getString(R.string.reserve_search_error)) }
             }
         }, "warpscout-autosearch").apply { isDaemon = true }.start()
     }
@@ -9476,9 +9465,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // правиле при переименованиях/переупорядочении съезжается, uuid — нет. Профиль, удалённый
         // из «Моих конфигов», но ещё назначенный этому приложению, виден тоже — чтобы его снять.
         val profiles = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
-            .sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
+            .sortedWith(compareBy<CustomExitConfigs.Entry>({ it.id != selectedReserveId() }, { it.name.lowercase() }, { it.id }))
         val currentUuid = stagedCustoms[pkg]
-        profiles.forEachIndexed { i, entry -> menu.add(0, 100 + i, 3 + i, shortExitName(entry)) }
+        profiles.forEachIndexed { i, entry ->
+            val label = (if (entry.id == selectedReserveId()) "✓ " else "") + shortExitName(entry)
+            menu.add(0, 100 + i, 3 + i, label)
+        }
         var checkedId = current + 1
         if (currentUuid != null) {
             val idx = profiles.indexOfFirst { it.id == currentUuid }
@@ -11445,35 +11437,37 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                             .setPositiveButton(R.string.reserve_exit_btn) { _, _ -> showReserveExitSheet() }
                             .setNegativeButton(android.R.string.cancel, null).show()
                     } else {
-                        android.app.AlertDialog.Builder(this)
+                        fun selectProfile(profile: CustomExitConfigs.Entry) {
+                            android.app.AlertDialog.Builder(this)
+                                .setTitle(R.string.apps_all_custom_question)
+                                .setMessage(R.string.apps_all_custom_explanation)
+                                .setPositiveButton(R.string.all_apps_full_yes) { _, _ ->
+                                    mode = Prefs.APPS_ALL
+                                    exits.clear(); customs.clear()
+                                    exits[AppExit.ALL_PACKAGES] = AppExit.CUSTOM_BASE
+                                    customs[AppExit.ALL_PACKAGES] = profile.id
+                                    sheet.sheetSitesOn.isChecked = false
+                                    sheet.sheetListsOn.isChecked = false
+                                    browserSites = false
+                                    forceFullRoutes = true
+                                    refreshModeButton(); refresh()
+                                }
+                                .setNegativeButton(R.string.all_apps_full_no) { _, _ ->
+                                    mode = Prefs.APPS_ALL
+                                    exits.clear(); customs.clear()
+                                    exits[AppExit.ALL_PACKAGES] = AppExit.CUSTOM_BASE
+                                    customs[AppExit.ALL_PACKAGES] = profile.id
+                                    forceFullRoutes = false
+                                    refreshModeButton(); refresh()
+                                }
+                                .setNeutralButton(android.R.string.cancel, null)
+                                .show()
+                        }
+                        val selectedProfile = if (item.itemId == 101) profiles.firstOrNull { it.id == selectedReserveId() } else null
+                        if (selectedProfile != null) selectProfile(selectedProfile)
+                        else android.app.AlertDialog.Builder(this)
                             .setTitle(if (item.itemId == 100) R.string.apps_all_own_exit else R.string.apps_all_reserve_exit)
-                            .setItems(profiles.map { it.name }.toTypedArray()) { _, index ->
-                                val profile = profiles[index]
-                                android.app.AlertDialog.Builder(this)
-                                    .setTitle(R.string.apps_all_custom_question)
-                                    .setMessage(R.string.apps_all_custom_explanation)
-                                    .setPositiveButton(R.string.all_apps_full_yes) { _, _ ->
-                                        mode = Prefs.APPS_ALL
-                                        exits.clear(); customs.clear()
-                                        exits[AppExit.ALL_PACKAGES] = AppExit.CUSTOM_BASE
-                                        customs[AppExit.ALL_PACKAGES] = profile.id
-                                        sheet.sheetSitesOn.isChecked = false
-                                        sheet.sheetListsOn.isChecked = false
-                                        browserSites = false
-                                        forceFullRoutes = true
-                                        refreshModeButton(); refresh()
-                                    }
-                                    .setNegativeButton(R.string.all_apps_full_no) { _, _ ->
-                                        mode = Prefs.APPS_ALL
-                                        exits.clear(); customs.clear()
-                                        exits[AppExit.ALL_PACKAGES] = AppExit.CUSTOM_BASE
-                                        customs[AppExit.ALL_PACKAGES] = profile.id
-                                        forceFullRoutes = false
-                                        refreshModeButton(); refresh()
-                                    }
-                                    .setNeutralButton(android.R.string.cancel, null)
-                                    .show()
-                            }
+                            .setItems(profiles.map { shortExitName(it) }.toTypedArray()) { _, index -> selectProfile(profiles[index]) }
                             .setNegativeButton(android.R.string.cancel, null).show()
                     }
                 } else applyModeChoice(appsModeForPosition(item.itemId))

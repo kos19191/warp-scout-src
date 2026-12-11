@@ -1468,4 +1468,12 @@ TELEGRAM
     <string name="apps_mode_short_reserve">Все — резервный выход</string>
     <string name="reserve_primary_conflict">Резервный выход приложений не работает, пока основным выбран Proton или свой конфиг. Сначала выберите WARP основным выходом.</string>
     <string name="reserve_quick_searching">Ищу и проверяю…</string>
+    <string name="reserve_choose_hint">Нажмите на профиль, чтобы выбрать. Назначить его приложениям или всему трафику можно в «Туннелировании». Удерживайте для изменения или удаления.</string>
+    <string name="reserve_search_loading">Скачиваю списки серверов…</string>
+    <string name="reserve_search_no_network">Не найдена сеть Wi-Fi или мобильная сеть для проверки.</string>
+    <string name="reserve_search_checking">Проверяю серверы через HTTPS: %1$d шт.…</string>
+    <string name="reserve_search_sources_failed">Не удалось скачать списки серверов. Проверьте интернет или включите текущий туннель и попробуйте снова.</string>
+    <string name="reserve_search_no_supported">Списки скачаны, но подходящих серверов в них нет.</string>
+    <string name="reserve_search_none_verified">Проверено серверов: %1$d. Ни один не прошёл проверку. Попробуйте позже.</string>
+    <string name="reserve_search_error">Поиск не удался. Проверьте интернет и попробуйте снова.</string>
 </resources>

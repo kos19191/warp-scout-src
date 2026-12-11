@@ -1404,4 +1404,12 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="apps_mode_short_reserve">All — reserve exit</string>
     <string name="reserve_primary_conflict">Reserve app exits cannot be used while Proton or an own profile is the primary exit. Choose WARP as primary first.</string>
     <string name="reserve_quick_searching">Searching and checking…</string>
+    <string name="reserve_choose_hint">Tap a profile to select it. Assign it later in Tunneling. Long press to edit or delete.</string>
+    <string name="reserve_search_loading">Downloading server lists…</string>
+    <string name="reserve_search_no_network">No Wi-Fi or mobile network available for testing.</string>
+    <string name="reserve_search_checking">Checking %1$d servers through HTTPS…</string>
+    <string name="reserve_search_sources_failed">Could not download any server lists. Check the connection or enable the current tunnel and try again.</string>
+    <string name="reserve_search_no_supported">Lists downloaded, but they contain no supported servers.</string>
+    <string name="reserve_search_none_verified">Checked %1$d servers; none passed the connection test. Try again later.</string>
+    <string name="reserve_search_error">Search failed. Check the connection and try again.</string>
 </resources>
