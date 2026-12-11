@@ -1353,7 +1353,7 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="reserve_title">Reserve exit</string>
     <string name="reserve_hint">Your VLESS/Trojan and WireGuard servers — exits for apps. Assigned in "Tunneling": per app or for all traffic.</string>
     <string name="reserve_add_auto">Find automatically</string>
-    <string name="reserve_add_auto_warn">Free servers from public lists: their owner can see which sites you visit (not the content). Not for banking or personal mail.</string>
+    <string name="reserve_add_auto_warn">Free servers from public lists: their owner may see destination addresses and unencrypted traffic. Do not use for banking or personal mail.</string>
     <string name="reserve_add_link">Paste a link</string>
     <string name="reserve_add_sub">Subscription link</string>
     <string name="reserve_add_file">From a file</string>

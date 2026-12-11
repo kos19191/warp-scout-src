@@ -1417,7 +1417,7 @@ TELEGRAM
     <string name="reserve_title">Резервный выход</string>
     <string name="reserve_hint">Свои серверы VLESS/Trojan и WireGuard — выходы для приложений. Назначаются в «Туннелировании»: приложению или всему трафику сразу.</string>
     <string name="reserve_add_auto">Найти самому</string>
-    <string name="reserve_add_auto_warn">Бесплатные серверы из открытых подборок: их владелец видит, на какие сайты вы ходите (содержимое — нет). Не для банков и личной почты.</string>
+    <string name="reserve_add_auto_warn">Бесплатные серверы из открытых подборок: их владелец может видеть адреса назначения и незашифрованный трафик. Не используйте для банков и личной почты.</string>
     <string name="reserve_add_link">Вставить ссылку</string>
     <string name="reserve_add_sub">Подписка по ссылке</string>
     <string name="reserve_add_file">Из файла</string>
