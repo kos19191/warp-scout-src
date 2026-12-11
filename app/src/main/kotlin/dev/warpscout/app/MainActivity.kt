@@ -10585,7 +10585,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.appsAllTrafficRow.visibility = View.VISIBLE
             sheet.appsAllTrafficRow.setOnClickListener { anchor ->
                 showExitMenu(anchor, AppExit.ALL_PACKAGES, exits[AppExit.ALL_PACKAGES] ?: AppExit.AUTO) { picked, pickedUuid ->
-                    confirmBrowserExit(AppExit.ALL_PACKAGES, picked, mode, partial = false) {
+                    confirmBrowserExit(AppExit.ALL_PACKAGES, picked, mode, partialRoutes = false) {
                         val norm = if (picked == AppExit.AUTO || pickedUuid != null) picked else AppExit.AUTO
                         if (norm == AppExit.AUTO) exits.remove(AppExit.ALL_PACKAGES) else exits[AppExit.ALL_PACKAGES] = norm
                         if (pickedUuid == null) customs.remove(AppExit.ALL_PACKAGES) else customs[AppExit.ALL_PACKAGES] = pickedUuid
