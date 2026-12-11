@@ -579,9 +579,10 @@ class TunDispatcher(
             val pin = if (anyPinned) pinnedLane(buf, n) else -1
             val table = appExits
             val wanted = if (pin >= 0) pin else table?.decide(buf, n, byAddress) ?: byAddress
+            val wantedUsable = wanted in lanes.indices && lanes[wanted].usable()
             // В режиме основного Proton выход из строя не должен незаметно возвращать трафик в WARP:
             // либо второй канал доступен, либо пакет отбрасывается (fail-closed).
-            if (secondFailClosed && wanted == 1 && (lanes.size < 2 || !lanes[1].usable())) {
+            if (secondFailClosed && wanted == 1 && !wantedUsable) {
                 dropped++
                 if (!strictSaid) {
                     strictSaid = true
@@ -589,36 +590,32 @@ class TunDispatcher(
                 }
                 continue
             }
-            // «Только второй выход» (TikTok, с 1.10.44-beta1): второй выход лёг — пакет не уходит в
-            // WARP, а придерживается (приложение повторит само). Иначе TikTok увидел бы российский адрес
-            // московской площадки WARP и снова запомнил бы регион.
-            if (pin < 0 && wanted == 1 && table != null && table.lastStrict &&
-                (lanes.size < 2 || !lanes[1].usable())
-            ) {
+            // «Только второй выход» (TikTok, с 1.10.44-beta1) и свои выходы приложений (с 1.10.52.13):
+            // выход лёг — пакет не уходит в WARP, а придерживается (приложение повторит само). Иначе
+            // TikTok увидел бы российский адрес московской площадки WARP и снова запомнил бы регион, —
+            // и тот же смысл у приложения, которому выбран свой выход: ему нужен именно тот регион.
+            if (pin < 0 && wanted > 0 && table != null && table.lastStrict && !wantedUsable) {
                 strictHeld++
                 if (!strictSaid) {
                     strictSaid = true
+                    val exit = table.lastStrictExit
                     log(
-                        "${table.strictNames()}: второй выход сейчас не работает — пакеты придерживаю, " +
-                            "через WARP не пускаю (иначе увидит российский адрес и запомнит регион)"
+                        "${table.strictNames()}: «$exit» сейчас не работает — пакеты придерживаю, " +
+                            "через WARP не пускаю (иначе увидит чужой адрес и запомнит регион)"
                     )
                 }
                 continue
             }
-            // Если второй выход отказал (сессию не поднял или умер), его подсети не теряются:
+            // Если второй выход (или свой) отказал (сессию не поднял или умер), его подсети не теряются:
             // трафик возвращается в основной туннель — регион будет не тот, зато сайт работает.
             // Так же и приложения с «Второй выход» (решил человек 23.11): идут через WARP.
-            val lane = when {
-                wanted !in lanes.indices -> 0
-                !lanes[wanted].usable() -> 0
-                else -> wanted
-            }
+            val lane = if (wantedUsable) wanted else 0
             // Молчаливый возврат в WARP — с 1.10.51-beta4-10.31 одной строкой в журнале: иначе
             // выглядит так, будто второй выход работает, а приложение (и проверка страны у Gemini)
             // видит российский адрес.
-            if (wanted == 1 && lane == 0 && !fallbackSaid) {
+            if (wanted > 0 && lane == 0 && !fallbackSaid) {
                 fallbackSaid = true
-                log("второй выход сейчас не работает — приложения с «Второй выход» идут через WARP, пока он не поднимется")
+                log("один из выходов сейчас не работает — его приложения идут через WARP, пока он не поднимется")
             }
             if (lane in lanes.indices) {
                 lanes[lane].offer(buf, n)

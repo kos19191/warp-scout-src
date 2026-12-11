@@ -1009,6 +1009,9 @@
     <string name="app_exit_menu_auto_tg">Auto</string>
     <string name="app_exit_menu_warp">WARP</string>
     <string name="app_exit_menu_second">Second exit</string>
+    <!-- 1.10.52.13: app entirely via a "My configs" profile -->
+    <string name="app_exit_custom_missing">Custom exit (profile deleted)</string>
+    <string name="app_exit_custom_limit">At most %1$d custom exits are active. This profile is already assigned to other apps — you can add it here too; a new active one appears once a slot frees up.</string>
     <string name="app_exit_hint">\"Auto\": WARP with automatic fallback to the second exit on failure.</string>
     <string name="app_exit_row_partial">%1$s · ⚠ not all traffic will enter the tunnel</string>
     <string name="browser_exit_warning_title">Second exit for the browser</string>

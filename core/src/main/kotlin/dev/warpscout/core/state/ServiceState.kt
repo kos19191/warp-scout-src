@@ -447,6 +447,12 @@ data class ServiceSettings(
      */
     val appAuto: Boolean = false,
     /**
+     * Свои выходы приложений (с 1.10.52.13, см. CustomExitPlan): строки «пакет|c|uuid профиля».
+     * Профили лежат в «Моих конфигах» приложения; сервис поднимает по одному туннелю на уникальный
+     * uuid (максимум CustomExitSlots.MAX_ACTIVE) и назначает рукава 2, 3, 4… в [AppExitTable].
+     */
+    val appExitsCustom: List<String> = emptyList(),
+    /**
      * Обход DPI в туннеле (с 1.10.49-beta3, см. dev.warpscout.core.dpi.DpiRelay): YouTube и X —
      * напрямую с приёмом, где «Проверить DPI» нашла, что приём помогает. По умолчанию включён.
      */
@@ -513,6 +519,7 @@ data class ServiceSettings(
         "addressScopedApps" to JsonVal.arr(addressScopedApps.map { JsonVal.str(it) }),
         "addressScopedRouting" to JsonVal.bool(addressScopedRouting),
         "appAuto" to JsonVal.bool(appAuto),
+        "appExitsCustom" to JsonVal.arr(appExitsCustom.map { JsonVal.str(it) }),
         "dpiBypass" to JsonVal.bool(dpiBypass),
         "dpiPlans" to JsonVal.arr(dpiPlans.map { JsonVal.str(it) }),
         "dpiStrategy" to JsonVal.str(dpiStrategy),
@@ -577,6 +584,8 @@ data class ServiceSettings(
                 addressScopedRouting = obj.bool("addressScopedRouting") ?: false,
                 // Нет поля (снимок от прежней версии) — эксперимент выключен.
                 appAuto = obj.bool("appAuto") ?: false,
+                // Нет поля (снимок от прежней версии) — своих выходов у приложений нет.
+                appExitsCustom = strings(obj, "appExitsCustom"),
                 // Нет поля (снимок от прежней версии) — обход включён, но планов нет: ничего не меняется.
                 dpiBypass = obj.bool("dpiBypass") ?: true,
                 dpiPlans = strings(obj, "dpiPlans"),

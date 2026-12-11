@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import dev.warpscout.app.ConfigShortlist
+import dev.warpscout.app.CustomExitConfigs
 import dev.warpscout.app.EndpointMemory
 import dev.warpscout.app.Lang
 import dev.warpscout.app.NoiseMemory
@@ -69,6 +70,8 @@ import dev.warpscout.core.tunnel.AppExit
 import dev.warpscout.core.tunnel.AppExitTable
 import dev.warpscout.core.tunnel.AppAuto
 import dev.warpscout.core.tunnel.AwgChannel
+import dev.warpscout.core.tunnel.CustomExitPlan
+import dev.warpscout.core.tunnel.CustomExitSlots
 import dev.warpscout.core.tunnel.ExitNat
 import dev.warpscout.core.tunnel.InnerUdpChannel
 import dev.warpscout.core.tunnel.NatPacketIn
@@ -512,6 +515,15 @@ class WarpVpnService : VpnService() {
     private var secondSocket: DatagramSocket? = null
     /** Разделитель пакетов между выходами: tun читает только он. */
     private var dispatcher: TunDispatcher? = null
+
+    /**
+     * Свои выходы приложений этой сессии (с 1.10.52.13, см. CustomExitPlan): слот → data plane,
+     * поток и канал-внутри-WARP. Сокет напрямую держит сам data plane (его канал закрывает).
+     * Под замком [life]; живут ровно эту сессию туннеля.
+     */
+    private val customPlanes = HashMap<Int, DataPlane>()
+    private val customWorkers = HashMap<Int, Thread>()
+    private val customInner = HashMap<Int, InnerUdpChannel>()
 
     /**
      * Диспетчер со вторым выходом. С 1.10.49-beta3 диспетчер бывает и с одним выходом — ради обхода DPI
@@ -1271,6 +1283,17 @@ class WarpVpnService : VpnService() {
         // Ручное правило Telegram («Всегда WARP» или «Второй выход») имеет приоритет над автоматикой.
         val primaryProton = serviceSettings().primaryProton
         val exitRules = if (primaryProton) emptyMap() else appExitRules()
+        // Свои выходы приложений (с 1.10.52.13): активные профили этой сессии — по назначениям
+        // «пакет → uuid» из настроек и «Моим конфигам». В режиме основного Proton их нет, как и
+        // прочего разделения (весь трафик — один выход).
+        val settingsNow = serviceSettings()
+        val customExits: List<CustomExit> = if (primaryProton || quietSession) emptyList()
+        else runCatching { customExitTargets(settingsNow) }.getOrDefault(emptyList())
+        if (customExits.isNotEmpty()) {
+            TunnelDebug.stage(
+                "свои выходы приложений: ${customExits.joinToString(", ") { "«${it.name}»" }} — поднимаю вместе с туннелем"
+            )
+        }
         tgFixed = telegramFixed(exitRules)
         val tgWanted = when (tgFixed) {
             AppExit.SECOND -> secondCfg != null && !quietSession
@@ -1389,7 +1412,12 @@ class WarpVpnService : VpnService() {
             .onFailure { TunnelDebug.problem("обход DPI: не включился (${it.javaClass.simpleName}: ${it.message?.take(80)})") }
             .getOrNull()
         val lanes = when {
-            secondReady -> listOf(PacketQueueIn("основной"), PacketQueueIn("второй"))
+            // Очереди своих выходов — за вторым (рукав = 2 + слот, см. AppExit.customSlot).
+            secondReady || customExits.isNotEmpty() -> buildList {
+                add(PacketQueueIn("основной"))
+                add(if (secondReady) PacketQueueIn("второй") else PacketQueueIn("второго нет").apply { paused = true })
+                customExits.sortedBy { it.slot }.forEach { add(it.lane) }
+            }
             primaryProton -> listOf(
                 PacketQueueIn("основной"),
                 PacketQueueIn("Proton недоступен").apply { paused = true }
@@ -1458,10 +1486,18 @@ class WarpVpnService : VpnService() {
             null
         }
         // Ответы своего сервера забирает текущий канал второго выхода: при автопоиске Proton (с
-        // 1.10.31) сервер меняется на ходу, а с ним — и канал.
+        // 1.10.31) сервер меняется на ходу, а с ним — и канал. С 1.10.52.13 этим же краном пользуются
+        // свои выходы приложений: у каждого свой InnerUdpChannel (порт свой — разбор по нему).
         val innerRef = java.util.concurrent.atomic.AtomicReference<InnerUdpChannel?>(innerChannel)
-        val primaryOut: OutputStream = if (innerChannel != null) {
-            TapPacketOut(tunOut) { packet, len -> innerRef.get()?.accept(packet, len) ?: false }
+        val primaryOut: OutputStream = if (innerChannel != null || customExits.isNotEmpty()) {
+            TapPacketOut(tunOut) { packet, len ->
+                (innerRef.get()?.accept(packet, len) ?: false) ||
+                    run {
+                        val custom = customInnerRef.get()
+                        if (custom.isEmpty()) false
+                        else custom.values.any { runCatching { it.accept(packet, len) }.getOrDefault(false) }
+                    }
+            }
         } else {
             tunOut
         }
@@ -1472,9 +1508,23 @@ class WarpVpnService : VpnService() {
         }
         if (splitter != null) {
             splitter.secondFailClosed = primaryProton
-            if (secondReady && !primaryProton) {
+            if ((secondReady || customExits.isNotEmpty()) && !primaryProton) {
                 // Выход по приложениям (с 1.10.39): правило приложения перекрывает решение по адресу.
-                splitter.appExits = runCatching { buildAppExits(exitRules, auto = !quietSession && serviceSettings().appAuto) }
+                // Свои выходы (с 1.10.52.13): пакет → слот активного профиля (рукав = 2 + слот).
+                val customRules = HashMap<String, Int>()
+                val customNames = ArrayList<String>()
+                customExits.sortedBy { it.slot }.forEach { exit ->
+                    while (customNames.size <= exit.slot) customNames += "свой выход"
+                    customNames[exit.slot] = exit.name
+                }
+                val assigned = AppExit.decodeAllCustom(settingsNow.appExitsCustom)
+                customExits.forEach { exit ->
+                    assigned.forEach { (pkg, uuid) -> if (uuid == exit.id) customRules[pkg] = exit.slot }
+                }
+                splitter.appExits = runCatching {
+                    buildAppExits(exitRules, auto = !quietSession && serviceSettings().appAuto,
+                        customRules = customRules, customNames = customNames)
+                }
                     .onFailure { TunnelDebug.stage("выход по приложениям: не включился (${it.javaClass.simpleName}) — у всех «Само»") }
                     .getOrNull()
             } else if (!primaryProton && exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
@@ -1962,6 +2012,31 @@ class WarpVpnService : VpnService() {
             }
         } else {
             runCatching { secondSock?.close() }
+        }
+
+        // Свои выходы приложений (с 1.10.52.13): каждый — свой поток и data plane поверх своей
+        // очереди (см. runCustomExit). Падают и поднимаются сами, основной туннель не роняют.
+        if (customExits.isNotEmpty()) {
+            val customThreads = customExits.map { exit ->
+                Thread({
+                    runCustomExit(
+                        exit, cfg, tunOut,
+                        inject = { packet -> lanes[0].offer(packet) },
+                        handshake = handshake,
+                        alive = { alive() },
+                    )
+                }, "warpscout-exit-${exit.slot}").apply { isDaemon = true }
+            }
+            val ownsCustom = synchronized(life) {
+                if (alive()) {
+                    customExits.zip(customThreads).forEach { (exit, t) -> customWorkers[exit.slot] = t }
+                    customThreads.forEach { it.start() }
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!ownsCustom) customExits.forEach { runCatching { it.lane.close() } }
         }
 
         // Handshake ждём НЕ здесь (мы и так на отдельном потоке, а главному потоку делать нечего):
@@ -2926,8 +3001,17 @@ class WarpVpnService : VpnService() {
      * приложений. Android 10+ сообщает владельца через ConnectivityManager.getConnectionOwnerUid;
      * если владелец неизвестен, адресный второй выход безопасно не применяется. [auto] означает
      * автоматический failover: таблица нужна даже без ручных правил.
+     *
+     * Свои выходы приложений (с 1.10.52.13): [customRules] — пакет → слот активного своего выхода
+     * (0-based; рукав диспетчера = 2 + слот). Такое правило строгое: при лежащем профиле приложение
+     * ждёт, а не сваливается в WARP с чужим регионом.
      */
-    private fun buildAppExits(rules: Map<String, Int>, auto: Boolean = false): AppExitTable? {
+    private fun buildAppExits(
+        rules: Map<String, Int>,
+        auto: Boolean = false,
+        customRules: Map<String, Int> = emptyMap(),
+        customNames: List<String> = emptyList(),
+    ): AppExitTable? {
         val settings = serviceSettings()
         // Сам WilyScout — в адресной области (beta4-10.31): проверку второго выхода
         // (chatgpt.com/cdn-cgi/trace) делает он сам, а адресный выход применялся только к браузерам
@@ -2935,8 +3019,8 @@ class WarpVpnService : VpnService() {
         // «ушло через WARP — свой сервер его не принял», хотя второй выход работал (журнал 07.12).
         val addressScopedPackages = (settings.addressScopedApps + packageName).distinct()
         val restrictAddressRouting = settings.addressScopedRouting
-        if (rules.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
-        if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || auto)) {
+        if (rules.isEmpty() && customRules.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
+        if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || customRules.isNotEmpty() || auto)) {
             TunnelDebug.stage(
                 if (rules.isEmpty()) "автовыбор выхода: нужен Android 10 или новее — выключен"
                 else "выход по приложениям: нужен Android 10 или новее — ручные правила недоступны"
@@ -2974,6 +3058,13 @@ class WarpVpnService : VpnService() {
             names[info.uid] = info.label
             if (rule == AppExit.SECOND && dev.warpscout.core.lists.AppServices.strictSecond(pkg)) strict += info.uid
         }
+        // Свои выходы приложений (с 1.10.52.13): пакет → слот активного профиля. Правило строгое
+        // всегда (иначе при лежащем профиле приложение молча ушло бы в WARP с чужим регионом).
+        customRules.forEach { (pkg, slot) ->
+            val info = resolveAppInfo(pkg) ?: return@forEach
+            byUid[info.uid] = AppExit.stronger(byUid[info.uid] ?: AppExit.AUTO, AppExit.ruleForSlot(slot))
+            names[info.uid] = info.label
+        }
         // Спутники получают правило своего сервиса (beta4-10.31). Gemini на Android — оболочка:
         // запросы к Google и проверку страны делает приложение Google, и в туннель оно попадает
         // (см. applyAppSplit). Правила у него не было — проверка страны уходила через WARP, где выход
@@ -2995,7 +3086,11 @@ class WarpVpnService : VpnService() {
         if (byUid.isNotEmpty()) {
             TunnelDebug.stage(
                 "выход по приложениям: " + byUid.entries.joinToString(", ") { (uid, rule) ->
-                    "${names[uid]} — " + if (rule == AppExit.SECOND) "второй выход" else "WARP"
+                    "${names[uid]} — " + when {
+                        AppExit.isCustom(rule) -> "«" + (customNames.getOrNull(AppExit.customSlot(rule)) ?: "свой выход") + "»"
+                        rule == AppExit.SECOND -> "второй выход"
+                        else -> "WARP"
+                    }
                 } + (if (missing.isNotEmpty()) "; нет на телефоне: ${missing.joinToString(", ")}" else "")
             )
         }
@@ -3015,6 +3110,7 @@ class WarpVpnService : VpnService() {
             strict = strict,
             addressScopedUids = addressScopedUids,
             restrictAddressRouting = restrictAddressRouting,
+            customNames = customNames,
         )
     }
 
@@ -5110,14 +5206,225 @@ class WarpVpnService : VpnService() {
         return runCatching { WgConf.toWarpConfig("второй выход", text) }.getOrNull()
     }
 
+    // ------------------------------------------------------------ свои выходы приложений (1.10.52.13)
+    //
+    // Приложение целиком через свой профиль из «Моих конфигов» (назначение: длинное нажатие на
+    // приложение → «Выход…»). На каждый уникальный назначенный профиль — свой туннель (data plane,
+    // поток, очередь в диспетчере); сервер у профиля один, перебора, как у Proton Free, нет.
+    // Туннель внутри WARP (провайдер видит только WARP); IPv6-адрес у сервера есть — обёртки нет,
+    // она собирается IPv4, и тогда подключение напрямую с защищённого сокета. Выход строгий:
+    // пока профиль лежит, его приложения ждут, а не сваливаются в WARP (диспетчер придерживает).
+
+    /** Подхватить ответы серверов своих выходов из основного потока (см. TapPacketOut ниже). */
+    private val customInnerRef = java.util.concurrent.atomic.AtomicReference<Map<Int, InnerUdpChannel>>(emptyMap())
+
+    /** Один активный свой выход сессии: слот, профиль, разобранный конфиг и очередь диспетчера. */
+    private class CustomExit(
+        val slot: Int,
+        val id: String,
+        val name: String,
+        val cfgText: String,
+        val cfg: WarpConfig,
+        val lane: PacketQueueIn,
+    )
+
     /**
-     * Как поднимать второй выход (с 1.10.31).
-     *
-     * [inner] — внутри основного туннеля (WARP): провайдер видит только WARP. [nat] — подмена
-     * адреса отправителя на адрес из второго конфига (без неё обычный сервер WireGuard молча
-     * отбрасывал наши пакеты: у них был адрес WARP). [awg] — параметры AmneziaWG, если сервер их ждёт.
-     * [mss] — предел сегмента TCP для туннеля в туннеле (0 — не урезать).
+     * Активные свои выходы на эту сессию (читаются один раз при подъёме): слот → профиль.
+     * Профиль, который не разобрался, в список не попадает — его приложения идут через основной
+     * выход (в журнал — строка про это). Порядок слотов детерминирован (см. CustomExitPlan).
      */
+    private fun customExitTargets(settings: ServiceSettings): List<CustomExit> {
+        val assigned = AppExit.decodeAllCustom(settings.appExitsCustom)
+        if (assigned.isEmpty()) return emptyList()
+        val entries = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
+        if (entries.isEmpty()) {
+            TunnelDebug.stage(
+                "свои выходы: назначены ${assigned.size} прил., а «Мои конфиги» пусты — приложения идут через основной выход"
+            )
+            return emptyList()
+        }
+        val plan = CustomExitPlan.of(
+            assigned,
+            entries.map { it.id }.toSet(),
+        ) { id -> entries.firstOrNull { it.id == id }?.name ?: "свой выход" }
+        if (plan.orphaned.isNotEmpty()) {
+            TunnelDebug.stage(
+                "свои выходы: профили удалены из «Моих конфигов» у ${plan.orphaned.size} прил. — они идут через основной выход"
+            )
+        }
+        if (plan.overflowed.isNotEmpty()) {
+            TunnelDebug.stage(
+                "свои выходы: активных не больше ${CustomExitSlots.MAX_ACTIVE} — у ${plan.overflowed.size} прил. " +
+                    "профиль не влез (назначение сохранено; поднимется, если освободится место): " +
+                    plan.overflowed.sorted().joinToString(", ")
+            )
+        }
+        return plan.slotById.entries.sortedBy { it.value }.mapNotNull { (id, slot) ->
+            val entry = entries.firstOrNull { it.id == id } ?: return@mapNotNull null
+            val cfg = runCatching { WgConf.toWarpConfig(entry.name, entry.config) }.getOrNull()
+            if (cfg == null) {
+                TunnelDebug.error(
+                    "свой выход «${entry.name}»: конфиг не разбирается — его приложения идут через основной выход",
+                    "проверь конфиг в «Моих конфигах»"
+                )
+                return@mapNotNull null
+            }
+            CustomExit(slot, entry.id, entry.name, entry.config, cfg, PacketQueueIn("свой: ${entry.name}"))
+        }
+    }
+
+    /** Один запуск своего выхода: канал, data plane и поток оживления с повторами (см. SecondRetry). */
+    private fun runCustomExit(
+        exit: CustomExit,
+        cfg: WarpConfig,
+        tunOut: OutputStream,
+        inject: (ByteArray) -> Unit,
+        handshake: CountDownLatch,
+        alive: () -> Boolean,
+    ) {
+        val label = exit.name
+        val lane = exit.lane
+        var totalUp = 0L
+        var totalDown = 0L
+        var attempt = 0
+        var round = 0
+        while (alive()) {
+            val plan = planExit(cfg, exit.cfg, exit.cfgText, viaWarp = true, "выход «$label»")
+            if (plan == null) {
+                // Конфиг не читается — повторять бессмысленно: очередь на паузе до конца сессии,
+                // приложения ждут (строгий выход). Строка про это — из planExit.
+                lane.paused = true
+                return
+            }
+            val base: UdpChannel? = if (plan.inner && plan.local4 != null && plan.remote4 != null) {
+                // Внутри WARP: ждём его рукопожатия, иначе инициации уйдут впустую.
+                val waitUntil = System.currentTimeMillis() + 30_000L
+                var primaryUp = false
+                while (!primaryUp && alive() && System.currentTimeMillis() < waitUntil) {
+                    primaryUp = try {
+                        handshake.await(500, TimeUnit.MILLISECONDS)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                }
+                if (!primaryUp || !alive()) {
+                    if (alive()) TunnelDebug.stage("выход «$label» не запущен: основной туннель не поднялся")
+                    return
+                }
+                InnerUdpChannel(
+                    inject = inject,
+                    localIp = plan.local4,
+                    remoteIp = plan.remote4,
+                    remotePort = exit.cfg.endpoint.port,
+                    maxPacket = cfg.mtu.coerceIn(576, 1420),
+                ).also { ch ->
+                    synchronized(life) { customInner[exit.slot] = ch }
+                    customInnerRef.set(HashMap(customInner))
+                }
+            } else {
+                openSecondSocket(exit.cfg, plan.remote)?.let { sock ->
+                    runCatching { SocketUdpChannel(sock, exit.cfg.endpoint, 0) }.getOrNull()
+                }
+            }
+            if (base == null) {
+                // Канал не открылся (сеть?): повтор через растущую паузу.
+                attempt++
+                round++
+                lane.paused = true
+                val delay = SecondRetry.delayMs(round)
+                TunnelDebug.stage("выход «$label»: канал не открылся — повторю через ${SecondRetry.text(delay)}")
+                if (!waitSecondRetry(delay) || !alive()) return
+                continue
+            }
+            val udp: UdpChannel = plan.awg?.let { params ->
+                AwgChannel(base, params, plan.localPublic, plan.peerPublic)
+            } ?: base
+            var self: DataPlane? = null
+            val dp = DataPlane(
+                udp = udp,
+                tunInput = NatPacketIn(lane.view(), plan.nat, plan.mss) { reject ->
+                    runCatching { tunOut.write(reject, 0, reject.size) }
+                },
+                tunOutput = NatPacketOut(tunOut, plan.nat, plan.mss),
+                config = exit.cfg,
+                settings = if (plan.inner) {
+                    NetSettings(attempts = 5, timeoutMs = 2000, retryEveryMs = 800, junkPacketsBeforeHandshake = 1)
+                } else {
+                    NetSettings(attempts = 3, timeoutMs = 1000, retryEveryMs = 500, junkPacketsBeforeHandshake = 1)
+                },
+                freshStall = true,
+                onFatal = { reason ->
+                    TunnelDebug.stage("выход «$label»: $reason")
+                    runCatching { self?.stop() }
+                },
+                log = { line ->
+                    when {
+                        line.contains("туннель поднят") -> {
+                            lane.paused = false
+                            val rounds = round
+                            round = 0
+                            if (rounds > 0) {
+                                TunnelDebug.ok("выход «$label» снова работает (с $rounds-го повтора) — его приложения идут через него")
+                            } else {
+                                TunnelDebug.ok("выход «$label» поднят")
+                            }
+                        }
+                        line.contains("не прошёл") || line.contains("невозможен") ->
+                            TunnelDebug.error(
+                                "выход «$label»: $line",
+                                "проверь конфиг и его endpoint; если сервер перестал отвечать сразу после обновления — " +
+                                    "перезапусти на нём WireGuard/AmneziaWG"
+                            )
+                        else -> TunnelDebug.stage("«$label»: $line")
+                    }
+                }
+            )
+            self = dp
+            val owns = synchronized(life) {
+                if (alive()) {
+                    customPlanes[exit.slot] = dp
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!owns) {
+                runCatching { dp.stop() }
+                return
+            }
+            val startedAt = System.currentTimeMillis()
+            runCatching { dp.run() }
+            val lived = System.currentTimeMillis() - startedAt
+            totalUp += dp.bytesUp
+            totalDown += dp.bytesDown
+            synchronized(life) {
+                if (customPlanes[exit.slot] === dp) customPlanes.remove(exit.slot)
+                customInner.remove(exit.slot)?.let { customInnerRef.set(HashMap(customInner)) }
+            }
+            if (!alive()) break
+            attempt++
+            // Проработал минуту — сервер живой, сессия просто кончилась: поднимаем снова сразу.
+            // Не ответил или умер сразу — пауза по кругу (см. SecondRetry), очередь на паузе.
+            if (dp.handshakeOk && !dp.freshDead && lived >= 60_000L) {
+                round = 0
+                TunnelDebug.stage("выход «$label»: сессия закончилась — поднимаю снова")
+                continue
+            }
+            lane.paused = true
+            round++
+            val delay = SecondRetry.delayMs(round)
+            TunnelDebug.stage(
+                if (dp.handshakeOk) "выход «$label»: сервер не пропускает данные — повторю через ${SecondRetry.text(delay)}"
+                else "выход «$label»: сервер не ответил — повторю через ${SecondRetry.text(delay)}"
+            )
+            if (!waitSecondRetry(delay) || !alive()) break
+        }
+        runCatching { lane.close() }
+        if (totalUp > 0 || totalDown > 0) {
+            TunnelDebug.stage("выход «$label» остановлен: прошло $totalUp вверх / $totalDown вниз")
+        }
+    }
+
     private class SecondPlan(
         val inner: Boolean,
         val remote: java.net.InetAddress?,
@@ -5132,37 +5439,50 @@ class WarpVpnService : VpnService() {
 
     private fun planSecondExit(cfg: WarpConfig, second: WarpConfig): SecondPlan? {
         val settings = serviceSettings()
-        val localPublic = runCatching { Crypto.publicOf(Crypto.unBase64(second.account.privateB64)) }.getOrNull()
-        val peerPublic = runCatching { Crypto.unBase64(second.account.peerPublicB64) }.getOrNull()
+        return planExit(cfg, second, settings.secondConf, settings.secondViaWarp, "второй выход")
+    }
+
+    /**
+     * Как поднимать выход поверх основного туннеля (второй выход с 1.10.31; свои выходы приложений
+     * с 1.10.52.13 — для них [confText] и [label] свои, из профиля из «Моих конфигов»).
+     *
+     * [inner] — внутри основного туннеля (WARP): провайдер видит только WARP. [nat] — подмена
+     * адреса отправителя на адрес из конфига выхода (без неё обычный сервер WireGuard молча
+     * отбрасывал наши пакеты: у них был адрес WARP). [awg] — параметры AmneziaWG, если сервер их ждёт.
+     * [mss] — предел сегмента TCP для туннеля в туннеле (0 — не урезать).
+     */
+    private fun planExit(cfg: WarpConfig, exit: WarpConfig, confText: String, viaWarp: Boolean, label: String): SecondPlan? {
+        val localPublic = runCatching { Crypto.publicOf(Crypto.unBase64(exit.account.privateB64)) }.getOrNull()
+        val peerPublic = runCatching { Crypto.unBase64(exit.account.peerPublicB64) }.getOrNull()
         if (localPublic == null || peerPublic == null || localPublic.size != 32 || peerPublic.size != 32) {
-            TunnelDebug.error("второй выход: ключи конфига не читаются", "трафик идёт через WARP")
+            TunnelDebug.error("$label: ключи конфига не читаются", "трафик идёт через WARP")
             return null
         }
-        val remote = resolveOutside(second.endpoint.host)
+        val remote = resolveOutside(exit.endpoint.host)
         if (remote == null) {
             TunnelDebug.error(
-                "второй выход: адрес сервера ${second.endpoint.host} не найден",
-                "трафик идёт через WARP; проверь Endpoint во втором конфиге"
+                "$label: адрес сервера ${exit.endpoint.host} не найден",
+                "трафик идёт через WARP; проверь Endpoint в конфиге"
             )
             return null
         }
         val tun6 = cfg.account.ipv6?.takeIf { cfg.enableIpv6Address && it.isNotBlank() }
-        val nat = ExitNat.of(cfg.account.ipv4, tun6, settings.secondConf)
-        val awg = AwgChannel.paramsOf(settings.secondConf)
+        val nat = ExitNat.of(cfg.account.ipv4, tun6, confText)
+        val awg = AwgChannel.paramsOf(confText)
         val local4 = PacketMath.addrOf(cfg.account.ipv4)
         val remote4 = remote.address.takeIf { it.size == 4 }
         // Внутри WARP — только к IPv4-адресу сервера (пакеты-обёртки собираются IPv4).
-        val inner = settings.secondViaWarp && local4 != null && remote4 != null
-        if (settings.secondViaWarp && !inner) {
-            TunnelDebug.stage("второй выход: у сервера нет IPv4-адреса — подключаюсь напрямую, не через WARP")
+        val inner = viaWarp && local4 != null && remote4 != null
+        if (viaWarp && !inner) {
+            TunnelDebug.stage("$label: у сервера нет IPv4-адреса — подключаюсь напрямую, не через WARP")
         }
         // Обёртка внутри WARP: 20 (IPv4) + 8 (UDP) + 32 (WireGuard) + добавка S4; и ещё 60 на
         // заголовки IPv6 + TCP — так сегмент влезает в MTU основного туннеля без дробления.
         val mss = if (inner) (cfg.mtu.coerceIn(576, 1420) - 28 - 32 - (awg?.s4 ?: 0) - 60).coerceAtLeast(536) else 0
         TunnelDebug.stage(
-            "второй выход: " + (if (inner) "через WARP" else "напрямую") +
-                " к ${remote.hostAddress}:${second.endpoint.port}" +
-                (if (nat.v4) ", адрес отправителя — из второго конфига" else ", адреса IPv4 во втором конфиге нет") +
+            "$label: " + (if (inner) "через WARP" else "напрямую") +
+                " к ${remote.hostAddress}:${exit.endpoint.port}" +
+                (if (nat.v4) ", адрес отправителя — из конфига" else ", адреса IPv4 в конфиге нет") +
                 (if (tun6 != null && !nat.v6) ", IPv6 у сервера нет — сайты пойдут по IPv4" else "") +
                 (awg?.let { ", ${it.describe()}" } ?: "")
         )
@@ -5606,6 +5926,8 @@ class WarpVpnService : VpnService() {
         var p2: DataPlane? = null
         var s2: DatagramSocket? = null
         var w2: Thread? = null
+        var cp: List<DataPlane> = emptyList()
+        var cw: List<Thread> = emptyList()
         var p: DataPlane? = null
         var w: Thread? = null
         var s: DatagramSocket? = null
@@ -5628,6 +5950,12 @@ class WarpVpnService : VpnService() {
             secondSocket = null
             w2 = worker2
             worker2 = null
+            cp = customPlanes.values.toList()
+            customPlanes.clear()
+            cw = customWorkers.values.toList()
+            customWorkers.clear()
+            customInner.clear()
+            customInnerRef.set(emptyMap())
             p = plane
             plane = null
             w = worker
@@ -5667,8 +5995,12 @@ class WarpVpnService : VpnService() {
             TunnelState.second = TunnelStatus.SECOND_OFF
             TunnelState.secondPeer = ""
         }
+        // Свои выходы приложений (с 1.10.52.13): гасим их потоки и плоскости вместе с сессией.
+        cp.forEach { runCatching { it.stop() } }
         // Поток второго выхода может ждать повтора (см. waitSecondRetry) — будим, чтобы вышел.
+        // Ту же паузу используют и свои выходы.
         w2?.let { if (it !== Thread.currentThread()) runCatching { it.interrupt(); it.join(500) } }
+        cw.forEach { t2 -> if (t2 !== Thread.currentThread()) runCatching { t2.interrupt(); t2.join(500) } }
         runCatching { p?.stop() }
         // Поток закрыт → читающий его цикл выйдет сам; join только из чужого потока.
         w?.let { if (it !== Thread.currentThread()) runCatching { it.join(1000) } }

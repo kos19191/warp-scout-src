@@ -28,6 +28,23 @@ object AppExit {
     const val WARP = 1
     const val SECOND = 2
 
+    /**
+     * Свои выходы приложений (1.10.52.13): правило [CUSTOM_BASE]+слот — приложение целиком через
+     * свой профиль WireGuard/AmneziaWG из «Моих конфигов». Слот — номер профиля среди активных в
+     * этой сессии; рукав диспетчера = 2 + слот (0 — WARP, 1 — второй выход). Вмещаем 12 своих
+     * (RULE_BITS = 4). В хранилище пишется не слот, а uuid профиля («pkg|c|uuid»): слоты съезжают
+     * при удалении профиля, uuid — нет. Свои выходы всегда «строгие» (как «только второй выход» у
+     * TikTok): при лежащем профиле приложение ждёт, а не сваливается в WARP с чужим регионом.
+     */
+    const val CUSTOM_BASE = 4
+
+    fun isCustom(rule: Int): Boolean = rule >= CUSTOM_BASE
+
+    /** Слот своего выхода по правилу (0-based); рукав диспетчера — 2 + слот. */
+    fun customSlot(rule: Int): Int = rule - CUSTOM_BASE
+
+    fun ruleForSlot(slot: Int): Int = CUSTOM_BASE + slot
+
     /** Строка снимка «пакет|правило» → пара. «Само» не хранится; кривая строка — null. */
     fun decode(line: String): Pair<String, Int>? {
         val pkg = line.substringBefore('|').trim()
@@ -50,8 +67,41 @@ object AppExit {
         .toSortedMap()
         .map { (pkg, rule) -> encode(pkg, rule) }
 
-    /** Общий uid у нескольких пакетов: «Второй выход» сильнее «WARP», «WARP» сильнее «Само». */
-    fun stronger(a: Int, b: Int): Int = maxOf(a, b)
+    // ---- Свои выходы: та же строка-набор, но «pkg|c|uuid». Старые сборки такие строки пропускают
+    // (decode выше не разбирает), поэтому откат приложения правила не ломает — они просто молчат.
+
+    fun encodeCustom(pkg: String, uuid: String): String = "$pkg|c|$uuid"
+
+    fun decodeCustom(line: String): Pair<String, String>? {
+        val pkg = line.substringBefore('|').trim()
+        val rest = line.substringAfter('|', "")
+        if (!rest.startsWith("c|")) return null
+        val uuid = rest.removePrefix("c|").trim()
+        if (pkg.isEmpty() || uuid.isEmpty()) return null
+        return pkg to uuid
+    }
+
+    fun decodeAllCustom(lines: Collection<String>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        lines.forEach { line -> decodeCustom(line)?.let { (pkg, uuid) -> out[pkg] = uuid } }
+        return out
+    }
+
+    fun encodeAllCustom(rules: Map<String, String>): List<String> = rules
+        .filter { (pkg, uuid) -> pkg.isNotBlank() && uuid.isNotBlank() }
+        .toSortedMap()
+        .map { (pkg, uuid) -> encodeCustom(pkg, uuid) }
+
+    /**
+     * Общий uid у нескольких пакетов: «второй выход» сильнее «WARP», «WARP» сильнее «Само».
+     * Свои выходы между собой не сравнимы (maxOf взял бы больший слот) — для общего uid действует
+     * первое встреченное своё правило; это редкая конфигурация, и журнал её покажет.
+     */
+    fun stronger(a: Int, b: Int): Int = when {
+        isCustom(a) -> a
+        isCustom(b) -> b
+        else -> maxOf(a, b)
+    }
 }
 
 /**
@@ -158,10 +208,15 @@ class AppExitTable(
     private val addressScopedUids: Set<Int> = emptySet(),
     /** Ограничивает маршрутизацию по адресу даже при пустом наборе UID (например, Android не знает владельца). */
     private val restrictAddressRouting: Boolean = false,
+    /** Свои выходы (1.10.52.13): слот (0-based) → имя профиля — для строк журнала. */
+    private val customNames: List<String> = emptyList(),
 ) {
-    private val rules: Map<Int, Int> = rules.filterValues { it == AppExit.WARP || it == AppExit.SECOND }
+    private val rules: Map<Int, Int> = rules.filterValues {
+        it == AppExit.WARP || it == AppExit.SECOND || AppExit.isCustom(it)
+    }
     private val anyWarp = this.rules.values.any { it == AppExit.WARP }
     private val anySecond = this.rules.values.any { it == AppExit.SECOND }
+    private val anyCustom = this.rules.values.any { AppExit.isCustom(it) }
 
     /**
      * Автоматический аварийный переход (см. AppAuto): uid → [AppExit.SECOND] или
@@ -221,6 +276,13 @@ class AppExitTable(
      * читает один поток — диспетчер tun.
      */
     var lastStrict: Boolean = false
+        private set
+
+    /**
+     * Какой выход придержан последним строгим решением (1.10.52.13): «второй выход» или имя своего
+     * профиля — диспетчер пишет его в журнал, когда придерживает пакеты.
+     */
+    var lastStrictExit: String = "второй выход"
         private set
 
     /**
@@ -300,6 +362,11 @@ class AppExitTable(
     var movedToWarp: Long = 0L
         private set
 
+    /** Пакетов, ушедших в свои выходы по правилу приложения (1.10.52.13). */
+    @Volatile
+    var movedToCustom: Long = 0L
+        private set
+
     /**
      * Android не называет владельцев совсем: первые [FAIL_LIMIT] запросов подряд без ответа. Тогда
      * дальше не спрашиваем — каждый вопрос стоит вызова системы, а толку нет; в журнале — строка.
@@ -325,8 +392,8 @@ class AppExitTable(
             lingerSecond = false
             lingerWarp = false
         }
-        val need = (base == 1 && (anyWarp || autoWarp || lingerWarp || restrictAddressRouting)) ||
-            (base == 0 && (anySecond || autoSecond || lingerSecond))
+        val need = (base == 1 && (anyWarp || autoWarp || lingerWarp || restrictAddressRouting || anyCustom)) ||
+            (base == 0 && (anySecond || autoSecond || lingerSecond || anyCustom))
         if (!need) return base
         if (len < 1 || len > p.size) return base
         return try {
@@ -385,7 +452,10 @@ class AppExitTable(
 
                 AppExit.SECOND, SECOND_STRICT -> {
                     if (base != 1) movedToSecond++
-                    if (rule == SECOND_STRICT) lastStrict = true
+                    if (rule == SECOND_STRICT) {
+                        lastStrict = true
+                        lastStrictExit = "второй выход"
+                    }
                     if (uid >= 0) {
                         val n = perUid.getOrPut(uid) { LongArray(2) }
                         n[0]++
@@ -394,7 +464,23 @@ class AppExitTable(
                     1
                 }
 
-                else -> addressBase
+                else -> {
+                    // Свой выход (1.10.52.13): рукав = 2 + слот; всегда строгий — при лежащем
+                    // профиле приложение ждёт, а не едет в WARP с чужим регионом.
+                    if (AppExit.isCustom(rule)) {
+                        movedToCustom++
+                        lastStrict = true
+                        lastStrictExit = customNames.getOrNull(AppExit.customSlot(rule)) ?: "свой выход"
+                        if (uid >= 0) {
+                            val n = perUid.getOrPut(uid) { LongArray(2) }
+                            n[0]++
+                            n[1] += len.toLong()
+                        }
+                        2 + AppExit.customSlot(rule)
+                    } else {
+                        addressBase
+                    }
+                }
             }
         } catch (e: Exception) {
             base
@@ -428,10 +514,15 @@ class AppExitTable(
         if (announced.add(uid)) {
             val name = names[uid] ?: "uid $uid"
             log(
-                when (effective) {
-                    SECOND_STRICT -> "выход по приложениям: $name — целиком и только через второй выход (так выбрано): " +
+                when {
+                    AppExit.isCustom(effective) -> {
+                        val exit = customNames.getOrNull(AppExit.customSlot(effective)) ?: "свой выход"
+                        "выход по приложениям: $name — целиком через «$exit» (так выбрано): " +
+                            "если этот выход ляжет, $name подождёт его, через WARP не пойдёт"
+                    }
+                    effective == SECOND_STRICT -> "выход по приложениям: $name — целиком и только через второй выход (так выбрано): " +
                         "если второй выход ляжет, $name подождёт его, через WARP не пойдёт"
-                    AppExit.SECOND -> "выход по приложениям: $name — целиком через второй выход (так выбрано)"
+                    effective == AppExit.SECOND -> "выход по приложениям: $name — целиком через второй выход (так выбрано)"
                     else -> "выход по приложениям: $name — всегда через WARP, второй выход для него выключен (так выбрано)"
                 }
             )
@@ -492,8 +583,10 @@ class AppExitTable(
         val avg = if (lookups > 0) lookupNanos / lookups / 1000 else 0L
         return "выход по приложениям: запросов владельца $lookups (не названо $misses), в среднем ${avg} мкс, " +
             "дольше всего ${maxLookupNanos / 1000} мкс; пакетов через второй выход по правилу $movedToSecond, " +
-            "через WARP по правилу $movedToWarp" + (if (auto.isNotEmpty()) "; автовыбор: правил ${auto.size}" else "") +
-            secondUsageText(false).let { if (it.isEmpty()) "" else "; во второй выход по правилам (вверх): $it" } +
+            "через WARP по правилу $movedToWarp" +
+            (if (movedToCustom > 0) ", в свои выходы по правилу $movedToCustom" else "") +
+            (if (auto.isNotEmpty()) "; автовыбор: правил ${auto.size}" else "") +
+            secondUsageText(false).let { if (it.isEmpty()) "" else "; в выходы по правилам (вверх): $it" } +
             if (disabled) " — выключено: Android не отвечает" else ""
     }
 

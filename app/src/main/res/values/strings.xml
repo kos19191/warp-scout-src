@@ -1057,6 +1057,9 @@
     <string name="app_exit_menu_auto_tg">Само</string>
     <string name="app_exit_menu_warp">WARP</string>
     <string name="app_exit_menu_second">Второй выход</string>
+    <!-- 1.10.52.13: приложение целиком через профиль из «Моих конфигов» -->
+    <string name="app_exit_custom_missing">Свой выход (профиль удалён)</string>
+    <string name="app_exit_custom_limit">Активных своих выходов — не больше %1$d. Этот профиль уже назначен другим приложениям — добавить его сюда можно, а новый активный появится, если освободить место.</string>
     <string name="app_exit_hint">«Само»: WARP с автопереходом на второй выход при сбое.</string>
     <string name="app_exit_row_partial">%1$s · ⚠ не весь трафик попадёт в туннель</string>
     <string name="browser_exit_warning_title">Второй выход для браузера</string>

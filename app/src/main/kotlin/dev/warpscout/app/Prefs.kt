@@ -871,11 +871,36 @@ class Prefs(private val context: Context) {
     /**
      * Выход по приложениям (с 1.10.39, см. AppExit): пакет → «Всегда WARP» или «Второй выход».
      * Приложения без записи — «Само», по адресам. Хранится строками «пакет|правило».
+     *
+     * В одном строковом наборе лежат и свои выходы (с 1.10.52.13): «пакет|c|uuid» — приложение
+     * целиком через свой профиль из «Моих конфигов». Старые сборки такие строки не разбирают —
+     * откат приложения правила не ломает. Здесь читаются обе формы; записывает этот сеттер только
+     * числовые правила (свои строки должен передать [appExitsCustom]).
      */
     var appExits: Map<String, Int>
         get() = dev.warpscout.core.tunnel.AppExit.decodeAll(sp.getStringSet("appExits", emptySet()).orEmpty())
         set(v) {
-            sp.edit().putStringSet("appExits", dev.warpscout.core.tunnel.AppExit.encodeAll(v).toSet()).apply()
+            // Свои выходы сохраняем: сеттер вызывается из интерфейса при смене WARP/Второй выход —
+            // назначенные профили терять нельзя.
+            val custom = appExitsCustom
+            sp.edit().putStringSet(
+                "appExits",
+                (dev.warpscout.core.tunnel.AppExit.encodeAll(v) +
+                    dev.warpscout.core.tunnel.AppExit.encodeAllCustom(custom)).toSet()
+            ).apply()
+            pushToService()
+        }
+
+    /** Свои выходы (с 1.10.52.13): пакет → uuid профиля из «Моих конфигов». */
+    var appExitsCustom: Map<String, String>
+        get() = dev.warpscout.core.tunnel.AppExit.decodeAllCustom(sp.getStringSet("appExits", emptySet()).orEmpty())
+        set(v) {
+            val numeric = appExits
+            sp.edit().putStringSet(
+                "appExits",
+                (dev.warpscout.core.tunnel.AppExit.encodeAll(numeric) +
+                    dev.warpscout.core.tunnel.AppExit.encodeAllCustom(v)).toSet()
+            ).apply()
             pushToService()
         }
 
@@ -1732,6 +1757,11 @@ class Prefs(private val context: Context) {
             addressScopedRouting = !primaryProtonNow,
             // «Само» автоматически уводит новое соединение на второй выход только при отказе WARP.
             appAuto = secondExitOn && !primaryProtonNow,
+            // Свои выходы приложений (с 1.10.52.13): «пакет → uuid профиля». Действуют независимо от
+            // второго выхода — профиль свой, свой и подъём. Сервис поднимает по одному туннелю на
+            // уникальный профиль (максимум CustomExitSlots.MAX_ACTIVE).
+            appExitsCustom = if (primaryProtonNow) emptyList() else
+                dev.warpscout.core.tunnel.AppExit.encodeAllCustom(appExitsCustom),
             // Обход DPI в туннеле (с 1.10.49-beta3) рассчитан на WARP; в режиме Proton-direct его отключаем.
             dpiBypass = featDpiBypass && !primaryProtonNow,
             dpiPlans = if (primaryProtonNow) emptyList() else runCatching { DpiCheck.servicePlans(context) }.getOrDefault(emptyList()),

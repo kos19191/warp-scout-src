@@ -990,6 +990,70 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             ServiceSettings.fromJson(ServiceSettings(autoStartAfterManualStop = true).toJson())?.autoStartAfterManualStop, true)
         expect("автоподъём: старый снимок не включает запуск после ручной остановки",
             ServiceSettings.fromJson("{}")?.autoStartAfterManualStop, false)
+        // Свои выходы приложений (1.10.52.13): «pkg|c|uuid» в настройках → слоты активных выходов.
+        run {
+            val plan = dev.warpscout.core.tunnel.CustomExitPlan.of(
+                assigned = linkedMapOf(
+                    "ru.ok" to "b-uuid",
+                    "org.telegram.messenger" to "a-uuid",
+                    "com.example.missing" to "gone-uuid",
+                    "tv.twitch.android.app" to "c-uuid",
+                    "com.spotify.music" to "d-uuid",
+                ),
+                knownIds = setOf("a-uuid", "b-uuid", "c-uuid", "d-uuid"),
+                limit = 2,
+            ) { uuid -> "выход-$uuid" }
+            expect("свои выходы: слоты детерминированы по uuid",
+                plan.slotById, mapOf("a-uuid" to 0, "b-uuid" to 1))
+            expect("свои выходы: удалённый профиль — сирота",
+                plan.orphaned, setOf("com.example.missing"))
+            expect("свои выходы: сверх лимита не поднимается",
+                plan.overflowed, setOf("tv.twitch.android.app", "com.spotify.music"))
+            expect("свои выходы: имена в порядке слотов",
+                plan.names, listOf("выход-a-uuid", "выход-b-uuid"))
+        }
+        run {
+            val rules = mapOf(
+                100 to dev.warpscout.core.tunnel.AppExit.WARP,
+                200 to dev.warpscout.core.tunnel.AppExit.SECOND,
+                300 to dev.warpscout.core.tunnel.AppExit.ruleForSlot(0),
+            )
+            val seen = HashMap<Int, Int>()
+            val table = dev.warpscout.core.tunnel.AppExitTable(
+                rules,
+                owner = { _, _, _ -> 0 },
+                log = {},
+                customNames = listOf("NL"),
+            )
+            fun decide(proto: Int, dport: Int, uid: Int): Int {
+                val p = ByteArray(40)
+                p[0] = 0x45
+                p[9] = proto.toByte()
+                p[20] = 0; p[21] = 0
+                p[22] = (dport shr 8).toByte(); p[23] = dport.toByte()
+                return table.decide(p, 40, 0).also { seen[uid] = it }
+            }
+            expect("свои выходы: приложение со своим выходом идёт в рукав 2",
+                decide(6, 443, 300), 2)
+            expect("свои выходы: второй выход по-прежнему рукав 1",
+                decide(6, 443, 200), 1)
+            expect("свои выходы: WARP-правило по-прежнему в рукав 0",
+                decide(6, 443, 100), 0)
+            expect("свои выходы: DNS не разбирается",
+                decide(6, 53, 300), 0)
+            expect("свои выходы: правило 4 — это слот 0",
+                dev.warpscout.core.tunnel.AppExit.customSlot(4), 0)
+            expect("свои выходы: строка «pkg|c|uuid» переживает разбор",
+                dev.warpscout.core.tunnel.AppExit.decodeCustom(
+                    dev.warpscout.core.tunnel.AppExit.encodeCustom("ru.ok", "u-1")),
+                "ru.ok" to "u-1")
+            expect("свои выходы: обычная строка «pkg|2» не путается со своей",
+                dev.warpscout.core.tunnel.AppExit.decodeCustom("ru.ok|2"), null)
+            expect("свои выходы: старый разбор не видит своих строк",
+                dev.warpscout.core.tunnel.AppExit.decode("ru.ok|c|u-1"), null)
+            expect("свои выходы: общий uid — своё правило сильнее числовых",
+                dev.warpscout.core.tunnel.AppExit.stronger(dev.warpscout.core.tunnel.AppExit.WARP, 4), 4)
+        }
         check("автоподъём: по умолчанию ручную остановку уважает",
             !ServiceSettings().shouldAutoStart(wasOn = false, stoppedByUser = true))
         check("автоподъём: штатно поднимает ранее включённый туннель",
