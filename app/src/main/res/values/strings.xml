@@ -1060,6 +1060,10 @@
     <!-- 1.10.52.13: приложение целиком через профиль из «Моих конфигов» -->
     <string name="app_exit_custom_missing">Свой выход (профиль удалён)</string>
     <string name="app_exit_custom_limit">Активных своих выходов — не больше %1$d. Этот профиль уже назначен другим приложениям — добавить его сюда можно, а новый активный появится, если освободить место.</string>
+    <!-- 1.10.52.13 этап 1: «весь трафик через выбранный выход» -->
+    <string name="app_exit_all_label">Весь трафик</string>
+    <string name="app_exit_all_row">Весь трафик (все приложения)</string>
+    <string name="app_exit_all_hint">Выход для всего трафика туннеля; отдельные правила приложений ниже сильнее</string>
     <string name="app_exit_hint">«Само»: WARP с автопереходом на второй выход при сбое.</string>
     <string name="app_exit_row_partial">%1$s · ⚠ не весь трафик попадёт в туннель</string>
     <string name="browser_exit_warning_title">Второй выход для браузера</string>

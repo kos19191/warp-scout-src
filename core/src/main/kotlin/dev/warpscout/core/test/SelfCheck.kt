@@ -1062,6 +1062,40 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             expect("свои выходы: общий uid — своё правило сильнее числовых",
                 dev.warpscout.core.tunnel.AppExit.stronger(dev.warpscout.core.tunnel.AppExit.WARP, 4), 4)
         }
+        run {
+            // «Весь трафик через выбранный выход» (defaultRule): любой пакет — в выбранный рукав,
+            // включая DNS, ICMP и пакеты без владельца; явное правило приложения сильнее умолчания.
+            val all = dev.warpscout.core.tunnel.AppExitTable(
+                emptyMap(),
+                owner = { _, _, _ -> -1 },
+                log = {},
+                customNames = listOf("NL"),
+                defaultRule = dev.warpscout.core.tunnel.AppExit.ruleForSlot(0),
+            )
+            expect("умолчание: обычный TCP — в свой выход",
+                tcpSyn4("172.16.0.2", "203.0.113.9", 1360).let { all.decide(it, it.size, 0) }, 2)
+            expect("умолчание: DNS идёт в выбранный выход",
+                udp4("172.16.0.2", 40500, "203.0.113.9", 53, ByteArray(4)).let { all.decide(it, it.size, 0) }, 2)
+            expect("умолчание: ICMP тоже в выбранный выход",
+                ByteArray(28).also { p -> p[0] = 0x45; p[9] = 1 }.let { all.decide(it, it.size, 0) }, 2)
+            expect("умолчание: умолчание WARP при базе второго выхода возвращает в WARP",
+                dev.warpscout.core.tunnel.AppExitTable(
+                    emptyMap(), owner = { _, _, _ -> -1 }, log = {},
+                    defaultRule = dev.warpscout.core.tunnel.AppExit.WARP,
+                ).let { t -> tcpSyn4("172.16.0.2", "203.0.113.9", 1360).let { p -> t.decide(p, p.size, 1) } }, 0)
+            val byPort2 = mapOf(40100 to 100)
+            val mixed = dev.warpscout.core.tunnel.AppExitTable(
+                mapOf(100 to dev.warpscout.core.tunnel.AppExit.WARP),
+                owner = { _, local, _ -> byPort2[local.port] ?: -1 },
+                log = {},
+                defaultRule = dev.warpscout.core.tunnel.AppExit.SECOND,
+            )
+            fun synTo(sport: Int) = tcpSyn4("172.16.0.2", "203.0.113.9", 1360).also { PacketMath.put16(it, 20, sport) }
+            expect("умолчание: явное правило приложения сильнее умолчания",
+                mixed.decide(synTo(40100), 44, 0), 0)
+            expect("умолчание: приложение без правила — во второй выход",
+                mixed.decide(synTo(40999), 44, 0), 1)
+        }
         check("автоподъём: по умолчанию ручную остановку уважает",
             !ServiceSettings().shouldAutoStart(wasOn = false, stoppedByUser = true))
         check("автоподъём: штатно поднимает ранее включённый туннель",

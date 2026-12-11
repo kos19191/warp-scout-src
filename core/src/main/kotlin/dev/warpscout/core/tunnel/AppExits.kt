@@ -38,6 +38,13 @@ object AppExit {
      */
     const val CUSTOM_BASE = 4
 
+    /**
+     * Ключ «весь трафик» в правилах выхода (1.10.52.13, этап 1): строка «*|правило» или
+     * «*|c|uuid» в том же наборе. Пакетом не является, поэтому старые сборки строку просто
+     * пропускают при разборе приложений (откат безопасен).
+     */
+    const val ALL_PACKAGES = "*"
+
     fun isCustom(rule: Int): Boolean = rule >= CUSTOM_BASE
 
     /** Слот своего выхода по правилу (0-based); рукав диспетчера — 2 + слот. */
@@ -210,13 +217,22 @@ class AppExitTable(
     private val restrictAddressRouting: Boolean = false,
     /** Свои выходы (1.10.52.13): слот (0-based) → имя профиля — для строк журнала. */
     private val customNames: List<String> = emptyList(),
+    /**
+     * «Весь трафик через выбранный выход» (1.10.52.13, этап 1): выход по умолчанию для всех
+     * приложений без своего правила — и для пакетов, чей владелец неизвестен. [AppExit.AUTO] —
+     * выключено. Явное правило приложения сильнее умолчания. Строгость — как у типа выхода: свой
+     * профиль держит пакеты при обрыве, второй выход отпускает в WARP (как у обычных правил).
+     */
+    private val defaultRule: Int = AppExit.AUTO,
 ) {
     private val rules: Map<Int, Int> = rules.filterValues {
         it == AppExit.WARP || it == AppExit.SECOND || AppExit.isCustom(it)
     }
-    private val anyWarp = this.rules.values.any { it == AppExit.WARP }
-    private val anySecond = this.rules.values.any { it == AppExit.SECOND }
-    private val anyCustom = this.rules.values.any { AppExit.isCustom(it) }
+    private val anyWarp = this.rules.values.any { it == AppExit.WARP } ||
+        defaultRule == AppExit.WARP || defaultRule == AppExit.SECOND || AppExit.isCustom(defaultRule)
+    private val anySecond = this.rules.values.any { it == AppExit.SECOND } ||
+        defaultRule == AppExit.WARP || defaultRule == AppExit.SECOND || AppExit.isCustom(defaultRule)
+    private val anyCustom = this.rules.values.any { AppExit.isCustom(it) } || AppExit.isCustom(defaultRule)
 
     /**
      * Автоматический аварийный переход (см. AppAuto): uid → [AppExit.SECOND] или
@@ -266,7 +282,7 @@ class AppExitTable(
     /** Действующие автоправила. */
     fun autoRules(): Map<Int, Int> = auto
 
-    val isEmpty: Boolean get() = rules.isEmpty() && auto.isEmpty() && addressScopedUids.isEmpty() && !restrictAddressRouting
+    val isEmpty: Boolean get() = rules.isEmpty() && auto.isEmpty() && addressScopedUids.isEmpty() && !restrictAddressRouting && defaultRule == AppExit.AUTO
 
     /**
      * Последний [decide] отправил пакет приложения «только второй выход» во второй выход (с
@@ -384,9 +400,22 @@ class AppExitTable(
      */
     fun decide(p: ByteArray, len: Int, base: Int): Int {
         lastStrict = false
+        // «Весь трафик через выбранный выход»: рукав умолчания. DNS и не-TCP/UDP при включённом
+        // умолчании идут туда же — иначе при мёртвом основном выходе (белый список) DNS ломал бы всё.
+        // Считается до проверки disabled: умолчанию владелец соединения не нужен.
+        val defaultLane: Int = when {
+            defaultRule == AppExit.AUTO -> -1
+            else -> {
+                if (AppExit.isCustom(defaultRule)) {
+                    lastStrict = true
+                    lastStrictExit = customNames.getOrNull(AppExit.customSlot(defaultRule)) ?: "свой выход"
+                }
+                laneOf(defaultRule)
+            }
+        }
         // Без определения владельца адресное правило не должно случайно отправить не-браузерное
         // приложение во второй выход: безопасный запасной путь — основной WARP.
-        if (disabled) return if (restrictAddressRouting && base == 1) 0 else base
+        if (disabled) return if (defaultLane >= 0) defaultLane else if (restrictAddressRouting && base == 1) 0 else base
         // Часы — только пока доживают соединения снятого правила (см. lingerSecond): это редкость.
         if ((lingerSecond || lingerWarp) && clock() > lingerUntil) {
             lingerSecond = false
@@ -403,12 +432,12 @@ class AppExitTable(
                 val ihl = (p[0].toInt() and 0x0F) * 4
                 if (ihl < 20 || len < ihl + 4) return base
                 val fragOffset = ((p[6].toInt() and 0x1F) shl 8) or (p[7].toInt() and 0xFF)
-                if (fragOffset != 0) return base
+                if (fragOffset != 0) return if (defaultLane >= 0) defaultLane else base
                 val proto = p[9].toInt() and 0xFF
-                if (proto != FlowKey.TCP && proto != FlowKey.UDP) return base
+                if (proto != FlowKey.TCP && proto != FlowKey.UDP) return if (defaultLane >= 0) defaultLane else base
                 val sport = ((p[ihl].toInt() and 0xFF) shl 8) or (p[ihl + 1].toInt() and 0xFF)
                 val dport = ((p[ihl + 2].toInt() and 0xFF) shl 8) or (p[ihl + 3].toInt() and 0xFF)
-                if (dport == 53 || sport == 53) return base
+                if (dport == 53 || sport == 53) return if (defaultLane >= 0) defaultLane else base
                 val srcIp = ((p[12].toInt() and 0xFF) shl 24) or ((p[13].toInt() and 0xFF) shl 16) or
                     ((p[14].toInt() and 0xFF) shl 8) or (p[15].toInt() and 0xFF)
                 val dstIp = ((p[16].toInt() and 0xFF) shl 24) or ((p[17].toInt() and 0xFF) shl 16) or
@@ -420,10 +449,10 @@ class AppExitTable(
                     if (proto == FlowKey.TCP && len >= ihl + 14 && (p[ihl + 13].toInt() and 0x04) != 0) {
                         return base
                     }
-                    // Без ручных правил и без ограничения по адресу (только автовыбор) новые
-                    // уже-идущие TCP-потоки (без SYN) и потоки во время linger гарантированно AUTO:
-                    // не тратим 2–5 мс на Binder-запрос getConnectionOwnerUid.
-                    if (rules.isEmpty() && !restrictAddressRouting && base == 0 &&
+                    // Без ручных правил, без умолчания и без ограничения по адресу (только
+                    // автовыбор) новые уже-идущие TCP-потоки (без SYN) и потоки во время linger
+                    // гарантированно AUTO: не тратим 2–5 мс на Binder-запрос getConnectionOwnerUid.
+                    if (rules.isEmpty() && defaultRule == AppExit.AUTO && !restrictAddressRouting && base == 0 &&
                         (!autoSecond || (proto == FlowKey.TCP && !FlowKey.isTcpOpen(p, len)))
                     ) {
                         return base
@@ -432,14 +461,15 @@ class AppExitTable(
                     lookup(fk, p, len).also { v4Flows[scratchV4.copy()] = it }
                 }
             } else if (ver == 6) {
-                // Автовыбор действует только на IPv4: без ручных правил и без addressScopedRouting
-                // IPv6-пакеты при base == 0 гарантированно идут по адресу без запросов системе.
-                if (rules.isEmpty() && !restrictAddressRouting && base == 0) return base
-                val key = FlowKey.of(p, len) ?: return base
-                if (key.dport == 53 || key.sport == 53) return base
+                // Автовыбор действует только на IPv4: без ручных правил, умолчания и без
+                // addressScopedRouting IPv6-пакеты при base == 0 гарантированно идут по адресу без
+                // запросов системе.
+                if (rules.isEmpty() && defaultRule == AppExit.AUTO && !restrictAddressRouting && base == 0) return base
+                val key = FlowKey.of(p, len) ?: return if (defaultLane >= 0) defaultLane else base
+                if (key.dport == 53 || key.sport == 53) return if (defaultLane >= 0) defaultLane else base
                 flows[key] ?: lookup(key, p, len).also { flows[key] = it }
             } else {
-                return base
+                return if (defaultLane >= 0) defaultLane else base
             }
             val rule = code and RULE_MASK
             val uid = (code ushr RULE_BITS) - 1
@@ -487,6 +517,13 @@ class AppExitTable(
         }
     }
 
+    /** Рукав для правила-константы (WARP→0, SECOND→1, свой→2+слот); AUTO — «нет умолчания» (−1). */
+    private fun laneOf(rule: Int): Int = when {
+        rule == AppExit.SECOND -> 1
+        AppExit.isCustom(rule) -> 2 + AppExit.customSlot(rule)
+        else -> 0
+    }
+
     private fun lookup(key: FlowKey, p: ByteArray, len: Int): Int {
         val t0 = System.nanoTime()
         val uid = try {
@@ -507,9 +544,10 @@ class AppExitTable(
                         "($misses запросов без ответа) — приложения идут как «Само», по адресам"
                 )
             }
-            return AppExit.AUTO
+            // «Весь трафик через выбранный выход»: пакеты без владельца — тоже в умолчание.
+            return defaultRule.takeIf { it != AppExit.AUTO } ?: AppExit.AUTO
         }
-        val rule = rules[uid] ?: return encode(uid, autoRule(uid, key, p, len))
+        val rule = rules[uid] ?: return encode(uid, if (defaultRule != AppExit.AUTO) defaultRule else autoRule(uid, key, p, len))
         val effective = if (rule == AppExit.SECOND && uid in strict) SECOND_STRICT else rule
         if (announced.add(uid)) {
             val name = names[uid] ?: "uid $uid"

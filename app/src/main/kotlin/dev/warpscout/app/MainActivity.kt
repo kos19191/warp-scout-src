@@ -2728,8 +2728,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val rule = effectiveExitRule(app.pkg, exits)
             row.appExit.text = exitLabelFor(app.pkg, rule)
             row.appExit.setOnClickListener { anchor ->
-                showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg)) { picked ->
-                    pickExitAdvanced(app.pkg, picked)
+                showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg)) { picked, pickedUuid ->
+                    pickExitAdvanced(app.pkg, picked, pickedUuid)
                 }
             }
             if (exitsOn && row.appCheck.isChecked && prefs.appsMode != Prefs.APPS_ALL) {
@@ -2770,8 +2770,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             row.appCheck.setOnClickListener { saveCheck(row.appCheck.isChecked) }
             row.root.setOnClickListener {
                 if (prefs.appsMode == Prefs.APPS_ALL) {
-                    if (exitsOn) showExitMenu(row.appExit, app.pkg, effectiveExitRule(app.pkg)) { picked ->
-                        pickExitAdvanced(app.pkg, picked)
+                    if (exitsOn) showExitMenu(row.appExit, app.pkg, effectiveExitRule(app.pkg)) { picked, pickedUuid ->
+                        pickExitAdvanced(app.pkg, picked, pickedUuid)
                     }
                 } else row.appCheck.performClick()
             }
@@ -2812,7 +2812,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun labelOfPackage(pkg: String): String =
-        appEntries.firstOrNull { it.pkg == pkg }?.label ?: pkg
+        if (pkg == AppExit.ALL_PACKAGES) getString(R.string.app_exit_all_label)
+        else appEntries.firstOrNull { it.pkg == pkg }?.label ?: pkg
 
     private fun summaryOf(pkgs: Set<String>): String {
         val names = pkgs.sortedBy { labelOfPackage(it) }
@@ -8844,38 +8845,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         Build.VERSION.SDK_INT >= 29 && prefs.secondExitOn &&
             runCatching { WgConf.toWarpConfig("второй выход", prefs.secondConf) != null }.getOrDefault(false)
 
-    /**
-     * Свои выходы, сейчас в меню (с 1.10.52.13): профили из «Моих конфигов», которые уже назначены
-     * хотя бы одному приложению — не больше [CustomExitSlots.MAX_ACTIVE], по слотам. uuid → имя.
-     */
-    private fun activeCustomExits(): List<Pair<String, String>> {
-        val assigned = prefs.appExitsCustom
-        if (assigned.isEmpty()) return emptyList()
-        val entries = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
-        if (entries.isEmpty()) return emptyList()
-        val plan = CustomExitPlan.of(assigned, entries.map { it.id }.toSet()) { id ->
-            entries.firstOrNull { it.id == id }?.name ?: getString(R.string.app_exit_custom_missing)
+    /** Имя своего профиля по uuid назначения; null — назначения нет. */
+    private fun customNameOf(pkg: String): String? {
+        val uuid = prefs.appExitsCustom[pkg] ?: return null
+        return runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
+            .firstOrNull { it.id == uuid }?.name ?: getString(R.string.app_exit_custom_missing)
+    }
+
+    private fun exitLabel(rule: Int): String = getString(
+        when (rule) {
+            AppExit.WARP -> R.string.app_exit_warp
+            AppExit.SECOND -> R.string.app_exit_second
+            else -> R.string.app_exit_auto
         }
-        return plan.slotById.entries.sortedBy { it.value }.map { (id, slot) -> id to (plan.names.getOrNull(slot) ?: id) }
-    }
-
-    /** uuid своего профиля по правилу-слоту (если правило своё); null — правило не своё. */
-    private fun customUuidOf(rule: Int): String? = when {
-        AppExit.isCustom(rule) -> activeCustomExits().getOrNull(AppExit.customSlot(rule))?.first
-        else -> null
-    }
-
-    private fun exitLabel(rule: Int, customNames: Map<String, String> = emptyMap()): String = when {
-        AppExit.isCustom(rule) -> customUuidOf(rule)?.let { customNames[it] }
-            ?: getString(R.string.app_exit_custom_missing)
-        else -> getString(
-            when (rule) {
-                AppExit.WARP -> R.string.app_exit_warp
-                AppExit.SECOND -> R.string.app_exit_second
-                else -> R.string.app_exit_auto
-            }
-        )
-    }
+    )
 
     /** Точный понятный режим адресных правил браузера, отдельно от общего выхода приложения. */
     /** Какие адресные правила у браузера — подпись под названием в списке приложений. */
@@ -8897,22 +8880,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * (1.10.51-beta4-10.16). Раньше у браузера вместо «Само» стояло «По спискам и сайтам»:
      * человек видел в строке не тот набор вариантов, что в меню.
      */
-    private fun exitLabelFor(pkg: String, rule: Int): String = when {
-        AppExit.isCustom(rule) -> exitLabel(rule, activeCustomExits().toMap())
-        else -> exitLabel(rule)
-    }
+    private fun exitLabelFor(pkg: String, rule: Int): String = customNameOf(pkg) ?: exitLabel(rule)
 
     /** «Aurora Store — второй выход, Telegram — WARP». */
     private fun exitsSummary(rules: Map<String, Int>): String {
-        val names = activeCustomExits().toMap()
         return rules.entries
             .sortedBy { labelOfPackage(it.key).lowercase() }
             .joinToString(", ") { (pkg, rule) ->
-                val exit = if (AppExit.isCustom(rule)) {
-                    customUuidOf(rule)?.let { names[it] } ?: getString(R.string.app_exit_custom_missing)
-                } else {
-                    getString(if (rule == AppExit.SECOND) R.string.app_exit_second else R.string.app_exit_warp)
-                }
+                val exit = customNameOf(pkg)
+                    ?: getString(if (rule == AppExit.SECOND) R.string.app_exit_second else R.string.app_exit_warp)
                 "${labelOfPackage(pkg)} — $exit"
             }
     }
@@ -8940,33 +8916,57 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    /**
+     * Слот uuid по тому же правилу, что в сервисе (CustomExitPlan), для числовых правил шторки:
+     * sortedBy uuid, не больше MAX_ACTIVE. Сверх лимита uuid слота не получает — назначение
+     * хранится и поднимется, когда место освободится (сервис пишет об этом в журнал).
+     */
+    private fun planSheetSlots(assigned: Map<String, String>): Map<String, Int> {
+        val entries = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
+        val plan = CustomExitPlan.of(assigned, entries.map { it.id }.toSet()) { id ->
+            entries.firstOrNull { it.id == id }?.name ?: getString(R.string.app_exit_custom_missing)
+        }
+        return plan.slotById
+    }
+
     /** Меню выхода приложения: «Само» автоматизирует failover, фиксированные выходы — ручные. */
-    private fun showExitMenu(anchor: View, pkg: String, current: Int, onPick: (Int) -> Unit) {
+    private fun showExitMenu(anchor: View, pkg: String, current: Int, onPick: (Int, String?) -> Unit) {
         val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
         val menu = popup.menu
-        // Номера пунктов — правило + 1: пункт с номером 0 у меню значит «без номера».
+        // Номера пунктов 1..3 — правило + 1: пункт с номером 0 у меню значит «без номера».
         // Пункты — ровно три и коротко (1.10.51-beta4-10.16): «Само», «WARP», «Второй выход».
         // Пояснения к ним больше не пишем: в строке приложения и в меню видно одно и то же слово.
         menu.add(0, AppExit.AUTO + 1, 0, getString(R.string.app_exit_menu_auto))
         menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
         menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
-        // Свои выходы (с 1.10.52.13): активные профили «Моих конфигов» — пункты ««имя»», их номер —
-        // правило слота (CUSTOM_BASE + слот). Профиль, удалённый из «Моих конфигов», но ещё
-        // назначенный этому приложению, виден тоже — чтобы его снять.
-        val custom = activeCustomExits()
-        val currentUuid = if (AppExit.isCustom(current)) customUuidOf(current) else null
-        var currentFound = false
-        custom.forEachIndexed { slot, (id, name) ->
-            menu.add(0, AppExit.CUSTOM_BASE + slot + 1, 3 + slot, "«$name»")
-            if (id == currentUuid) currentFound = true
-        }
-        if (AppExit.isCustom(current) && !currentFound) {
-            menu.add(0, current + 1, 3 + custom.size, getString(R.string.app_exit_custom_missing))
+        // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
+        // 100+индекс. Текущий узнаём по uuid в назначениях (prefs.appExitsCustom): номер слота в
+        // правиле при переименованиях/переупорядочении съезжается, uuid — нет. Профиль, удалённый
+        // из «Моих конфигов», но ещё назначенный этому приложению, виден тоже — чтобы его снять.
+        val profiles = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
+            .sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
+        val currentUuid = prefs.appExitsCustom[pkg]
+        profiles.forEachIndexed { i, entry -> menu.add(0, 100 + i, 3 + i, "«${entry.name}»") }
+        var checkedId = current + 1
+        if (currentUuid != null) {
+            val idx = profiles.indexOfFirst { it.id == currentUuid }
+            checkedId = if (idx >= 0) 100 + idx else {
+                // Только информационная строка (выбор через неё профиля не даёт): ид без пересечения
+                // с правилами 1..3 и с профилями 100+.
+                menu.add(0, 10_000, 3 + profiles.size, getString(R.string.app_exit_custom_missing))
+                10_000
+            }
         }
         menu.setGroupCheckable(0, true, true)
-        menu.findItem(current + 1)?.isChecked = true
+        menu.findItem(checkedId)?.isChecked = true
         popup.setOnMenuItemClickListener { item ->
-            runCatching { onPick(item.itemId - 1) }.onFailure { t ->
+            runCatching {
+                when {
+                    item.itemId in 1..3 -> onPick(item.itemId - 1, null)
+                    item.itemId == 10_000 -> { /* строка-индикатор удалённого профиля: не выбирается */ }
+                    else -> onPick(AppExit.CUSTOM_BASE, profiles.getOrNull(item.itemId - 100)?.id)
+                }
+            }.onFailure { t ->
                 TunnelDebug.error("выход приложения: " + SafeMode.describe(t))
                 banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
             }
@@ -9000,7 +9000,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val button = layoutInflater.inflate(R.layout.item_exit_button, row, false) as com.google.android.material.button.MaterialButton
         button.text = exitLabelFor(pkg, rule)
         button.setOnClickListener { v ->
-            showExitMenu(v, pkg, effectiveExitRule(pkg)) { picked -> pickExitAdvanced(pkg, picked) }
+            showExitMenu(v, pkg, effectiveExitRule(pkg)) { picked, pickedUuid -> pickExitAdvanced(pkg, picked, pickedUuid) }
         }
         appExitButtons[pkg] = button
         val exitColumn = LinearLayout(this).apply {
@@ -9069,31 +9069,49 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             .show()
     }
 
-    private fun pickExitAdvanced(pkg: String, rule: Int) {
+    private fun pickExitAdvanced(pkg: String, rule: Int, customUuid: String? = null) {
         val partial = routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition) != 0 ||
             prefs.routesMode != 0 || prefs.featBrowserSites
-        confirmBrowserExit(pkg, rule, prefs.appsMode, partial) { applyExitAdvanced(pkg, rule) }
+        confirmBrowserExit(pkg, rule, prefs.appsMode, partial) { applyExitAdvanced(pkg, rule, customUuid) }
     }
 
-    private fun applyExitAdvanced(pkg: String, rule: Int) {
+    private fun applyExitAdvanced(pkg: String, rule: Int, customUuid: String? = null) {
         val rules = prefs.appExits.toMutableMap()
-        // Свой выход (с 1.10.52.13): правило — слот профиля; в хранилище пишем «pkg|c|uuid»
-        // (см. Prefs.appExitsCustom) — слоты пересчитываются при каждом подъёме.
-        val customUuid = if (AppExit.isCustom(rule)) customUuidOf(rule) else null
+        // Свой выход (с 1.10.52.13): назначение хранится как «pkg|c|uuid» (см. Prefs.appExitsCustom);
+        // числовое правило — только подсказка для интерфейса (слот пересчитывается при подъёме, а
+        // сервис раскладывает по uuid). Слот вычисляем планом по обновлённым назначениям.
         val custom = prefs.appExitsCustom.toMutableMap()
-        // Telegram имеет общее правило для всех установленных клиентов.
-        val targets = if (AppServices.serviceOf(pkg)?.title == "Telegram") {
-            telegramPackages().ifEmpty { listOf(pkg) }
-        } else listOf(pkg)
+        // Telegram имеет общее правило для всех установленных клиентов. «*» (весь трафик) — один ключ.
+        val targets = when {
+            pkg == AppExit.ALL_PACKAGES -> listOf(pkg)
+            AppServices.serviceOf(pkg)?.title == "Telegram" -> telegramPackages().ifEmpty { listOf(pkg) }
+            else -> listOf(pkg)
+        }
         targets.forEach { target ->
             if (rule == AppExit.AUTO) rules.remove(target) else rules[target] = rule
             if (customUuid == null) custom.remove(target) else custom[target] = customUuid
+        }
+        if (customUuid != null) {
+            // Слот выбранного профиля по обновлённым назначениям (см. CustomExitPlan): сверх лимита
+            // активных — числового правила нет, назначение сохраняется и поднимется, когда место
+            // освободится (сервис пишет об этом в журнал).
+            val entries = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
+            val plan = CustomExitPlan.of(custom, entries.map { it.id }.toSet()) { id ->
+                entries.firstOrNull { it.id == id }?.name ?: getString(R.string.app_exit_custom_missing)
+            }
+            val slot = plan.slotById[customUuid]
+            targets.forEach { target ->
+                if (slot != null) rules[target] = AppExit.ruleForSlot(slot) else rules.remove(target)
+            }
+            if (slot == null) {
+                toast(getString(R.string.app_exit_custom_limit, CustomExitSlots.MAX_ACTIVE))
+            }
         }
         // Сначала свои назначения: сеттер appExits перечитывает appExitsCustom и должен взять
         // уже обновлённые (иначе строка «pkg|c|uuid» только что назначенного профиля потеряется).
         prefs.appExitsCustom = custom
         prefs.appExits = rules
-        if (rule != AppExit.AUTO) {
+        if (rule != AppExit.AUTO && pkg != AppExit.ALL_PACKAGES) {
             when (prefs.appsMode) {
                 Prefs.APPS_ONLY -> if (pkg !in prefs.appsSelected) {
                     prefs.appsSelected = prefs.appsSelected + pkg
@@ -9881,6 +9899,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             block = prefs.allowBlockIds,
             direct = prefs.allowDirectIds,
             exits = prefs.appExits,
+            customExits = prefs.appExitsCustom,
             secondLists = prefs.secondSources,
         )
         // Выбор сделан здесь: набор по умолчанию «только выбранные» больше сам не включает.
@@ -10510,7 +10529,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         sitesOn = prefs.tunnelSitesSwitchOn, browserSites = prefs.featBrowserSites,
         sites = prefs.tunnelSites, secondSites = prefs.secondDomains,
         block = dev.warpscout.core.lists.AllowLists.normalizeBlockSelection(prefs.allowBlockIds),
-        direct = prefs.allowDirectIds, exits = prefs.appExits, secondLists = prefs.secondSources,
+        direct = prefs.allowDirectIds, exits = prefs.appExits, customExits = prefs.appExitsCustom,
+        secondLists = prefs.secondSources,
     )
 
     /**
@@ -10542,6 +10562,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         val selected = start.apps.toMutableSet()
         val exits = start.exits.toMutableMap()
+        // Назначения своих выходов (uuid) живут отдельно от числовых правил — сохраняем вместе.
+        val customs = prefs.appExitsCustom.toMutableMap()
         val listSecond = start.secondLists.toMutableSet()
         val blockChecks = LinkedHashMap<String, MaterialCheckBox>()
         val directChecks = LinkedHashMap<String, MaterialCheckBox>()
@@ -10549,6 +10571,31 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val listRows = LinkedHashMap<String, Pair<dev.warpscout.core.lists.AllowList, View>>()
         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
         var keyboardCompact = false
+
+        // «Весь трафик через выбранный выход» (этап 1): одна строка над списком приложений —
+        // умолчание для всего туннеля (ключ «*»), правила отдельных приложений сильнее.
+        // Строгость — по типу выхода: свой профиль при отказе держит трафик, второй выход
+        // возвращается в WARP (см. AppExitTable.defaultRule).
+        if (exitsOn) {
+            fun refreshAllTrafficButton() {
+                sheet.appsAllTrafficExit.text = exits[AppExit.ALL_PACKAGES]?.let { exitLabelFor(AppExit.ALL_PACKAGES, it) }
+                    ?: exitLabel(AppExit.AUTO)
+            }
+            refreshAllTrafficButton()
+            sheet.appsAllTrafficRow.visibility = View.VISIBLE
+            sheet.appsAllTrafficRow.setOnClickListener { anchor ->
+                showExitMenu(anchor, AppExit.ALL_PACKAGES, exits[AppExit.ALL_PACKAGES] ?: AppExit.AUTO) { picked, pickedUuid ->
+                    confirmBrowserExit(AppExit.ALL_PACKAGES, picked, mode, partial = false) {
+                        val norm = if (picked == AppExit.AUTO || pickedUuid != null) picked else AppExit.AUTO
+                        if (norm == AppExit.AUTO) exits.remove(AppExit.ALL_PACKAGES) else exits[AppExit.ALL_PACKAGES] = norm
+                        if (pickedUuid == null) customs.remove(AppExit.ALL_PACKAGES) else customs[AppExit.ALL_PACKAGES] = pickedUuid
+                        refreshAllTrafficButton()
+                    }
+                }
+            }
+        } else {
+            sheet.appsAllTrafficRow.visibility = View.GONE
+        }
 
         if (embedded) {
             sheet.sheetTitle.visibility = View.GONE
@@ -10583,6 +10630,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             sheet.sheetKindGroup.visibility = visibility
             sheet.appsModeButton.visibility = visibility
             sheet.appsExitHint.visibility = if (exitsOn && !compact) View.VISIBLE else View.GONE
+            sheet.appsAllTrafficRow.visibility = if (exitsOn && !compact) View.VISIBLE else View.GONE
         }
 
         fun enableInnerScroll(v: View) {
@@ -10598,7 +10646,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
 
-        var pickExit: (String, Int) -> Unit = { _, _ -> }
+        var pickExit: (String, Int, String?) -> Unit = { _, _, _ -> }
         var apps: List<AppEntry> = appEntries
         // Иконки — в общем кэше процесса (AppIcons, 10.44).
         var visibleApps: List<AppEntry> = emptyList()
@@ -10688,7 +10736,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 if (exitsOn) {
                     row.appExit.text = exitLabelFor(app.pkg, rule)
                     row.appExit.setOnClickListener { v ->
-                        showExitMenu(v, app.pkg, effectiveExitRule(app.pkg, exits)) { picked -> pickExit(app.pkg, picked) }
+                        showExitMenu(v, app.pkg, effectiveExitRule(app.pkg, exits)) { picked, pickedUuid -> pickExit(app.pkg, picked, pickedUuid) }
                     }
                     if (exitPartialFor(rule, mode)) {
                         row.appPackage.text = getString(R.string.app_exit_row_partial, row.appPackage.text)
@@ -10716,6 +10764,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val needsList = mode != Prefs.APPS_ALL || exitsOn
             sheet.appsListBox.visibility = if (needsList) View.VISIBLE else View.GONE
             sheet.appsExitHint.visibility = if (exitsOn && !keyboardCompact) View.VISIBLE else View.GONE
+            sheet.appsAllTrafficRow.visibility = if (exitsOn && !keyboardCompact) View.VISIBLE else View.GONE
             visibleApps = if (needsList) visibleList() else emptyList()
             appRowExitStatusViews.clear()
             adapter.notifyDataSetChanged()
@@ -10723,16 +10772,27 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             refreshAutoSites()
         }
 
-        pickExit = { pkg, rule ->
+        pickExit = { pkg, rule, customUuid ->
             val partial = sheet.sheetListsOn.isChecked || sheet.sheetSitesOn.isChecked ||
                 start.routes == 1 || prefs.featBrowserSites
             confirmBrowserExit(pkg, rule, mode, partial) {
                 // Выбор в строке всегда относится к приложению, а не ко всем спискам.
+                // Свой выход: uuid в `customs`, числовое правило — планом при сохранении.
                 val targets = if (AppServices.serviceOf(pkg)?.title == "Telegram") {
                     telegramPackages().ifEmpty { listOf(pkg) }
                 } else listOf(pkg)
-                targets.forEach { target ->
-                    if (rule == AppExit.AUTO) exits.remove(target) else exits[target] = rule
+                if (customUuid != null) {
+                    val planned = planSheetSlots(customs.toMap() + targets.associateWith { customUuid })
+                    val slot = planned[customUuid]
+                    targets.forEach { target ->
+                        customs[target] = customUuid
+                        if (slot != null) exits[target] = AppExit.ruleForSlot(slot) else exits.remove(target)
+                    }
+                } else {
+                    targets.forEach { target ->
+                        customs.remove(target)
+                        if (rule == AppExit.AUTO) exits.remove(target) else exits[target] = rule
+                    }
                 }
                 if (rule != AppExit.AUTO) {
                     when (mode) {
@@ -10754,7 +10814,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (mode == Prefs.APPS_ALL) {
                 if (exitsOn) {
                     val anchor = view.findViewById<View>(R.id.appExit) ?: view
-                    showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg, exits)) { picked -> pickExit(app.pkg, picked) }
+                    showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg, exits)) { picked, pickedUuid -> pickExit(app.pkg, picked, pickedUuid) }
                 }
                 return@setOnItemClickListener
             }
@@ -10973,6 +11033,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 block = allow.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet()),
                 direct = directChecks.filter { it.value.isChecked }.keys.toSet(),
                 exits = exits.toMap(),
+                customExits = customs.toMap(),
                 secondLists = listSecond.toSet(),
             )
             val prev = start
@@ -11065,6 +11126,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val direct: Set<String> = emptySet(),
         /** Выход приложений (с 1.10.39): пакет → «Всегда WARP» или «Второй выход». */
         val exits: Map<String, Int> = emptyMap(),
+        /** Назначения своих выходов (с 1.10.52.13): пакет → uuid профиля «Моих конфигов». */
+        val customExits: Map<String, String> = emptyMap(),
         /** Списки, назначенные второму выходу; остальные идут через первый (WARP). */
         val secondLists: Set<String> = emptySet(),
     )
@@ -11133,6 +11196,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val merged = prefs.appExits.toMutableMap()
             (start.exits.keys - now.exits.keys).forEach { merged.remove(it) }
             now.exits.forEach { (pkg, rule) -> if (start.exits[pkg] != rule) merged[pkg] = rule }
+            // Свои назначения (uuid) сохраняем до записи правил: сеттер appExits перечитывает
+            // appExitsCustom (иначе строки «pkg|c|uuid» потерялись бы).
+            val mergedCustom = prefs.appExitsCustom.toMutableMap()
+            (start.exits.keys - now.exits.keys).forEach { mergedCustom.remove(it) }
+            now.customExits.forEach { (pkg, uuid) -> mergedCustom[pkg] = uuid }
+            prefs.appExitsCustom = mergedCustom
             prefs.appExits = merged
         }
         syncListLinkedApps(updateUi = false)

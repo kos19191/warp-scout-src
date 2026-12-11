@@ -618,6 +618,10 @@ class WarpVpnService : VpnService() {
      * пропавшая сеть (в журнале 18:14 шесть точек подряд за 18 с).
      */
     private val cycleSilent = java.util.Collections.synchronizedList(ArrayList<String>())
+    /** Причины отказов точек этого цикла (1.10.52.13): по ним диагностика «сеть режет UDP». */
+    private val cycleReasons = java.util.Collections.synchronizedList(ArrayList<String>())
+    /** Адрес:порт каждой отказавшей точки цикла (1.10.52.13): общий порт — тоже подсказка о UDP. */
+    private val cyclePorts = java.util.Collections.synchronizedList(ArrayList<Int>())
 
     /** Какие точки уже пробовали в этом цикле — для честной строки «не ответила ни одна из N». */
     private val cycleTried = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
@@ -1026,6 +1030,8 @@ class WarpVpnService : VpnService() {
         slowRetries = 0
         cycleSilent.clear()
         cycleTried.clear()
+        cycleReasons.clear()
+        cyclePorts.clear()
         cycleSwitchedNoise = false
         // Номер на момент команды: если до запуска потока успели нажать «Отключить», подниматься
         // нельзя — иначе «Отключить», нажатое сразу после «Подключить», не срабатывало бы.
@@ -3020,10 +3026,20 @@ class WarpVpnService : VpnService() {
         val addressScopedPackages = (settings.addressScopedApps + packageName).distinct()
         val restrictAddressRouting = settings.addressScopedRouting
         if (rules.isEmpty() && customRules.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
-        if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || customRules.isNotEmpty() || auto)) {
+        // «Весь трафик через выбранный выход» (этап 1): ключ «*» в правилах — умолчание для всех
+        // приложений без своего правила (и для пакетов без владельца). Строгость — по типу выхода.
+        // Владелец соединения умолчанию не нужен, поэтому работает и на Android < 10.
+        val defaultRule: Int = customRules[AppExit.ALL_PACKAGES]?.let { AppExit.ruleForSlot(it) }
+            ?: rules[AppExit.ALL_PACKAGES]?.takeIf { it == AppExit.WARP || it == AppExit.SECOND }
+            ?: AppExit.AUTO
+        if (defaultRule != AppExit.AUTO) {
+            val what = when {
+                AppExit.isCustom(defaultRule) -> "«" + (customNames.getOrNull(AppExit.customSlot(defaultRule)) ?: "свой выход") + "»"
+                defaultRule == AppExit.SECOND -> "второй выход"
+                else -> "WARP"
+            }
             TunnelDebug.stage(
-                if (rules.isEmpty()) "автовыбор выхода: нужен Android 10 или новее — выключен"
-                else "выход по приложениям: нужен Android 10 или новее — ручные правила недоступны"
+                "выход по приложениям: весь трафик — через $what (так выбрано); отдельные правила приложений сильнее"
             )
         }
         val cm = getSystemService(android.net.ConnectivityManager::class.java)
@@ -3034,6 +3050,14 @@ class WarpVpnService : VpnService() {
                 owner = { _, _, _ -> -1 },
                 addressScopedUids = emptySet(),
                 restrictAddressRouting = restrictAddressRouting,
+                customNames = customNames,
+                defaultRule = defaultRule,
+            )
+        }
+        if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || customRules.isNotEmpty() || auto)) {
+            TunnelDebug.stage(
+                if (rules.isEmpty()) "автовыбор выхода: нужен Android 10 или новее — выключен"
+                else "выход по приложениям: нужен Android 10 или новее — ручные правила недоступны"
             )
         }
         val byUid = HashMap<Int, Int>()
@@ -3049,6 +3073,7 @@ class WarpVpnService : VpnService() {
         // выходе не уходит в WARP — см. AppServices.strictSecond.
         val strict = HashSet<Int>()
         rules.forEach { (pkg, rule) ->
+            if (pkg == AppExit.ALL_PACKAGES) return@forEach
             val info = resolveAppInfo(pkg)
             if (info == null) {
                 missing += pkg
@@ -3061,10 +3086,12 @@ class WarpVpnService : VpnService() {
         // Свои выходы приложений (с 1.10.52.13): пакет → слот активного профиля. Правило строгое
         // всегда (иначе при лежащем профиле приложение молча ушло бы в WARP с чужим регионом).
         customRules.forEach { (pkg, slot) ->
+            if (pkg == AppExit.ALL_PACKAGES) return@forEach
             val info = resolveAppInfo(pkg) ?: return@forEach
             byUid[info.uid] = AppExit.stronger(byUid[info.uid] ?: AppExit.AUTO, AppExit.ruleForSlot(slot))
             names[info.uid] = info.label
         }
+        // «Весь трафик через выбранный выход» — блок defaultRule выше (перед запросом cm).
         // Спутники получают правило своего сервиса (beta4-10.31). Gemini на Android — оболочка:
         // запросы к Google и проверку страны делает приложение Google, и в туннель оно попадает
         // (см. applyAppSplit). Правила у него не было — проверка страны уходила через WARP, где выход
@@ -3079,7 +3106,7 @@ class WarpVpnService : VpnService() {
                 names.putIfAbsent(info.uid, c.title)
             }
         }
-        if (byUid.isEmpty() && !auto && addressScopedUids.isEmpty() && !restrictAddressRouting) {
+        if (byUid.isEmpty() && !auto && addressScopedUids.isEmpty() && !restrictAddressRouting && defaultRule == AppExit.AUTO) {
             TunnelDebug.stage("выход по приложениям: выбранных приложений нет на телефоне (${missing.joinToString(", ")})")
             return null
         }
@@ -3111,6 +3138,7 @@ class WarpVpnService : VpnService() {
             addressScopedUids = addressScopedUids,
             restrictAddressRouting = restrictAddressRouting,
             customNames = customNames,
+            defaultRule = defaultRule,
         )
     }
 
@@ -4601,6 +4629,8 @@ class WarpVpnService : VpnService() {
         if (oldPoint.isNotEmpty()) {
             cycleTried.add(oldPoint)
             cycleSilent.add(oldPoint)
+            cycleReasons.add("данные не идут")
+            oldPoint.substringAfterLast(':').toIntOrNull()?.let { cyclePorts.add(it) }
         }
         // Без шума «поднялся, а через полминуты тишина» — почерк DPI против WireGuard (журнал 22.11,
         // 19:04–19:10, шесть точек подряд): следующий подъём пойдёт с маской. С маской так же
@@ -6531,6 +6561,8 @@ class WarpVpnService : VpnService() {
         val oldPoint = currentEndpointLine().orEmpty()
         if (oldPoint.isNotEmpty()) {
             cycleTried.add(oldPoint)
+            cycleReasons.add(reason.orEmpty())
+            oldPoint.substringAfterLast(':').toIntOrNull()?.let { cyclePorts.add(it) }
             when {
                 // «Порт закрыт» — прямой ответ сети: точка мертва, сколько ни жди. «Данные не
                 // идут» — тоже: рукопожатие прошло, сеть до точки есть, а данных через неё нет.
@@ -6594,8 +6626,13 @@ class WarpVpnService : VpnService() {
         val silent = cycleSilent.size
         // Все промолчали — это похоже на сеть, а не на точки: в мёртвые их не записываем.
         val allSilent = tried > 1 && silent >= tried
+        // Диагностика UDP-мертвого выхода (этап 1, до очистки счётчиков): честно подсказываем,
+        // что подсказка — «как у», а не диагноз.
+        val udpHint = udpDeadHint()
         cycleSilent.clear()
         cycleTried.clear()
+        cycleReasons.clear()
+        cyclePorts.clear()
         cycleSwitchedNoise = false
         rotationsSinceUp = 0
         failoverOrder = emptyList()
@@ -6614,12 +6651,36 @@ class WarpVpnService : VpnService() {
         // не пропускает данные, тоже не годится — и тоже входит в это число.
         val why = (if (tried == 1) "не удалось поднять туннель: точка не работает"
         else "не удалось поднять туннель: не заработала ни одна из $tried точек") +
-            (if (allSilent) " — все молчали, похоже на сеть, а не на точки" else "")
+            (if (allSilent) " — все молчали, похоже на сеть, а не на точки" else "") + udpHint
         TunnelState.error = why
         // Вся очередь не работает — подбираем новые точки сами (не чаще раза в 30 минут): туннель
         // всё равно лежит, и пауза на подбор ничего не стоит. Не вышло — как раньше, медленные повторы.
         if (hasUsableNetwork() && startRescue(why)) return
         retryLaterAfterFailure(why)
+    }
+
+    /**
+     * Подсказка «сеть, скорее всего, режет UDP» по следам цикла (этап 1). Не диагноз — подсказка:
+     * режимы белых списков режут UDP до любых серверов, и все точки падают одинаково (молча или
+     * «порт закрыт» после рукопожатия). Смешанные причины или живой второй выход — подсказку
+     * не даём, чтобы не подменять точную диагностику догадкой.
+     */
+    private fun udpDeadHint(): String {
+        if (!hasUsableNetwork()) return ""
+        val reasons = synchronized(cycleReasons) { cycleReasons.toList() }
+        if (reasons.size < 2) return ""
+        val silent = reasons.count { r -> r.contains("молчит") || r.contains("ответа не было") }
+        val closed = reasons.count { isClosedPort(it) }
+        if (silent + closed < reasons.size) return ""
+        val ports = synchronized(cyclePorts) { cyclePorts.toList() }
+        val hint = when {
+            ports.isNotEmpty() && ports.distinct().size == 1 ->
+                "все точки на порту ${ports.first()} отвечали одинаково"
+            silent == reasons.size -> "все точки промолчали"
+            else -> "все точки отказали одинаково"
+        }
+        return "; похоже, сеть режет UDP до любых серверов ($hint) — " +
+            "попробуйте «весь трафик» через второй выход или свой профиль (Туннелирование)"
     }
 
     /**
