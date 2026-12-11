@@ -1033,6 +1033,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 // запомнится с первого. tcpSyn4 ставит SYN — без него «уже идущий» TCP не разбирается.
                 val p = tcpSyn4("172.16.0.2", "203.0.113.9", 1360).also {
                     PacketMath.put16(it, 20, 40000 + uid)
+                    PacketMath.put16(it, 22, dport)
                     if (proto == 17) it[9] = 17
                 }
                 return table.decide(p, p.size, 0).also { seen[uid] = it }
