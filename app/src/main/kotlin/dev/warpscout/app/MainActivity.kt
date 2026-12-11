@@ -8993,7 +8993,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun showReserveProfileActions(entry: CustomExitConfigs.Entry, changed: () -> Unit) {
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle(shortExitName(entry))
-            .setMessage(entry.name + "\n" + (dev.warpscout.core.proxy.ProxyLink.parse(entry.config) as? dev.warpscout.core.proxy.ProxyLink.Result.Ok)?.cfg?.describe().orEmpty())
             .setItems(arrayOf(getString(R.string.reserve_choose), getString(R.string.custom_exit_edit), getString(R.string.custom_exit_delete))) { _, which ->
                 when (which) {
                     0 -> chooseReserveProfile(entry)
@@ -9131,6 +9130,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             return
         }
         Thread({
+            try {
             val found = LinkedHashMap<String, dev.warpscout.core.proxy.ProxyLink.Config>()
             for (url in autosearchSources) {
                 val body = runCatching { fetchText(url, 12_000, 2 * 1024 * 1024, network) }.getOrNull() ?: continue
@@ -9161,6 +9161,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     banner(getString(R.string.reserve_auto_done, best.size))
                 }
                 done(added)
+            }
+            } catch (t: Exception) {
+                TunnelDebug.error("автопоиск: " + SafeMode.describe(t))
+                runOnUiThread {
+                    banner(getString(R.string.reserve_auto_none), error = true)
+                    done(emptyList())
+                }
             }
         }, "warpscout-autosearch").apply { isDaemon = true }.start()
     }
