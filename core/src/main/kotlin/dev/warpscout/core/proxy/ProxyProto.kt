@@ -112,7 +112,7 @@ object ProxyProto {
 
     private val H224 = intArrayOf(
         -0x3efa6128, 0x367cd507, 0x3070dd17, -0x8f74e7ab,
-        0x1d00bc0d, 0x4ff9533b, 0x35a1a5c6, -0x4493c55f.toInt()
+        0x1d00bc0d, 0x4ff9533b, 0x35a1a5c6, -0x4493c55FL.toInt()
     )
 
     /** SHA-224 («abc» → 23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7). */

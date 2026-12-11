@@ -31,6 +31,7 @@ import dev.warpscout.core.model.Verdict
 import dev.warpscout.core.model.WarpConfig
 import dev.warpscout.core.model.WarpAccount
 import dev.warpscout.core.dpi.DpiComparator
+import dev.warpscout.core.dpi.TcpPacket
 import dev.warpscout.core.model.ResourceCheck
 import dev.warpscout.core.net.CfTrace
 import dev.warpscout.core.net.TelegramChoice
