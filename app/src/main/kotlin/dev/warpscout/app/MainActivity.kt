@@ -2602,7 +2602,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private fun applySecondDefaults(shown: String?) {
         if (!uiReady() || appEntries.isEmpty()) return
-        if (!runCatching { appExitsAvailable() }.getOrDefault(false)) return
+        // Именно второй выход (не «выходы вообще»): с одними своими профилями «второй выход по
+        // умолчанию» был бы инертным правилом-пустышкой.
+        if (!runCatching { secondExitAvailable() }.getOrDefault(false) || Build.VERSION.SDK_INT < 29) return
         // После явного сохранения панели «Туннели» правила больше не расставляем сами (beta4-10.3).
         if (prefs.tunnelPanelChosen) return
         val seenBefore = prefs.secondDefaultsSeen
@@ -2868,7 +2870,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** « · свой выход: 2» на карточке «Туннелирование» упрощённого экрана (с 1.10.39). */
     private fun exitsCardNote(): String {
         val count = prefs.appExits.size
-        if (count == 0 || !prefs.secondExitOn || Build.VERSION.SDK_INT < 29) return ""
+        if (count == 0 || !runCatching { appExitsAvailable() }.getOrDefault(false)) return ""
         return " · " + getString(R.string.simple_tun_exits, count)
     }
 
@@ -8841,9 +8843,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * Выход приложения можно выбирать: Android 10+ (раньше система не говорит VPN, чьё соединение),
      * второй выход включён и его конфиг читается. Иначе кнопки в строках нет.
      */
-    private fun appExitsAvailable(): Boolean =
-        Build.VERSION.SDK_INT >= 29 && prefs.secondExitOn &&
+    /** Второй выход настроен и включён (без учёта своих профилей) — для правил «через второй выход». */
+    private fun secondExitAvailable(): Boolean =
+        prefs.secondExitOn &&
             runCatching { WgConf.toWarpConfig("второй выход", prefs.secondConf) != null }.getOrDefault(false)
+
+    /**
+     * Доступны ли выходы приложений (кнопка выхода в строке, «весь трафик»): второй выход настроен
+     * и включён — или есть хоть один профиль в «Моих конфигах» (1.10.52.13: свои выходы живут без
+     * второго; раньше без него кнопок не было вовсе, и первое назначение сделать было негде).
+     * Android 10+ — система называет владельца соединения только с него.
+     */
+    private fun appExitsAvailable(): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return false
+        if (secondExitAvailable()) return true
+        return runCatching { CustomExitConfigs.load(this).isNotEmpty() }.getOrDefault(false)
+    }
 
     /** Имя своего профиля по uuid назначения; null — назначения нет. */
     private fun customNameOf(pkg: String): String? {
@@ -8936,9 +8951,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // Номера пунктов 1..3 — правило + 1: пункт с номером 0 у меню значит «без номера».
         // Пункты — ровно три и коротко (1.10.51-beta4-10.16): «Само», «WARP», «Второй выход».
         // Пояснения к ним больше не пишем: в строке приложения и в меню видно одно и то же слово.
+        // «Второй выход» — только когда он настроен и включён (1.10.52.13): без него правило
+        // сохранилось бы, но не действовало (см. Prefs.appExitsActive) — пункт-пустышка.
         menu.add(0, AppExit.AUTO + 1, 0, getString(R.string.app_exit_menu_auto))
         menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
-        menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
+        val secondOn = secondExitAvailable()
+        if (secondOn) menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
         // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
         // 100+индекс. Текущий узнаём по uuid в назначениях (prefs.appExitsCustom): номер слота в
         // правиле при переименованиях/переупорядочении съезжается, uuid — нет. Профиль, удалённый
