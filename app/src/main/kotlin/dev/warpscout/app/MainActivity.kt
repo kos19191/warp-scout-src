@@ -8225,6 +8225,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         s.simpleCardTunnel.setOnClickListener { showAppsSheet() }
         s.simpleCardBackup.setOnClickListener { showBackupSheet() }
         s.simpleReserveConnect.setOnClickListener { quickReserveConnect() }
+        s.simpleReserveConnect.setOnLongClickListener {
+            getSharedPreferences("reserve_quick", MODE_PRIVATE).edit().remove("full").apply()
+            quickReserveConnect()
+            true
+        }
         // В шапке есть быстрый вход в справку/поддержку рядом с проверкой обновлений.
         s.simpleHelp.setOnClickListener { AboutGuide.showHelpDialog(this, ::handleTroubleshoot) }
         s.simpleUpdate.setOnClickListener { checkForUpdate() }
@@ -8999,6 +9004,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun chooseReserveProfile(entry: CustomExitConfigs.Entry) {
+        if (prefs.primaryProton) {
+            banner(getString(R.string.reserve_primary_conflict), error = true)
+            return
+        }
         if (Build.VERSION.SDK_INT < 29) {
             banner(getString(R.string.reserve_android_required), error = true)
             return
@@ -9062,6 +9071,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var reserveSearchRunning = false
 
     private fun quickReserveConnect() {
+        if (prefs.primaryProton) {
+            banner(getString(R.string.reserve_primary_conflict), error = true)
+            return
+        }
         if (Build.VERSION.SDK_INT < 29) {
             banner(getString(R.string.reserve_android_required), error = true)
             return
@@ -9074,9 +9087,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         fun find(full: Boolean) {
             reserveSearchRunning = true
             binding.simple.simpleReserveConnect.isEnabled = false
+            binding.simple.simpleReserveConnect.setText(R.string.reserve_quick_searching)
             autoFindReserveExits { profiles ->
                 reserveSearchRunning = false
                 binding.simple.simpleReserveConnect.isEnabled = true
+                binding.simple.simpleReserveConnect.setText(R.string.reserve_quick_connect)
                 if (profiles.isNotEmpty()) {
                     banner(getString(R.string.reserve_connecting))
                     applyReserveProfile(profiles.first(), full, true)
@@ -11412,6 +11427,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             if (customs[AppExit.ALL_PACKAGES] == null) popup.menu.getItem(appsModePosition(mode))?.isChecked = true
             popup.setOnMenuItemClickListener { item ->
                 if (item.itemId == 100 || item.itemId == 101) {
+                    if (prefs.primaryProton) {
+                        banner(getString(R.string.reserve_primary_conflict), error = true)
+                        return@setOnMenuItemClickListener true
+                    }
                     val profiles = CustomExitConfigs.load(this).sortedBy { it.name.lowercase() }
                     if (profiles.isEmpty()) {
                         android.app.AlertDialog.Builder(this)

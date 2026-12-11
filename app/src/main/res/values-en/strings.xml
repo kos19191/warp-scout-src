@@ -1402,4 +1402,6 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="apps_mode_short_except">All except selected</string>
     <string name="apps_mode_short_own">All — own exit</string>
     <string name="apps_mode_short_reserve">All — reserve exit</string>
+    <string name="reserve_primary_conflict">Reserve app exits cannot be used while Proton or an own profile is the primary exit. Choose WARP as primary first.</string>
+    <string name="reserve_quick_searching">Searching and checking…</string>
 </resources>

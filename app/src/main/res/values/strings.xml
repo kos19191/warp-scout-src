@@ -1466,4 +1466,6 @@ TELEGRAM
     <string name="apps_mode_short_except">Все, кроме выбранных</string>
     <string name="apps_mode_short_own">Все — свой выход</string>
     <string name="apps_mode_short_reserve">Все — резервный выход</string>
+    <string name="reserve_primary_conflict">Резервный выход приложений не работает, пока основным выбран Proton или свой конфиг. Сначала выберите WARP основным выходом.</string>
+    <string name="reserve_quick_searching">Ищу и проверяю…</string>
 </resources>
