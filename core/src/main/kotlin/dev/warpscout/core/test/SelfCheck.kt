@@ -1026,15 +1026,13 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 customNames = listOf("NL"),
             )
             fun decide(proto: Int, dport: Int, uid: Int): Int {
-                val p = ByteArray(40)
-                p[0] = 0x45
-                p[9] = proto.toByte()
                 // У каждого uid свой порт источника: иначе потоки сольются в один ключ и правило
-                // запомнится с первого. SYN-флаг: без него «уже идущий» TCP-стрим не разбирается.
-                p[20] = (uid shr 8).toByte(); p[21] = uid.toByte()
-                p[22] = (dport shr 8).toByte(); p[23] = dport.toByte()
-                if (proto == 6) p[33] = 0x02
-                return table.decide(p, 40, 0).also { seen[uid] = it }
+                // запомнится с первого. tcpSyn4 ставит SYN — без него «уже идущий» TCP не разбирается.
+                val p = tcpSyn4("172.16.0.2", "203.0.113.9", 1360).also {
+                    PacketMath.put16(it, 20, 40000 + (uid and 0x7FFF))
+                    if (proto == 17) it[9] = 17
+                }
+                return table.decide(p, p.size, 0).also { seen[uid] = it }
             }
             expect("свои выходы: приложение со своим выходом идёт в рукав 2",
                 decide(6, 443, 300), 2)
