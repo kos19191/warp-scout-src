@@ -1019,9 +1019,12 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 300 to dev.warpscout.core.tunnel.AppExit.ruleForSlot(0),
             )
             val seen = HashMap<Int, Int>()
+            // Порт источника → uid: так Android называет владельца соединения (владелец владелец
+            // определяется адресами/портами). Иначе у всех потоков один владелец — и одно правило.
+            val byPort = mapOf(40300 to 300, 40200 to 200, 40100 to 100)
             val table = dev.warpscout.core.tunnel.AppExitTable(
                 rules,
-                owner = { _, _, _ -> 0 },
+                owner = { _, local, _ -> byPort[local.port] ?: -1 },
                 log = {},
                 customNames = listOf("NL"),
             )
@@ -1029,7 +1032,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 // У каждого uid свой порт источника: иначе потоки сольются в один ключ и правило
                 // запомнится с первого. tcpSyn4 ставит SYN — без него «уже идущий» TCP не разбирается.
                 val p = tcpSyn4("172.16.0.2", "203.0.113.9", 1360).also {
-                    PacketMath.put16(it, 20, 40000 + (uid and 0x7FFF))
+                    PacketMath.put16(it, 20, 40000 + uid)
                     if (proto == 17) it[9] = 17
                 }
                 return table.decide(p, p.size, 0).also { seen[uid] = it }
