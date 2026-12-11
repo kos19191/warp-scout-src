@@ -1044,7 +1044,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             expect("свои выходы: WARP-правило по-прежнему в рукав 0",
                 decide(6, 443, 100), 0)
             expect("свои выходы: DNS не разбирается (UDP/53 — сразу основной рукав)",
-                decide(17, 53, 300), 0)
+                udp4("172.16.0.2", 40300, "203.0.113.9", 53, ByteArray(4))
+                    .let { table.decide(it, it.size, 0) }, 0)
             expect("свои выходы: DNS и по TCP не разбирается",
                 decide(6, 53, 300), 0)
             expect("свои выходы: правило 4 — это слот 0",
