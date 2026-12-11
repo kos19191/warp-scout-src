@@ -693,6 +693,11 @@ object EnStrings {
         m["прошлая попытка закончилась, но не освободила туннель — освобождаю"] = "the previous attempt ended but did not release the tunnel — releasing"
         m["система отозвала VPN"] = "the system revoked the VPN"
         m["включён другой VPN или снято разрешение — нажми «Подключить», когда он станет не нужен"] = "another VPN is on or the permission was revoked — tap \"Connect\" when it is not needed"
+        m["система отозвала VPN: разрешение осталось за нами — слот перехвачен извне"] = "the system revoked the VPN: we still hold the permission — the slot was taken over from outside"
+        m["нажми «Подключить» — туннель вернётся; повторяется — проверь автоподключение и «Постоянную VPN» у других VPN-приложений"] = "tap \"Connect\" — the tunnel will come back; if it repeats — check auto-connect and \"Always-on VPN\" on the other VPN apps"
+        m["система отозвала VPN: разрешение VPN у приложения снято в настройках системы"] = "the system revoked the VPN: the app's VPN permission was removed in system settings"
+        m["при следующем подключении Android спросит разрешение снова"] = "Android will ask for the permission again on the next connect"
+        m["других VPN-приложений не видно — возможно, VPN выключен кнопкой в настройках системы"] = "no other VPN apps visible — the VPN was probably turned off with the button in system settings"
         m["туннель переподнимется сам; если повторяется — пришли журнал"] = "the tunnel will re-raise itself; if it repeats — send the journal"
         m["подъём отменён: этот экземпляр сервиса уже закрыт системой"] = "raise cancelled: this service instance is already closed by the system"
         m["конфиг не разбирается: нет PrivateKey или PublicKey"] = "config does not parse: no PrivateKey or PublicKey"
@@ -1336,6 +1341,10 @@ object EnStrings {
     }
 
     private val templates: List<Array<String>> = listOf(
+        // Отзыв VPN системой (1.10.52.12).
+        arrayOf(
+            "VPN-приложения на телефоне: ", "VPN apps on this phone: ", "", "",
+        ),
         // Зонд раздачи (1.10.52).
         arrayOf(
             "зонд раздачи: не включился (", "tethering probe: failed to start (", ")", ")",

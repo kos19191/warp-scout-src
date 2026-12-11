@@ -1047,16 +1047,56 @@ class WarpVpnService : VpnService() {
      * Система отозвала VPN: включили другой VPN или сняли разрешение в настройках. Раньше это
      * проходило молча — туннель просто исчезал, и в журнале не было ни строки. Теперь причина
      * остаётся в журнале, а сервис закрывается аккуратно.
+     *
+     * С 1.10.52.12 журнал различает, КТО отозвал. Системное согласие на VPN — выданное нам —
+     * снимается только в настройках системы: если `VpnService.prepare` по-прежнему отвечает
+     * null, разрешение у нас не отбирали, значит слот перехватил другой VPN-клиент (или туннель
+     * выключен кнопкой в настройках системы) — тогда журнал называет установленные VPN-приложения
+     * по имени (их видно благодаря <queries> в манифесте). Иначе разрешение снято в настройках.
+     * Интерфейс чужого туннеля здесь нарочно не ищем: на Android 11+ ownerUid скрыт, и свой же
+     * умирающий tun0 был бы принят за чужой.
      */
     override fun onRevoke() {
         runCatching {
-            TunnelDebug.error(
-                "система отозвала VPN",
-                "включён другой VPN или снято разрешение — нажми «Подключить», когда он станет не нужен"
-            )
+            val consentOurs = runCatching { VpnService.prepare(this) == null }.getOrDefault(true)
+            if (consentOurs) {
+                TunnelDebug.error(
+                    "система отозвала VPN: разрешение осталось за нами — слот перехвачен извне",
+                    "нажми «Подключить» — туннель вернётся; повторяется — проверь автоподключение и «Постоянную VPN» у других VPN-приложений",
+                )
+                val names = vpnAppsOnDevice()
+                TunnelDebug.stage(
+                    if (names.isNotEmpty()) "VPN-приложения на телефоне: ${names.joinToString(", ")}"
+                    else "других VPN-приложений не видно — возможно, VPN выключен кнопкой в настройках системы"
+                )
+            } else {
+                TunnelDebug.error(
+                    "система отозвала VPN: разрешение VPN у приложения снято в настройках системы",
+                    "при следующем подключении Android спросит разрешение снова",
+                )
+            }
         }
         shutdown()
         super.onRevoke()
+    }
+
+    /**
+     * Имена VPN-приложений на телефоне, кроме нас самих (сервисы с действием
+     * `android.net.VpnService`; видимость даёт <queries> в манифесте — это не разрешение).
+     * Нужно при отзыве VPN, чтобы журнал назвал возможных виновников по имени.
+     */
+    private fun vpnAppsOnDevice(): List<String> {
+        val seen = LinkedHashSet<String>()
+        val out = ArrayList<String>()
+        runCatching { packageManager.queryIntentServices(Intent("android.net.VpnService"), 0) }
+            .getOrDefault(emptyList()).forEach { info ->
+                val pkg = runCatching { info.serviceInfo?.packageName }.getOrNull() ?: return@forEach
+                if (pkg == packageName || !seen.add(pkg)) return@forEach
+                out += runCatching {
+                    packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+                }.getOrDefault(pkg)
+            }
+        return out.sortedBy { it.lowercase() }
     }
 
     /**
