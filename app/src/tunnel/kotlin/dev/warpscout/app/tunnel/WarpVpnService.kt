@@ -5505,7 +5505,7 @@ class WarpVpnService : VpnService() {
         val lane = exit.lane
         val relay = dev.warpscout.core.tunnel.TcpExitRelay(
             tunOut = { packet -> runCatching { tunOut.write(packet, 0, packet.size) } },
-            connector = dev.warpscout.core.tunnel.TcpExitRelay.Connector { dst, port, timeoutMs ->
+            connector = dev.warpscout.core.tunnel.TcpExitRelay.ConnectorFn { dst, port, timeoutMs ->
                 openProxyStream(px, dst, port, timeoutMs)
             },
             name = "выход «$label»",

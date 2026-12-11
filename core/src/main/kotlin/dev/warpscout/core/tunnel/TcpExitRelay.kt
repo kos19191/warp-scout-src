@@ -63,6 +63,11 @@ class TcpExitRelay(
         fun open(dst: ByteArray, port: Int, timeoutMs: Int): Duplex
     }
 
+    /** Лямбда-адаптер: `ConnectorFn { dst, port, ms -> … }` (SAM у Kotlin-интерфейса нет). */
+    class ConnectorFn(private val f: (ByteArray, Int, Int) -> Duplex) : Connector {
+        override fun open(dst: ByteArray, port: Int, timeoutMs: Int): Duplex = f(dst, port, timeoutMs)
+    }
+
     class Timing(
         /** Подключение к адресу через прокси (TLS к серверу + его выход к адресу). */
         val connectMs: Int = 12_000,
