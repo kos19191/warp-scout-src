@@ -8856,7 +8856,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val plan = CustomExitPlan.of(assigned, entries.map { it.id }.toSet()) { id ->
             entries.firstOrNull { it.id == id }?.name ?: getString(R.string.app_exit_custom_missing)
         }
-        return plan.slotById.entries.sortedBy { it.value }.map { (id, _) -> id to plan.names[id].orEmpty() }
+        return plan.slotById.entries.sortedBy { it.value }.map { (id, slot) -> id to (plan.names.getOrNull(slot) ?: id) }
     }
 
     /** uuid своего профиля по правилу-слоту (если правило своё); null — правило не своё. */
