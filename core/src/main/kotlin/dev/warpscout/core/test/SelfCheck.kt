@@ -1029,8 +1029,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 val p = ByteArray(40)
                 p[0] = 0x45
                 p[9] = proto.toByte()
-                p[20] = 0; p[21] = 0
+                // У каждого uid свой порт источника: иначе потоки сольются в один ключ и правило
+                // запомнится с первого. SYN-флаг: без него «уже идущий» TCP-стрим не разбирается.
+                p[20] = (uid shr 8).toByte(); p[21] = uid.toByte()
                 p[22] = (dport shr 8).toByte(); p[23] = dport.toByte()
+                if (proto == 6) p[33] = 0x02
                 return table.decide(p, 40, 0).also { seen[uid] = it }
             }
             expect("свои выходы: приложение со своим выходом идёт в рукав 2",
