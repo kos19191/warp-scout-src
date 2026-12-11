@@ -1044,7 +1044,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             expect("свои выходы: WARP-правило по-прежнему в рукав 0",
                 decide(6, 443, 100), 0)
             expect("свои выходы: DNS не разбирается",
-                decide(6, 53, 300), 0)
+                decide(17, 53, 300), 0)
             expect("свои выходы: правило 4 — это слот 0",
                 dev.warpscout.core.tunnel.AppExit.customSlot(4), 0)
             expect("свои выходы: строка «pkg|c|uuid» переживает разбор",
