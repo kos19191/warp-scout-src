@@ -2319,14 +2319,14 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         // Кадр запроса VLESS: ver|uuid|0|1|port|atyp|addr.
         val uuid = dev.warpscout.core.proxy.ProxyProto.uuidBytes("01234567-89ab-cdef-0123-456789abcdef")
         expect("uuid в байты: первые 4", uuid.copyOf(4).joinToString("") { "%02x".format(it) }, "01234567")
-        val req = dev.warpscout.core.proxy.ProxyProto.vlessRequest(uuid, byteArrayOf(1, 2, 3, 4), 443)
+        val req = dev.warpscout.core.proxy.ProxyProto.vlessRequest("01234567-89ab-cdef-0123-456789abcdef", byteArrayOf(1, 2, 3, 4), 443)
         expect("vless-кадр: длина", req.size, 24)
         check("vless-кадр: ver=0", req[0].toInt() == 0)
         check("vless-кадр: uuid на месте", req.copyOfRange(1, 17).contentEquals(uuid))
         check("vless-кадр: addon=0 cmd=1", req[17].toInt() == 0 && req[18].toInt() == 1)
         expect("vless-кадр: порт", ((req[19].toInt() and 255) shl 8) or (req[20].toInt() and 255), 443)
         check("vless-кадр: atyp=1 ipv4", req[21].toInt() == 1 && req[22].toInt() == 1.toInt() && req[25].toInt() == 4)
-        val req6 = dev.warpscout.core.proxy.ProxyProto.vlessRequest(uuid, ByteArray(16) { it.toByte() }, 53)
+        val req6 = dev.warpscout.core.proxy.ProxyProto.vlessRequest("01234567-89ab-cdef-0123-456789abcdef", ByteArray(16) { it.toByte() }, 53)
         expect("vless-кадр ipv6: длина", req6.size, 36)
         check("vless-кадр ipv6: atyp=3", req6[21].toInt() == 3 && req6[35].toInt() == 53)
 
@@ -2363,18 +2363,20 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val toApp = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
         val relay = dev.warpscout.core.tunnel.TcpExitRelay(
             tunOut = { out.offer(it.copyOf(it.size)) },
-            connector = dev.warpscout.core.tunnel.TcpExitRelay.Connector { dst, port, _ ->
-                opened.offer(dst.copyOf(dst.size) to port)
-                object : dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
-                    override fun read(b: ByteArray, o: Int, l: Int): Int =
-                        toApp.poll(2, java.util.concurrent.TimeUnit.SECONDS)?.let { data ->
-                            val n = minOf(l, data.size)
-                            System.arraycopy(data, 0, b, o, n)
-                            n
-                        } ?: -1
+            connector = object : dev.warpscout.core.tunnel.TcpExitRelay.Connector {
+                override fun open(dst: ByteArray, port: Int, timeoutMs: Int): dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
+                    opened.offer(dst.copyOf(dst.size) to port)
+                    return object : dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
+                        override fun read(b: ByteArray, o: Int, l: Int): Int =
+                            toApp.poll(2, java.util.concurrent.TimeUnit.SECONDS)?.let { data ->
+                                val n = minOf(l, data.size)
+                                System.arraycopy(data, 0, b, o, n)
+                                n
+                            } ?: -1
 
-                    override fun write(b: ByteArray, o: Int, l: Int) {}
-                    override fun close() {}
+                        override fun write(b: ByteArray, o: Int, l: Int) {}
+                        override fun close() {}
+                    }
                 }
             },
             name = "проверка",
