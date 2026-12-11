@@ -1016,6 +1016,8 @@
     <string name="app_exit_all_label">All traffic</string>
     <string name="app_exit_all_row">All traffic (every app)</string>
     <string name="app_exit_all_hint">Exit for all tunnel traffic; per-app rules below override it</string>
+    <!-- 1.10.52.13 stage 2: TCP proxy (vless/trojan) as a custom exit -->
+    <string name="custom_exit_proxy_note">This is a TCP proxy: it works as a per-app exit (in the Tunneling list); it cannot be the second exit</string>
     <string name="app_exit_hint">\"Auto\": WARP with automatic fallback to the second exit on failure.</string>
     <string name="app_exit_row_partial">%1$s · ⚠ not all traffic will enter the tunnel</string>
     <string name="browser_exit_warning_title">Second exit for the browser</string>

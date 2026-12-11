@@ -445,6 +445,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("бета: смена сети и сим-карты — без зависших соединений, второй выход повторяет сам (1.10.50-beta1)") {
             ReconnectChecks { name, ok, detail -> check(name, ok, detail) }.run()
         }
+        section("TCP-рукав прокси-выхода: VLESS/Trojan-ссылки, SHA-224, кадры и своя TCP-прокладка (1.10.52.13, этап 2)") {
+            tcpExitChecks()
+        }
         if (live) {
             section("сеть: генератор/DoH/TLS") {
                 liveNetwork()
@@ -2269,6 +2272,146 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             }
         }
         return values
+    }
+
+
+    // ------------------------------------------------- этап 2: TCP-рукав прокси-выхода (1.10.52.13)
+
+    private fun tcpExitChecks() {
+        // SHA-224 (нужен Trojan): вектор из FIPS 180-4 / RFC 3874.
+        expect("sha224(\"abc\")",
+            dev.warpscout.core.proxy.ProxyProto.sha224Hex("abc".toByteArray(Charsets.US_ASCII)),
+            "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7")
+
+        // Разбор ссылок.
+        val vless = dev.warpscout.core.proxy.ProxyLink.parse(
+            "vless://01234567-89ab-cdef-0123-456789abcdef@example.com:443?security=tls&sni=cdn.example.org#My%20exit")
+        check("vless+tls+sni разбирается", vless is dev.warpscout.core.proxy.ProxyLink.Result.Ok, vless.toString().take(80))
+        (vless as? dev.warpscout.core.proxy.ProxyLink.Result.Ok)?.cfg?.let { c ->
+            expect("vless: протокол", c.proto, dev.warpscout.core.proxy.ProxyLink.Proto.VLESS)
+            expect("vless: хост", c.host, "example.com")
+            expect("vless: порт", c.port, 443)
+            expect("vless: sni", c.sni, "cdn.example.org")
+            expect("vless: имя из #", c.name, "My exit")
+            expect("vless: uuid", c.secret, "01234567-89ab-cdef-0123-456789abcdef")
+        }
+        val trojan = dev.warpscout.core.proxy.ProxyLink.parse("trojan://passw0rd@trojan.example.com:443#t")
+        check("trojan разбирается", trojan is dev.warpscout.core.proxy.ProxyLink.Result.Ok, trojan.toString().take(80))
+        (trojan as? dev.warpscout.core.proxy.ProxyLink.Result.Ok)?.cfg?.let { c ->
+            expect("trojan: пароль", c.secret, "passw0rd")
+            check("trojan: tls всегда", c.tls)
+        }
+        // Отказы — с понятной причиной, а не молча.
+        fun rejected(link: String, why: String): Boolean =
+            (dev.warpscout.core.proxy.ProxyLink.parse(link) as? dev.warpscout.core.proxy.ProxyLink.Result.Bad)?.let { why in it.why } == true
+        check("reality отказ (этап 4)", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?security=reality&pbk=abc", "4"))
+        check("flow=xtls отказ (этап 4)", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?flow=xtls-rprx-vision", "4"))
+        check("ws отказ", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?type=ws&path=%2F", "ws"))
+        check("grpc отказ", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?type=grpc", "grpc"))
+        check("hy2 отказ (UDP мёртв)", rejected("hysteria2://pw@x:443/", "UDP") || rejected("hysteria2://pw@x:443/", "белом списк"))
+        check("tuic отказ", rejected("tuic://01234567-89ab-cdef-0123-456789abcdef:pw@x:443", "UDP") || rejected("tuic://01234567-89ab-cdef-0123-456789abcdef:pw@x:443", "белом списк"))
+        check("ss отказ", rejected("ss://YWVzLTI1Ni1nY206cHc=@x:8388", "поддерживается"))
+        check("плохой uuid отказ", rejected("vless://not-a-uuid@x:443", "uuid") || rejected("vless://not-a-uuid@x:443", "UUID"))
+        check("encryption!=none отказ", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?encryption=auto", "encryption"))
+        check("не ссылка — не наша", !dev.warpscout.core.proxy.ProxyLink.looksLike("[Interface]\nPrivateKey=AAA="))
+        check("vless — своя", dev.warpscout.core.proxy.ProxyLink.looksLike("vless://01234567-89ab-cdef-0123-456789abcdef@x:443"))
+
+        // Кадр запроса VLESS: ver|uuid|0|1|port|atyp|addr.
+        val uuid = dev.warpscout.core.proxy.ProxyProto.uuidBytes("01234567-89ab-cdef-0123-456789abcdef")
+        expect("uuid в байты: первые 4", uuid.copyOf(4).joinToString("") { "%02x".format(it) }, "01234567")
+        val req = dev.warpscout.core.proxy.ProxyProto.vlessRequest(uuid, byteArrayOf(1, 2, 3, 4), 443)
+        expect("vless-кадр: длина", req.size, 24)
+        check("vless-кадр: ver=0", req[0].toInt() == 0)
+        check("vless-кадр: uuid на месте", req.copyOfRange(1, 17).contentEquals(uuid))
+        check("vless-кадр: addon=0 cmd=1", req[17].toInt() == 0 && req[18].toInt() == 1)
+        expect("vless-кадр: порт", ((req[19].toInt() and 255) shl 8) or (req[20].toInt() and 255), 443)
+        check("vless-кадр: atyp=1 ipv4", req[21].toInt() == 1 && req[22].toInt() == 1.toInt() && req[25].toInt() == 4)
+        val req6 = dev.warpscout.core.proxy.ProxyProto.vlessRequest(uuid, ByteArray(16) { it.toByte() }, 53)
+        expect("vless-кадр ipv6: длина", req6.size, 36)
+        check("vless-кадр ipv6: atyp=3", req6[21].toInt() == 3 && req6[35].toInt() == 53)
+
+        // Trojan: hex56(SHA-224) | CRLF | cmd | atyp | addr | port | CRLF.
+        val t = dev.warpscout.core.proxy.ProxyProto.trojanRequest("passw0rd", byteArrayOf(8, 8, 8, 8), 443)
+        expect("trojan-кадр: длина", t.size, 56 + 2 + 1 + 1 + 4 + 2 + 2)
+        check("trojan-кадр: CRLF", t[56].toInt() == 13 && t[57].toInt() == 10)
+        check("trojan-кадр: cmd=1 atyp=1", t[58].toInt() == 1 && t[59].toInt() == 1)
+        check("trojan-кадр: hex = sha224",
+            String(t.copyOf(56), Charsets.US_ASCII) == dev.warpscout.core.proxy.ProxyProto.sha224Hex("passw0rd".toByteArray(Charsets.US_ASCII)))
+
+        // Ответ VLESS: ver|0 пропускаем; с добавками — добавки тоже.
+        var off = 0
+        val resp = byteArrayOf(0, 2, 9, 9)
+        val ok = dev.warpscout.core.proxy.ProxyProto.skipVlessResponse { buf ->
+            val n = minOf(buf.size, resp.size - off)
+            if (n <= 0) return@skipVlessResponse false
+            System.arraycopy(resp, off, buf, 0, n)
+            off += n
+            true
+        }
+        check("vless-ответ с добавками пропущен", ok && off == resp.size)
+        val bad = dev.warpscout.core.proxy.ProxyProto.skipVlessResponse { false }
+        check("обрыв — ложь", !bad)
+
+        // Рукав TCP на петле: SYN → SYN-ACK → push → соединение открыто, коннектор получил адрес.
+        runTcpExitLoop()
+    }
+
+    /** Полный круг рукава на чистых пакетах: приложение ↔ свой конец TCP ↔ поток прокси. */
+    private fun runTcpExitLoop() {
+        val out = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+        val opened = java.util.concurrent.LinkedBlockingQueue<Pair<ByteArray, Int>>()
+        val toApp = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+        val relay = dev.warpscout.core.tunnel.TcpExitRelay(
+            tunOut = { out.offer(it.copyOf(it.size)) },
+            connector = dev.warpscout.core.tunnel.TcpExitRelay.Connector { dst, port, _ ->
+                opened.offer(dst.copyOf(dst.size) to port)
+                object : dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
+                    override fun read(b: ByteArray, o: Int, l: Int): Int =
+                        toApp.poll(2, java.util.concurrent.TimeUnit.SECONDS)?.let { data ->
+                            val n = minOf(l, data.size)
+                            System.arraycopy(data, 0, b, o, n)
+                            n
+                        } ?: -1
+
+                    override fun write(b: ByteArray, o: Int, l: Int) {}
+                    override fun close() {}
+                }
+            },
+            name = "проверка",
+        )
+        try {
+            val app = byteArrayOf(10, 0, 0, 2)
+            val srv = byteArrayOf(93, 184.toByte(), 216.toByte(), 34)
+            val syn = TcpPacket.build(false, app, srv, 51000, 443, 1000, 0, TcpPacket.SYN, 65535, ipId = 1)
+            check("рукав: SYN взят", relay.take(syn, syn.size))
+            val synAck = out.poll(1, java.util.concurrent.TimeUnit.SECONDS)
+            check("рукав: SYN-ACK ушёл", synAck != null)
+            val seg = TcpPacket.parse(synAck!!, synAck.size)!!
+            check("рукав: SYN-ACK флаги", seg.has(TcpPacket.SYN) && seg.has(TcpPacket.ACK))
+            val iss = seg.seq
+            // ACK рукопожатия → коннектор открывается с адресом назначения.
+            val ack = TcpPacket.build(false, app, srv, 51000, 443, 1001, iss + 1, TcpPacket.ACK, 65535, ipId = 2)
+            relay.take(ack, ack.size)
+            val got = opened.poll(2, java.util.concurrent.TimeUnit.SECONDS)
+            check("рукав: адрес через прокси", got != null && got!!.first.contentEquals(srv) && got!!.second == 443)
+            // Данные от приложения: подтверждаем их номером.
+            val data = "GET / HTTP/1.1\r\n\r\n".toByteArray()
+            val psh = TcpPacket.build(false, app, srv, 51000, 443, 1001, iss + 1, TcpPacket.PSH or TcpPacket.ACK, 65535, ipId = 3, dataLen = data.size) { b, o -> System.arraycopy(data, 0, b, o, data.size) }
+            relay.take(psh, psh.size)
+            val ackData = out.poll(1, java.util.concurrent.TimeUnit.SECONDS)
+            check("рукав: данные подтверждены", ackData != null && TcpPacket.parse(ackData!!, ackData.size)!!.ack == 1001 + data.size)
+            // Ответ сервера (через прокси) → рукав отдаёт приложению сегментом.
+            toApp.offer("HTTP/1.1 200 OK".toByteArray())
+            val down = out.poll(2, java.util.concurrent.TimeUnit.SECONDS)
+            check("рукав: ответ приложению", down != null)
+            if (down != null) {
+                val d = TcpPacket.parse(down, down.size)!!
+                check("рукав: seq ответа", d.seq == iss + 1)
+                check("рукав: тело ответа", String(d.data, d.dataOff, d.dataLen) == "HTTP/1.1 200 OK")
+            }
+        } finally {
+            relay.stop()
+        }
     }
 
     private fun check(name: String, condition: Boolean, detail: String = "") {

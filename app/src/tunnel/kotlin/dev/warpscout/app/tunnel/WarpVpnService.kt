@@ -2025,12 +2025,18 @@ class WarpVpnService : VpnService() {
         if (customExits.isNotEmpty()) {
             val customThreads = customExits.map { exit ->
                 Thread({
-                    runCustomExit(
-                        exit, cfg, tunOut,
-                        inject = { packet -> lanes[0].offer(packet) },
-                        handshake = handshake,
-                        alive = { alive() },
-                    )
+                    val px = exit.proxy
+                    val wg = exit.cfg
+                    when {
+                        // Этап 2: прокси-профиль — TCP-рукав (см. runProxyExit), WG не поднимается.
+                        px != null -> runProxyExit(exit, px, tunOut) { alive() }
+                        wg != null -> runCustomExit(
+                            exit, cfg, tunOut,
+                            inject = { packet -> lanes[0].offer(packet) },
+                            handshake = handshake,
+                            alive = { alive() },
+                        )
+                    }
                 }, "warpscout-exit-${exit.slot}").apply { isDaemon = true }
             }
             val ownsCustom = synchronized(life) {
@@ -5254,7 +5260,10 @@ class WarpVpnService : VpnService() {
         val id: String,
         val name: String,
         val cfgText: String,
-        val cfg: WarpConfig,
+        /** WireGuard/AmneziaWG-профиль; null — это TCP-прокси ([proxy]). */
+        val cfg: WarpConfig?,
+        /** Прокси-профиль vless://trojan:// (этап 2); null — это WG ([cfg]). */
+        val proxy: dev.warpscout.core.proxy.ProxyLink.Config?,
         val lane: PacketQueueIn,
     )
 
@@ -5291,6 +5300,22 @@ class WarpVpnService : VpnService() {
         }
         return plan.slotById.entries.sortedBy { it.value }.mapNotNull { (id, slot) ->
             val entry = entries.firstOrNull { it.id == id } ?: return@mapNotNull null
+            // Этап 2: прокси-ссылка (vless://trojan://) — свой выход через TCP-рукав, WG не нужен.
+            if (ProxyLink.looksLike(entry.config)) {
+                when (val r = ProxyLink.parse(entry.config)) {
+                    is ProxyLink.Result.Ok -> {
+                        TunnelDebug.stage("свой выход «${entry.name}»: TCP-прокси ${r.cfg.describe()}")
+                        return@mapNotNull CustomExit(slot, entry.id, entry.name, entry.config, null, r.cfg, PacketQueueIn("свой: ${entry.name}"))
+                    }
+                    is ProxyLink.Result.Bad -> {
+                        TunnelDebug.error(
+                            "свой выход «${entry.name}»: ${r.why} — его приложения идут через основной выход",
+                            "проверь ссылку в «Моих конфигах»"
+                        )
+                        return@mapNotNull null
+                    }
+                }
+            }
             val cfg = runCatching { WgConf.toWarpConfig(entry.name, entry.config) }.getOrNull()
             if (cfg == null) {
                 TunnelDebug.error(
@@ -5299,7 +5324,7 @@ class WarpVpnService : VpnService() {
                 )
                 return@mapNotNull null
             }
-            CustomExit(slot, entry.id, entry.name, entry.config, cfg, PacketQueueIn("свой: ${entry.name}"))
+            CustomExit(slot, entry.id, entry.name, entry.config, cfg, null, PacketQueueIn("свой: ${entry.name}"))
         }
     }
 
@@ -5314,12 +5339,14 @@ class WarpVpnService : VpnService() {
     ) {
         val label = exit.name
         val lane = exit.lane
+        // Сюда попадаем только с WG-профилем (прокси уходят в runProxyExit).
+        val exitCfg = exit.cfg ?: return
         var totalUp = 0L
         var totalDown = 0L
         var attempt = 0
         var round = 0
         while (alive()) {
-            val plan = planExit(cfg, exit.cfg, exit.cfgText, viaWarp = true, "выход «$label»")
+            val plan = planExit(cfg, exitCfg, exit.cfgText, viaWarp = true, "выход «$label»")
             if (plan == null) {
                 // Конфиг не читается — повторять бессмысленно: очередь на паузе до конца сессии,
                 // приложения ждут (строгий выход). Строка про это — из planExit.
@@ -5345,15 +5372,15 @@ class WarpVpnService : VpnService() {
                     inject = inject,
                     localIp = plan.local4,
                     remoteIp = plan.remote4,
-                    remotePort = exit.cfg.endpoint.port,
+                    remotePort = exitCfg.endpoint.port,
                     maxPacket = cfg.mtu.coerceIn(576, 1420),
                 ).also { ch ->
                     synchronized(life) { customInner[exit.slot] = ch }
                     customInnerRef.set(HashMap(customInner))
                 }
             } else {
-                openSecondSocket(exit.cfg, plan.remote)?.let { sock ->
-                    runCatching { SocketUdpChannel(sock, exit.cfg.endpoint, 0) }.getOrNull()
+                openSecondSocket(exitCfg, plan.remote)?.let { sock ->
+                    runCatching { SocketUdpChannel(sock, exitCfg.endpoint, 0) }.getOrNull()
                 }
             }
             if (base == null) {
@@ -5376,7 +5403,7 @@ class WarpVpnService : VpnService() {
                     runCatching { tunOut.write(reject, 0, reject.size) }
                 },
                 tunOutput = NatPacketOut(tunOut, plan.nat, plan.mss),
-                config = exit.cfg,
+                config = exitCfg,
                 settings = if (plan.inner) {
                     NetSettings(attempts = 5, timeoutMs = 2000, retryEveryMs = 800, junkPacketsBeforeHandshake = 1)
                 } else {
@@ -5453,6 +5480,163 @@ class WarpVpnService : VpnService() {
         if (totalUp > 0 || totalDown > 0) {
             TunnelDebug.stage("выход «$label» остановлен: прошло $totalUp вверх / $totalDown вниз")
         }
+    }
+
+    // ---------------------------------------------------------------- свои выходы через TCP-прокси (этап 2)
+
+    /** Активные TCP-рукава сессии: слот → relay (чтобы остановить вместе с туннелем). */
+    private val customRelays = HashMap<Int, dev.warpscout.core.tunnel.TcpExitRelay>()
+
+    /**
+     * Свой выход через прокси (vless://trojan://, этап 2): пакеты очереди слота терминирует свой
+     * конец TCP ([TcpExitRelay]), байты идут через TLS к серверу прокси с заголовком протокола.
+     * UDP в таком выходе не ходит (DNS рукав переводит в DNS-по-TCP, остальное честно закрывает).
+     * Выход строгий, как WG-свой: пока очередь жива, диспетчер ничего не возвращает в WARP;
+     * мёртвый сервер виден по сбросам соединений, а не по молчаливому переезду.
+     */
+    private fun runProxyExit(
+        exit: CustomExit,
+        px: dev.warpscout.core.proxy.ProxyLink.Config,
+        tunOut: OutputStream,
+        alive: () -> Boolean,
+    ) {
+        val label = exit.name
+        val lane = exit.lane
+        val relay = dev.warpscout.core.tunnel.TcpExitRelay(
+            tunOut = { packet -> runCatching { tunOut.write(packet, 0, packet.size) } },
+            connector = dev.warpscout.core.tunnel.TcpExitRelay.Connector { dst, port, timeoutMs ->
+                openProxyStream(px, dst, port, timeoutMs)
+            },
+            name = "выход «$label»",
+            log = { line -> TunnelDebug.stage(line) },
+        )
+        val owns = synchronized(life) {
+            if (alive()) {
+                customRelays[exit.slot] = relay
+                true
+            } else false
+        }
+        if (!owns) {
+            runCatching { relay.stop() }
+            return
+        }
+        lane.paused = false
+        TunnelDebug.ok(
+            "выход «$label» поднят: TCP-прокси ${px.describe()} (UDP не ходит — DNS идёт по TCP, остальной UDP закрыт)"
+        )
+        try {
+            val view = lane.view()
+            val buf = ByteArray(64 * 1024)
+            while (alive()) {
+                val n = try {
+                    view.read(buf)
+                } catch (e: InterruptedException) {
+                    break
+                } catch (e: Exception) {
+                    break
+                }
+                if (n <= 0) break
+                // Копия: буфер читателя один на все пакеты, а рукав разбирает пакет синхронно,
+                // но DNS уходит в свой поток — ему нужна своя копия.
+                relay.take(buf.copyOf(n), n)
+            }
+        } finally {
+            synchronized(life) { customRelays.remove(exit.slot) }
+            runCatching { relay.stop() }
+            val line = relay.summary()
+            TunnelDebug.stage(line)
+        }
+    }
+
+    /**
+     * Поток к [dst]:[port] через прокси [px]: защищённый от петли сокет (protect) к серверу,
+     * TLS (проверка сертификата, если не allowInsecure), заголовок VLESS/Trojan с адресом
+     * назначения — и дальше чистые байты приложения.
+     */
+    private fun openProxyStream(
+        px: dev.warpscout.core.proxy.ProxyLink.Config,
+        dst: ByteArray,
+        port: Int,
+        timeoutMs: Int,
+    ): dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
+        val raw = protectedTcp()
+        raw.soTimeout = timeoutMs
+        raw.connect(java.net.InetSocketAddress(px.host, px.port), timeoutMs)
+        val sock = if (px.tls) proxyTls(raw, px) else raw
+        val header = when (px.proto) {
+            dev.warpscout.core.proxy.ProxyLink.Proto.VLESS ->
+                dev.warpscout.core.proxy.ProxyProto.vlessRequest(px.secret, dst, port)
+            dev.warpscout.core.proxy.ProxyLink.Proto.TROJAN ->
+                dev.warpscout.core.proxy.ProxyProto.trojanRequest(px.secret, dst, port)
+        }
+        val out = sock.getOutputStream()
+        out.write(header)
+        out.flush()
+        // TLS-прозрачные ответы читаем блокирующе, без таймаута: тишину разбирает рукав (idle).
+        sock.soTimeout = 0
+        return SocketDuplex(sock, vless = px.proto == dev.warpscout.core.proxy.ProxyLink.Proto.VLESS)
+    }
+
+    /** TLS поверх подключённого сокета: SNI/проверка имени — по sni из ссылки (или по хосту). */
+    private fun proxyTls(raw: java.net.Socket, px: dev.warpscout.core.proxy.ProxyLink.Config): javax.net.ssl.SSLSocket {
+        val name = px.sni.ifBlank { px.host }
+        val factory = if (px.insecure) {
+            trustAllSocketFactory()
+        } else {
+            javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+        }
+        val tls = factory.createSocket(raw, name, px.port, true) as javax.net.ssl.SSLSocket
+        if (!px.insecure) {
+            val params = tls.sslParameters
+            params.endpointIdentificationAlgorithm = "HTTPS"
+            tls.sslParameters = params
+        }
+        tls.startHandshake()
+        return tls
+    }
+
+    /** «allowInsecure=1»: сервер с самоподписанным сертификатом — проверку выключаем явно. */
+    private fun trustAllSocketFactory(): javax.net.ssl.SSLSocketFactory {
+        val trustAll = object : javax.net.ssl.X509TrustManager {
+            override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+            override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+        }
+        val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
+        ctx.init(null, arrayOf<javax.net.ssl.TrustManager>(trustAll), java.security.SecureRandom())
+        return ctx.socketFactory
+    }
+
+    /** Поток рукава поверх сокета прокси: у VLESS с первого чтения снимается заголовок ответа. */
+    private class SocketDuplex(
+        private val sock: java.net.Socket,
+        private val vless: Boolean,
+    ) : dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
+        private var headerDone = !vless
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (!headerDone) {
+                val ok = dev.warpscout.core.proxy.ProxyProto.skipVlessResponse { buf ->
+                    var got = 0
+                    while (got < buf.size) {
+                        val n = sock.getInputStream().read(buf, got, buf.size - got)
+                        if (n < 0) return@skipVlessResponse false
+                        got += n
+                    }
+                    true
+                }
+                if (!ok) return -1
+                headerDone = true
+            }
+            return sock.getInputStream().read(b, off, len)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            sock.getOutputStream().write(b, off, len)
+            sock.getOutputStream().flush()
+        }
+
+        override fun close() = runCatching { sock.close() }.let { }
     }
 
     private class SecondPlan(
@@ -5958,6 +6142,7 @@ class WarpVpnService : VpnService() {
         var w2: Thread? = null
         var cp: List<DataPlane> = emptyList()
         var cw: List<Thread> = emptyList()
+        var cr: List<dev.warpscout.core.tunnel.TcpExitRelay> = emptyList()
         var p: DataPlane? = null
         var w: Thread? = null
         var s: DatagramSocket? = null
@@ -5982,6 +6167,8 @@ class WarpVpnService : VpnService() {
             worker2 = null
             cp = customPlanes.values.toList()
             customPlanes.clear()
+            cr = customRelays.values.toList()
+            customRelays.clear()
             cw = customWorkers.values.toList()
             customWorkers.clear()
             customInner.clear()
@@ -6027,6 +6214,8 @@ class WarpVpnService : VpnService() {
         }
         // Свои выходы приложений (с 1.10.52.13): гасим их потоки и плоскости вместе с сессией.
         cp.forEach { runCatching { it.stop() } }
+        // TCP-рукава прокси-выходов (этап 2) — тоже: их соединениям приложениям уйдёт сброс.
+        cr.forEach { runCatching { it.stop() } }
         // Поток второго выхода может ждать повтора (см. waitSecondRetry) — будим, чтобы вышел.
         // Ту же паузу используют и свои выходы.
         w2?.let { if (it !== Thread.currentThread()) runCatching { it.interrupt(); it.join(500) } }

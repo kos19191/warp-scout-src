@@ -6007,6 +6007,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun activateCustomExit(entry: CustomExitConfigs.Entry, changed: () -> Unit) {
+        // Этап 2: TCP-прокси (vless://trojan://) — выход приложений, вторым выходом он не бывает:
+        // второй выход — это UDP-туннель WG/AWG. Профиль при этом остаётся для назначения приложениям.
+        if (dev.warpscout.core.proxy.ProxyLink.looksLike(entry.config)) {
+            banner(getString(R.string.custom_exit_proxy_note), error = false)
+            changed()
+            return
+        }
         val parsed = runCatching { WgConf.toWarpConfig("Свой выход", entry.config) }.getOrNull()
         if (parsed == null || ProtonFree.isProton(entry.config)) {
             CustomExitConfigs.remove(this, entry.id)
@@ -6328,8 +6335,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         )
         container.addView(caption(if (custom.isEmpty()) getString(R.string.sheet_group_custom_empty) else getString(R.string.sheet_group_custom_hint)))
         custom.forEach { entry ->
-            val parsed = runCatching { WgConf.toWarpConfig("Свой выход", entry.config) }.getOrNull()
-            val endpoint = parsed?.endpoint?.render().orEmpty()
+            // Прокси-профиль (этап 2): endpoint из ссылки (WG-разбор его не знает).
+            val proxy = if (dev.warpscout.core.proxy.ProxyLink.looksLike(entry.config)) {
+                (dev.warpscout.core.proxy.ProxyLink.parse(entry.config) as? dev.warpscout.core.proxy.ProxyLink.Result.Ok)?.cfg
+            } else null
+            val parsed = if (proxy == null) runCatching { WgConf.toWarpConfig("Свой выход", entry.config) }.getOrNull() else null
+            val endpoint = proxy?.describe() ?: parsed?.endpoint?.render().orEmpty()
             val selected = prefs.secondProfile == 0 && prefs.secondOwnConf == entry.config
             val row = android.widget.TextView(this).apply {
                 val details = buildList {
@@ -9374,6 +9385,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val config = if (dev.warpscout.core.config.AmneziaKey.looksLike(source)) {
             amneziaKeyToConf(source, "в свои конфиги") ?: return
         } else source
+        // Этап 2: прокси-ссылка (vless://trojan://) — тоже свой профиль, только это TCP-выход
+        // приложений, а не кандидат во «второй выход».
+        if (dev.warpscout.core.proxy.ProxyLink.looksLike(config)) {
+            when (val r = dev.warpscout.core.proxy.ProxyLink.parse(config)) {
+                is dev.warpscout.core.proxy.ProxyLink.Result.Ok -> {
+                    val entry = CustomExitConfigs.add(this, r.cfg.name.ifBlank { r.cfg.describe() }, config)
+                    TunnelDebug.stage("свой профиль добавлен в список резервных: TCP-прокси ${r.cfg.describe()}")
+                    banner(getString(R.string.custom_exit_added) + ": " + entry.name)
+                }
+                is dev.warpscout.core.proxy.ProxyLink.Result.Bad -> {
+                    TunnelDebug.stage("свой профиль не добавлен: ${r.why}")
+                    banner(getString(R.string.custom_exit_invalid) + ": " + r.why, error = true)
+                }
+            }
+            return
+        }
         val parsed = runCatching { WgConf.toWarpConfig("Свой выход", config) }.getOrNull()
         if (parsed == null || ProtonFree.isProton(config)) {
             banner(getString(R.string.custom_exit_invalid), error = true)

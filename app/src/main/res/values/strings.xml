@@ -1064,6 +1064,8 @@
     <string name="app_exit_all_label">Весь трафик</string>
     <string name="app_exit_all_row">Весь трафик (все приложения)</string>
     <string name="app_exit_all_hint">Выход для всего трафика туннеля; отдельные правила приложений ниже сильнее</string>
+    <!-- 1.10.52.13 этап 2: TCP-прокси (vless/trojan) как свой выход -->
+    <string name="custom_exit_proxy_note">Это TCP-прокси: он работает выходом приложений (в списке «Туннелирование»), а вторым выходом не бывает</string>
     <string name="app_exit_hint">«Само»: WARP с автопереходом на второй выход при сбое.</string>
     <string name="app_exit_row_partial">%1$s · ⚠ не весь трафик попадёт в туннель</string>
     <string name="browser_exit_warning_title">Второй выход для браузера</string>
