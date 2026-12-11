@@ -103,13 +103,6 @@
             app:strokeColor="#FFFF8A00"
             app:strokeWidth="2dp" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/reserveExitButton"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/reserve_exit_btn" />
-
         <LinearLayout
             android:id="@+id/appsListBox"
             android:layout_width="match_parent"

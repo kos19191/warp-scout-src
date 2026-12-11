@@ -1450,4 +1450,20 @@ TELEGRAM
     <string name="apps_all_no_profiles">Профилей пока нет. Добавьте их в разделе «Резервный выход».</string>
     <string name="apps_all_custom_question">Какой трафик направить через выход?</string>
     <string name="apps_all_custom_explanation">«Весь трафик» выключит ограничения по сайтам и спискам. Если оставить правила, через туннель пойдёт только подходящий им трафик, остальное может идти напрямую. Прежние индивидуальные выходы приложений будут сняты. Изменения вступят в силу после сохранения.</string>
+    <string name="reserve_short_auto">Авто %1$d</string>
+    <string name="reserve_short_own">Свой %1$d</string>
+    <string name="reserve_choose">Выбрать</string>
+    <string name="reserve_choose_all">Все приложения</string>
+    <string name="reserve_choose_app">Выбрать приложение</string>
+    <string name="reserve_choose_apps_loading">Список приложений ещё загружается. Попробуйте немного позже.</string>
+    <string name="reserve_android_required">Выходы приложений работают на Android 10 и новее.</string>
+    <string name="reserve_quick_connect">Подключить резервный выход</string>
+    <string name="reserve_busy">Другая операция ещё выполняется. Попробуйте немного позже.</string>
+    <string name="reserve_connecting">Применяю резервный выход и подключаю…</string>
+    <string name="reserve_quick_warning">Владелец бесплатного сервера может видеть адреса назначения и незашифрованный трафик. Этот выход поддерживает только TCP: другой трафик может не работать. Индивидуальные выходы приложений будут сняты. Выберите весь трафик или сохранение правил сайтов и списков. Выбор запомнится.</string>
+    <string name="apps_mode_short_all">Все — через туннель</string>
+    <string name="apps_mode_short_only">Только выбранные</string>
+    <string name="apps_mode_short_except">Все, кроме выбранных</string>
+    <string name="apps_mode_short_own">Все — свой выход</string>
+    <string name="apps_mode_short_reserve">Все — резервный выход</string>
 </resources>

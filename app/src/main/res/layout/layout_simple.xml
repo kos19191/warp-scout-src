@@ -434,6 +434,14 @@
             </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/simpleReserveConnect"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/reserve_quick_connect" />
+
         <!-- Черта над тумблером режима — только в «Премиуме» (с 1.10.49-beta7). -->
         <View
             android:id="@+id/simpleModeLine"

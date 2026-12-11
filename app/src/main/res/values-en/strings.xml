@@ -1386,4 +1386,20 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="apps_all_no_profiles">There are no profiles yet. Add one under Reserve exit.</string>
     <string name="apps_all_custom_question">Which traffic should use the exit?</string>
     <string name="apps_all_custom_explanation">All traffic disables site and list restrictions. Keeping rules sends only traffic matching them through the tunnel; other traffic may go directly. Existing individual app exit assignments will be cleared. Apply with Save.</string>
+    <string name="reserve_short_auto">Auto %1$d</string>
+    <string name="reserve_short_own">Own %1$d</string>
+    <string name="reserve_choose">Choose</string>
+    <string name="reserve_choose_all">All apps</string>
+    <string name="reserve_choose_app">Choose an app</string>
+    <string name="reserve_choose_apps_loading">App list is not ready yet. Try again shortly.</string>
+    <string name="reserve_android_required">App exits require Android 10 or newer.</string>
+    <string name="reserve_quick_connect">Connect reserve exit</string>
+    <string name="reserve_busy">Another operation is in progress. Try again shortly.</string>
+    <string name="reserve_connecting">Applying the reserve exit and connecting…</string>
+    <string name="reserve_quick_warning">Free servers may see destination addresses and unencrypted traffic. This proxy supports TCP only; other traffic may not work. All app exit assignments will be cleared. Choose whether to route all traffic or keep the site and list rules. This choice is remembered.</string>
+    <string name="apps_mode_short_all">All — tunnel</string>
+    <string name="apps_mode_short_only">Selected — tunnel</string>
+    <string name="apps_mode_short_except">All except selected</string>
+    <string name="apps_mode_short_own">All — own exit</string>
+    <string name="apps_mode_short_reserve">All — reserve exit</string>
 </resources>

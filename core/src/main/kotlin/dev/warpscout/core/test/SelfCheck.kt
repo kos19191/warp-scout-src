@@ -2389,6 +2389,105 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val deadCfg = liveCfg.copy(port = srv.localPort)
         check("живость: закрытый порт — нет", dev.warpscout.core.proxy.ProxyProbe.probe(deadCfg, 1200) == null)
 
+        // Открытый порт не означает рабочий выход: фальшивый VLESS принимает заголовок,
+        // ждёт ClientHello и возвращает мусор вместо TLS. Такой сервер нельзя предлагать.
+        val fakeProxy = java.net.ServerSocket(0)
+        val receivedHello = java.util.concurrent.atomic.AtomicBoolean(false)
+        val fakeThread = Thread {
+            runCatching {
+                fakeProxy.accept().use { client ->
+                    client.soTimeout = 2000
+                    val input = java.io.DataInputStream(client.getInputStream())
+                    val header = ByteArray(26)
+                    input.readFully(header)
+                    receivedHello.set(input.read() == 0x16)
+                    client.getOutputStream().write(byteArrayOf(0, 0, 1, 2, 3, 4, 5))
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        val fakeCfg = liveCfg.copy(secret = "01234567-89ab-cdef-0123-456789abcdef", port = fakeProxy.localPort)
+        check("прокси: открытый порт без работающего HTTPS отклонён", dev.warpscout.core.proxy.ProxyProbe.probeThrough(fakeCfg, 2000) == null)
+        fakeThread.join(2500)
+        fakeProxy.close()
+        check("прокси: ClientHello отправлен до заголовка ответа VLESS", receivedHello.get())
+
+        // Полный путь HTTPS через локальный VLESS: тестовый сертификат предназначен только для
+        // этой самопроверки, в обычной проверке используется системное хранилище доверия.
+        val testStoreBase64 =
+            "MIIJ/wIBAzCCCbUGCSqGSIb3DQEHAaCCCaYEggmiMIIJnjCCBBIGCSqGSIb3DQEHBqCCBAMwggP/AgEAMIID+AYJKoZIhvcNAQcB" +
+            "MFcGCSqGSIb3DQEFDTBKMCkGCSqGSIb3DQEFDDAcBAjD6BriAgTwSAICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEENKh" +
+            "I7v+JuDUHI8654MVJ2WAggOQ0PyhvAOz3gMxoCc27O5GZLOJXSn1pG8HKeFDFfheSdHR/MqBu3N919zbZH3cGUEobfwf3QsRxFp3" +
+            "2k9p4ClXUaIIYX0BatimcvvNWMlsTKzajTQtsZpJldHDPyTHd6ViJpxlbqPv7c7xUAKYOtsob9uNe7D0K1fT3ha1dkXGEj7HJ3EM" +
+            "HZ1CJaHouoANdayBhaHuOrB//dwjKShsfcL9Z4ACkODXyDPyuOrAfltoCm5J7DDjI+RB+Qj3X/+SMdUKqKl4Ha7rgzbyNr8RytJ1" +
+            "HwCXqi6SdyTt6N3v1pGJScPLAGKLYxqBAzF6QRsE3y0jQbI6JhXtTN7r304jmvVqAxTdVZXFRET7WAK3H2eUEJYDgkqS7FSlc9aC" +
+            "YwDZNth33XPWVC2/Lt2sjY7AvJQuTpYui7pOYSceMp/ssXMJIj+satezdIf7A6NjqEkYbKKR6em4w3BjWCGn49A8FbR9grgMyCYF" +
+            "Bj5LjcmwgWMGgN6IkRU3AYSRrJ0kpb8mI+NegGy/l3asMGw9YsN0CWYD1SHwJ7uPTShEpkimwPHBFrpapljphTtDAiwm2HZmjgwX" +
+            "ewAjb6I8Tz/e8HSMIclSNZio09OqpvBL9eEabPS8kWrfn/nV8smr8EjaH3SCM6AMwmpdg8m6xKWXhY0gzRBl3Yj+w6eP/X2jxj91" +
+            "bYRnj2z/tVF4GGqfrzUmhV2gMBKsSoDwflvRAlKlN1ymHafai37QHteV/pWC6ghcNcWNtHE+PRVclvpjH2SzDJe+n8Cr3HWjO3rK" +
+            "aqoWJpUbe6CPNEt0MBUrTTe+NaR5NBEeDj17iBmQH+OsxdLiGmotKIj/7PxDd9KJkGHUoF1/P9PveuoSfU2J+W/JXslYf0587WZK" +
+            "Gp5DEQzmSO1g1rE7yXig5UOeUmHfV3T4fDNXtl4uEmKGM0HJsYTfJ0zUaACB5Ajel8MMlkX7eG54+MJw5vEr5Lrjhsj0cZXczcsF" +
+            "RkqReCNhytPgcbVd/AgykOa8+WCPmjXi8dD8xnnhHnqit3UJF18HCEO3/sNFXFiePg8Jer3/excDZJoBjDlM+c0nqMSUlA5WZuFa" +
+            "9R6k7PaTNKQQORFf56/q3Q6oXXWGIrLvfbjJvP+y3si6//CWkxw4rfEUYcDbDEEyOgJGuIUxkC4gZvp49EYeNfoL4H73rvYUZxmp" +
+            "qTWj1Dhn8UvY+q+pnH7V6A8szYUnuLFHezdZrJleMIIFhAYJKoZIhvcNAQcBoIIFdQSCBXEwggVtMIIFaQYLKoZIhvcNAQwKAQKg" +
+            "ggUxMIIFLTBXBgkqhkiG9w0BBQ0wSjApBgkqhkiG9w0BBQwwHAQIozlHjKKEyaoCAggAMAwGCCqGSIb3DQIJBQAwHQYJYIZIAWUD" +
+            "BAEqBBBomoUeWccExHsRjGpHePTXBIIE0PN3SChLJnZYgALl0g5qmwIpMPnxN3V7Mxlm4BmCr5ih6aghSGiTUi7HpdZs6f1QgrFW" +
+            "Kxd1oCRantI33Fsva0bZIkhXvCdx1vez/hfN8XNsDr5SesuTKMyahByTRcKiihBKVOkbHiVbs9ie0aJXaeVM9mQUTSsNwFUylP8x" +
+            "YfHFBgCbo8Rd/VAUikrxIYlQPL3/IxbeM2wxayHqnrWUTCJKWgvPCEkl4n1SX7H7eJmAV3XRrKEciH/31EuphDU8tHt7x2V/XOcF" +
+            "FGpxKL4UU7LsanyqZRJHWACHA73Vy5wvYomjRN/8z0XD5M5RCte24XYm0hg7qM8Jtv/ghb3P6DYrfFWrHILho8CmAqtpYujRA/6u" +
+            "gTPs/hyoukkJtQ0hOSS4ATFk0kYav1C6Mz8KueIgeBMPvfgQXrof4/SMCdfxlN93ZD+DDdPk/+dzDskU8Q2V6myllUd8mRN/0tub" +
+            "DvWRN++qx6VrsPgAREjCb0isk5zybKRGtOZ8JL54ZD3NlHve81qvzVxC8tc6zQ71Wab+oycwn1Cml2AlJ9ydLcHdenf9Bee1fjJm" +
+            "u1naMsgQW9cnWHRLbK9n6qxCGqqYaBsTwMCcwseqEKkT0KCHoRwBqqg9HjKIjpkrcFpddMX6t1QIqeUnfwclM9hMDQLGy0tpswKX" +
+            "UY9qR1iqkZ1Ue8qAqKu+QvneUl5g8BONPi4ALwKK1dlUO8yrVn570EGT/Cik7ZUEnx2jjPMpbwkBIKOA5hN4qjdvvEMqGayKHVot" +
+            "zKEp/YbAYNezbwUXWPofFCGKEu28yveKxzTWVkURNBs5A++S6fJdCTtX1fzuDcqimjKGl5FSXkeS88mLU7+M5hVwTJTIsDyUauOV" +
+            "kFnUJPLwk4wkUvFjD2OKB3niOJpEo7jbuDeACi+A5PZNJ4o8rf9MKiJO5miBla7SqQf41QyllUSao3/01xLFWloZdyw03ivSjd/B" +
+            "+6je28K1KOqchVVLcSKp9pqYu+i1eIDCpXzm+jjeyMwBFjbu/SBjXwurw2Js9rFDXX64xiVx9riGZxrdcV4UQxl6pM8FjDtK8fr+" +
+            "dHih7PJtwBaG0u6/dUCgwfvOl8SNGqin2TCOcERTnwTpSuVyhDLSAnhhIpjuTQE9VgBCxtN7OoShMQ0esOyshFw0R0Q8gkDkbW3D" +
+            "oh94S5Cf1HDN4xADEZUEG0TPE8pdMtKZ5yWSkeJWMrR5qKq2V0OLL45PL9IA5EZ2LK95ap9CQaF+aiiV9nA9FT1h+8j+a+8e/gSE" +
+            "8c1xXj64haG0SXgIVz6w7TVoM9lrxvGEKPt9UOlCM9YTVe1f15r1Da5WAzteXhmJDNgnKQRBGgkqVBJPOfOuiPAgydTM4zKzdW8/" +
+            "jD+hT2soqkTtmmXpsalvJMLjUOTg8ZAOxnumPmghlAJB6a1jPY/uUDCuzL9HF+GrVuN4vBl8Vx5p04pIum2CY/P7hMK58IHTIR4d" +
+            "g3uTJ0Wi8UmDtjXSw7/mX+sU88j4U1Plm2TedTWlpbS6K6yCnV/9KxPC67YejF0x0g95uoSNy4XHYzHkwjY+dyeibyqboxk6dZj/" +
+            "p6zeQUS8c8YXcm1V4TiWZc4lpr0ekXSKg2ULerqBKJYgw4zbYuqv1qZaWSYG8XHQI8ZzxXNAoBNiMSUwIwYJKoZIhvcNAQkVMRYE" +
+            "FDkYvezpRzE/dVJ6BpNYxKRfJuPEMEEwMTANBglghkgBZQMEAgEFAAQgfpsEtaaX+qzI2eWl7mA5po8GFDqAdGLi0vHMXXGaQ6oE" +
+            "CLIQUnXU1ln+AgIIAA=="
+        val testStore = java.security.KeyStore.getInstance("PKCS12").apply {
+            load(java.io.ByteArrayInputStream(java.util.Base64.getDecoder().decode(testStoreBase64)), "test".toCharArray())
+        }
+        val km = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(testStore, "test".toCharArray())
+        }
+        val tm = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply { init(testStore) }
+        val serverTls = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(km.keyManagers, null, null) }
+        val clientTls = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, tm.trustManagers, null) }
+        val realFake = java.net.ServerSocket(0)
+        val realThread = Thread {
+            runCatching {
+                realFake.accept().use { peer ->
+                    peer.soTimeout = 4000
+                    val header = ByteArray(26)
+                    java.io.DataInputStream(peer.getInputStream()).readFully(header)
+                    peer.getOutputStream().write(byteArrayOf(0, 0))
+                    (serverTls.socketFactory.createSocket(peer, "cloudflare.com", 443, true) as javax.net.ssl.SSLSocket).use { tls ->
+                        tls.useClientMode = false
+                        tls.soTimeout = 4000
+                        tls.startHandshake()
+                        val input = tls.inputStream
+                        var suffix = ""
+                        while (!suffix.endsWith("\r\n\r\n") && suffix.length < 4096) {
+                            val c = input.read()
+                            if (c < 0) break
+                            suffix += c.toChar()
+                        }
+                        tls.outputStream.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                        tls.outputStream.flush()
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        val realCfg = fakeCfg.copy(port = realFake.localPort)
+        check("прокси: HTTPS через VLESS работает", dev.warpscout.core.proxy.ProxyProbe.probeThrough(realCfg, 4000, targetTlsFactory = clientTls.socketFactory) != null)
+        realThread.join(4500)
+        realFake.close()
+
         // Рукав TCP на петле: SYN → SYN-ACK → push → соединение открыто, коннектор получил адрес.
         runTcpExitLoop()
     }
