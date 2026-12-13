@@ -7,7 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Native lifecycle smoke tests; these do not establish a REALITY connection to a server. */
+/** Native lifecycle and REALITY echo tests, using a disposable server started by CI. */
 @RunWith(AndroidJUnit4::class)
 class XrayRuntimeTest {
     // Public test vector only; the server is deliberately unreachable.
@@ -20,6 +20,32 @@ class XrayRuntimeTest {
         assertFalse(XrayLinks.isRealityLink("$link\n$link"))
         assertEquals("vless", XrayLinks.outbound(link).getString("protocol"))
         assertTrue(runCatching { XrayLinks.outbound(link.replace("pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "pbk=invalid")) }.isFailure)
+    }
+
+    /** A CI-only server on the emulator host exercises an actual REALITY handshake and echo. */
+    @Test fun realityCarriesTrafficToControlledServer() {
+        val testLink = "vless://01234567-89ab-cdef-0123-456789abcdef@10.0.2.2:18444" +
+            "?encryption=none&security=reality&sni=example.com&fp=chrome" +
+            "&pbk=qYS_2KE-GDN_3I5P3rPgyP-A0RzGdo0ngoEBEJbgv14&sid=abcd&flow=xtls-rprx-vision"
+        val protected = java.util.concurrent.atomic.AtomicInteger()
+        val session = XrayRuntime.start(mapOf("real" to testLink)) { protected.incrementAndGet(); true }
+        try {
+            val endpoint = session.endpoints.getValue("real")
+            val socket = dev.warpscout.core.proxy.LocalSocks.connect(endpoint.port, endpoint.username,
+                endpoint.password, byteArrayOf(127, 0, 0, 1), 18181, 10000)
+            socket.use {
+                it.soTimeout = 12000
+                val message = "REALITY through Xray".toByteArray(Charsets.UTF_8)
+                it.getOutputStream().write(message)
+                it.getOutputStream().flush()
+                val received = ByteArray(message.size)
+                java.io.DataInputStream(it.getInputStream()).readFully(received)
+                assertArrayEquals(message, received)
+                assertTrue("Xray must ask to protect its outbound socket", protected.get() > 0)
+            }
+        } finally {
+            assertTrue(XrayRuntime.stop(session))
+        }
     }
 
     @Test fun startsAnAuthenticatedListenerAndStopsIt() {

@@ -77,6 +77,29 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Start isolated REALITY test server
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v26.11.9 --repo XTLS/Xray-core --pattern Xray-linux-64.zip --dir /tmp
+          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  /tmp/Xray-linux-64.zip' | sha256sum --check
+          unzip -q /tmp/Xray-linux-64.zip xray -d /tmp/xray-test
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/xray-fixture.key -out /tmp/xray-fixture.crt -days 1 -subj '/CN=example.com' >/dev/null 2>&1
+          cat > /tmp/xray-test/server.json <<'JSON'
+          {"log":{"loglevel":"warning"},"inbounds":[{"listen":"0.0.0.0","port":18444,"protocol":"vless","settings":{"clients":[{"id":"01234567-89ab-cdef-0123-456789abcdef","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"dest":"127.0.0.1:18443","serverNames":["example.com"],"privateKey":"8JlHFJfHdmVsUlS5lVy5Z11sndhWVELmlbwTTYAWdGs","shortIds":["abcd"]}}}],"outbounds":[{"protocol":"freedom"}]}
+          JSON
+          python3 tools/xray_reality_fixture.py >/tmp/xray-fixture.log 2>&1 &
+          /tmp/xray-test/xray run -config /tmp/xray-test/server.json >/tmp/xray-server.log 2>&1 &
+          python3 - <<'PY'
+          import socket,time
+          for port in (18181,18443,18444):
+              for _ in range(100):
+                  try:
+                      with socket.create_connection(('127.0.0.1',port),timeout=.1): break
+                  except OSError: time.sleep(.1)
+              else: raise SystemExit(f'fixture port {port} unavailable')
+          PY
       - name: Native Xray lifecycle on Android
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -94,8 +117,22 @@ jobs:
           cases = [c for root in suites for c in root.iter('testcase') if c.get('classname', '').endswith('XrayRuntimeTest')]
           failed = [c for c in cases if c.find('failure') is not None or c.find('error') is not None or c.find('skipped') is not None]
           print(f'::notice title=Xray Android::Executed {len(cases)} lifecycle tests, failures or skips {len(failed)}')
-          if len(cases) != 2 or failed:
+          if len(cases) != 3 or failed:
               raise SystemExit('Xray native tests did not complete successfully')
+          PY
+      - name: Test diagnostics
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob,os,xml.etree.ElementTree as ET
+          for p in ['/tmp/xray-server.log','/tmp/xray-fixture.log']:
+              if os.path.exists(p):
+                  for line in open(p,errors='replace').read().splitlines()[-15:]:
+                      print('::warning title=Xray fixture::'+line.replace('%','%25').replace('\r',' '))
+          for p in glob.glob('app/build/outputs/androidTest-results/connected/**/TEST-*.xml', recursive=True):
+              for case in ET.parse(p).getroot().iter('testcase'):
+                  for error in list(case.findall('failure')) + list(case.findall('error')):
+                      print('::error title=Xray Android test::'+(case.get('name','')+': '+error.get('message','')).replace('%','%25').replace('\n',' '))
           PY
       - uses: actions/upload-artifact@v4
         if: always()
