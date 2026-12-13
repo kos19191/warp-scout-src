@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      xray_smoke:
+        description: "Проверить нативный Xray на эмуляторе Android"
+        type: boolean
+        default: false
       publish_release:
         description: "Опубликовать оба APK в GitHub Release"
         type: boolean
@@ -50,6 +54,40 @@ permissions:
   pull-requests: write
 
 jobs:
+  xray-android-smoke:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.xray_smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Native Xray lifecycle on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: ./gradlew --no-daemon :app:connectedTunnelDebugAndroidTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-android-test-report
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+          if-no-files-found: ignore
+
   core:
     name: "Ядро: самопроверка + интеграция с фейковым эндпоинтом"
     # Восстановление релизов и отдельные сборки стабильных фиксов не требуют основной бета-сборки.
