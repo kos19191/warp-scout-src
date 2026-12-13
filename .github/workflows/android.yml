@@ -107,7 +107,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: ./gradlew --no-daemon :app:connectedTunnelDebugAndroidTest
+          script: bash -c 'set -o pipefail; ./gradlew --no-daemon :app:connectedTunnelDebugAndroidTest 2>&1 | tee /tmp/xray-android-gradle.log'
       - name: Verify native tests actually ran
         run: |
           python3 - <<'PY'
@@ -125,7 +125,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import glob,os,xml.etree.ElementTree as ET
-          for p in ['/tmp/xray-server.log','/tmp/xray-fixture.log']:
+          for p in ['/tmp/xray-server.log','/tmp/xray-fixture.log','/tmp/xray-android-gradle.log']:
               if os.path.exists(p):
                   for line in open(p,errors='replace').read().splitlines()[-60:]:
                       print('::warning title=Xray fixture::'+line.replace('%','%25').replace('\r',' '))
