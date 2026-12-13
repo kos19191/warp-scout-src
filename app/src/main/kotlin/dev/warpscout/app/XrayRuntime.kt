@@ -1,0 +1,116 @@
+package dev.warpscout.app
+
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.security.SecureRandom
+import libXray.DialerController
+import libXray.LibXray
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Process-wide Xray instance. Callers own sessions by token and must stop them when their VPN
+ * session ends. A failed start never returns endpoints. No credentials or native errors are logged.
+ * This is infrastructure only; it is not yet connected to the VPN dispatcher or search UI.
+ */
+object XrayRuntime {
+    data class Endpoint(val port: Int, val username: String, val password: String)
+    class Session internal constructor(internal val token: Any, val endpoints: Map<String, Endpoint>)
+
+    private val lock = Any()
+    private var active: Any? = null
+    private val denyController = object : DialerController {
+        override fun protectFd(fd: Long): Boolean = false
+    }
+
+    /** Each key is a profile id, each value a VLESS/REALITY share link. */
+    fun start(links: Map<String, String>, protect: (Int) -> Boolean): Session = synchronized(lock) {
+        require(links.isNotEmpty() && links.size <= 16 && links.keys.none { it.isBlank() })
+        check(active == null) { "Xray уже занят другой сессией" }
+        val state = request("getXrayState", JSONObject())
+        check(state.optBoolean("success", false) && state.optJSONObject("data")?.optBoolean("running", true) == false) {
+            "Xray занят или его состояние неизвестно"
+        }
+        val reservations = ArrayList<ServerSocket>()
+        var controllerInstalled = false
+        try {
+            val endpoints = LinkedHashMap<String, Endpoint>()
+            val inbounds = JSONArray()
+            val outbounds = JSONArray()
+            val rules = JSONArray()
+            links.entries.forEachIndexed { i, (id, link) ->
+                val outbound = XrayLinks.outbound(link)
+                val reservation = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+                reservations.add(reservation)
+                val endpoint = Endpoint(reservation.localPort, randomSecret(), randomSecret())
+                endpoints[id] = endpoint
+                val inputTag = "in-$i"
+                val outputTag = "out-$i"
+                outbound.put("tag", outputTag)
+                outbounds.put(outbound)
+                inbounds.put(JSONObject().put("tag", inputTag).put("listen", "127.0.0.1")
+                    .put("port", endpoint.port).put("protocol", "socks")
+                    .put("settings", JSONObject().put("auth", "password").put("udp", false)
+                        .put("accounts", JSONArray().put(JSONObject().put("user", endpoint.username).put("pass", endpoint.password)))))
+                rules.put(JSONObject().put("type", "field").put("inboundTag", JSONArray().put(inputTag)).put("outboundTag", outputTag))
+            }
+            val config = JSONObject().put("log", JSONObject().put("loglevel", "none"))
+                .put("inbounds", inbounds).put("outbounds", outbounds)
+                .put("routing", JSONObject().put("rules", rules))
+            val controller = object : DialerController {
+                override fun protectFd(fd: Long): Boolean =
+                    fd >= 0 && fd <= Int.MAX_VALUE && runCatching { protect(fd.toInt()) }.getOrDefault(false)
+            }
+            LibXray.registerDialerController(controller)
+            controllerInstalled = true
+            LibXray.setDNS(controller, "1.1.1.1:53")
+            // Xray binds the ports itself; a competing process may take one in this interval.
+            // A bind failure aborts the whole session and callers must keep traffic blocked.
+            // Credentials restrict use of a running Xray listener, but do not authenticate a
+            // different process impersonating a stopped server.
+            reservations.forEach { it.close() }
+            val payload = JSONObject().put("xrayJson", config.toString())
+            if (!invoke("runXray", payload)) throw IOException("Не удалось запустить Xray")
+            val token = Any()
+            active = token
+            Session(token, endpoints.toMap())
+        } catch (_: Throwable) {
+            if (controllerInstalled) {
+                runCatching { LibXray.resetDNS() }
+                runCatching { LibXray.registerDialerController(denyController) }
+            }
+            throw IOException("Не удалось подготовить Xray")
+        } finally {
+            reservations.forEach { runCatching { it.close() } }
+        }
+    }
+
+    /** A stale session cannot stop a newer one. */
+    fun stop(session: Session): Boolean = synchronized(lock) {
+        if (active !== session.token) return@synchronized false
+        try {
+            // Keep the token if stop fails: do not start another core in an unknown state.
+            val stopped = invoke("stopXray", JSONObject())
+            if (stopped) active = null
+            stopped
+        } finally {
+            runCatching { LibXray.resetDNS() }
+            LibXray.registerDialerController(denyController)
+        }
+    }
+
+    private fun randomSecret(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    private fun invoke(method: String, payload: JSONObject): Boolean =
+        request(method, payload).optBoolean("success", false)
+
+    private fun request(method: String, payload: JSONObject): JSONObject {
+        val req = JSONObject().put("apiVersion", 3).put("method", method).put("payload", payload)
+        return JSONObject(LibXray.invoke(req.toString()))
+    }
+}
