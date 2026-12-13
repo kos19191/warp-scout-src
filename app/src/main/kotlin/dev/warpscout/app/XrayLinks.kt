@@ -10,7 +10,8 @@ object XrayLinks {
     /** This first integration is deliberately limited to VLESS/REALITY. */
     fun isRealityLink(text: String): Boolean {
         val raw = text.trim()
-        if (!raw.startsWith("vless://", ignoreCase = true)) return false
+        // One profile per request: libXray's converter also accepts subscription lists.
+        if (raw.any { it.isWhitespace() } || !raw.startsWith("vless://", ignoreCase = true)) return false
         val query = raw.substringBefore('#').substringAfter('?', "").replace("&amp;", "&")
         return query.split('&').any { item ->
             item.substringBefore('=').equals("security", ignoreCase = true) &&

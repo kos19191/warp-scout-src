@@ -22,6 +22,30 @@ object ProxyFetch {
         val reasons: Map<String, Int>,
     )
 
+    /**
+     * REALITY-ссылки сохраняем целиком: параметры flow, public key и short ID нельзя
+     * восстановить из ограниченного Config. Это только извлечение, не проверка работы.
+     * Вызвавший код обязан проверить ссылку Xray и проверить соединение до сохранения
+     * автоматически найденного профиля.
+     */
+    fun realityLinks(body: String): List<String> {
+        val result = LinkedHashSet<String>()
+        for (line in decodeIfBase64(body).lineSequence()) {
+            val clean = line.trim().removePrefix("\uFEFF")
+            if (clean.startsWith("#") || clean.startsWith("//")) continue
+            for (token in clean.split(Regex("\\s+"))) {
+                val value = token.replace("&amp;", "&")
+                if (!value.startsWith("vless://", ignoreCase = true)) continue
+                val query = value.substringBefore('#').substringAfter('?', "")
+                if (query.split('&').any {
+                        it.substringBefore('=').equals("security", ignoreCase = true) &&
+                            it.substringAfter('=', "").equals("reality", ignoreCase = true)
+                    }) result.add(value)
+            }
+        }
+        return result.toList()
+    }
+
     /** Разобрать тело подписки: plain-текст или base64-блоб построчного списка. */
     fun parseSubscriptionBody(body: String): Parsed {
         val text = decodeIfBase64(body)

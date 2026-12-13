@@ -2384,6 +2384,14 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("подписка base64: подошли", parsedBlob.configs.size, 2)
         check("подписка base64: имена", parsedBlob.configs.map { it.name } == listOf("B1", "B2"))
         check("подписка: сводка", "подошли 2" in dev.warpscout.core.proxy.ProxyFetch.summary(parsed))
+        val reality = "vless://01234567-89ab-cdef-0123-456789abcdef@c.example.com:443?security=reality&pbk=k&sid=aa&flow=xtls-rprx-vision#test"
+        val realityBody = "# комментарий\n" + reality.replace("&", "&amp;") + "\n" + reality + "\n" +
+            "vless://id@x:443?security=tls#reality\n" + "trojan://x@y:443?security=reality"
+        val realityFound = dev.warpscout.core.proxy.ProxyFetch.realityLinks(realityBody)
+        check("подписка REALITY: параметры сохранены и дубликат убран", realityFound == listOf(reality))
+        val realityBlob = java.util.Base64.getUrlEncoder().encodeToString(realityBody.toByteArray(Charsets.UTF_8))
+        check("подписка REALITY: base64url", dev.warpscout.core.proxy.ProxyFetch.realityLinks(realityBlob) == realityFound)
+        check("подписка REALITY: пустая подборка", dev.warpscout.core.proxy.ProxyFetch.realityLinks("пусто").isEmpty())
 
         // Проверка живости: локальный сервер отвечает, закрытый порт — нет.
         val srv = java.net.ServerSocket(0)
