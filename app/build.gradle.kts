@@ -137,6 +137,9 @@ android {
     }
 
     packaging {
+        // Compress native libraries in the download. Android extracts the matching ABI on install;
+        // this reduces APK transfer size, not necessarily installed storage usage.
+        jniLibs.useLegacyPackaging = true
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         resources.excludes += "/META-INF/DEPENDENCIES"
         resources.excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
