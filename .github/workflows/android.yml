@@ -77,6 +77,10 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Compile instrumented tests before starting emulator
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelDebug :app:assembleTunnelDebugAndroidTest 2>&1 | tee /tmp/xray-android-gradle.log
       - name: Start isolated REALITY test server
         env:
           GH_TOKEN: ${{ github.token }}
