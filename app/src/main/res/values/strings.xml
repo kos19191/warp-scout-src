@@ -1476,4 +1476,7 @@ TELEGRAM
     <string name="reserve_search_no_supported">Списки скачаны, но подходящих серверов в них нет.</string>
     <string name="reserve_search_none_verified">Проверено серверов: %1$d. Ни один не прошёл проверку. Попробуйте позже.</string>
     <string name="reserve_search_error">Поиск не удался. Проверьте интернет и попробуйте снова.</string>
+    <string name="reserve_empty_link">Сначала вставьте ссылку или конфигурацию.</string>
+    <string name="reserve_save_failed">Не удалось записать профиль на устройство. Попробуйте ещё раз.</string>
+    <string name="reserve_link_error">Ссылка не сохранена: %1$s\nПока поддерживаются VLESS по TCP с TLS или без шифрования и Trojan с TLS. REALITY, Vision, WebSocket и gRPC пока не поддерживаются.</string>
 </resources>

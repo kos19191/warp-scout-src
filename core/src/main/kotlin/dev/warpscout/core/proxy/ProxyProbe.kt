@@ -52,7 +52,7 @@ object ProxyProbe {
 
     /** HTTPS-проверка через реальный VLESS/Trojan CONNECT, а не только открытого порта.
      * Проверяем сертификат контрольного сайта независимо от allowInsecure прокси.
-     * Для проверки используется публичный Cloudflare DNS IP и HTTPS-запрос к cloudflare.com.
+     * Для проверки используется IPv4 сайта cloudflare.com и HTTPS-запрос к нему.
      */
     fun probeThrough(cfg: ProxyLink.Config, timeoutMs: Int,
         socketFactory: () -> Socket = { Socket() },
@@ -83,7 +83,9 @@ object ProxyProbe {
                 }
             } else raw
             proxy.use { socket ->
-                val address = byteArrayOf(1, 1, 1, 1)
+                // Адрес должен принадлежать именно cloudflare.com: 1.1.1.1 — это DNS,
+                // а не адрес сайта, и проверка могла ошибочно отклонить рабочий прокси.
+                val address = byteArrayOf(104, 16, 132.toByte(), 229.toByte())
                 val request = when (cfg.proto) {
                     ProxyLink.Proto.VLESS -> ProxyProto.vlessRequest(cfg.secret, address, 443)
                     ProxyLink.Proto.TROJAN -> ProxyProto.trojanRequest(cfg.secret, address, 443)
@@ -184,6 +186,7 @@ object ProxyProbe {
         parallelism: Int = 12,
         socketFactory: () -> Socket = { Socket() },
         resolve: (String) -> java.net.InetAddress = { java.net.InetAddress.getByName(it) },
+        progress: Progress? = null,
     ): List<Pair<ProxyLink.Config, Long>> {
         if (candidates.isEmpty() || limit <= 0) return emptyList()
         val queue = ConcurrentLinkedQueue(candidates)
@@ -195,6 +198,10 @@ object ProxyProbe {
                 while (!stop.get()) {
                     val cfg = queue.poll() ?: break
                     val ms = probeThrough(cfg, perTimeoutMs, socketFactory, resolve)
+                    progress?.tried?.incrementAndGet()
+                    if (ms != null) {
+                        progress?.ok?.incrementAndGet()
+                    }
                     if (ms != null) {
                         alive += cfg to ms
                         // Хватит для выбора: дальше не долбим чужие серверы.

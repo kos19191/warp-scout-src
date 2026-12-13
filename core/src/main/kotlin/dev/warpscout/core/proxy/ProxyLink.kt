@@ -54,21 +54,22 @@ object ProxyLink {
 
     /** Текст похож на прокси-ссылку (любую, даже неподдерживаемую) — тогда WG-разбор не пробуем. */
     fun looksLike(text: String): Boolean {
-        val t = text.trim()
-        return t.startsWith("vless://") || t.startsWith("trojan://") ||
-            t.startsWith("hysteria2://") || t.startsWith("hy2://") || t.startsWith("tuic://") ||
-            t.startsWith("ss://")
+        val t = text.trim().removePrefix("\uFEFF")
+        return listOf("vless://", "trojan://", "hysteria2://", "hy2://", "tuic://", "ss://")
+            .any { t.startsWith(it, ignoreCase = true) }
     }
 
     fun parse(text: String): Result {
-        val t = text.trim()
+        val clean = text.trim().removePrefix("\uFEFF")
+        val sep = clean.indexOf("://")
+        val t = if (sep >= 0) clean.substring(0, sep).lowercase() + clean.substring(sep) else clean
         return when {
             t.startsWith("vless://") -> parseVless(t)
             t.startsWith("trojan://") -> parseTrojan(t)
             t.startsWith("hysteria2://") || t.startsWith("hy2://") || t.startsWith("tuic://") ->
-                Result.Bad("это QUIC/UDP-протокол — под белым списком он мёртв, добавлять не стали")
+                Result.Bad("QUIC/UDP пока не поддерживается")
             t.startsWith("ss://") ->
-                Result.Bad("Shadowsocks пока не поддерживается (это не TLS-маскировка)")
+                Result.Bad("Shadowsocks пока не поддерживается")
             else -> Result.Bad("неизвестная ссылка: ждём vless:// или trojan://")
         }
     }
@@ -93,7 +94,9 @@ object ProxyLink {
         val at = rest.lastIndexOf('@')
         if (at < 0) return null
         val user = urlDecode(rest.substring(0, at))
-        val hostPort = rest.substring(at + 1)
+        // Стандартная запись URI допускает пустой путь «/» перед ? или #.
+        // Непустой путь пока не поддерживается: его нельзя молча отбросить.
+        val hostPort = rest.substring(at + 1).removeSuffix("/")
         val host: String
         val port: Int
         if (hostPort.startsWith("[")) {
@@ -129,6 +132,10 @@ object ProxyLink {
             return "транспорт «$net» пока не поддерживается — только голый TCP (этап 2)"
         }
         // mode=gun — это gRPC без явного type=grpc (так пишут часть подборок).
+        val headerType = u.query["headerType"].orEmpty()
+        if (headerType.isNotEmpty() && !headerType.equals("none", ignoreCase = true)) {
+            return "маскировка «$headerType» пока не поддерживается"
+        }
         if (u.query["mode"] == "gun") {
             return "транспорт «grpc» пока не поддерживается — только голый TCP (этап 2)"
         }
@@ -190,5 +197,5 @@ object ProxyLink {
         )
     }
 
-    private val VLESS_UUID = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    private val VLESS_UUID = Regex("^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
 }

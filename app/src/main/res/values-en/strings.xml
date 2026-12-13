@@ -1412,4 +1412,7 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="reserve_search_no_supported">Lists downloaded, but they contain no supported servers.</string>
     <string name="reserve_search_none_verified">Checked %1$d servers; none passed the connection test. Try again later.</string>
     <string name="reserve_search_error">Search failed. Check the connection and try again.</string>
+    <string name="reserve_empty_link">Paste a link or configuration first.</string>
+    <string name="reserve_save_failed">Could not save the profile on this device. Please try again.</string>
+    <string name="reserve_link_error">The link was not saved: %1$s\nOnly VLESS over TCP with TLS or without encryption and Trojan over TLS are supported. REALITY, Vision, WebSocket and gRPC are not yet supported.</string>
 </resources>

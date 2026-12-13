@@ -9139,8 +9139,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 if (candidates.isNotEmpty()) runOnUiThread {
                     progress(getString(R.string.reserve_search_checking, candidates.size))
                 }
+                val probeProgress = dev.warpscout.core.proxy.ProxyProbe.Progress()
                 val best = dev.warpscout.core.proxy.ProxyProbe.probeBest(candidates, limit = 5, perTimeoutMs = 3500,
-                    socketFactory = { network.socketFactory.createSocket() }, resolve = { network.getByName(it) })
+                    socketFactory = { network.socketFactory.createSocket() }, resolve = { network.getByName(it) },
+                    progress = probeProgress)
                 runOnUiThread {
                     val added = best.map { (cfg, ms) ->
                         CustomExitConfigs.add(this, getString(R.string.reserve_auto_name, cfg.host, ms), CustomExitSubs.renderLink(cfg))
@@ -9149,7 +9151,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                         added.isNotEmpty() -> getString(R.string.reserve_auto_done, added.size)
                         downloads == 0 -> getString(R.string.reserve_search_sources_failed)
                         candidates.isEmpty() -> getString(R.string.reserve_search_no_supported)
-                        else -> getString(R.string.reserve_search_none_verified, candidates.size)
+                        else -> getString(R.string.reserve_search_none_verified, probeProgress.tried.get())
                     }
                     TunnelDebug.stage("автопоиск: $message")
                     finish(added, message)
@@ -9176,6 +9178,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         box.addView(input, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val errorText = android.widget.TextView(this).apply {
+            setTextColor(col(R.color.check_fail))
+            visibility = View.GONE
+            setPadding(0, dp(8f), 0, dp(8f))
+        }
+        box.addView(errorText)
         val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle(R.string.reserve_add_link)
             .setView(box)
@@ -9190,7 +9198,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 if (clip.isNotBlank()) input.setText(clip.trim())
             }
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                if (addReserveText(input.text?.toString().orEmpty())) {
+                errorText.visibility = View.GONE
+                if (addReserveText(input.text?.toString().orEmpty()) { message ->
+                    errorText.text = message
+                    errorText.visibility = View.VISIBLE
+                }) {
                     dialog.dismiss()
                     changed()
                 }
@@ -9203,29 +9215,40 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * Добавить профиль из текста (ссылка vless/trojan или WG-конфиг). Возвращает true при успехе;
      * причина отказа показывается баннером.
      */
-    private fun addReserveText(raw: String): Boolean {
+    private fun addReserveText(raw: String, onError: (String) -> Unit): Boolean {
         val text = raw.replace("\uFEFF", "").trim()
-        if (text.isEmpty()) return false
+        if (text.isEmpty()) {
+            onError(getString(R.string.reserve_empty_link))
+            return false
+        }
         if (dev.warpscout.core.proxy.ProxyLink.looksLike(text)) {
             return when (val r = dev.warpscout.core.proxy.ProxyLink.parse(text)) {
                 is dev.warpscout.core.proxy.ProxyLink.Result.Ok -> {
                     val entry = CustomExitConfigs.add(this, r.cfg.name.ifBlank { r.cfg.describe() }, text)
+                    if (CustomExitConfigs.load(this).none { it.id == entry.id && it.config == text }) {
+                        onError(getString(R.string.reserve_save_failed))
+                        return false
+                    }
                     TunnelDebug.stage("резервный выход: добавлен по ссылке — ${r.cfg.describe()}")
                     banner(getString(R.string.custom_exit_added) + ": " + entry.name)
                     true
                 }
                 is dev.warpscout.core.proxy.ProxyLink.Result.Bad -> {
-                    banner(getString(R.string.custom_exit_invalid) + ": " + r.why, error = true)
+                    onError(getString(R.string.reserve_link_error, r.why))
                     false
                 }
             }
         }
         val parsed = runCatching { WgConf.toWarpConfig("Свой выход", text) }.getOrNull()
         if (parsed == null || ProtonFree.isProton(text)) {
-            banner(getString(R.string.reserve_invalid_link), error = true)
+            onError(getString(R.string.reserve_invalid_link))
             return false
         }
         val entry = CustomExitConfigs.add(this, parsed.endpoint.render(), text)
+        if (CustomExitConfigs.load(this).none { it.id == entry.id && it.config == text }) {
+            onError(getString(R.string.reserve_save_failed))
+            return false
+        }
         TunnelDebug.stage("резервный выход: добавлен WG — ${parsed.endpoint.render()}")
         banner(getString(R.string.custom_exit_added) + ": " + entry.name)
         return true

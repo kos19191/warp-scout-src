@@ -2296,6 +2296,13 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             expect("vless: имя из #", c.name, "My exit")
             expect("vless: uuid", c.secret, "01234567-89ab-cdef-0123-456789abcdef")
         }
+        check("vless: верхний регистр и пустой путь", dev.warpscout.core.proxy.ProxyLink.parse(
+            "VLESS://01234567-89ab-cdef-0123-456789abcdef@example.com:443/?security=tls#Name"
+        ) is dev.warpscout.core.proxy.ProxyLink.Result.Ok)
+        check("vless: uuid без дефисов", dev.warpscout.core.proxy.ProxyLink.parse(
+            "vless://0123456789abcdef0123456789abcdef@example.com:443?security=none"
+        ) is dev.warpscout.core.proxy.ProxyLink.Result.Ok)
+        check("vless: заглавная схема распознаётся", dev.warpscout.core.proxy.ProxyLink.looksLike("VLESS://x"))
         val trojan = dev.warpscout.core.proxy.ProxyLink.parse("trojan://passw0rd@trojan.example.com:443#t")
         check("trojan разбирается", trojan is dev.warpscout.core.proxy.ProxyLink.Result.Ok, trojan.toString().take(80))
         (trojan as? dev.warpscout.core.proxy.ProxyLink.Result.Ok)?.cfg?.let { c ->
@@ -2309,6 +2316,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("flow=xtls отказ (этап 4)", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?flow=xtls-rprx-vision", "4"))
         check("ws отказ", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?type=ws&path=%2F", "ws"))
         check("grpc отказ", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?type=grpc", "grpc"))
+        check("tcp http-маскировка не выдаётся за простой tcp", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?headerType=http", "http"))
         check("hy2 отказ (UDP мёртв)", rejected("hysteria2://pw@x:443/", "UDP") || rejected("hysteria2://pw@x:443/", "белом списк"))
         check("tuic отказ", rejected("tuic://01234567-89ab-cdef-0123-456789abcdef:pw@x:443", "UDP") || rejected("tuic://01234567-89ab-cdef-0123-456789abcdef:pw@x:443", "белом списк"))
         check("ss отказ", rejected("ss://YWVzLTI1Ni1nY206cHc=@x:8388", "поддерживается"))
@@ -2393,6 +2401,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         // ждёт ClientHello и возвращает мусор вместо TLS. Такой сервер нельзя предлагать.
         val fakeProxy = java.net.ServerSocket(0)
         val receivedHello = java.util.concurrent.atomic.AtomicBoolean(false)
+        val receivedSiteAddress = java.util.concurrent.atomic.AtomicBoolean(false)
         val fakeThread = Thread {
             runCatching {
                 fakeProxy.accept().use { client ->
@@ -2400,6 +2409,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                     val input = java.io.DataInputStream(client.getInputStream())
                     val header = ByteArray(26)
                     input.readFully(header)
+                    receivedSiteAddress.set(header.copyOfRange(22, 26).contentEquals(byteArrayOf(104, 16, 132.toByte(), 229.toByte())))
                     receivedHello.set(input.read() == 0x16)
                     client.getOutputStream().write(byteArrayOf(0, 0, 1, 2, 3, 4, 5))
                 }
@@ -2410,6 +2420,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         fakeThread.join(2500)
         fakeProxy.close()
         check("прокси: ClientHello отправлен до заголовка ответа VLESS", receivedHello.get())
+        check("прокси: запрос направлен на адрес проверяемого сайта", receivedSiteAddress.get())
 
         // Полный путь HTTPS через локальный VLESS: тестовый сертификат предназначен только для
         // этой самопроверки, в обычной проверке используется системное хранилище доверия.
