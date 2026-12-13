@@ -24,6 +24,7 @@ android {
         applicationId = "dev.warpscout.app"
         minSdk = 26
         targetSdk = 35
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 1.10.52.12: отзыв VPN называет виновника — различает «разрешение снято в настройках» и
         // «слот перехвачен извне» и перечисляет VPN-приложения на телефоне по имени.
         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
@@ -156,6 +157,8 @@ android {
 dependencies {
     implementation(project(":core"))
     implementation(libXrayAar)
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     // OkHttp убран в 1.10.52.9: он нужен был только MASQUE H2/TCP, а тот выключен в beta4-10.44
     // (сеть режет TLS до Cloudflare), а в 52.9 его закомментированные файлы удалены из дерева —
     // они остались в истории git. Минус ~1,5–2 МБ в APK.
