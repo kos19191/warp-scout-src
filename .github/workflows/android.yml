@@ -522,8 +522,10 @@ jobs:
   # пуш в main релиз не создаёт, чтобы не плодить «latest-preview»-черновики.
   release:
     name: "APK → GitHub Release"
-    needs: [core, apk]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true')
+    needs: [core, apk, xray-android-smoke]
+    # A requested native test must pass before a beta is published; skipped smoke tests do not
+    # prevent unrelated existing release workflows, but are never reported as passing.
+    if: always() && needs.core.result == 'success' && needs.apk.result == 'success' && (github.event.inputs.xray_smoke != 'true' || needs.xray-android-smoke.result == 'success') && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
