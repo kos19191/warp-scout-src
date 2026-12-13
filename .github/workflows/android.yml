@@ -64,7 +64,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: Android SDK 35
+        run: |
+          yes | sdkmanager --licenses > /tmp/xray-sdk-licenses.log 2>&1 || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" > /tmp/xray-sdk-install.log 2>&1 || { tail -20 /tmp/xray-sdk-install.log; exit 1; }
       - uses: gradle/actions/setup-gradle@v4
       - name: Enable KVM
         run: |
