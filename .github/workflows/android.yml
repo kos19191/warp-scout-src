@@ -87,7 +87,7 @@ jobs:
           unzip -q /tmp/Xray-linux-64.zip xray -d /tmp/xray-test
           openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/xray-fixture.key -out /tmp/xray-fixture.crt -days 1 -subj '/CN=example.com' >/dev/null 2>&1
           cat > /tmp/xray-test/server.json <<'JSON'
-          {"log":{"loglevel":"info"},"inbounds":[{"listen":"0.0.0.0","port":18444,"protocol":"vless","settings":{"clients":[{"id":"01234567-89ab-cdef-0123-456789abcdef","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"dest":"127.0.0.1:18443","serverNames":["example.com"],"privateKey":"8JlHFJfHdmVsUlS5lVy5Z11sndhWVELmlbwTTYAWdGs","shortIds":["abcd"]}}}],"outbounds":[{"protocol":"freedom"}]}
+          {"log":{"loglevel":"info"},"inbounds":[{"listen":"0.0.0.0","port":18444,"protocol":"vless","settings":{"clients":[{"id":"01234567-89ab-cdef-0123-456789abcdef","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"show":true,"dest":"127.0.0.1:18443","serverNames":["example.com"],"privateKey":"8JlHFJfHdmVsUlS5lVy5Z11sndhWVELmlbwTTYAWdGs","shortIds":["abcd"]}}}],"outbounds":[{"protocol":"freedom"}]}
           JSON
           python3 tools/xray_reality_fixture.py >/tmp/xray-fixture.log 2>&1 &
           /tmp/xray-test/xray run -config /tmp/xray-test/server.json >/tmp/xray-server.log 2>&1 &
@@ -127,7 +127,7 @@ jobs:
           import glob,os,xml.etree.ElementTree as ET
           for p in ['/tmp/xray-server.log','/tmp/xray-fixture.log']:
               if os.path.exists(p):
-                  for line in open(p,errors='replace').read().splitlines()[-15:]:
+                  for line in open(p,errors='replace').read().splitlines()[-60:]:
                       print('::warning title=Xray fixture::'+line.replace('%','%25').replace('\r',' '))
           for p in glob.glob('app/build/outputs/androidTest-results/connected/**/TEST-*.xml', recursive=True):
               for case in ET.parse(p).getroot().iter('testcase'):
