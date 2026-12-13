@@ -67,7 +67,10 @@ jobs:
       - name: Android SDK 35
         run: |
           yes | sdkmanager --licenses > /tmp/xray-sdk-licenses.log 2>&1 || true
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" > /tmp/xray-sdk-install.log 2>&1 || { tail -20 /tmp/xray-sdk-install.log; exit 1; }
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" > /tmp/xray-sdk-install.log 2>&1 || {
+            while IFS= read -r line; do echo "::warning title=Android SDK::$line"; done < <(tail -15 /tmp/xray-sdk-install.log)
+          }
+          test -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms/android-35" || { echo '::error::Android 35 SDK missing'; exit 1; }
       - uses: gradle/actions/setup-gradle@v4
       - name: Enable KVM
         run: |
