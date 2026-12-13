@@ -29,7 +29,9 @@ object XrayRuntime {
         require(links.isNotEmpty() && links.size <= 16 && links.keys.none { it.isBlank() })
         check(active == null) { "Xray уже занят другой сессией" }
         val state = request("getXrayState", JSONObject())
-        check(state.optBoolean("success", false) && state.optJSONObject("data")?.optBoolean("running", true) == false) {
+        // running=false is omitted by the upstream Go JSON encoder (omitempty).
+        val stateData = state.optJSONObject("data")
+        check(state.optBoolean("success", false) && stateData != null && !stateData.optBoolean("running", false)) {
             "Xray занят или его состояние неизвестно"
         }
         val reservations = ArrayList<ServerSocket>()
