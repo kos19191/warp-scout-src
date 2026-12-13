@@ -32,6 +32,9 @@ def tls(client):
     try:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
+        # REALITY mirrors TLS handshake record sizes. Without ALPN, OpenSSL's encrypted
+        # extensions are shorter than the ones REALITY emits and the handshake fails.
+        context.set_alpn_protocols(['h2', 'http/1.1'])
         context.load_cert_chain('/tmp/xray-fixture.crt', '/tmp/xray-fixture.key')
         with context.wrap_socket(client, server_side=True) as stream:
             stream.settimeout(5)
