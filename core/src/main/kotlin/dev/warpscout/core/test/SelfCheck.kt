@@ -2499,8 +2499,58 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         realThread.join(4500)
         realFake.close()
 
+        localSocksChecks()
+
         // Рукав TCP на петле: SYN → SYN-ACK → push → соединение открыто, коннектор получил адрес.
         runTcpExitLoop()
+    }
+
+    /** Локальный SOCKS проверяет аутентификацию, точный адрес и обмен байтами. */
+    private fun localSocksChecks() {
+        val server = java.net.ServerSocket(0, 2, java.net.InetAddress.getByName("127.0.0.1"))
+        val headerOk = java.util.concurrent.atomic.AtomicBoolean(false)
+        val t = Thread {
+            runCatching {
+                server.accept().use { sock ->
+                    sock.soTimeout = 3000
+                    val inp = java.io.DataInputStream(sock.getInputStream())
+                    val out = sock.getOutputStream()
+                    val greeting = ByteArray(3); inp.readFully(greeting)
+                    check(greeting.contentEquals(byteArrayOf(5, 1, 2)))
+                    out.write(byteArrayOf(5, 2)); out.flush()
+                    check(inp.readUnsignedByte() == 1)
+                    val user = ByteArray(inp.readUnsignedByte()); inp.readFully(user)
+                    val pass = ByteArray(inp.readUnsignedByte()); inp.readFully(pass)
+                    check(String(user) == "user" && String(pass) == "pass")
+                    out.write(byteArrayOf(1, 0)); out.flush()
+                    val request = ByteArray(10); inp.readFully(request)
+                    headerOk.set(request.contentEquals(byteArrayOf(5, 1, 0, 1, 1, 2, 3, 4, 1, -69)))
+                    out.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 1)); out.flush()
+                    check(inp.readUnsignedByte() == 42)
+                    out.write(43); out.flush()
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        val reply = runCatching {
+            dev.warpscout.core.proxy.LocalSocks.connect(server.localPort, "user", "pass", byteArrayOf(1, 2, 3, 4), 443, 3000).use {
+                it.getOutputStream().write(42); it.getOutputStream().flush()
+                it.getInputStream().read()
+            }
+        }.getOrNull()
+        t.join(3500); server.close()
+        check("SOCKS: запрос и назначение", headerOk.get())
+        check("SOCKS: двусторонний обмен", reply == 43)
+
+        val rejectServer = java.net.ServerSocket(0, 2, java.net.InetAddress.getByName("127.0.0.1"))
+        val reject = Thread { runCatching { rejectServer.accept().use { sock ->
+            val input = java.io.DataInputStream(sock.getInputStream())
+            input.readFully(ByteArray(3))
+            sock.getOutputStream().write(byteArrayOf(5, -1)); sock.getOutputStream().flush()
+        } } }.apply { isDaemon = true; start() }
+        check("SOCKS: отказ аутентификации не пропускается", runCatching {
+            dev.warpscout.core.proxy.LocalSocks.connect(rejectServer.localPort, "user", "pass", byteArrayOf(1, 2, 3, 4), 443, 2000).close()
+        }.isFailure)
+        reject.join(2500); rejectServer.close()
     }
 
     /** Полный круг рукава на чистых пакетах: приложение ↔ свой конец TCP ↔ поток прокси. */
