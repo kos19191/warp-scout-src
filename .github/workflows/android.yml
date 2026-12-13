@@ -87,7 +87,7 @@ jobs:
           unzip -q /tmp/Xray-linux-64.zip xray -d /tmp/xray-test
           openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/xray-fixture.key -out /tmp/xray-fixture.crt -days 1 -subj '/CN=example.com' >/dev/null 2>&1
           cat > /tmp/xray-test/server.json <<'JSON'
-          {"log":{"loglevel":"warning"},"inbounds":[{"listen":"0.0.0.0","port":18444,"protocol":"vless","settings":{"clients":[{"id":"01234567-89ab-cdef-0123-456789abcdef","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"dest":"127.0.0.1:18443","serverNames":["example.com"],"privateKey":"8JlHFJfHdmVsUlS5lVy5Z11sndhWVELmlbwTTYAWdGs","shortIds":["abcd"]}}}],"outbounds":[{"protocol":"freedom"}]}
+          {"log":{"loglevel":"info"},"inbounds":[{"listen":"0.0.0.0","port":18444,"protocol":"vless","settings":{"clients":[{"id":"01234567-89ab-cdef-0123-456789abcdef","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"dest":"127.0.0.1:18443","serverNames":["example.com"],"privateKey":"8JlHFJfHdmVsUlS5lVy5Z11sndhWVELmlbwTTYAWdGs","shortIds":["abcd"]}}}],"outbounds":[{"protocol":"freedom"}]}
           JSON
           python3 tools/xray_reality_fixture.py >/tmp/xray-fixture.log 2>&1 &
           /tmp/xray-test/xray run -config /tmp/xray-test/server.json >/tmp/xray-server.log 2>&1 &
@@ -132,7 +132,9 @@ jobs:
           for p in glob.glob('app/build/outputs/androidTest-results/connected/**/TEST-*.xml', recursive=True):
               for case in ET.parse(p).getroot().iter('testcase'):
                   for error in list(case.findall('failure')) + list(case.findall('error')):
-                      print('::error title=Xray Android test::'+(case.get('name','')+': '+error.get('message','')).replace('%','%25').replace('\n',' '))
+                      detail = (error.text or error.get('message','')).splitlines()
+                      for line in detail[:8]:
+                          print('::error title=Xray Android test::'+(case.get('name','')+': '+line).replace('%','%25').replace('\r',' '))
           PY
       - uses: actions/upload-artifact@v4
         if: always()
