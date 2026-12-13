@@ -85,6 +85,18 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: ./gradlew --no-daemon :app:connectedTunnelDebugAndroidTest
+      - name: Verify native tests actually ran
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          reports = glob.glob('app/build/outputs/androidTest-results/connected/**/TEST-*.xml', recursive=True)
+          suites = [ET.parse(p).getroot() for p in reports]
+          cases = [c for root in suites for c in root.iter('testcase') if c.get('classname', '').endswith('XrayRuntimeTest')]
+          failed = [c for c in cases if c.find('failure') is not None or c.find('error') is not None or c.find('skipped') is not None]
+          print(f'::notice title=Xray Android::Executed {len(cases)} lifecycle tests, failures or skips {len(failed)}')
+          if len(cases) != 2 or failed:
+              raise SystemExit('Xray native tests did not complete successfully')
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
