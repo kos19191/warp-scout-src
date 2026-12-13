@@ -3,6 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// libXray is downloaded from a pinned upstream release and SHA-256 checked.
+// Build artifacts remain under app/build and are not committed to the repository.
+val fetchLibXray by tasks.registering(Exec::class) {
+    workingDir(rootProject.projectDir)
+    commandLine("python3", "tools/fetch_libxray.py")
+    inputs.file(rootProject.file("tools/fetch_libxray.py"))
+    outputs.file(layout.buildDirectory.file("external/libXray.aar"))
+}
+val libXrayAar = files(layout.buildDirectory.file("external/libXray.aar")).builtBy(fetchLibXray)
+
 // Канал сборки задаётся отдельно от номера: 1.10.52.8 — именно бета.
 val betaChannel = true
 
@@ -142,6 +152,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(libXrayAar)
     // OkHttp убран в 1.10.52.9: он нужен был только MASQUE H2/TCP, а тот выключен в beta4-10.44
     // (сеть режет TLS до Cloudflare), а в 52.9 его закомментированные файлы удалены из дерева —
     // они остались в истории git. Минус ~1,5–2 МБ в APK.
