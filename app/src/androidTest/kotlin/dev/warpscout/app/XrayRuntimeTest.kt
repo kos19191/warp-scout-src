@@ -34,7 +34,8 @@ class XrayRuntimeTest {
             val socket = dev.warpscout.core.proxy.LocalSocks.connect(endpoint.port, endpoint.username,
                 endpoint.password, byteArrayOf(127, 0, 0, 1), 18181, 10000)
             socket.use {
-                it.soTimeout = 12000
+                // Xray probes its TLS camouflage target on startup; allow its initial detection.
+                it.soTimeout = 45000
                 val message = "REALITY through Xray".toByteArray(Charsets.UTF_8)
                 it.getOutputStream().write(message)
                 it.getOutputStream().flush()
