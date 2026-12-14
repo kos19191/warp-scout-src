@@ -1,0 +1,57 @@
+name: Publish 1.10.51.2
+on:
+  workflow_call:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare original APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p downloads out
+          gh release download v1.10.51 --pattern 'WilyScout-1.10.51-bugfix2.apk' --pattern 'WilyScout-1.10.51-bugfix.apk' --dir downloads
+          echo '0f140f2bdaf0f4c1aca2358518b3b0f163bee69efc346788815727c79560b19d  downloads/WilyScout-1.10.51-bugfix2.apk' | sha256sum --check
+          TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          candidate=downloads/WilyScout-1.10.51-bugfix2.apk
+          old=downloads/WilyScout-1.10.51-bugfix.apk
+          info() { "$TOOLS/aapt" dump badging "$1" | grep '^package:'; }
+          pkg() { info "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
+          ver() { info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
+          cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
+          [ "$(pkg "$candidate")" = 'dev.warpscout.app.tunnel' ]
+          [ "$(pkg "$candidate")" = "$(pkg "$old")" ]
+          [ "$(ver "$candidate")" -gt "$(ver "$old")" ]
+          signature=$(cert "$candidate")
+          [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
+          info "$candidate" | grep -F "versionName='1.10.51.2'"
+          cp "$candidate" out/WilyScout-1.10.51.2.apk
+          (cd out && sha256sum WilyScout-1.10.51.2.apk > SHA256SUMS.txt)
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          WilyScout 1.10.51.2 — обновление для стабильной версии WilyScout.
+
+          [Скачать WilyScout-1.10.51.2.apk](https://github.com/kos19191/warp-scout-src/releases/download/v1.10.51.2/WilyScout-1.10.51.2.apk). Устанавливается поверх стабильной 1.10.51, bugfix и 1.10.51.1; настройки сохраняются. Android попросит подтвердить установку.
+
+          Добавлен выбор собственного WireGuard/AmneziaWG-выхода для приложений и изменено обновление плитки в шторке; убраны указанные пояснения в туннелировании и на экране маршрута. Xray отсутствует.
+
+          Возможности собственных выходов и изменение плитки экспериментальные, проверки работоспособности не выполнялись. Для выбора выхода по приложениям нужен Android 10+, одновременно — не более трёх разных активных профилей. При удалённом или неверном профиле возможен переход на основной выход; защита от утечек не подтверждена. При частичных маршрутах и неизвестном владельце соединения нельзя гарантировать, что весь трафик приложения пойдёт через выбранный профиль.
+
+          APK совпадает с ранее выданным 1.10.51-bugfix2 (внутренняя версия 1.10.51.2, versionCode 253). Основой служит исходный коммит 5e8949e576e27c10a7b5c7a2427b9fdd124dec01 с патчем tools/stable51-draft/stable51.2.patch из коммита 2e5ab513b99dbdd07ef4ff973d1feeb37626cfe6. Автотесты не запускались.
+          NOTES
+          gh release create v1.10.51.2 --target 2e5ab513b99dbdd07ef4ff973d1feeb37626cfe6 --title 'WilyScout 1.10.51.2' --notes-file notes.md out/WilyScout-1.10.51.2.apk out/SHA256SUMS.txt
+          release_id=$(gh api "repos/$GH_REPO/releases/tags/v1.10.51.2" --jq .id)
+          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -f make_latest=true >/dev/null
