@@ -43,8 +43,20 @@ object XrayProbe {
                     return Result(true, "Получен HTTPS-ответ проверочного сайта через выбранную точку")
                 }
             }
-        } catch (_: Exception) {
-            return Result(false, "Не удалось пройти этап: $stage. Причина может быть в сети, сервере или приложении")
+        } catch (error: Exception) {
+            // Do not expose exception messages: they may contain addresses or credentials.
+            val kind = when (error) {
+                is java.net.SocketTimeoutException -> "превышено время ожидания"
+                is javax.net.ssl.SSLPeerUnverifiedException -> "не удалось подтвердить сертификат проверочного сайта"
+                is javax.net.ssl.SSLHandshakeException -> "ошибка TLS-рукопожатия или соединение закрыто"
+                is java.net.ConnectException -> "не удалось установить соединение"
+                is java.net.SocketException -> "ошибка или сброс соединения"
+                is java.io.EOFException -> "соединение закрылось до ответа"
+                is javax.net.ssl.SSLException -> "ошибка TLS"
+                is java.io.IOException -> "ошибка ввода-вывода"
+                else -> "ошибка приложения"
+            }
+            return Result(false, "Этап: $stage — $kind. Причина может быть в сети, сервере или приложении")
         } finally {
             session?.let { runCatching { XrayRuntime.stop(it) } }
         }
