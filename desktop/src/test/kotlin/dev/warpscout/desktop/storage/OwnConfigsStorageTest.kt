@@ -55,7 +55,8 @@ class OwnConfigsStorageTest {
         assertEquals(1, loaded.ownConfigs.size)
         assertEquals("ok", loaded.ownConfigs.first().id)
         assertEquals(5L, loaded.ownConfigs.first().addedAtMs)
-        assertEquals("Свой конфиг", loaded.ownConfigs.first().name.ifBlank { "Свой конфиг" })
+        // Имя сохраняется как есть: подстановка «Свой конфиг» — дело ввода, а не чтения файла.
+        assertEquals("Нормальный", loaded.ownConfigs.first().name)
     }
 
     @Test
