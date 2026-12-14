@@ -39,6 +39,7 @@ import dev.warpscout.core.tune.TuningSpec
 import dev.warpscout.desktop.storage.DesktopPoolMode
 import dev.warpscout.desktop.storage.DesktopSettings
 import dev.warpscout.desktop.storage.DesktopStore
+import dev.warpscout.desktop.storage.OwnConfig
 import dev.warpscout.desktop.storage.NetworkDpiProfile
 import dev.warpscout.desktop.storage.ShortlistEntry
 import dev.warpscout.desktop.storage.TuneCache
