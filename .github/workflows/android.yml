@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      unchecked_experiment:
+        description: "Только для черновика: собрать без тестов и проверок"
+        type: boolean
+        default: false
       xray_smoke:
         description: "Проверить нативный Xray на эмуляторе Android"
         type: boolean
@@ -152,7 +156,7 @@ jobs:
   core:
     name: "Ядро: самопроверка + интеграция с фейковым эндпоинтом"
     # Восстановление релизов и отдельные сборки стабильных фиксов не требуют основной бета-сборки.
-    if: (github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == '') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable50_vpnfix != 'true') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable51_bugfix != 'true')
+    if: (github.event_name != 'workflow_dispatch' || github.event.inputs.unchecked_experiment != 'true') && (github.event_name != 'workflow_dispatch' || github.event.inputs.restore_releases == '') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable50_vpnfix != 'true') && (github.event_name != 'workflow_dispatch' || github.event.inputs.stable51_bugfix != 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -353,6 +357,7 @@ jobs:
       # на следующей сборке создавался новый ключ, и обновление на телефоне переставало
       # ставиться. Теперь стабильность подписи проверяется прямо в логе сборки.
       - name: "Проверка ключа подписи"
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.unchecked_experiment != 'true'
         run: |
           set -o pipefail
           test -f app/debug.keystore || { echo "::error title=подпись::нет app/debug.keystore"; exit 1; }
@@ -371,6 +376,7 @@ jobs:
           fi
 
       - name: "Ресурсы и форматные строки (без SDK)"
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.unchecked_experiment != 'true'
         run: |
           set -o pipefail
           python3 tools/android_stub_check.py 2>&1 | tee /tmp/stubcheck.log
@@ -384,6 +390,7 @@ jobs:
           ./gradlew --no-daemon :app:assembleTunnelRelease 2>&1 | tee /tmp/apk.log
 
       - name: "Идентификатор APK: бета отдельно от стабильной версии"
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.unchecked_experiment != 'true'
         run: |
           set -euo pipefail
           AAPT2="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/aapt2"
@@ -406,6 +413,7 @@ jobs:
       # обновление «поверх» перестанет ставиться («Пакет конфликтует с существующим пакетом»),
       # поэтому сборка должна падать здесь, а не на телефоне.
       - name: "Подпись готовых APK = закреплённый ключ"
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.unchecked_experiment != 'true'
         run: |-
           set -o pipefail
           PINNED="76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0"
@@ -434,6 +442,7 @@ jobs:
       # разрешения ставить другие приложения. Проверяем итоговый манифест готовых APK (вместе с
       # библиотеками): таких разрешений там быть не должно. Полный список — в заметках сборки.
       - name: "Разрешения готовых APK: без установки приложений и без списка всех приложений"
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.unchecked_experiment != 'true'
         run: |-
           set -o pipefail
           AAPT2="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/aapt2"
@@ -529,7 +538,7 @@ jobs:
     needs: [core, apk, xray-android-smoke]
     # A requested native test must pass before a beta is published; skipped smoke tests do not
     # prevent unrelated existing release workflows, but are never reported as passing.
-    if: always() && needs.core.result == 'success' && needs.apk.result == 'success' && (github.event.inputs.xray_smoke != 'true' || needs.xray-android-smoke.result == 'success') && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'))
+    if: always() && (needs.core.result == 'success' || (github.event_name == 'workflow_dispatch' && github.event.inputs.unchecked_experiment == 'true' && github.event.inputs.release_draft == 'true' && needs.core.result == 'skipped')) && needs.apk.result == 'success' && (github.event.inputs.xray_smoke != 'true' || needs.xray-android-smoke.result == 'success') && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -569,6 +578,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ github.event.inputs.release_tag }}
           INPUT_DRAFT: ${{ github.event.inputs.release_draft }}
+          UNCHECKED: ${{ github.event.inputs.unchecked_experiment }}
           VERSION: ${{ steps.pack.outputs.version }}
           ASSET_SUFFIX: ${{ steps.pack.outputs.asset_suffix }}
         run: |
@@ -658,6 +668,10 @@ jobs:
               echo "Что в бете и как устроено — в [README](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md), раздел «Бета»."
               echo "Собрано автоматически из коммита \`${GITHUB_SHA:0:7}\`, прогон: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             } > notes.md
+          fi
+          if [ "$UNCHECKED" = "true" ]; then
+            { echo '**ЭКСПЕРИМЕНТ: тесты и проверки не запускались. Возможна утечка трафика и неработающее подключение.**'; echo; cat notes.md; } > notes-unchecked.md
+            mv notes-unchecked.md notes.md
           fi
           TITLE="WilyScout $VERSION"
           PRE=()

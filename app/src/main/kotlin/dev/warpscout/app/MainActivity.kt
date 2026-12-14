@@ -6094,7 +6094,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val updatedText = config.text?.toString()?.replace("\r\n", "\n")?.trim().orEmpty()
                 // Этап 2: прокси-ссылка тоже годится — проверяем её своим разбором (без «второго выхода»).
-                val proxyOk = if (dev.warpscout.core.proxy.ProxyLink.looksLike(updatedText)) {
+                val proxyOk = if (XrayLinks.isRealityLink(updatedText)) {
+                    if (runCatching { XrayLinks.outbound(updatedText) }.isFailure) {
+                        config.error = "Не удалось разобрать ссылку VLESS/REALITY"
+                        return@setOnClickListener
+                    }
+                    true
+                } else if (dev.warpscout.core.proxy.ProxyLink.looksLike(updatedText)) {
                     val r = dev.warpscout.core.proxy.ProxyLink.parse(updatedText)
                     if (r is dev.warpscout.core.proxy.ProxyLink.Result.Bad) {
                         config.error = getString(R.string.config_edit_invalid) + ": " + r.why
@@ -9221,6 +9227,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             onError(getString(R.string.reserve_empty_link))
             return false
         }
+        if (XrayLinks.isRealityLink(text)) {
+            if (runCatching { XrayLinks.outbound(text) }.isFailure) {
+                onError("Не удалось разобрать ссылку VLESS/REALITY")
+                return false
+            }
+            val name = runCatching { java.net.URLDecoder.decode(text.substringAfter('#', ""), "UTF-8") }
+                .getOrDefault("").trim().ifBlank { "VLESS REALITY" }
+            val entry = CustomExitConfigs.add(this, name, text)
+            if (CustomExitConfigs.load(this).none { it.id == entry.id && it.config == text }) {
+                onError(getString(R.string.reserve_save_failed))
+                return false
+            }
+            banner(getString(R.string.custom_exit_added) + ": " + entry.name)
+            return true
+        }
         if (dev.warpscout.core.proxy.ProxyLink.looksLike(text)) {
             return when (val r = dev.warpscout.core.proxy.ProxyLink.parse(text)) {
                 is dev.warpscout.core.proxy.ProxyLink.Result.Ok -> {
@@ -9905,6 +9926,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         } else source
         // Этап 2: прокси-ссылка (vless://trojan://) — тоже свой профиль, только это TCP-выход
         // приложений, а не кандидат во «второй выход».
+        if (XrayLinks.isRealityLink(config)) {
+            addReserveText(config) { message -> banner(message, error = true) }
+            return
+        }
         if (dev.warpscout.core.proxy.ProxyLink.looksLike(config)) {
             when (val r = dev.warpscout.core.proxy.ProxyLink.parse(config)) {
                 is dev.warpscout.core.proxy.ProxyLink.Result.Ok -> {

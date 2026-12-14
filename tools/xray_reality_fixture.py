@@ -8,6 +8,11 @@ import ssl
 import threading
 
 
+def log(message):
+    # The fixture handles disposable test data only. Never log packet contents.
+    print(message, flush=True)
+
+
 def serve(port, handler):
     with socket.socket() as server:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -19,13 +24,17 @@ def serve(port, handler):
 
 
 def echo(client):
+    log('echo: connected')
     try:
         with client:
             client.settimeout(10)
             while data := client.recv(65536):
+                log(f'echo: received {len(data)} bytes')
                 client.sendall(data)
-    except OSError:
-        pass
+    except OSError as error:
+        log(f'echo: {type(error).__name__}')
+    finally:
+        log('echo: closed')
 
 
 def tls(client):
@@ -37,9 +46,11 @@ def tls(client):
         context.set_alpn_protocols(['h2', 'http/1.1'])
         context.load_cert_chain('/tmp/xray-fixture.crt', '/tmp/xray-fixture.key')
         with context.wrap_socket(client, server_side=True) as stream:
+            log(f'tls: handshake complete, ALPN={stream.selected_alpn_protocol()}')
             stream.settimeout(5)
             stream.recv(4096)
-    except (OSError, ssl.SSLError):
+    except (OSError, ssl.SSLError) as error:
+        log(f'tls: {type(error).__name__}: {error}')
         client.close()
 
 

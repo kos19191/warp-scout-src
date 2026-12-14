@@ -7,11 +7,15 @@ import org.json.JSONObject
 object XrayLinks {
     private const val API_VERSION = 3
 
-    /** This first integration is deliberately limited to VLESS/REALITY. */
+    /** One profile per request: libXray's converter also accepts subscription lists. */
+    fun isVlessLink(text: String): Boolean {
+        val raw = text.trim()
+        return raw.isNotEmpty() && raw.none { it.isWhitespace() } && raw.startsWith("vless://", ignoreCase = true)
+    }
+
     fun isRealityLink(text: String): Boolean {
         val raw = text.trim()
-        // One profile per request: libXray's converter also accepts subscription lists.
-        if (raw.any { it.isWhitespace() } || !raw.startsWith("vless://", ignoreCase = true)) return false
+        if (!isVlessLink(raw)) return false
         val query = raw.substringBefore('#').substringAfter('?', "").replace("&amp;", "&")
         return query.split('&').any { item ->
             item.substringBefore('=').equals("security", ignoreCase = true) &&
@@ -21,7 +25,7 @@ object XrayLinks {
 
     /** Parsed Xray outbound; throws a generic error without disclosing the link or native error. */
     fun outbound(text: String): JSONObject {
-        require(isRealityLink(text)) { "Это не ссылка VLESS с REALITY" }
+        require(isVlessLink(text)) { "Нужна одна ссылка VLESS" }
         val clean = text.trim().replace("&amp;", "&")
         val normalized = "vless://" + clean.substringAfter("://")
         val payload = JSONObject().put("text", normalized)

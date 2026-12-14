@@ -523,6 +523,7 @@ class WarpVpnService : VpnService() {
      * Под замком [life]; живут ровно эту сессию туннеля.
      */
     private val customPlanes = HashMap<Int, DataPlane>()
+    private var xraySession: dev.warpscout.app.XrayRuntime.Session? = null
     private val customWorkers = HashMap<Int, Thread>()
     private val customInner = HashMap<Int, InnerUdpChannel>()
 
@@ -1296,6 +1297,18 @@ class WarpVpnService : VpnService() {
         val settingsNow = serviceSettings()
         val customExits: List<CustomExit> = if (primaryProton || quietSession) emptyList()
         else runCatching { customExitTargets(settingsNow) }.getOrDefault(emptyList())
+        val assignedCustom = AppExit.decodeAllCustom(settingsNow.appExitsCustom)
+        if (!quietSession && assignedCustom.isNotEmpty() && Build.VERSION.SDK_INT < 29 &&
+            assignedCustom.keys.any { it != AppExit.ALL_PACKAGES }) {
+            runCatching { socket.close() }
+            fail("Для выбора выхода отдельным приложениям нужен Android 10 или новее", startId, myEpoch)
+            return
+        }
+        if (!quietSession && assignedCustom.values.any { id -> customExits.none { it.id == id } }) {
+            runCatching { socket.close() }
+            fail("Назначенный выход недоступен: проверь профиль и режим туннеля", startId, myEpoch)
+            return
+        }
         if (customExits.isNotEmpty()) {
             TunnelDebug.stage(
                 "свои выходы приложений: ${customExits.joinToString(", ") { "«${it.name}»" }} — поднимаю вместе с туннелем"
@@ -2024,6 +2037,14 @@ class WarpVpnService : VpnService() {
         // Свои выходы приложений (с 1.10.52.13): каждый — свой поток и data plane поверх своей
         // очереди (см. runCustomExit). Падают и поднимаются сами, основной туннель не роняют.
         if (customExits.isNotEmpty()) {
+            val realityLinks = customExits.filter { dev.warpscout.app.XrayLinks.isRealityLink(it.cfgText) }
+                .associate { it.id to it.cfgText }
+            val xray = if (realityLinks.isEmpty()) null else synchronized(life) {
+                if (!alive()) null else runCatching {
+                    dev.warpscout.app.XrayRuntime.start(realityLinks) { fd -> protect(fd) }
+                        .also { xraySession = it }
+                }.onFailure { TunnelDebug.error("Xray не запустился — резервный выход недоступен") }.getOrNull()
+            }
             val customThreads = customExits.map { exit ->
                 Thread({
                     val px = exit.proxy
@@ -2031,6 +2052,10 @@ class WarpVpnService : VpnService() {
                     when {
                         // Этап 2: прокси-профиль — TCP-рукав (см. runProxyExit), WG не поднимается.
                         px != null -> runProxyExit(exit, px, tunOut) { alive() }
+                        dev.warpscout.app.XrayLinks.isRealityLink(exit.cfgText) -> {
+                            val endpoint = xray?.endpoints?.get(exit.id)
+                            if (endpoint != null) runXrayExit(exit, endpoint, tunOut) { alive() }
+                        }
                         wg != null -> runCustomExit(
                             exit, cfg, tunOut,
                             inject = { packet -> lanes[0].offer(packet) },
@@ -5301,6 +5326,11 @@ class WarpVpnService : VpnService() {
         }
         return plan.slotById.entries.sortedBy { it.value }.mapNotNull { (id, slot) ->
             val entry = entries.firstOrNull { it.id == id } ?: return@mapNotNull null
+            // REALITY is handled by Xray, not the limited built-in proxy parser.
+            if (dev.warpscout.app.XrayLinks.isRealityLink(entry.config)) {
+                return@mapNotNull CustomExit(slot, entry.id, entry.name, entry.config, null, null,
+                    PacketQueueIn("свой: ${entry.name}").apply { paused = true })
+            }
             // Этап 2: прокси-ссылка (vless://trojan://) — свой выход через TCP-рукав, WG не нужен.
             if (ProxyLink.looksLike(entry.config)) {
                 when (val r = ProxyLink.parse(entry.config)) {
@@ -5495,10 +5525,18 @@ class WarpVpnService : VpnService() {
      * Выход строгий, как WG-свой: пока очередь жива, диспетчер ничего не возвращает в WARP;
      * мёртвый сервер виден по сбросам соединений, а не по молчаливому переезду.
      */
+    private fun runXrayExit(
+        exit: CustomExit,
+        endpoint: dev.warpscout.app.XrayRuntime.Endpoint,
+        tunOut: OutputStream,
+        alive: () -> Boolean,
+    ) = runProxyExit(exit, null, tunOut, endpoint, alive)
+
     private fun runProxyExit(
         exit: CustomExit,
-        px: dev.warpscout.core.proxy.ProxyLink.Config,
+        px: dev.warpscout.core.proxy.ProxyLink.Config?,
         tunOut: OutputStream,
+        endpoint: dev.warpscout.app.XrayRuntime.Endpoint? = null,
         alive: () -> Boolean,
     ) {
         val label = exit.name
@@ -5506,7 +5544,11 @@ class WarpVpnService : VpnService() {
         val relay = dev.warpscout.core.tunnel.TcpExitRelay(
             tunOut = { packet -> runCatching { tunOut.write(packet, 0, packet.size) } },
             connector = dev.warpscout.core.tunnel.TcpExitRelay.ConnectorFn { dst, port, timeoutMs ->
-                openProxyStream(px, dst, port, timeoutMs)
+                if (endpoint != null) {
+                    val sock = dev.warpscout.core.proxy.LocalSocks.connect(endpoint.port, endpoint.username,
+                        endpoint.password, dst, port, timeoutMs)
+                    SocketDuplex(sock, vless = false)
+                } else openProxyStream(requireNotNull(px), dst, port, timeoutMs)
             },
             name = "выход «$label»",
             log = { line -> TunnelDebug.stage(line) },
@@ -5523,7 +5565,7 @@ class WarpVpnService : VpnService() {
         }
         lane.paused = false
         TunnelDebug.ok(
-            "выход «$label» поднят: TCP-прокси ${px.describe()} (UDP не ходит — DNS идёт по TCP, остальной UDP закрыт)"
+            "выход «$label» настроен: ${px?.describe() ?: "Xray"} (доступность сервера не проверена; UDP не ходит — DNS идёт по TCP)"
         )
         try {
             val view = lane.view()
@@ -6144,6 +6186,7 @@ class WarpVpnService : VpnService() {
         var cp: List<DataPlane> = emptyList()
         var cw: List<Thread> = emptyList()
         var cr: List<dev.warpscout.core.tunnel.TcpExitRelay> = emptyList()
+        var oldXray: dev.warpscout.app.XrayRuntime.Session? = null
         var p: DataPlane? = null
         var w: Thread? = null
         var s: DatagramSocket? = null
@@ -6170,6 +6213,8 @@ class WarpVpnService : VpnService() {
             customPlanes.clear()
             cr = customRelays.values.toList()
             customRelays.clear()
+            oldXray = xraySession
+            xraySession = null
             cw = customWorkers.values.toList()
             customWorkers.clear()
             customInner.clear()
@@ -6217,6 +6262,7 @@ class WarpVpnService : VpnService() {
         cp.forEach { runCatching { it.stop() } }
         // TCP-рукава прокси-выходов (этап 2) — тоже: их соединениям приложениям уйдёт сброс.
         cr.forEach { runCatching { it.stop() } }
+        oldXray?.let { session -> runCatching { dev.warpscout.app.XrayRuntime.stop(session) } }
         // Поток второго выхода может ждать повтора (см. waitSecondRetry) — будим, чтобы вышел.
         // Ту же паузу используют и свои выходы.
         w2?.let { if (it !== Thread.currentThread()) runCatching { it.interrupt(); it.join(500) } }

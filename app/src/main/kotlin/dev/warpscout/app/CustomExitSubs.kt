@@ -97,10 +97,23 @@ object CustomExitSubs {
                 added++
             }
         }
+        // REALITY parameters cannot be reconstructed from ProxyLink.Config; keep the original link.
+        var realityAdded = 0
+        for (raw in ProxyFetch.realityLinks(body)) {
+            if (runCatching { XrayLinks.outbound(raw) }.isFailure) continue
+            val existing = byConf[raw]
+            if (existing != null) kept += existing else {
+                val name = runCatching { java.net.URLDecoder.decode(raw.substringAfter('#', ""), "UTF-8") }
+                    .getOrDefault("").trim().ifBlank { "VLESS REALITY" }
+                kept += CustomExitConfigs.Entry(UUID.randomUUID().toString(), name, raw, sub.id)
+                added++
+            }
+            realityAdded++
+        }
         val removed = mine.count { m -> kept.none { it.id == m.id } }
         CustomExitConfigs.saveAll(context, others + kept)
         touch(context, sub.id, System.currentTimeMillis())
-        return RefreshResult(kept.size, added, removed, ProxyFetch.summary(parsed))
+        return RefreshResult(kept.size, added, removed, "Профилей: ${kept.size}, из них VLESS REALITY: $realityAdded")
     }
 
     /** Собрать каноническую ссылку из разобранного конфига (чтобы сравнение по строке было стабильным). */

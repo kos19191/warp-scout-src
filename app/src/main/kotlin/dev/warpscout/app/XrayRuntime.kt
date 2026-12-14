@@ -12,7 +12,7 @@ import org.json.JSONObject
 /**
  * Process-wide Xray instance. Callers own sessions by token and must stop them when their VPN
  * session ends. A failed start never returns endpoints. No credentials or native errors are logged.
- * This is infrastructure only; it is not yet connected to the VPN dispatcher or search UI.
+ * VPN sessions use this runtime for explicitly assigned REALITY profiles. Automatic search does not.
  */
 object XrayRuntime {
     data class Endpoint(val port: Int, val username: String, val password: String)

@@ -437,7 +437,7 @@ class AppExitTable(
                 if (proto != FlowKey.TCP && proto != FlowKey.UDP) return if (defaultLane >= 0) defaultLane else base
                 val sport = ((p[ihl].toInt() and 0xFF) shl 8) or (p[ihl + 1].toInt() and 0xFF)
                 val dport = ((p[ihl + 2].toInt() and 0xFF) shl 8) or (p[ihl + 3].toInt() and 0xFF)
-                if (dport == 53 || sport == 53) return if (defaultLane >= 0) defaultLane else base
+                if (!anyCustom && (dport == 53 || sport == 53)) return if (defaultLane >= 0) defaultLane else base
                 val srcIp = ((p[12].toInt() and 0xFF) shl 24) or ((p[13].toInt() and 0xFF) shl 16) or
                     ((p[14].toInt() and 0xFF) shl 8) or (p[15].toInt() and 0xFF)
                 val dstIp = ((p[16].toInt() and 0xFF) shl 24) or ((p[17].toInt() and 0xFF) shl 16) or
@@ -466,7 +466,7 @@ class AppExitTable(
                 // запросов системе.
                 if (rules.isEmpty() && defaultRule == AppExit.AUTO && !restrictAddressRouting && base == 0) return base
                 val key = FlowKey.of(p, len) ?: return if (defaultLane >= 0) defaultLane else base
-                if (key.dport == 53 || key.sport == 53) return if (defaultLane >= 0) defaultLane else base
+                if (!anyCustom && (key.dport == 53 || key.sport == 53)) return if (defaultLane >= 0) defaultLane else base
                 flows[key] ?: lookup(key, p, len).also { flows[key] = it }
             } else {
                 return if (defaultLane >= 0) defaultLane else base
