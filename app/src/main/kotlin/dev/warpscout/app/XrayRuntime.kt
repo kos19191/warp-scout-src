@@ -57,7 +57,9 @@ object XrayRuntime {
                         .put("accounts", JSONArray().put(JSONObject().put("user", endpoint.username).put("pass", endpoint.password)))))
                 rules.put(JSONObject().put("type", "field").put("inboundTag", JSONArray().put(inputTag)).put("outboundTag", outputTag))
             }
-            val logging = JSONObject().put("loglevel", if (diagnosticLog == null) "none" else "warning")
+            // Outbound errors are emitted at info level by Xray; warnings alone miss them.
+            // This is enabled only for the app-private, short-lived manual diagnostic.
+            val logging = JSONObject().put("loglevel", if (diagnosticLog == null) "none" else "info")
             if (diagnosticLog != null) logging.put("error", diagnosticLog)
             val config = JSONObject().put("log", logging)
                 .put("inbounds", inbounds).put("outbounds", outbounds)

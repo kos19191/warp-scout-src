@@ -110,13 +110,30 @@ object XrayProbe {
                 String(bytes, Charsets.UTF_8)
             }
         }.getOrDefault("").lowercase()
+        // Xray logs detailed outbound errors at INFO. Only inspect the error lines and return
+        // fixed categories: raw text may contain private endpoints, identifiers or passwords.
+        val failures = text.lineSequence().filter {
+            "failed to process outbound traffic" in it || "failed to find an available destination" in it ||
+                "connection ends" in it || "reality:" in it
+        }.joinToString("\n")
         return when {
-            "reality: received real certificate" in text || "reality: processed invalid connection" in text ->
+            "reality: received real certificate" in failures || "reality: processed invalid connection" in failures ->
                 "Xray: REALITY не подтвердил подлинность сервера; причина может быть в параметрах, сервере или сети."
-            "reality: failed to get fingerprint" in text || "reality handshake cannot establish" in text ->
+            "reality: failed to get fingerprint" in failures || "reality handshake cannot establish" in failures ->
                 "Xray: отпечаток TLS несовместим с REALITY."
-            "failed to find an available destination" in text ->
-                "Xray: не удалось установить исходящее соединение; точная причина не определена."
+            "certificate" in failures || "x509:" in failures ->
+                "Xray: ошибка проверки сертификата при исходящем соединении."
+            "connection refused" in failures -> "Xray: исходящее соединение отклонено."
+            "network is unreachable" in failures || "no route to host" in failures ->
+                "Xray: нет маршрута до исходящего сервера."
+            "i/o timeout" in failures || "deadline exceeded" in failures ->
+                "Xray: исходящее соединение не ответило вовремя."
+            "connection reset by peer" in failures -> "Xray: исходящее соединение сброшено удалённой стороной."
+            "remote error: tls" in failures || "tls: handshake" in failures ->
+                "Xray: ошибка TLS при исходящем соединении."
+            "failed to find an available destination" in failures || "failed to process outbound traffic" in failures ->
+                "Xray: ошибка исходящего соединения; точная причина не определена."
+            text.isBlank() -> "Xray: технический журнал пуст, причина не определена."
             else -> "Xray: точный результат рукопожатия REALITY не определён."
         }
     }
