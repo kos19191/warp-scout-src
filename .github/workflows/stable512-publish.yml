@@ -52,6 +52,9 @@ jobs:
 
           APK совпадает с ранее выданным 1.10.51-bugfix2 (внутренняя версия 1.10.51.2, versionCode 253). Основой служит исходный коммит 5e8949e576e27c10a7b5c7a2427b9fdd124dec01 с патчем tools/stable51-draft/stable51.2.patch из коммита 2e5ab513b99dbdd07ef4ff973d1feeb37626cfe6. Автотесты не запускались.
           NOTES
-          gh release create v1.10.51.2 --target 2e5ab513b99dbdd07ef4ff973d1feeb37626cfe6 --title 'WilyScout 1.10.51.2' --notes-file notes.md out/WilyScout-1.10.51.2.apk out/SHA256SUMS.txt
+          if ! gh release create v1.10.51.2 --target 2e5ab513b99dbdd07ef4ff973d1feeb37626cfe6 --title 'WilyScout 1.10.51.2' --notes-file notes.md out/WilyScout-1.10.51.2.apk out/SHA256SUMS.txt 2>/tmp/create.err; then
+            while IFS= read -r line; do echo "::error title=Release::$line"; done < /tmp/create.err
+            exit 1
+          fi
           release_id=$(gh api "repos/$GH_REPO/releases/tags/v1.10.51.2" --jq .id)
           gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -f make_latest=true >/dev/null
