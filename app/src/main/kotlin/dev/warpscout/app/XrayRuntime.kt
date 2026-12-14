@@ -28,6 +28,22 @@ object XrayRuntime {
     private val denyController = object : DialerController {
         override fun protectFd(fd: Long): Boolean = false
     }
+    // libXray appends controllers; registering a deny controller on stop permanently blocks
+    // every later dial in this process. Register one stable controller and switch its delegate.
+    @Volatile private var controllerDelegate: DialerController = denyController
+    private var controllerRegistered = false
+    private val processController = object : DialerController {
+        override fun protectFd(fd: Long): Boolean = controllerDelegate.protectFd(fd)
+    }
+
+    // Called only while holding lock. The deny delegate remains in place outside a session.
+    private fun useController(controller: DialerController) {
+        if (!controllerRegistered) {
+            LibXray.registerDialerController(processController)
+            controllerRegistered = true
+        }
+        controllerDelegate = controller
+    }
 
     /** Each key is a profile id, each value a VLESS/REALITY share link. */
     fun start(links: Map<String, String>, diagnosticLog: String? = null, protect: (Int) -> Boolean): Session = synchronized(lock) {
@@ -80,7 +96,7 @@ object XrayRuntime {
                     return ok
                 }
             }
-            LibXray.registerDialerController(controller)
+            useController(controller)
             controllerInstalled = true
             LibXray.setDNS(controller, "1.1.1.1:53")
             // Xray binds the ports itself; a competing process may take one in this interval.
@@ -96,7 +112,7 @@ object XrayRuntime {
         } catch (_: Throwable) {
             if (controllerInstalled) {
                 runCatching { LibXray.resetDNS() }
-                runCatching { LibXray.registerDialerController(denyController) }
+                controllerDelegate = denyController
             }
             throw IOException("Не удалось подготовить Xray")
         } finally {
@@ -118,7 +134,7 @@ object XrayRuntime {
                 override fun protectFd(fd: Long): Boolean = fd >= 0 && fd <= Int.MAX_VALUE
             }
             try {
-                LibXray.registerDialerController(controller)
+                useController(controller)
                 LibXray.setDNS(controller, "1.1.1.1:53")
                 val config = JSONObject().put("outbounds", JSONArray().put(outbound))
                 val payload = JSONObject().put("configs", JSONArray().put(JSONObject().put("xrayJson", config.toString())))
@@ -136,7 +152,7 @@ object XrayRuntime {
                 }
             } finally {
                 runCatching { LibXray.resetDNS() }
-                LibXray.registerDialerController(denyController)
+                controllerDelegate = denyController
             }
         } catch (_: Throwable) {
             // Native error strings can contain endpoint and credential data.
@@ -154,7 +170,7 @@ object XrayRuntime {
             stopped
         } finally {
             runCatching { LibXray.resetDNS() }
-            LibXray.registerDialerController(denyController)
+            controllerDelegate = denyController
         }
     }
 
