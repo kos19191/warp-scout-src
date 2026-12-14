@@ -265,8 +265,21 @@ jobs:
           sudo apt-get install -y -qq fakeroot dpkg-dev file
 
       - name: "Сборка .deb и распространяемого каталога"
+        shell: bash
         run: |
-          ./gradlew --no-daemon :desktop:createDistributable :desktop:packageDeb --stacktrace
+          set +e
+          set -o pipefail
+          ./gradlew --no-daemon :desktop:createDistributable :desktop:packageDeb --stacktrace 2>&1 | tee build-linux.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^e: |FAILURE:|What went wrong|Caused by|error|Error|Execution failed' build-linux.log | head -n 25 | while IFS= read -r line; do
+              echo "::error title=linux-build::${line:0:190}"
+            done
+            tail -n 30 build-linux.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=linux-tail::${line:0:190}"
+            done
+            exit "$rc"
+          fi
 
       - name: "Упаковка артефактов и SHA-256"
         run: |
