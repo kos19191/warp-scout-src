@@ -15,7 +15,7 @@
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 238
 -        versionName = "1.10.52.11"
-+        versionCode = 251
++        versionCode = 253
 +        versionName = "1.10.51.2"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
@@ -320,7 +320,15 @@
          val listSecond = start.secondLists.toMutableSet()
          val blockChecks = LinkedHashMap<String, MaterialCheckBox>()
          val directChecks = LinkedHashMap<String, MaterialCheckBox>()
-@@ -10389,7 +10491,7 @@
+@@ -10370,7 +10472,6 @@
+             keyboardCompact = compact
+             val visibility = if (compact) View.GONE else View.VISIBLE
+             sheet.sheetTitle.visibility = visibility
+-            sheet.sheetHint.visibility = visibility
+             sheet.sheetKindGroup.visibility = visibility
+             sheet.appsModeButton.visibility = visibility
+             sheet.appsExitHint.visibility = if (exitsOn && !compact) View.VISIBLE else View.GONE
+@@ -10389,7 +10490,7 @@
              }
          }
  
@@ -329,7 +337,7 @@
          var apps: List<AppEntry> = appEntries
          // Иконки — в общем кэше процесса (AppIcons, 10.44).
          var visibleApps: List<AppEntry> = emptyList()
-@@ -10477,9 +10579,9 @@
+@@ -10477,9 +10578,9 @@
                  }
                  row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
                  if (exitsOn) {
@@ -341,7 +349,16 @@
                      }
                      if (exitPartialFor(rule, mode)) {
                          row.appPackage.text = getString(R.string.app_exit_row_partial, row.appPackage.text)
-@@ -10514,16 +10616,31 @@
+@@ -10500,7 +10601,7 @@
+             apps.isEmpty() -> getString(R.string.sheet_apps_loading)
+             mode == Prefs.APPS_ALL -> getString(R.string.sheet_apps_exits_count, exits.size) +
+                 if (sheet.sheetListsOn.isChecked || sheet.sheetSitesOn.isChecked || browserSites) "\n" + getString(R.string.all_apps_partial) else ""
+-            else -> getString(R.string.sheet_apps_count, selected.size) + otherProfileNote() + "\n" + getString(R.string.clone_app_hint)
++            else -> getString(R.string.sheet_apps_count, selected.size) + otherProfileNote()
+         }
+ 
+         fun refresh() {
+@@ -10514,16 +10615,31 @@
              refreshAutoSites()
          }
  
@@ -376,7 +393,7 @@
                  }
                  if (rule != AppExit.AUTO) {
                      when (mode) {
-@@ -10545,7 +10662,7 @@
+@@ -10545,7 +10661,7 @@
              if (mode == Prefs.APPS_ALL) {
                  if (exitsOn) {
                      val anchor = view.findViewById<View>(R.id.appExit) ?: view
@@ -385,7 +402,7 @@
                  }
                  return@setOnItemClickListener
              }
-@@ -10553,7 +10670,7 @@
+@@ -10553,7 +10669,7 @@
              val out = (mode == Prefs.APPS_ONLY && app.pkg !in selected) || (mode == Prefs.APPS_EXCEPT && app.pkg in selected)
              if (out) {
                  val drop = if (AppServices.serviceOf(app.pkg)?.title == "Telegram") telegramPackages() else listOf(app.pkg)
@@ -394,7 +411,7 @@
              }
              sheet.appsCount.text = countText()
              adapter.notifyDataSetChanged()
-@@ -10764,6 +10881,7 @@
+@@ -10764,6 +10880,7 @@
                  block = allow.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet()),
                  direct = directChecks.filter { it.value.isChecked }.keys.toSet(),
                  exits = exits.toMap(),
@@ -402,7 +419,7 @@
                  secondLists = listSecond.toSet(),
              )
              val prev = start
-@@ -10856,6 +10974,8 @@
+@@ -10856,6 +10973,8 @@
          val direct: Set<String> = emptySet(),
          /** Выход приложений (с 1.10.39): пакет → «Всегда WARP» или «Второй выход». */
          val exits: Map<String, Int> = emptyMap(),
@@ -411,7 +428,7 @@
          /** Списки, назначенные второму выходу; остальные идут через первый (WARP). */
          val secondLists: Set<String> = emptySet(),
      )
-@@ -10920,10 +11040,17 @@
+@@ -10920,10 +11039,17 @@
          prefs.featBrowserSites = now.browserSites
          // Выход приложений — тоже только изменённое (с 1.10.44-beta4): пока шторка была открыта, бета
          // могла поставить «Второй выход» по умолчанию (SecondDefaults) — его не теряем.
@@ -518,6 +535,30 @@
  
      /**
       * Текущее состояние для интерфейса. Скрывает «мёртвый» снимок: если сервис молчит дольше
+--- a/app/src/main/res/layout/screen_route.xml
++++ b/app/src/main/res/layout/screen_route.xml
+@@ -130,11 +130,6 @@
+                     android:paddingBottom="4dp" />
+             </com.google.android.material.card.MaterialCardView>
+ 
+-            <TextView
+-                android:id="@+id/routeNote"
+-                style="@style/Text.Caption"
+-                android:layout_marginTop="10dp"
+-                android:text="@string/route_note" />
+         </LinearLayout>
+     </ScrollView>
+ </LinearLayout>
+--- a/app/src/main/res/layout/sheet_apps.xml
++++ b/app/src/main/res/layout/sheet_apps.xml
+@@ -31,6 +31,7 @@
+ 
+     <TextView
+         android:id="@+id/sheetHint"
++        android:visibility="gone"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+         android:paddingTop="6dp"
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -1034,6 +1034,9 @@
