@@ -920,7 +920,7 @@ class NativeWintunTunnelManager(
                     secondUp = true
                     secondViaWarp = false
                     secondServer = secondParsed.endpoint.render()
-                    onLog("Второй выход активен напрямую: $secondServer (${exitRouter.size} подсетей)")
+                    onLog("Второй выход активен напрямую: $secondServer (${exitRouter.size} адресов в таблице)")
                 } else if (!cancelRequested.get()) {
                     // Double-Hop поверх уже работающего AmneziaWG/WARP (обход блокировки ТСПУ на UDP 51820!).
                     if (secondExit.preferViaWarp) {
