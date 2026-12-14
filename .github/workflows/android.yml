@@ -538,6 +538,14 @@ jobs:
     uses: ./.github/workflows/stable512-draft.yml
     secrets: inherit
 
+  stable512_transfer:
+    name: "Transfer stable 1.10.51.2 APK"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable512-transfer'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/stable512-transfer.yml
+    secrets: inherit
+
   # APK, который можно скачать одной ссылкой, а не искать в артефактах прогона.
   # Запускается только на тег v* и вручную (workflow_dispatch → publish_release=true):
   # пуш в main релиз не создаёт, чтобы не плодить «latest-preview»-черновики.
@@ -743,7 +751,7 @@ jobs:
   # а беты/вспомогательные сборки публикует как prerelease. Автоудаление релизов отключено выше.
   restore:
     name: "Восстановление релизов из исходных CI-артефактов"
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer'
     runs-on: ubuntu-latest
     permissions:
       contents: write

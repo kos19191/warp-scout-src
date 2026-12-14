@@ -1,0 +1,55 @@
+name: Transfer 1.10.51.2 APK
+on:
+  workflow_call:
+permissions:
+  contents: write
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download original APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p source stable previous
+          gh release download v1.10.51.2-draft2 --pattern 'WilyScout-1.10.51.2-draft2.apk' --dir source
+          gh release download v1.10.51 --pattern 'WilyScout-1.10.51.apk' --dir stable
+          gh release download v1.10.51.1 --pattern 'WilyScout-1.10.51.1.apk' --dir previous
+      - name: Confirm package, signature and upgrade version
+        run: |
+          set -euo pipefail
+          TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          AAPT="$TOOLS/aapt"
+          SIGNER="$TOOLS/apksigner"
+          candidate=source/WilyScout-1.10.51.2-draft2.apk
+          package_info() { "$AAPT" dump badging "$1" | grep '^package:'; }
+          package_id() { package_info "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
+          version_code() { package_info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
+          certificate() { "$SIGNER" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
+          ref=stable/WilyScout-1.10.51.apk
+          old=previous/WilyScout-1.10.51.1.apk
+          [ "$(package_id "$candidate")" = 'dev.warpscout.app.tunnel' ]
+          [ "$(package_id "$candidate")" = "$(package_id "$ref")" ]
+          [ "$(package_id "$candidate")" = "$(package_id "$old")" ]
+          [ "$(version_code "$candidate")" -gt "$(version_code "$ref")" ]
+          [ "$(version_code "$candidate")" -gt "$(version_code "$old")" ]
+          cert=$(certificate "$candidate")
+          [ -n "$cert" ] && [ "$cert" = "$(certificate "$ref")" ] && [ "$cert" = "$(certificate "$old")" ]
+          echo "Пакет и подпись совпадают; versionCode черновика выше обеих релизных версий."
+      - name: Add both APK names and checksum to 1.10.51
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          cp source/WilyScout-1.10.51.2-draft2.apk upload/WilyScout-1.10.51.2-draft2.apk
+          cp source/WilyScout-1.10.51.2-draft2.apk upload/WilyScout-1.10.51-bugfix2.apk
+          (cd upload && sha256sum WilyScout-1.10.51.2-draft2.apk WilyScout-1.10.51-bugfix2.apk > SHA256SUMS-bugfix2.txt)
+          gh release upload v1.10.51 upload/WilyScout-1.10.51.2-draft2.apk upload/WilyScout-1.10.51-bugfix2.apk upload/SHA256SUMS-bugfix2.txt
