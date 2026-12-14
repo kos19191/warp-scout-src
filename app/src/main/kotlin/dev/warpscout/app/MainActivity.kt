@@ -6073,7 +6073,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle("Проверить точку")
-            .setMessage("Тест подключится к выбранному серверу напрямую и запросит проверочный сайт через него. Владелец сервера увидит адрес сайта. Все VPN должны быть отключены.")
+            .setMessage("Тест проверит TCP-подключение к серверу и запросит два проверочных сайта через него. Владелец сервера увидит адреса сайтов. Все VPN должны быть отключены. Временный технический журнал Xray сохраняется в закрытой папке приложения и удаляется после проверки; в общий журнал попадёт только краткий результат.")
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("Проверить") { _, _ ->
                 if (anyVpnNetworkUp() || tunnel.isUp || tunnel.active) {
@@ -6081,7 +6081,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 } else {
                     banner("Проверяю точку…")
                     Thread({
-                        val result = XrayProbe.run(entry.config)
+                        val result = XrayProbe.run(entry.config, cacheDir)
                         runOnUiThread {
                             val vpnChanged = anyVpnNetworkUp() || tunnel.isUp || tunnel.active
                             val message = if (vpnChanged) "Во время проверки включился VPN — результат недостоверен" else result.message
@@ -9198,7 +9198,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     if (anyVpnNetworkUp() || tunnel.isUp || tunnel.active) { xraySkipped = true; break }
                     xrayTried++
                     runOnUiThread { progress("Проверяю Xray: $xrayTried из не более 6") }
-                    val result = XrayProbe.run(link)
+                    val result = XrayProbe.run(link, cacheDir, detailed = false)
                     if (anyVpnNetworkUp() || tunnel.isUp || tunnel.active) {
                         xraySkipped = true
                         xrayOk.clear()

@@ -25,7 +25,7 @@ object XrayRuntime {
     }
 
     /** Each key is a profile id, each value a VLESS/REALITY share link. */
-    fun start(links: Map<String, String>, protect: (Int) -> Boolean): Session = synchronized(lock) {
+    fun start(links: Map<String, String>, diagnosticLog: String? = null, protect: (Int) -> Boolean): Session = synchronized(lock) {
         require(links.isNotEmpty() && links.size <= 16 && links.keys.none { it.isBlank() })
         check(active == null) { "Xray уже занят другой сессией" }
         val state = request("getXrayState", JSONObject())
@@ -57,7 +57,9 @@ object XrayRuntime {
                         .put("accounts", JSONArray().put(JSONObject().put("user", endpoint.username).put("pass", endpoint.password)))))
                 rules.put(JSONObject().put("type", "field").put("inboundTag", JSONArray().put(inputTag)).put("outboundTag", outputTag))
             }
-            val config = JSONObject().put("log", JSONObject().put("loglevel", "none"))
+            val logging = JSONObject().put("loglevel", if (diagnosticLog == null) "none" else "warning")
+            if (diagnosticLog != null) logging.put("error", diagnosticLog)
+            val config = JSONObject().put("log", logging)
                 .put("inbounds", inbounds).put("outbounds", outbounds)
                 .put("routing", JSONObject().put("rules", rules))
             val controller = object : DialerController {
