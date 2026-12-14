@@ -192,6 +192,18 @@ class DesktopStore(val paths: DesktopPaths) {
             "manualAllowedIps" to JsonVal.str(s.manualAllowedIps),
             "secondExitEnabled" to JsonVal.bool(s.secondExitEnabled),
             "secondExitConf" to JsonVal.str(s.secondExitConf),
+            "secondExitConfName" to JsonVal.str(s.secondExitConfName),
+            "ownConfigs" to JsonVal.arr(
+                s.ownConfigs.map { c ->
+                    JsonVal.obj(
+                        "id" to JsonVal.str(c.id),
+                        "name" to JsonVal.str(c.name),
+                        "conf" to JsonVal.str(c.conf),
+                        "addedAtMs" to JsonVal.num(c.addedAtMs),
+                        "lastUsedAtMs" to JsonVal.num(c.lastUsedAtMs)
+                    )
+                }
+            ),
             "secondExitListIds" to JsonVal.arr(s.secondExitListIds.map { JsonVal.str(it) }),
             "secondExitViaWarp" to JsonVal.bool(s.secondExitViaWarp),
             "secondExitDomains" to JsonVal.str(s.secondExitDomains),
@@ -288,6 +300,20 @@ class DesktopStore(val paths: DesktopPaths) {
                 manualAllowedIps = o.str("manualAllowedIps") ?: d.manualAllowedIps,
                 secondExitEnabled = o.bool("secondExitEnabled") ?: d.secondExitEnabled,
                 secondExitConf = o.str("secondExitConf") ?: d.secondExitConf,
+                secondExitConfName = o.str("secondExitConfName") ?: d.secondExitConfName,
+                ownConfigs = o.arr("ownConfigs")?.items?.mapNotNull { item ->
+                    val c = item as? JsonVal.Obj ?: return@mapNotNull null
+                    val conf = c.str("conf").orEmpty()
+                    val id = c.str("id").orEmpty()
+                    if (conf.isBlank() || id.isBlank()) return@mapNotNull null
+                    OwnConfig(
+                        id = id,
+                        name = c.str("name").orEmpty().ifBlank { "Свой конфиг" },
+                        conf = conf,
+                        addedAtMs = (c.num("addedAtMs") ?: 0.0).toLong(),
+                        lastUsedAtMs = (c.num("lastUsedAtMs") ?: 0.0).toLong()
+                    )
+                } ?: d.ownConfigs,
                 secondExitListIds = strList("secondExitListIds", d.secondExitListIds),
                 secondExitViaWarp = o.bool("secondExitViaWarp") ?: d.secondExitViaWarp,
                 secondExitDomains = o.str("secondExitDomains") ?: d.secondExitDomains,

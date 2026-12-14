@@ -8,6 +8,25 @@ import dev.warpscout.desktop.tunnel.ByeDpiPac
 import dev.warpscout.desktop.tunnel.ByeDpiPresets
 import dev.warpscout.desktop.tunnel.SecondExitCatalog
 
+/**
+ * Свой WireGuard/AmneziaWG-конфиг, сохранённый владельцем (1.10.80).
+ *
+ * Зачем: раньше «Второй выход» держал ровно один конфиг в настройках — чтобы вернуться к другому
+ * серверу, приходилось заново искать файл. В Android-черновике для этого есть список своих конфигов
+ * с переключением; здесь то же самое, но хранится в общих настройках приложения (отдельного файла
+ * не заводим — иначе профили разъедутся с резервной копией).
+ *
+ * [conf] — исходный текст `.conf` (или развёрнутый ключ Amnezia), чтобы переключение не зависело от
+ * того, что сейчас записано в activeConfText.
+ */
+data class OwnConfig(
+    val id: String,
+    val name: String,
+    val conf: String,
+    val addedAtMs: Long = 0L,
+    val lastUsedAtMs: Long = 0L
+)
+
 enum class ThemeMode(val title: String) {
     DARK("Тёмная"),
     LIGHT("Светлая"),
@@ -180,10 +199,18 @@ data class DesktopSettings(
     // Второй выход (свой WireGuard/AmneziaWG/ProtonVPN сервер для выбранных списков и сайтов)
     val secondExitEnabled: Boolean = false,
     val secondExitConf: String = "",
+    /** Имя выбранного профиля из [ownConfigs]; пусто — конфиг вставлен вручную. */
+    val secondExitConfName: String = "",
     val secondExitListIds: List<String> = SecondExitCatalog.DEFAULT_LIST_IDS,
     val secondExitViaWarp: Boolean = true,
     val secondExitDomains: String = "",
     val secondExitCidrs: String = "",
+
+    /**
+     * Свои конфиги (1.10.80): сохранённые `.conf`/Amnezia-ключи, между которыми владелец
+     * переключается на экране «Маршруты» → «Второй выход». Пустой список — только ручной ввод.
+     */
+    val ownConfigs: List<OwnConfig> = emptyList(),
 
     // «Свои сайты»: домены и подсети, которым выход назначает сам пользователь.
     // ownSitesTunnel — через основной туннель (перебивает «Обход РФ»: RuTracker и подобное),

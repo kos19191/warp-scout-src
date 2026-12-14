@@ -760,13 +760,17 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
                     ) {
                         Text(
                             text = (if (parsedSecond.isProton) "✓ ProtonVPN · ${parsedSecond.serverLabel}" else "✓ WireGuard / AWG") +
-                                " · ${parsedSecond.endpoint} · IP ${parsedSecond.clientIpv4}",
+                                " · ${parsedSecond.endpoint} · IP ${parsedSecond.clientIpv4}" +
+                                s.secondExitConfName.takeIf { it.isNotBlank() }?.let { " · «$it»" }.orEmpty(),
                             style = MaterialTheme.typography.labelSmall,
                             color = warp.ok,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
                 }
+
+                // Свои конфиги (1.10.80): список сохранённых профилей с переключением одним нажатием.
+                OwnConfigsList(state = state, controller = controller)
 
                 OutlinedTextField(
                     value = s.secondExitConf,
@@ -800,3 +804,157 @@ private fun RouteSummaryLine(dotColor: Color, label: String, value: String) {
         )
     }
 }
+
+/**
+ * «Свои конфиги» (1.10.80) — как список профилей в Android-черновике, только для Второго выхода.
+ *
+ * Зачем: раньше на один Второй выход был ровно один конфиг, и чтобы вернуться к прошлому серверу,
+ * нужно было снова найти файл. Здесь профили сохраняются, переключаются одним нажатием (сразу
+ * применяются, если туннель поднят), переименовываются и удаляются. Активный профиль помечен.
+ */
+@Composable
+private fun OwnConfigsList(state: DesktopUiState, controller: DesktopController) {
+    val warp = LocalWarpColors.current
+    val s = state.settings
+    val clipboard = LocalClipboardManager.current
+    var renameId by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    val activeId = remember(s.ownConfigs, s.secondExitConf) { controller.ownConfigIdForCurrentSecondExit(s) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "Свои конфиги",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            if (s.secondExitConf.isNotBlank() && activeId == null) {
+                TextButton(onClick = { controller.saveCurrentSecondExitConf() }) {
+                    Text("Сохранить текущий", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        if (s.ownConfigs.isEmpty()) {
+            Text(
+                "Пока пусто. Загрузите .conf или ключ Amnezia выше — профиль сохранится здесь, и между " +
+                    "серверами можно будет переключаться одним нажатием.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            s.ownConfigs.sortedByDescending { it.lastUsedAtMs }.forEach { entry ->
+                val isActive = entry.id == activeId
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isActive) warp.blue.copy(alpha = 0.14f) else warp.surfaceHigh.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = (if (isActive) "✓ " else "") + entry.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = endpointOf(entry.conf) ?: "конфиг сохранён",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!isActive) {
+                            TextButton(onClick = { controller.activateOwnConfig(entry.id) }) {
+                                Text("Включить", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        TextButton(onClick = {
+                            renameId = entry.id
+                            renameText = entry.name
+                        }) {
+                            Text("…", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val txt = clipboard.getText()?.text.orEmpty()
+                        if (txt.isBlank()) {
+                            controller.showBanner("Буфер обмена пуст", isError = true)
+                        } else {
+                            controller.saveOwnConfig(txt)
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Сохранить из буфера", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+
+    val editing = renameId?.let { id -> s.ownConfigs.firstOrNull { it.id == id } }
+    if (editing != null) {
+        AlertDialog(
+            onDismissRequest = { renameId = null },
+            title = { Text("Профиль «${editing.name}»") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        label = { Text("Название") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "Удаление убирает профиль только из списка: если он сейчас во Втором выходе, " +
+                            "конфиг продолжит работать, пока вы не выберете другой.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    controller.renameOwnConfig(editing.id, renameText)
+                    renameId = null
+                }) { Text("Сохранить название") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        controller.removeOwnConfig(editing.id)
+                        renameId = null
+                    }) { Text("Удалить", color = warp.error) }
+                    TextButton(onClick = { renameId = null }) { Text("Закрыть") }
+                }
+            }
+        )
+    }
+}
+
+/** Endpoint из текста конфига — для подписи профиля. */
+private fun endpointOf(conf: String): String? = runCatching {
+    ProtonVpnHelper.inspectConf(conf)?.let { info ->
+        if (info.isProton) "ProtonVPN · ${info.serverLabel}" else info.endpoint
+    }
+}.getOrNull()

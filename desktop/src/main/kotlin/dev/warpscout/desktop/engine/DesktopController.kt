@@ -1690,6 +1690,125 @@ class DesktopController(
         updateSettings { it.copy(ownSitesTrackers = !it.ownSitesTrackers, ownSitesBuiltAt = 0L) }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Свои конфиги (1.10.80) — как «Мои конфиги» в Android-черновике, но для Второго выхода десктопа.
+    // ---------------------------------------------------------------------------------------------
+
+    /** Название профиля по конфигу: имя сервера ProtonVPN, иначе Endpoint, иначе «Свой конфиг». */
+    fun suggestOwnConfigName(confText: String): String {
+        val (normalized, _) = ProtonVpnHelper.normalizeConfInput(confText)
+        val info = ProtonVpnHelper.inspectConf(normalized)
+        if (info != null && info.isProton) return "ProtonVPN · ${info.serverLabel}"
+        val endpoint = info?.endpoint?.takeIf { it.isNotBlank() }
+        if (endpoint != null) return endpoint
+        return "Свой конфиг"
+    }
+
+    /**
+     * Сохранить конфиг в список «своих». Возвращает id сохранённого профиля (существующего, если такой
+     * конфиг уже был — дубли не плодим, как в Android). Ошибка разбора конфига — баннер и null.
+     */
+    fun saveOwnConfig(confText: String, name: String? = null): String? {
+        val (normalized, decodeErr) = ProtonVpnHelper.normalizeConfInput(confText)
+        if (decodeErr != null) {
+            showBanner("Ключ Amnezia: $decodeErr", isError = true)
+            return null
+        }
+        val clean = normalized.trim()
+        if (ProtonVpnHelper.inspectConf(clean) == null) {
+            showBanner("Не удалось прочитать конфиг: нужны [Interface] PrivateKey и [Peer] PublicKey + Endpoint", isError = true)
+            return null
+        }
+        val cur = _state.value.settings
+        val existing = cur.ownConfigs.firstOrNull { it.conf.trim() == clean }
+        if (existing != null) {
+            showBanner("Этот конфиг уже сохранён: ${existing.name}")
+            return existing.id
+        }
+        val entry = OwnConfig(
+            id = java.util.UUID.randomUUID().toString(),
+            name = (name?.trim()?.take(60)).orEmpty().ifBlank { suggestOwnConfigName(clean) },
+            conf = clean,
+            addedAtMs = System.currentTimeMillis(),
+            lastUsedAtMs = 0L
+        )
+        updateSettings { it.copy(ownConfigs = it.ownConfigs + entry) }
+        appendLog("Сохранён свой конфиг: ${entry.name}", LogLevel.OK)
+        showBanner("Конфиг сохранён: ${entry.name}")
+        return entry.id
+    }
+
+    /** Сохранить текущий конфиг Второго выхода (если он ещё не в списке). */
+    fun saveCurrentSecondExitConf(name: String? = null): String? {
+        val conf = _state.value.settings.secondExitConf
+        if (conf.isBlank()) {
+            showBanner("Во Втором выходе пока нет конфига", isError = true)
+            return null
+        }
+        return saveOwnConfig(conf, name)
+    }
+
+    /**
+     * Переключиться на сохранённый профиль: он становится конфигом Второго выхода и сразу применяется
+     * (маршруты при этом не меняются — только сам сервер).
+     */
+    fun activateOwnConfig(id: String, applyNow: Boolean = true) {
+        val s = _state.value.settings
+        val entry = s.ownConfigs.firstOrNull { it.id == id } ?: run {
+            showBanner("Профиль не найден — возможно, он удалён", isError = true)
+            return
+        }
+        updateSettings {
+            it.copy(
+                secondExitConf = entry.conf,
+                secondExitConfName = entry.name,
+                secondExitEnabled = true,
+                ownConfigs = it.ownConfigs.map { c ->
+                    if (c.id == id) c.copy(lastUsedAtMs = System.currentTimeMillis()) else c
+                }
+            )
+        }
+        val info = ProtonVpnHelper.inspectConf(entry.conf)
+        val tag = when {
+            info == null -> entry.name
+            info.isProton -> "ProtonVPN (${info.serverLabel})"
+            else -> info.endpoint
+        }
+        appendLog("Второй выход переключён на «${entry.name}» · $tag", LogLevel.OK)
+        showBanner("Второй выход: ${entry.name}")
+        if (applyNow && currentTunnelUp) applySettingsAndReconnect()
+    }
+
+    fun renameOwnConfig(id: String, name: String) {
+        val clean = name.trim().take(60).ifBlank { "Свой конфиг" }
+        updateSettings { s ->
+            val changed = s.ownConfigs.map { if (it.id == id) it.copy(name = clean) else it }
+            s.copy(
+                ownConfigs = changed,
+                secondExitConfName = if (s.secondExitConfName.isNotBlank() &&
+                    s.ownConfigs.firstOrNull { it.id == id }?.name == s.secondExitConfName
+                ) clean else s.secondExitConfName
+            )
+        }
+    }
+
+    /** Удалить профиль из списка. Активный конфиг при этом остаётся во Втором выходе. */
+    fun removeOwnConfig(id: String) {
+        val s = _state.value.settings
+        val entry = s.ownConfigs.firstOrNull { it.id == id } ?: return
+        if (s.secondExitConf.trim() == entry.conf.trim()) {
+            showBanner("Этот профиль сейчас во Втором выходе — сначала выберите другой", isError = true)
+            return
+        }
+        updateSettings { cur -> cur.copy(ownConfigs = cur.ownConfigs.filterNot { it.id == id }) }
+        appendLog("Удалён свой конфиг: ${entry.name}")
+        showBanner("Профиль удалён: ${entry.name}")
+    }
+
+    /** Признак того, что текущий конфиг Второго выхода совпадает с сохранённым профилем. */
+    fun ownConfigIdForCurrentSecondExit(s: DesktopSettings): String? =
+        s.ownConfigs.firstOrNull { it.conf.trim() == s.secondExitConf.trim() }?.id
+
     /**
      * Собирает маршруты Второго выхода из выбранных кнопок-списков + своих сайтов (с докачкой `allow-domains`
      * и встроенными подсетями Telegram/YouTube + критичными поддоменами OpenAI/Claude/Grok) и применяет.
@@ -1958,6 +2077,9 @@ class DesktopController(
             s.copy(
                 secondExitEnabled = true,
                 secondExitConf = normalizedConf.trim(),
+                // Если этот конфиг уже сохранён в «своих», показываем его имя; иначе — имя сервера.
+                secondExitConfName = s.ownConfigs.firstOrNull { it.conf.trim() == normalizedConf.trim() }?.name
+                    ?: if (info.isProton) "ProtonVPN · ${info.serverLabel}" else info.endpoint,
                 secondExitListIds = nextListIds,
                 secondExitCidrs = nextCidrs
             )
