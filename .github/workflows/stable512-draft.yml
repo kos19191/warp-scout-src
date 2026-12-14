@@ -1,6 +1,6 @@
 name: Stable 1.10.51.2 draft
 on:
-  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: write
 jobs:
