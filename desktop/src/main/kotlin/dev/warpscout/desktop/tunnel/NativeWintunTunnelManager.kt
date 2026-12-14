@@ -1297,6 +1297,9 @@ class NativeWintunTunnelManager(
         prevSampleMs = 0L
     }
 
+    /** Диагностика для тестов: сколько пакетов форвардера не доехало до TUN. */
+    internal fun debugDirectForwarderDroppedByTun(): Long = activeForwarder?.droppedByTun ?: -1L
+
     internal fun pollStats() {
         if (!snapshot.isUp) return
         val p1 = primaryPlane ?: return

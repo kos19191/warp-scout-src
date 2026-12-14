@@ -150,6 +150,9 @@ class DirectRuForwarder(
         return true
     }
 
+    /** Очередь вывода TUN переполнена: часть пакетов не доехала (для диагностики, 1.10.81). */
+    val droppedByTun: Long get() = tunDropped.get()
+
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
         // Даём писателю дописать то, что уже в очереди (короткая пауза), и только потом рвём.
