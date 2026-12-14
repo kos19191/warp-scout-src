@@ -88,10 +88,10 @@ object ExitCheck {
      * Из адресов сайта — тот, что идёт во второй выход по таблице [router]. IPv4 — первым: у
      * второго выхода может не быть IPv6. null — ни один адрес в таблицу не попал.
      */
-    fun pickRouted(addresses: List<String>, router: ExitRouter): String? {
+    fun pickRouted(addresses: List<String>, router: ExitRouter, exit: Int = 1): String? {
         val routed = addresses.map { it.trim() }.filter { a ->
             // Только записи адресов: ExitRouter.ipBytes на имени сайта пошёл бы в DNS.
-            isIpLiteral(a) && ExitRouter.ipBytes(a)?.let { router.route(it) == 1 } == true
+            isIpLiteral(a) && ExitRouter.ipBytes(a)?.let { router.route(it) == exit } == true
         }
         return routed.firstOrNull { ':' !in it } ?: routed.firstOrNull()
     }
@@ -102,9 +102,9 @@ object ExitCheck {
      * подходящий адрес chatgpt.com (8.6.112.0) через второй выход не ответил, и проверка написала «нет
      * ответа», хотя через минуту по другому адресу всё работало.
      */
-    fun routedAll(addresses: List<String>, router: ExitRouter, limit: Int = 3): List<String> {
+    fun routedAll(addresses: List<String>, router: ExitRouter, limit: Int = 3, exit: Int = 1): List<String> {
         val routed = addresses.map { it.trim() }.filter { a ->
-            isIpLiteral(a) && ExitRouter.ipBytes(a)?.let { router.route(it) == 1 } == true
+            isIpLiteral(a) && ExitRouter.ipBytes(a)?.let { router.route(it) == exit } == true
         }.distinct()
         return (routed.filter { ':' !in it } + routed.filter { ':' in it }).take(limit)
     }
