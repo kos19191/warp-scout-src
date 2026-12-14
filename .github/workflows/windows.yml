@@ -246,6 +246,117 @@ jobs:
           path: out-win/*
           if-no-files-found: error
 
+  linux-package:
+    name: "Linux: .deb + portable tar.gz"
+    needs: desktop-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      # jpackage собирает .deb через fakeroot/dpkg; на ubuntu-latest их может не быть.
+      - name: "Зависимости jpackage для .deb"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fakeroot dpkg-dev file
+
+      - name: "Сборка .deb и распространяемого каталога"
+        run: |
+          ./gradlew --no-daemon :desktop:createDistributable :desktop:packageDeb --stacktrace
+
+      - name: "Упаковка артефактов и SHA-256"
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -oP 'val appVersion = "\K[^"]+' desktop/build.gradle.kts)
+          echo "Версия: $VERSION"
+          mkdir -p out-linux
+          APP_DIR="desktop/build/compose/binaries/main/app/WilyScout"
+          [ -d "$APP_DIR" ] || { echo "::error title=linux-app::Нет каталога сборки $APP_DIR"; exit 1; }
+          tar -C "$APP_DIR" -czf "out-linux/WilyScout-$VERSION-linux-x64-portable.tar.gz" .
+          DEB=$(find desktop/build/compose/binaries/main/deb -name '*.deb' | head -n 1)
+          [ -n "$DEB" ] || { echo "::error title=linux-deb::.deb не собрался"; exit 1; }
+          cp "$DEB" "out-linux/WilyScout-$VERSION-linux-x64.deb"
+          cd out-linux
+          sha256sum * > SHA256SUMS.txt
+          ls -l
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wilyscout-linux-x64
+          path: out-linux/*
+          if-no-files-found: error
+
+  release-linux:
+    name: "Linux → GitHub Release"
+    needs: linux-package
+    # Как и для Windows: в приватный черновик на каждую ветку arena/*, публично — только по кнопке.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true') ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/arena/'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: wilyscout-linux-x64
+          path: out-linux
+
+      - name: "Публикация релиза Linux"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -oP 'val appVersion = "\K[^"]+' desktop/build.gradle.kts)
+          CHANNEL=$(grep -oP 'val releaseChannel = "\K[^"]+' desktop/build.gradle.kts || echo "preview")
+          if [ -n "${INPUT_TAG:-}" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "$CHANNEL" = "draft" ]; then
+            TAG="desktop-linux-c-draft"
+          else
+            TAG="desktop-linux-preview"
+          fi
+          TITLE="WilyScout Desktop $VERSION (Linux x64)"
+          IS_PRIVATE_DRAFT="false"
+          if [ "$TAG" = "desktop-linux-c-draft" ]; then
+            TITLE="WilyScout Desktop $VERSION Draft C (Linux x64, private)"
+            IS_PRIVATE_DRAFT="true"
+          fi
+          {
+            echo "WilyScout Desktop $VERSION для Linux (x64): .deb для Debian/Ubuntu и переносимый каталог."
+            if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
+              echo
+              echo "> **Приватный черновик** — GitHub Draft, недоступен другим для скачивания. Отдельно от релиза \`desktop-linux-preview\`."
+            fi
+            if [ -f docs/release-notes-desktop.md ]; then
+              echo
+              cat docs/release-notes-desktop.md
+            fi
+            echo
+            echo "| Файл | Описание |"
+            echo "|---|---|"
+            echo "| \`WilyScout-$VERSION-linux-x64.deb\` | Пакет для Debian/Ubuntu (встроенные JRE и зависимости, ярлык в меню) |"
+            echo "| \`WilyScout-$VERSION-linux-x64-portable.tar.gz\` | Портативная версия — распакуй и запусти \`bin/WilyScout\` |"
+            echo
+            echo "**Что нужно:** Linux x64 с TUN-устройством (\`/dev/net/tun\`) и правами на его открытие. Java ставить не нужно — она внутри."
+          } > notes-linux.md
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release delete "$TAG" --cleanup-tag --yes || true
+          fi
+          if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
+            gh release create "$TAG" out-linux/* --title "$TITLE" --notes-file notes-linux.md --target "$GITHUB_SHA" --draft
+          else
+            gh release create "$TAG" out-linux/* --title "$TITLE" --notes-file notes-linux.md --target "$GITHUB_SHA" --prerelease
+          fi
+
   release-windows:
     name: "Windows → GitHub Release"
     needs: windows-package
