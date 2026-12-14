@@ -1,0 +1,17 @@
+name: Restore 1.10.51 bugfix2 checksum
+on:
+  workflow_call:
+permissions:
+  contents: write
+jobs:
+  checksum:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Upload checksum for remaining APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' '0f140f2bdaf0f4c1aca2358518b3b0f163bee69efc346788815727c79560b19d' 'WilyScout-1.10.51-bugfix2.apk' > SHA256SUMS-bugfix2.txt
+          gh release upload v1.10.51 SHA256SUMS-bugfix2.txt
