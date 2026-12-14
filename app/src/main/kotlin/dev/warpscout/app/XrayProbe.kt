@@ -22,8 +22,12 @@ object XrayProbe {
         var diagnostic: File? = null
         var outcome = Result(false, "Не удалось подготовить проверку")
         var reachability = ""
+        var settingsReport = ""
+        var baseline = ""
+        var activity = ""
         try {
             val outbound = XrayLinks.outbound(link)
+            if (detailed) settingsReport = inspectSettings(link, outbound)
             if (detailed) {
                 // A TCP handshake proves only that the port answers; it is not a proxy test.
                 val settings = outbound.optJSONObject("settings")
@@ -44,6 +48,9 @@ object XrayProbe {
                     it.name.startsWith("xray-probe-") && it.name.endsWith(".log") && it.lastModified() < staleBefore
                 }?.forEach { runCatching { it.delete() } }
                 diagnostic = File.createTempFile("xray-probe-", ".log", cacheDir)
+                baseline = targets.joinToString("; ") { target ->
+                    "${target.host} напрямую: ${directTls(target)}"
+                }
             }
             session = XrayRuntime.start(mapOf("probe" to link), diagnostic?.absolutePath) { true }
             val endpoint = session.endpoints.getValue("probe")
@@ -55,7 +62,12 @@ object XrayProbe {
                 reports += "${target.host}: ${result.message}"
                 if (result.ok) success = true
             }
-            outcome = Result(success, reachability + reports.joinToString("; "))
+            if (detailed) {
+                reports += "HTTP через Xray: ${plainHttp(endpoint)}"
+                activity = "Xray защитить сокет: запросов ${session.protectCalls.get()}, отказов ${session.protectFailures.get()}."
+            }
+            outcome = Result(success, listOf(settingsReport, reachability.trim(), baseline, reports.joinToString("; "), activity)
+                .filter { it.isNotBlank() }.joinToString("\n"))
         } catch (error: Exception) {
             outcome = Result(false, reachability + "Подготовка Xray: ${errorKind(error)}")
         } finally {
@@ -64,8 +76,67 @@ object XrayProbe {
         val nativeHint = diagnostic?.let { file ->
             try { classifyNative(file) } finally { runCatching { file.delete() } }
         }.orEmpty()
-        return if (nativeHint.isBlank()) outcome else outcome.copy(message = outcome.message + " " + nativeHint)
+        return if (nativeHint.isBlank()) outcome else outcome.copy(message = outcome.message + "\n" + nativeHint)
     }
+
+    private fun inspectSettings(link: String, outbound: org.json.JSONObject): String {
+        if (!XrayLinks.isRealityLink(link)) return "Разбор: профиль Shadowsocks принят Xray."
+        return runCatching {
+            val uri = java.net.URI(link.trim().replace("&amp;", "&"))
+            val query = uri.rawQuery.orEmpty().split('&').mapNotNull { part ->
+                val index = part.indexOf('=')
+                if (index < 0) null else java.net.URLDecoder.decode(part.substring(0, index), "UTF-8") to
+                    java.net.URLDecoder.decode(part.substring(index + 1), "UTF-8")
+            }.toMap()
+            val settings = outbound.optJSONObject("settings") ?: org.json.JSONObject()
+            val stream = outbound.optJSONObject("streamSettings") ?: org.json.JSONObject()
+            val reality = stream.optJSONObject("realitySettings") ?: org.json.JSONObject()
+            fun match(label: String, expected: String?, actual: String): String =
+                "$label=" + if (expected.isNullOrBlank()) "не задан" else if (expected == actual) "совпадает" else "НЕ совпадает"
+            val values = listOf(
+                match("адрес", uri.host, settings.optString("address")),
+                match("порт", uri.port.takeIf { it > 0 }?.toString(), settings.optInt("port").toString()),
+                match("id", uri.userInfo, settings.optString("id")),
+                match("flow", query["flow"], settings.optString("flow")),
+                match("security", query["security"], stream.optString("security")),
+                match("fp", query["fp"], reality.optString("fingerprint")),
+                match("sni", query["sni"], reality.optString("serverName")),
+                match("pbk", query["pbk"], reality.optString("password").ifBlank { reality.optString("publicKey") }),
+                match("sid", query["sid"], reality.optString("shortId")),
+            )
+            "Параметры после преобразования (значения скрыты): " + values.joinToString(", ")
+        }.getOrElse { "Параметры: не удалось сравнить ссылку с конфигурацией Xray." }
+    }
+
+    private fun directTls(target: Target): String = try {
+        Socket().use { raw ->
+            raw.connect(InetSocketAddress(java.net.InetAddress.getByAddress(target.address), 443), 5000)
+            raw.soTimeout = 5000
+            val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                .createSocket(raw, target.host, 443, true) as SSLSocket
+            ssl.use {
+                it.soTimeout = 5000
+                val parameters = it.sslParameters
+                parameters.endpointIdentificationAlgorithm = "HTTPS"
+                it.sslParameters = parameters
+                it.startHandshake()
+            }
+        }
+        "TLS ответил"
+    } catch (error: Exception) { "TLS: ${errorKind(error)}" }
+
+    private fun plainHttp(endpoint: XrayRuntime.Endpoint): String = try {
+        LocalSocks.connect(endpoint.port, endpoint.username, endpoint.password, byteArrayOf(1, 1, 1, 1), 80, 6000).use { sock ->
+            sock.soTimeout = 6000
+            sock.getOutputStream().write("GET / HTTP/1.1\r\nHost: one.one.one.one\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+            sock.getOutputStream().flush()
+            // Read only the fixed HTTP status prefix; never record a server response verbatim.
+            val prefix = ByteArray(12)
+            java.io.DataInputStream(sock.getInputStream()).readFully(prefix)
+            if (String(prefix, Charsets.US_ASCII).matches(Regex("HTTP/1\\.[01] [1-5][0-9][0-9]"))) "получен ответ"
+            else "нет корректного HTTP-ответа"
+        }
+    } catch (error: Exception) { errorKind(error) }
 
     private fun request(endpoint: XrayRuntime.Endpoint, target: Target): Result {
         var stage = "локальный SOCKS"
@@ -96,7 +167,18 @@ object XrayProbe {
         } catch (error: Exception) {
             // SOCKS may report success before the proxy has connected; TLS failure alone cannot
             // distinguish REALITY handshake failure from target reachability or TLS failure.
-            return Result(false, "$stage — ${errorKind(error)}")
+            val causes = generateSequence(error as Throwable?) { it.cause }.take(5).mapNotNull { cause ->
+                when (cause) {
+                    is java.security.cert.CertPathValidatorException -> "проверка цепочки сертификата"
+                    is java.security.cert.CertificateException -> "сертификат"
+                    is java.net.SocketTimeoutException -> "тайм-аут"
+                    is java.net.SocketException -> "сетевой сокет"
+                    is javax.net.ssl.SSLProtocolException -> "протокол TLS"
+                    is javax.net.ssl.SSLHandshakeException -> "рукопожатие TLS"
+                    else -> null
+                }
+            }.distinct().joinToString(", ")
+            return Result(false, "$stage — ${errorKind(error)}" + if (causes.isBlank()) "" else " ($causes)")
         }
     }
 
@@ -116,7 +198,10 @@ object XrayProbe {
             "failed to process outbound traffic" in it || "failed to find an available destination" in it ||
                 "connection ends" in it || "reality:" in it
         }.joinToString("\n")
-        return when {
+        val indicators = "Xray журнал: байт=${file.length()}, SOCKS-запрос=${if ("tcp connect request" in text) "да" else "нет"}, " +
+            "исходящий TCP=${if ("dialing tcp to" in text) "попытка" else "нет отметки"}, " +
+            "ошибка исходящего потока=${if ("failed to process outbound traffic" in text) "да" else "нет отметки"}."
+        val reason = when {
             "reality: received real certificate" in failures || "reality: processed invalid connection" in failures ->
                 "Xray: REALITY не подтвердил подлинность сервера; причина может быть в параметрах, сервере или сети."
             "reality: failed to get fingerprint" in failures || "reality handshake cannot establish" in failures ->
@@ -136,6 +221,7 @@ object XrayProbe {
             text.isBlank() -> "Xray: технический журнал пуст, причина не определена."
             else -> "Xray: точный результат рукопожатия REALITY не определён."
         }
+        return indicators + "\n" + reason
     }
 
     private fun errorKind(error: Exception): String = when (error) {

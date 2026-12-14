@@ -16,7 +16,12 @@ import org.json.JSONObject
  */
 object XrayRuntime {
     data class Endpoint(val port: Int, val username: String, val password: String)
-    class Session internal constructor(internal val token: Any, val endpoints: Map<String, Endpoint>)
+    class Session internal constructor(
+        internal val token: Any,
+        val endpoints: Map<String, Endpoint>,
+        internal val protectCalls: java.util.concurrent.atomic.AtomicInteger,
+        internal val protectFailures: java.util.concurrent.atomic.AtomicInteger,
+    )
 
     private val lock = Any()
     private var active: Any? = null
@@ -59,14 +64,21 @@ object XrayRuntime {
             }
             // Outbound errors are emitted at info level by Xray; warnings alone miss them.
             // This is enabled only for the app-private, short-lived manual diagnostic.
-            val logging = JSONObject().put("loglevel", if (diagnosticLog == null) "none" else "info")
+            val logging = JSONObject().put("access", "none")
+                .put("loglevel", if (diagnosticLog == null) "none" else "info")
             if (diagnosticLog != null) logging.put("error", diagnosticLog)
             val config = JSONObject().put("log", logging)
                 .put("inbounds", inbounds).put("outbounds", outbounds)
                 .put("routing", JSONObject().put("rules", rules))
+            val protectCalls = java.util.concurrent.atomic.AtomicInteger()
+            val protectFailures = java.util.concurrent.atomic.AtomicInteger()
             val controller = object : DialerController {
-                override fun protectFd(fd: Long): Boolean =
-                    fd >= 0 && fd <= Int.MAX_VALUE && runCatching { protect(fd.toInt()) }.getOrDefault(false)
+                override fun protectFd(fd: Long): Boolean {
+                    protectCalls.incrementAndGet()
+                    val ok = fd >= 0 && fd <= Int.MAX_VALUE && runCatching { protect(fd.toInt()) }.getOrDefault(false)
+                    if (!ok) protectFailures.incrementAndGet()
+                    return ok
+                }
             }
             LibXray.registerDialerController(controller)
             controllerInstalled = true
@@ -80,7 +92,7 @@ object XrayRuntime {
             if (!invoke("runXray", payload)) throw IOException("Не удалось запустить Xray")
             val token = Any()
             active = token
-            Session(token, endpoints.toMap())
+            Session(token, endpoints.toMap(), protectCalls, protectFailures)
         } catch (_: Throwable) {
             if (controllerInstalled) {
                 runCatching { LibXray.resetDNS() }

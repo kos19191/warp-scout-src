@@ -6073,7 +6073,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle("Проверить точку")
-            .setMessage("Тест проверит TCP-подключение к серверу и запросит два проверочных сайта через него. Владелец сервера увидит адреса сайтов. Все VPN должны быть отключены. Временный технический журнал Xray сохраняется в закрытой папке приложения и удаляется после проверки; в общий журнал попадёт только краткий результат.")
+            .setMessage("Расширенная проверка сравнит параметры ссылки, проверит TCP к серверу и два сайта напрямую и через него. Может занять около минуты. Владелец сервера увидит адреса сайтов. Все VPN должны быть отключены. Временный технический журнал Xray сохраняется в закрытой папке приложения и удаляется после проверки; при аварийном завершении он может остаться в кэше. В общий журнал попадут только категории ошибок и результаты без ключей.")
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("Проверить") { _, _ ->
                 if (anyVpnNetworkUp() || tunnel.isUp || tunnel.active) {
@@ -6085,7 +6085,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                         runOnUiThread {
                             val vpnChanged = anyVpnNetworkUp() || tunnel.isUp || tunnel.active
                             val message = if (vpnChanged) "Во время проверки включился VPN — результат недостоверен" else result.message
-                            TunnelDebug.stage("проверка резервной точки: $message")
+                            message.lineSequence().filter { it.isNotBlank() }.forEach {
+                                TunnelDebug.stage("проверка резервной точки: $it")
+                            }
                             if (!isFinishing && !isDestroyed) {
                                 com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
                                     .setTitle(if (result.ok && !vpnChanged) "Точка ответила" else "Проверка не пройдена")
