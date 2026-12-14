@@ -473,7 +473,7 @@ class NativeWintunTunnelManager(
         // 1.10.81: несколько своих выходов. Одиночный «Второй выход» из настроек — это выход №1;
         // дополнительные (свои серверы с разными списками) идут со своими номерами. Если их нет,
         // всё работает ровно как раньше: одна таблица, одна плоскость.
-        val extraExits = secExits
+        val extraExits = secondExit.extraExits
             .filter { it.enabled && it.index != 1 && it.confText.isNotBlank() && it.cidrsCsv.isNotBlank() }
             .filter { slot -> WgConf.toWarpConfig("exit-${slot.index}", slot.confText) != null }
             .distinctBy { it.index }

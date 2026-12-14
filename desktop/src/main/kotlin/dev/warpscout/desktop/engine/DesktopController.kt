@@ -52,6 +52,8 @@ import dev.warpscout.desktop.tunnel.CommandRunner
 import dev.warpscout.desktop.tunnel.EngineInfo
 import dev.warpscout.desktop.tunnel.EngineKind
 import dev.warpscout.desktop.tunnel.EngineLocator
+import dev.warpscout.desktop.tunnel.ExitSlot
+import dev.warpscout.desktop.tunnel.MultiExitRoutes
 import dev.warpscout.desktop.tunnel.NativeWintunTunnelManager
 import dev.warpscout.desktop.tunnel.NetworkIdentity
 import dev.warpscout.desktop.tunnel.NetworkIdentityDetector
@@ -155,6 +157,12 @@ data class DesktopUiState(
     val listsStatus: String = "",
     val cachedListStamps: Map<String, Long> = emptyMap(),
     val secondExitBusy: Boolean = false,
+    /** Номер выхода, для которого сейчас собираются адреса (1.10.81); null — ничего не собирается. */
+    val exitBuildBusy: Int? = null,
+    /** Текст хода сборки адресов выхода. */
+    val exitBuildText: String = "",
+    /** Итог последней сборки адресов выхода. */
+    val exitsStatus: String = "",
     val secondExitStatus: String = "",
     /** Окно «Свои сайты»: идёт сборка адресов. */
     val ownSitesBusy: Boolean = false,
@@ -1810,6 +1818,110 @@ class DesktopController(
     fun ownConfigIdForCurrentSecondExit(s: DesktopSettings): String? =
         s.ownConfigs.firstOrNull { it.conf.trim() == s.secondExitConf.trim() }?.id
 
+    // ---------------------------------------------------------------------------------------------
+    // Несколько своих выходов (1.10.81): «эти списки — в эту страну».
+    // ---------------------------------------------------------------------------------------------
+
+    /** Добавить новый выход: первый свободный номер и имя по умолчанию. */
+    fun addExit(name: String = "", confText: String = ""): Int? {
+        val s = _state.value.settings
+        val index = MultiExitRoutes.nextIndex(s.exits.map { it.index }) ?: run {
+            showBanner("Больше ${MultiExitRoutes.MAX_EXITS} выходов добавить нельзя", isError = true)
+            return null
+        }
+        val entry = ExitSlot(
+            index = index,
+            name = name.ifBlank { confText.takeIf { it.isNotBlank() }?.let { suggestOwnConfigName(it) } ?: "Свой выход $index" },
+            confText = confText,
+            listIds = emptyList()
+        )
+        updateSettings { it.copy(exits = (it.exits + entry).sortedBy { e -> e.index }) }
+        appendLog("Добавлен свой выход №$index: ${entry.name}", LogLevel.OK)
+        return index
+    }
+
+    fun updateExit(index: Int, transform: (ExitSlot) -> ExitSlot) {
+        updateSettings { s -> s.copy(exits = s.exits.map { if (it.index == index) transform(it) else it }) }
+    }
+
+    fun removeExit(index: Int) {
+        val entry = _state.value.settings.exits.firstOrNull { it.index == index } ?: return
+        updateSettings { s -> s.copy(exits = s.exits.filterNot { it.index == index }) }
+        appendLog("Удалён свой выход №$index (${entry.name})")
+    }
+
+    /** Назначить выходу свой конфиг из «своих конфигов» (профиль выбирается по id). */
+    fun assignOwnConfigToExit(index: Int, ownConfigId: String) {
+        val cfg = _state.value.settings.ownConfigs.firstOrNull { it.id == ownConfigId } ?: return
+        updateExit(index) { it.copy(confText = cfg.conf, name = it.name.ifBlank { cfg.name }) }
+        showBanner("Выход №$index → ${cfg.name}")
+    }
+
+    /**
+     * Собрать адреса для одного выхода: готовые подсети категорий + домены (DoH) + свои сайты.
+     *
+     * Делаем в фоне: резолвинг десятков доменов идёт секундами, а интерфейс не должен замирать.
+     * Результат — в `cidrsCsv` выхода; при пересечении списков побеждает выход с меньшим номером
+     * (это видно в интерфейсе: списки идут сверху вниз).
+     */
+    fun buildExitRoutes(index: Int) {
+        val s0 = _state.value.settings
+        val entry = s0.exits.firstOrNull { it.index == index } ?: return
+        val ids = entry.listIds
+        val custom = SecondExitCatalog.parseCustomSites(entry.customSites)
+        val categories = ids.mapNotNull { SecondExitCatalog.byId[it] }
+        val listStore = this.listStore
+        _state.update { it.copy(exitBuildBusy = index, exitBuildText = "Собираю адреса для «${entry.name}»…") }
+        Thread({
+            val result = runCatching {
+                val cached = AllowLists.loadAll(listStore)
+                val prefixes = LinkedHashSet<String>()
+                val hosts = LinkedHashSet<String>()
+                custom.prefixes.forEach { prefixes += it }
+                hosts.addAll(custom.hosts)
+                for (cat in categories) {
+                    cat.builtInPrefixes.forEach { prefixes += it }
+                    hosts.addAll(cat.extraHosts)
+                    val parsedList = cat.allowListId?.let { cached[it]?.parsed }
+                    if (parsedList != null) {
+                        parsedList.prefixes.forEach { p -> prefixes += SecondExitCatalog.normalizeCidr(p) ?: p }
+                        hosts.addAll(parsedList.domains)
+                    }
+                }
+                hosts.removeAll(custom.hosts)
+                val resolved = SecondExitCatalog.resolveBatch(hosts.take(220).toList(), threads = 16) { host ->
+                    SecondExitCatalog.resolveFastDoh(host, includeIpv6 = false)
+                }
+                for (host in hosts) {
+                    for (ip in resolved[host].orEmpty()) {
+                        val cidr = SecondExitCatalog.normalizeCidr(ip) ?: continue
+                        if (':' !in cidr) prefixes += cidr
+                    }
+                }
+                prefixes.take(MultiExitRoutes.MAX_CIDRS).toList()
+            }
+            val cidrs = result.getOrElse { e ->
+                _state.update { it.copy(exitBuildBusy = null, exitBuildText = "") }
+                showBanner("Не удалось собрать адреса: ${e.message}", isError = true)
+                return@Thread
+            }
+            updateSettings { st ->
+                st.copy(exits = st.exits.map {
+                    if (it.index == index) it.copy(cidrsCsv = cidrs.joinToString(", "), builtAtMs = System.currentTimeMillis()) else it
+                })
+            }
+            _state.update {
+                it.copy(
+                    exitBuildBusy = null,
+                    exitBuildText = "",
+                    exitsStatus = "«${entry.name}»: ${cidrs.size} подсетей"
+                )
+            }
+            appendLog("Свои выходы: «${entry.name}» — собрано ${cidrs.size} подсетей", LogLevel.OK)
+            showBanner("«${entry.name}»: ${cidrs.size} подсетей. Нажмите «Применить», чтобы включить")
+        }, "ws-exit-build-$index").apply { isDaemon = true; start() }
+    }
+
     /**
      * Собирает маршруты Второго выхода из выбранных кнопок-списков + своих сайтов (с докачкой `allow-domains`
      * и встроенными подсетями Telegram/YouTube + критичными поддоменами OpenAI/Claude/Grok) и применяет.
@@ -2643,6 +2755,9 @@ class DesktopController(
 
     private fun buildSecondExitSpec(s: DesktopSettings): SecondExitSpec = SecondExitSpec(
         enabled = s.secondExitEnabled,
+        // Дополнительные выходы (1.10.81): включённые и с собранными адресами. Первый выход остаётся
+        // в полях secondExit*, поэтому старые настройки работают без миграции.
+        extraExits = s.exits.filter { it.enabled && it.confText.isNotBlank() && it.cidrsCsv.isNotBlank() },
         confText = s.secondExitConf,
         cidrsCsv = s.secondExitCidrs,
         preferViaWarp = s.secondExitViaWarp,

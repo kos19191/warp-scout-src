@@ -212,6 +212,12 @@ data class DesktopSettings(
      */
     val ownConfigs: List<OwnConfig> = emptyList(),
 
+    /**
+     * Несколько своих выходов (1.10.81): «эти списки — в эту страну». Номер 1 — тот же Второй
+     * выход, дальше — свои серверы. Пустой список — прежнее поведение (один Второй выход).
+     */
+    val exits: List<dev.warpscout.desktop.tunnel.ExitSlot> = emptyList(),
+
     // «Свои сайты»: домены и подсети, которым выход назначает сам пользователь.
     // ownSitesTunnel — через основной туннель (перебивает «Обход РФ»: RuTracker и подобное),
     // ownSitesTunnelCidrs — собранные адреса (домены → IPv4), ownSitesTrackers — встроенный

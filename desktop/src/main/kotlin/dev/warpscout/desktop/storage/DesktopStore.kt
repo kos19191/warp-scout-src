@@ -193,6 +193,20 @@ class DesktopStore(val paths: DesktopPaths) {
             "secondExitEnabled" to JsonVal.bool(s.secondExitEnabled),
             "secondExitConf" to JsonVal.str(s.secondExitConf),
             "secondExitConfName" to JsonVal.str(s.secondExitConfName),
+            "exits" to JsonVal.arr(
+                s.exits.map { e ->
+                    JsonVal.obj(
+                        "index" to JsonVal.num(e.index),
+                        "name" to JsonVal.str(e.name),
+                        "conf" to JsonVal.str(e.confText),
+                        "cidrs" to JsonVal.str(e.cidrsCsv),
+                        "lists" to JsonVal.arr(e.listIds.map { JsonVal.str(it) }),
+                        "custom" to JsonVal.str(e.customSites),
+                        "enabled" to JsonVal.bool(e.enabled),
+                        "builtAtMs" to JsonVal.num(e.builtAtMs)
+                    )
+                }
+            ),
             "ownConfigs" to JsonVal.arr(
                 s.ownConfigs.map { c ->
                     JsonVal.obj(
@@ -301,6 +315,21 @@ class DesktopStore(val paths: DesktopPaths) {
                 secondExitEnabled = o.bool("secondExitEnabled") ?: d.secondExitEnabled,
                 secondExitConf = o.str("secondExitConf") ?: d.secondExitConf,
                 secondExitConfName = o.str("secondExitConfName") ?: d.secondExitConfName,
+                exits = o.arr("exits")?.items?.mapNotNull { item ->
+                    val e = item as? JsonVal.Obj ?: return@mapNotNull null
+                    val index = (e.num("index") ?: 0.0).toInt()
+                    if (index < 1) return@mapNotNull null
+                    dev.warpscout.desktop.tunnel.ExitSlot(
+                        index = index,
+                        name = e.str("name").orEmpty(),
+                        confText = e.str("conf").orEmpty(),
+                        cidrsCsv = e.str("cidrs").orEmpty(),
+                        listIds = e.arr("lists")?.items?.mapNotNull { (it as? JsonVal.Str)?.v } ?: emptyList(),
+                        customSites = e.str("custom").orEmpty(),
+                        enabled = e.bool("enabled") ?: true,
+                        builtAtMs = (e.num("builtAtMs") ?: 0.0).toLong()
+                    )
+                } ?: d.exits,
                 ownConfigs = o.arr("ownConfigs")?.items?.mapNotNull { item ->
                     val c = item as? JsonVal.Obj ?: return@mapNotNull null
                     val conf = c.str("conf").orEmpty()
