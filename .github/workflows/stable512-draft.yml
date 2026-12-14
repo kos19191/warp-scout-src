@@ -41,5 +41,6 @@ jobs:
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release create v1.10.51.2-draft --draft --target "$GITHUB_SHA" --title "WilyScout 1.10.51.2 (черновик)" --notes 'Экспериментальный черновик на основе 1.10.51.1: собственные выходы приложений и плитка быстрых настроек. Xray отсутствует. Без тестов; работа и защита от утечек не подтверждены.' out/*
