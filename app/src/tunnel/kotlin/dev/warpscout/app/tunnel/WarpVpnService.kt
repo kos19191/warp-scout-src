@@ -2037,7 +2037,7 @@ class WarpVpnService : VpnService() {
         // Свои выходы приложений (с 1.10.52.13): каждый — свой поток и data plane поверх своей
         // очереди (см. runCustomExit). Падают и поднимаются сами, основной туннель не роняют.
         if (customExits.isNotEmpty()) {
-            val realityLinks = customExits.filter { dev.warpscout.app.XrayLinks.isRealityLink(it.cfgText) }
+            val realityLinks = customExits.filter { dev.warpscout.app.XrayLinks.isXrayLink(it.cfgText) }
                 .associate { it.id to it.cfgText }
             val xray = if (realityLinks.isEmpty()) null else synchronized(life) {
                 if (!alive()) null else runCatching {
@@ -2052,7 +2052,7 @@ class WarpVpnService : VpnService() {
                     when {
                         // Этап 2: прокси-профиль — TCP-рукав (см. runProxyExit), WG не поднимается.
                         px != null -> runProxyExit(exit, px, tunOut) { alive() }
-                        dev.warpscout.app.XrayLinks.isRealityLink(exit.cfgText) -> {
+                        dev.warpscout.app.XrayLinks.isXrayLink(exit.cfgText) -> {
                             val endpoint = xray?.endpoints?.get(exit.id)
                             if (endpoint != null) runXrayExit(exit, endpoint, tunOut) { alive() }
                         }
@@ -4655,6 +4655,11 @@ class WarpVpnService : VpnService() {
      * точки дело не доходило.
      */
     private fun switchAfterDeadLink() {
+        val custom = AppExit.decodeAllCustom(serviceSettings().appExitsCustom)
+        if (custom.containsKey(AppExit.ALL_PACKAGES) || custom.containsKey(packageName)) {
+            TunnelDebug.stage("проверка связи могла пройти через резервный выход: точку WARP автоматически не меняю; проверьте резервную точку")
+            return
+        }
         val oldPoint = currentEndpointLine().orEmpty()
         // Не в «мёртвые» сразу: ответа нет и тогда, когда пропала вся сеть. Точка — кандидат в
         // мёртвые; мёртвой она станет, если поднимется следующая (см. commitCycleMarks).
@@ -5327,7 +5332,7 @@ class WarpVpnService : VpnService() {
         return plan.slotById.entries.sortedBy { it.value }.mapNotNull { (id, slot) ->
             val entry = entries.firstOrNull { it.id == id } ?: return@mapNotNull null
             // REALITY is handled by Xray, not the limited built-in proxy parser.
-            if (dev.warpscout.app.XrayLinks.isRealityLink(entry.config)) {
+            if (dev.warpscout.app.XrayLinks.isXrayLink(entry.config)) {
                 return@mapNotNull CustomExit(slot, entry.id, entry.name, entry.config, null, null,
                     PacketQueueIn("свой: ${entry.name}").apply { paused = true })
             }

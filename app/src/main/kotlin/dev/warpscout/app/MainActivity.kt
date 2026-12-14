@@ -6050,13 +6050,52 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun showCustomExitActions(entry: CustomExitConfigs.Entry, changed: () -> Unit) {
+        val canProbe = XrayLinks.isXrayLink(entry.config)
+        val actions = if (canProbe) arrayOf("Проверить соединение", getString(R.string.custom_exit_edit), getString(R.string.custom_exit_delete))
+            else arrayOf(getString(R.string.custom_exit_edit), getString(R.string.custom_exit_delete))
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle(getString(R.string.custom_exit_actions_title, entry.name))
-            .setItems(arrayOf(getString(R.string.custom_exit_edit), getString(R.string.custom_exit_delete))) { _, which ->
-                if (which == 0) editCustomExit(entry, changed) else confirmDeleteCustomExit(entry, changed)
+            .setItems(actions) { _, which ->
+                when {
+                    canProbe && which == 0 -> showXrayProbe(entry)
+                    which == if (canProbe) 1 else 0 -> editCustomExit(entry, changed)
+                    else -> confirmDeleteCustomExit(entry, changed)
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun showXrayProbe(entry: CustomExitConfigs.Entry) {
+        if (anyVpnNetworkUp() || tunnel.isUp || tunnel.active) {
+            banner("Для проверки отключите все VPN и попробуйте снова", error = true)
+            return
+        }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("Проверить точку")
+            .setMessage("Тест подключится к выбранному серверу напрямую и запросит проверочный сайт через него. Владелец сервера увидит адрес сайта. Все VPN должны быть отключены.")
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Проверить") { _, _ ->
+                if (anyVpnNetworkUp() || tunnel.isUp || tunnel.active) {
+                    banner("Для проверки отключите все VPN", error = true)
+                } else {
+                    banner("Проверяю точку…")
+                    Thread({
+                        val result = XrayProbe.run(entry.config)
+                        runOnUiThread {
+                            val vpnChanged = anyVpnNetworkUp() || tunnel.isUp || tunnel.active
+                            val message = if (vpnChanged) "Во время проверки включился VPN — результат недостоверен" else result.message
+                            TunnelDebug.stage("проверка резервной точки: $message")
+                            if (!isFinishing && !isDestroyed) {
+                                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                                    .setTitle(if (result.ok && !vpnChanged) "Точка ответила" else "Проверка не пройдена")
+                                    .setMessage(message)
+                                    .setPositiveButton(android.R.string.ok, null).show()
+                            }
+                        }
+                    }, "warpscout-xray-probe").apply { isDaemon = true }.start()
+                }
+            }.show()
     }
 
     private fun editCustomExit(entry: CustomExitConfigs.Entry, changed: () -> Unit) {
@@ -6094,9 +6133,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val updatedText = config.text?.toString()?.replace("\r\n", "\n")?.trim().orEmpty()
                 // Этап 2: прокси-ссылка тоже годится — проверяем её своим разбором (без «второго выхода»).
-                val proxyOk = if (XrayLinks.isRealityLink(updatedText)) {
+                val proxyOk = if (XrayLinks.isXrayLink(updatedText)) {
                     if (runCatching { XrayLinks.outbound(updatedText) }.isFailure) {
-                        config.error = "Не удалось разобрать ссылку VLESS/REALITY"
+                        config.error = "Не удалось разобрать ссылку VLESS/REALITY или Shadowsocks"
                         return@setOnClickListener
                     }
                     true
@@ -9127,6 +9166,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         Thread({
             try {
                 val found = LinkedHashMap<String, dev.warpscout.core.proxy.ProxyLink.Config>()
+                val xrayCandidates = LinkedHashSet<String>()
                 var downloads = 0
                 for (url in autosearchSources) {
                     // Сначала обычная сеть, затем системный путь (возможно, действующий VPN).
@@ -9136,8 +9176,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                         .getOrNull() ?: continue
                     downloads++
                     val parsed = dev.warpscout.core.proxy.ProxyFetch.parseSubscriptionBody(body)
+                    xrayCandidates.addAll(dev.warpscout.core.proxy.ProxyFetch.realityLinks(body))
+                    xrayCandidates.addAll(dev.warpscout.core.proxy.ProxyFetch.shadowsocksLinks(body))
                     parsed.configs.forEach { cfg -> found.putIfAbsent("${cfg.proto}|${cfg.secret}|${cfg.host}|${cfg.port}", cfg) }
-                    TunnelDebug.stage("автопоиск: " + url.substringAfterLast('/') + " — " + dev.warpscout.core.proxy.ProxyFetch.summary(parsed))
+                    TunnelDebug.stage("автопоиск: обычный разбор " + url.substringAfterLast('/') + " — " + dev.warpscout.core.proxy.ProxyFetch.summary(parsed) + "; Xray проверяется отдельно")
                 }
                 val all = found.values.shuffled()
                 // Не отдаём все места TLS: в бесплатных подборках часто неверные сертификаты.
@@ -9149,18 +9191,38 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 val best = dev.warpscout.core.proxy.ProxyProbe.probeBest(candidates, limit = 5, perTimeoutMs = 3500,
                     socketFactory = { network.socketFactory.createSocket() }, resolve = { network.getByName(it) },
                     progress = probeProgress)
+                val xrayOk = ArrayList<String>()
+                var xrayTried = 0
+                var xraySkipped = false
+                for (link in xrayCandidates.shuffled().take(6)) {
+                    if (anyVpnNetworkUp() || tunnel.isUp || tunnel.active) { xraySkipped = true; break }
+                    xrayTried++
+                    runOnUiThread { progress("Проверяю Xray: $xrayTried из не более 6") }
+                    val result = XrayProbe.run(link)
+                    if (anyVpnNetworkUp() || tunnel.isUp || tunnel.active) {
+                        xraySkipped = true
+                        xrayOk.clear()
+                        break
+                    }
+                    if (result.ok) xrayOk.add(link)
+                }
                 runOnUiThread {
                     val added = best.map { (cfg, ms) ->
                         CustomExitConfigs.add(this, getString(R.string.reserve_auto_name, cfg.host, ms), CustomExitSubs.renderLink(cfg))
+                    }.toMutableList()
+                    if (!anyVpnNetworkUp() && !tunnel.isUp && !tunnel.active) xrayOk.forEach { link ->
+                        val name = if (XrayLinks.isShadowsocksLink(link)) "Shadowsocks · найден" else "VLESS REALITY · найден"
+                        added.add(CustomExitConfigs.add(this, name, link))
                     }
                     val message = when {
                         added.isNotEmpty() -> getString(R.string.reserve_auto_done, added.size)
                         downloads == 0 -> getString(R.string.reserve_search_sources_failed)
-                        candidates.isEmpty() -> getString(R.string.reserve_search_no_supported)
+                        candidates.isEmpty() && xrayCandidates.isEmpty() -> getString(R.string.reserve_search_no_supported)
                         else -> getString(R.string.reserve_search_none_verified, probeProgress.tried.get())
                     }
-                    TunnelDebug.stage("автопоиск: $message")
-                    finish(added, message)
+                    val detail = if (xraySkipped) " Xray не проверен полностью: отключите VPN." else " Xray проверено: $xrayTried (не более 6)."
+                    TunnelDebug.stage("автопоиск: $message$detail")
+                    finish(added, message + detail)
                 }
             } catch (t: Exception) {
                 TunnelDebug.error("автопоиск: " + SafeMode.describe(t))
@@ -9227,13 +9289,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             onError(getString(R.string.reserve_empty_link))
             return false
         }
-        if (XrayLinks.isRealityLink(text)) {
+        if (XrayLinks.isXrayLink(text)) {
             if (runCatching { XrayLinks.outbound(text) }.isFailure) {
-                onError("Не удалось разобрать ссылку VLESS/REALITY")
+                onError("Не удалось разобрать ссылку VLESS/REALITY или Shadowsocks")
                 return false
             }
             val name = runCatching { java.net.URLDecoder.decode(text.substringAfter('#', ""), "UTF-8") }
-                .getOrDefault("").trim().ifBlank { "VLESS REALITY" }
+                .getOrDefault("").trim().ifBlank { if (XrayLinks.isShadowsocksLink(text)) "Shadowsocks" else "VLESS REALITY" }
             val entry = CustomExitConfigs.add(this, name, text)
             if (CustomExitConfigs.load(this).none { it.id == entry.id && it.config == text }) {
                 onError(getString(R.string.reserve_save_failed))
@@ -9926,7 +9988,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         } else source
         // Этап 2: прокси-ссылка (vless://trojan://) — тоже свой профиль, только это TCP-выход
         // приложений, а не кандидат во «второй выход».
-        if (XrayLinks.isRealityLink(config)) {
+        if (XrayLinks.isXrayLink(config)) {
             addReserveText(config) { message -> banner(message, error = true) }
             return
         }

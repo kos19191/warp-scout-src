@@ -46,6 +46,17 @@ object ProxyFetch {
         return result.toList()
     }
 
+    /** Shadowsocks links are retained verbatim for validation by Xray. */
+    fun shadowsocksLinks(body: String): List<String> {
+        val links = LinkedHashSet<String>()
+        for (line in decodeIfBase64(body).lineSequence()) {
+            val clean = line.trim().removePrefix("\uFEFF")
+            if (clean.startsWith("#") || clean.startsWith("//")) continue
+            clean.split(Regex("\\s+")).filterTo(links) { it.startsWith("ss://", ignoreCase = true) }
+        }
+        return links.toList()
+    }
+
     /** Разобрать тело подписки: plain-текст или base64-блоб построчного списка. */
     fun parseSubscriptionBody(body: String): Parsed {
         val text = decodeIfBase64(body)
