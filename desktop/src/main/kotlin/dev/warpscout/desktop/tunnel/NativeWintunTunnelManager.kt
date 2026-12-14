@@ -641,7 +641,9 @@ class NativeWintunTunnelManager(
             // 1.10.81: очередь на каждый выход. Индекс в списке = номер выхода в ExitRouter, поэтому
             // раскладка «номер → очередь» — просто индекс. Номер 1 — прежний «Второй выход».
             val extraLanes = sortedMapOf<Int, PacketQueueIn>()
-            val needsDispatcher = useSecondExit || extraExits.isNotEmpty()
+            // Диспетчер нужен и когда выход один, но трафик делит форвардер «Обхода РФ» (раньше это
+            // условие было «if (useDirectRuHere)», и с несколькими выходами его нельзя терять).
+            val needsDispatcher = useSecondExit || extraExits.isNotEmpty() || useDirectRuHere
             if (needsDispatcher) {
                 lane0 = PacketQueueIn("warp")
                 lane1 = if (useSecondExit) PacketQueueIn("second-exit") else null
@@ -801,10 +803,6 @@ class NativeWintunTunnelManager(
                     dispatcherStarted = true
                 }
 
-                // 1.10.81: «Второй выход» теперь необязателен. Раньше код ниже падал бы на пустом
-                // конфиге, если владелец настроил только дополнительные выходы. Дальше всё тело
-                // работает с secondParsed!!, поэтому проверяем здесь и заходим в него только при
-                // настроенном втором выходе.
                 // Сначала дополнительные выходы: они не зависят от «Второго» и не ждут его.
                 extraParsed.forEach { (idx, parsedCfg) ->
                     val slot = extraExits.first { it.index == idx }
@@ -827,6 +825,7 @@ class NativeWintunTunnelManager(
                     )
                 }
 
+                // 1.10.81: «Второй выход» необязателен — можно настроить только дополнительные выходы.
                 if (secondParsed != null && lane1 != null) {
 
                 val primaryIpBytes = Ipv4Nat.ipv4Bytes(cfg.account.ipv4)
