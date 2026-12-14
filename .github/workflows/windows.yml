@@ -318,17 +318,13 @@ jobs:
           CHANNEL=$(grep -oP 'val releaseChannel = "\K[^"]+' desktop/build.gradle.kts || echo "preview")
           if [ -n "${INPUT_TAG:-}" ]; then
             TAG="$INPUT_TAG"
-          elif [ "$CHANNEL" = "draft" ]; then
-            TAG="desktop-linux-c-draft"
           else
+            # Linux живёт в том же публичном канале, что и раньше (desktop-linux-preview):
+            # отдельного черновика для Linux не держим.
             TAG="desktop-linux-preview"
           fi
           TITLE="WilyScout Desktop $VERSION (Linux x64)"
           IS_PRIVATE_DRAFT="false"
-          if [ "$TAG" = "desktop-linux-c-draft" ]; then
-            TITLE="WilyScout Desktop $VERSION Draft C (Linux x64, private)"
-            IS_PRIVATE_DRAFT="true"
-          fi
           {
             echo "WilyScout Desktop $VERSION для Linux (x64): .deb для Debian/Ubuntu и переносимый каталог."
             if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
