@@ -1,0 +1,1477 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -4,7 +4,7 @@
+ }
+ 
+ // Канал сборки задаётся отдельно от номера: 1.10.52.8 — именно бета.
+-val betaChannel = true
++val betaChannel = false
+ 
+ android {
+     namespace = "dev.warpscout.app"
+@@ -16,8 +16,8 @@
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 238
+-        versionName = "1.10.52.11"
++        versionCode = 251
++        versionName = "1.10.51.2"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+@@ -28,7 +28,7 @@
+         buildConfigField(
+             "String",
+             "BUILD_REV",
+-            "\"" + (System.getenv("GITHUB_SHA")?.take(7) ?: "local") + "\""
++            "\"" + ("stable512draft") + "\""
+         )
+         // Бета задаётся betaChannel независимо от versionName. Ставится отдельным приложением рядом с
+         // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -46,6 +46,8 @@
+ import dev.warpscout.core.tune.TuningPriority
+ import dev.warpscout.core.tune.TuningResult
+ import dev.warpscout.core.tunnel.AppExit
++import dev.warpscout.core.tunnel.CustomExitPlan
++import dev.warpscout.core.tunnel.CustomExitSlots
+ import dev.warpscout.core.tunnel.ExitRouter
+ import dev.warpscout.core.tunnel.SecondDefaults
+ import dev.warpscout.core.tunnel.WelcomeApps
+@@ -2461,7 +2463,9 @@
+      */
+     private fun applySecondDefaults(shown: String?) {
+         if (!uiReady() || appEntries.isEmpty()) return
+-        if (!runCatching { appExitsAvailable() }.getOrDefault(false)) return
++        // Именно второй выход (не «выходы вообще»): с одними своими профилями «второй выход по
++        // умолчанию» был бы инертным правилом-пустышкой.
++        if (!runCatching { secondExitAvailable() }.getOrDefault(false) || Build.VERSION.SDK_INT < 29) return
+         // После явного сохранения панели «Туннели» правила больше не расставляем сами (beta4-10.3).
+         if (prefs.tunnelPanelChosen) return
+         val seenBefore = prefs.secondDefaultsSeen
+@@ -2587,8 +2591,8 @@
+             val rule = effectiveExitRule(app.pkg, exits)
+             row.appExit.text = exitLabelFor(app.pkg, rule)
+             row.appExit.setOnClickListener { anchor ->
+-                showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg)) { picked ->
+-                    pickExitAdvanced(app.pkg, picked)
++                showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg)) { picked, pickedUuid ->
++                    pickExitAdvanced(app.pkg, picked, pickedUuid)
+                 }
+             }
+             if (exitsOn && row.appCheck.isChecked && prefs.appsMode != Prefs.APPS_ALL) {
+@@ -2629,8 +2633,8 @@
+             row.appCheck.setOnClickListener { saveCheck(row.appCheck.isChecked) }
+             row.root.setOnClickListener {
+                 if (prefs.appsMode == Prefs.APPS_ALL) {
+-                    if (exitsOn) showExitMenu(row.appExit, app.pkg, effectiveExitRule(app.pkg)) { picked ->
+-                        pickExitAdvanced(app.pkg, picked)
++                    if (exitsOn) showExitMenu(row.appExit, app.pkg, effectiveExitRule(app.pkg)) { picked, pickedUuid ->
++                        pickExitAdvanced(app.pkg, picked, pickedUuid)
+                     }
+                 } else row.appCheck.performClick()
+             }
+@@ -2726,7 +2730,7 @@
+     /** « · свой выход: 2» на карточке «Туннелирование» упрощённого экрана (с 1.10.39). */
+     private fun exitsCardNote(): String {
+         val count = prefs.appExits.size
+-        if (count == 0 || !prefs.secondExitOn || Build.VERSION.SDK_INT < 29) return ""
++        if (count == 0 || !runCatching { appExitsAvailable() }.getOrDefault(false)) return ""
+         return " · " + getString(R.string.simple_tun_exits, count)
+     }
+ 
+@@ -8689,9 +8693,29 @@
+      * Выход приложения можно выбирать: Android 10+ (раньше система не говорит VPN, чьё соединение),
+      * второй выход включён и его конфиг читается. Иначе кнопки в строках нет.
+      */
+-    private fun appExitsAvailable(): Boolean =
+-        Build.VERSION.SDK_INT >= 29 && prefs.secondExitOn &&
++    /** Второй выход настроен и включён (без учёта своих профилей) — для правил «через второй выход». */
++    private fun secondExitAvailable(): Boolean =
++        prefs.secondExitOn &&
+             runCatching { WgConf.toWarpConfig("второй выход", prefs.secondConf) != null }.getOrDefault(false)
++
++    /**
++     * Доступны ли выходы приложений (кнопка выхода в строке, «весь трафик»): второй выход настроен
++     * и включён — или есть хоть один профиль в «Моих конфигах» (1.10.52.13: свои выходы живут без
++     * второго; раньше без него кнопок не было вовсе, и первое назначение сделать было негде).
++     * Android 10+ — система называет владельца соединения только с него.
++     */
++    private fun appExitsAvailable(): Boolean {
++        if (Build.VERSION.SDK_INT < 29) return false
++        if (secondExitAvailable()) return true
++        return runCatching { CustomExitConfigs.load(this).isNotEmpty() }.getOrDefault(false)
++    }
++
++    /** Имя своего профиля по uuid назначения; null — назначения нет. */
++    private fun customNameOf(pkg: String): String? {
++        val uuid = prefs.appExitsCustom[pkg] ?: return null
++        return runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
++            .firstOrNull { it.id == uuid }?.name ?: getString(R.string.app_exit_custom_missing)
++    }
+ 
+     private fun exitLabel(rule: Int): String = getString(
+         when (rule) {
+@@ -8721,14 +8745,18 @@
+      * (1.10.51-beta4-10.16). Раньше у браузера вместо «Само» стояло «По спискам и сайтам»:
+      * человек видел в строке не тот набор вариантов, что в меню.
+      */
+-    private fun exitLabelFor(pkg: String, rule: Int): String = exitLabel(rule)
++    private fun exitLabelFor(pkg: String, rule: Int): String = customNameOf(pkg) ?: exitLabel(rule)
+ 
+     /** «Aurora Store — второй выход, Telegram — WARP». */
+-    private fun exitsSummary(rules: Map<String, Int>): String = rules.entries
+-        .sortedBy { labelOfPackage(it.key).lowercase() }
+-        .joinToString(", ") { (pkg, rule) ->
+-            getString(if (rule == AppExit.SECOND) R.string.apps_exits_second else R.string.apps_exits_warp, labelOfPackage(pkg))
+-        }
++    private fun exitsSummary(rules: Map<String, Int>): String {
++        return rules.entries
++            .sortedBy { labelOfPackage(it.key).lowercase() }
++            .joinToString(", ") { (pkg, rule) ->
++                val exit = customNameOf(pkg)
++                    ?: getString(if (rule == AppExit.SECOND) R.string.app_exit_second else R.string.app_exit_warp)
++                "${labelOfPackage(pkg)} — $exit"
++            }
++    }
+ 
+     /**
+      * Android применяет IP-маршруты ко всему VPN, а не к отдельному приложению. Поэтому явное
+@@ -8753,20 +8781,60 @@
+         }
+     }
+ 
++    /**
++     * Слот uuid по тому же правилу, что в сервисе (CustomExitPlan), для числовых правил шторки:
++     * sortedBy uuid, не больше MAX_ACTIVE. Сверх лимита uuid слота не получает — назначение
++     * хранится и поднимется, когда место освободится (сервис пишет об этом в журнал).
++     */
++    private fun planSheetSlots(assigned: Map<String, String>): Map<String, Int> {
++        val entries = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
++        val plan = CustomExitPlan.of(assigned, entries.map { it.id }.toSet()) { id ->
++            entries.firstOrNull { it.id == id }?.name ?: getString(R.string.app_exit_custom_missing)
++        }
++        return plan.slotById
++    }
++
+     /** Меню выхода приложения: «Само» автоматизирует failover, фиксированные выходы — ручные. */
+-    private fun showExitMenu(anchor: View, pkg: String, current: Int, onPick: (Int) -> Unit) {
++    private fun showExitMenu(anchor: View, pkg: String, current: Int, stagedCustoms: Map<String, String> = prefs.appExitsCustom, onPick: (Int, String?) -> Unit) {
+         val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
+         val menu = popup.menu
+-        // Номера пунктов — правило + 1: пункт с номером 0 у меню значит «без номера».
++        // Номера пунктов 1..3 — правило + 1: пункт с номером 0 у меню значит «без номера».
+         // Пункты — ровно три и коротко (1.10.51-beta4-10.16): «Само», «WARP», «Второй выход».
+         // Пояснения к ним больше не пишем: в строке приложения и в меню видно одно и то же слово.
++        // «Второй выход» — только когда он настроен и включён (1.10.52.13): без него правило
++        // сохранилось бы, но не действовало (см. Prefs.appExitsActive) — пункт-пустышка.
+         menu.add(0, AppExit.AUTO + 1, 0, getString(R.string.app_exit_menu_auto))
+         menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
+-        menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
++        val secondOn = secondExitAvailable()
++        if (secondOn) menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
++        // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
++        // 100+индекс. Текущий узнаём по uuid в назначениях (prefs.appExitsCustom): номер слота в
++        // правиле при переименованиях/переупорядочении съезжается, uuid — нет. Профиль, удалённый
++        // из «Моих конфигов», но ещё назначенный этому приложению, виден тоже — чтобы его снять.
++        val profiles = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
++            .sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
++        val currentUuid = stagedCustoms[pkg]
++        profiles.forEachIndexed { i, entry -> menu.add(0, 100 + i, 3 + i, "«${entry.name}»") }
++        var checkedId = current + 1
++        if (currentUuid != null) {
++            val idx = profiles.indexOfFirst { it.id == currentUuid }
++            checkedId = if (idx >= 0) 100 + idx else {
++                // Только информационная строка (выбор через неё профиля не даёт): ид без пересечения
++                // с правилами 1..3 и с профилями 100+.
++                menu.add(0, 10_000, 3 + profiles.size, getString(R.string.app_exit_custom_missing))
++                10_000
++            }
++        }
+         menu.setGroupCheckable(0, true, true)
+-        menu.findItem(current + 1)?.isChecked = true
++        menu.findItem(checkedId)?.isChecked = true
+         popup.setOnMenuItemClickListener { item ->
+-            runCatching { onPick(item.itemId - 1) }.onFailure { t ->
++            runCatching {
++                when {
++                    item.itemId in 1..3 -> onPick(item.itemId - 1, null)
++                    item.itemId == 10_000 -> { /* строка-индикатор удалённого профиля: не выбирается */ }
++                    else -> onPick(AppExit.CUSTOM_BASE, profiles.getOrNull(item.itemId - 100)?.id)
++                }
++            }.onFailure { t ->
+                 TunnelDebug.error("выход приложения: " + SafeMode.describe(t))
+                 banner(getString(R.string.banner_ui_error, SafeMode.describe(t)), error = true)
+             }
+@@ -8800,7 +8868,7 @@
+         val button = layoutInflater.inflate(R.layout.item_exit_button, row, false) as com.google.android.material.button.MaterialButton
+         button.text = exitLabelFor(pkg, rule)
+         button.setOnClickListener { v ->
+-            showExitMenu(v, pkg, effectiveExitRule(pkg)) { picked -> pickExitAdvanced(pkg, picked) }
++            showExitMenu(v, pkg, effectiveExitRule(pkg)) { picked, pickedUuid -> pickExitAdvanced(pkg, picked, pickedUuid) }
+         }
+         appExitButtons[pkg] = button
+         val exitColumn = LinearLayout(this).apply {
+@@ -8869,21 +8937,50 @@
+             .show()
+     }
+ 
+-    private fun pickExitAdvanced(pkg: String, rule: Int) {
++    private fun pickExitAdvanced(pkg: String, rule: Int, customUuid: String? = null) {
+         val partial = routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition) != 0 ||
+             prefs.routesMode != 0 || prefs.featBrowserSites
+-        confirmBrowserExit(pkg, rule, prefs.appsMode, partial) { applyExitAdvanced(pkg, rule) }
+-    }
+-
+-    private fun applyExitAdvanced(pkg: String, rule: Int) {
++        confirmBrowserExit(pkg, rule, prefs.appsMode, partial) { applyExitAdvanced(pkg, rule, customUuid) }
++    }
++
++    private fun applyExitAdvanced(pkg: String, rule: Int, customUuid: String? = null) {
+         val rules = prefs.appExits.toMutableMap()
+-        // Telegram имеет общее правило для всех установленных клиентов.
+-        val targets = if (AppServices.serviceOf(pkg)?.title == "Telegram") {
+-            telegramPackages().ifEmpty { listOf(pkg) }
+-        } else listOf(pkg)
++        // Свой выход (с 1.10.52.13): назначение хранится как «pkg|c|uuid» (см. Prefs.appExitsCustom);
++        // числовое правило — только подсказка для интерфейса (слот пересчитывается при подъёме, а
++        // сервис раскладывает по uuid). Слот вычисляем планом по обновлённым назначениям.
++        val custom = prefs.appExitsCustom.toMutableMap()
++        // Telegram имеет общее правило для всех установленных клиентов. «*» (весь трафик) — один ключ.
++        val targets = when {
++            AppServices.serviceOf(pkg)?.title == "Telegram" -> telegramPackages().ifEmpty { listOf(pkg) }
++            else -> listOf(pkg)
++        }
+         targets.forEach { target ->
+             if (rule == AppExit.AUTO) rules.remove(target) else rules[target] = rule
+-        }
++            if (customUuid == null) custom.remove(target) else custom[target] = customUuid
++        }
++        if (customUuid != null && custom.values.toSet().size > CustomExitSlots.MAX_ACTIVE) {
++            toast(getString(R.string.app_exit_custom_limit, CustomExitSlots.MAX_ACTIVE))
++            return
++        }
++        if (customUuid != null) {
++            // Слот выбранного профиля по обновлённым назначениям (см. CustomExitPlan): сверх лимита
++            // активных — числового правила нет, назначение сохраняется и поднимется, когда место
++            // освободится (сервис пишет об этом в журнал).
++            val entries = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
++            val plan = CustomExitPlan.of(custom, entries.map { it.id }.toSet()) { id ->
++                entries.firstOrNull { it.id == id }?.name ?: getString(R.string.app_exit_custom_missing)
++            }
++            val slot = plan.slotById[customUuid]
++            targets.forEach { target ->
++                if (slot != null) rules[target] = AppExit.ruleForSlot(slot) else rules.remove(target)
++            }
++            if (slot == null) {
++                toast(getString(R.string.app_exit_custom_limit, CustomExitSlots.MAX_ACTIVE))
++            }
++        }
++        // Сначала свои назначения: сеттер appExits перечитывает appExitsCustom и должен взять
++        // уже обновлённые (иначе строка «pkg|c|uuid» только что назначенного профиля потеряется).
++        prefs.appExitsCustom = custom
+         prefs.appExits = rules
+         if (rule != AppExit.AUTO) {
+             when (prefs.appsMode) {
+@@ -8899,12 +8996,13 @@
+             }
+             if (!Browsers.isBrowser(this, pkg)) warnExitPartial(pkg, rule)
+         }
+-        appExitButtons[pkg]?.text = exitLabelFor(pkg, rule)
++        val label = exitLabelFor(pkg, rule)
++        appExitButtons[pkg]?.text = label
+         if (targets.size > 1) {
+             targets.filter { it != pkg }.forEach { other -> appExitButtons[other]?.text = exitLabelFor(other, rule) }
+-            TunnelDebug.stage("выход приложения: Telegram — правило одно на всех клиентов (${targets.size}): ${exitLabel(rule)}")
+-        }
+-        TunnelDebug.stage("выход приложения: ${labelOfPackage(pkg)} — ${exitLabelFor(pkg, rule)}")
++            TunnelDebug.stage("выход приложения: Telegram — правило одно на всех клиентов (${targets.size}): $label")
++        }
++        TunnelDebug.stage("выход приложения: ${labelOfPackage(pkg)} — $label")
+         updateAppsState()
+         markSettingsDirty(getString(R.string.dirty_app_exits))
+     }
+@@ -9672,6 +9770,7 @@
+             block = prefs.allowBlockIds,
+             direct = prefs.allowDirectIds,
+             exits = prefs.appExits,
++            customExits = prefs.appExitsCustom,
+             secondLists = prefs.secondSources,
+         )
+         // Выбор сделан здесь: набор по умолчанию «только выбранные» больше сам не включает.
+@@ -10301,7 +10400,8 @@
+         sitesOn = prefs.tunnelSitesSwitchOn, browserSites = prefs.featBrowserSites,
+         sites = prefs.tunnelSites, secondSites = prefs.secondDomains,
+         block = dev.warpscout.core.lists.AllowLists.normalizeBlockSelection(prefs.allowBlockIds),
+-        direct = prefs.allowDirectIds, exits = prefs.appExits, secondLists = prefs.secondSources,
++        direct = prefs.allowDirectIds, exits = prefs.appExits, customExits = prefs.appExitsCustom,
++        secondLists = prefs.secondSources,
+     )
+ 
+     /**
+@@ -10333,6 +10433,8 @@
+         )
+         val selected = start.apps.toMutableSet()
+         val exits = start.exits.toMutableMap()
++        // Назначения своих выходов (uuid) живут отдельно от числовых правил — сохраняем вместе.
++        val customs = prefs.appExitsCustom.toMutableMap()
+         val listSecond = start.secondLists.toMutableSet()
+         val blockChecks = LinkedHashMap<String, MaterialCheckBox>()
+         val directChecks = LinkedHashMap<String, MaterialCheckBox>()
+@@ -10389,7 +10491,7 @@
+             }
+         }
+ 
+-        var pickExit: (String, Int) -> Unit = { _, _ -> }
++        var pickExit: (String, Int, String?) -> Unit = { _, _, _ -> }
+         var apps: List<AppEntry> = appEntries
+         // Иконки — в общем кэше процесса (AppIcons, 10.44).
+         var visibleApps: List<AppEntry> = emptyList()
+@@ -10477,9 +10579,9 @@
+                 }
+                 row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
+                 if (exitsOn) {
+-                    row.appExit.text = exitLabelFor(app.pkg, rule)
++                    row.appExit.text = customs[app.pkg]?.let { id -> CustomExitConfigs.load(this@MainActivity).firstOrNull { it.id == id }?.name ?: getString(R.string.app_exit_custom_missing) } ?: exitLabel(rule)
+                     row.appExit.setOnClickListener { v ->
+-                        showExitMenu(v, app.pkg, effectiveExitRule(app.pkg, exits)) { picked -> pickExit(app.pkg, picked) }
++                        showExitMenu(v, app.pkg, effectiveExitRule(app.pkg, exits), customs) { picked, pickedUuid -> pickExit(app.pkg, picked, pickedUuid) }
+                     }
+                     if (exitPartialFor(rule, mode)) {
+                         row.appPackage.text = getString(R.string.app_exit_row_partial, row.appPackage.text)
+@@ -10514,16 +10616,31 @@
+             refreshAutoSites()
+         }
+ 
+-        pickExit = { pkg, rule ->
++        pickExit = { pkg, rule, customUuid ->
+             val partial = sheet.sheetListsOn.isChecked || sheet.sheetSitesOn.isChecked ||
+                 start.routes == 1 || prefs.featBrowserSites
+             confirmBrowserExit(pkg, rule, mode, partial) {
+                 // Выбор в строке всегда относится к приложению, а не ко всем спискам.
++                // Свой выход: uuid в `customs`, числовое правило — планом при сохранении.
+                 val targets = if (AppServices.serviceOf(pkg)?.title == "Telegram") {
+                     telegramPackages().ifEmpty { listOf(pkg) }
+                 } else listOf(pkg)
+-                targets.forEach { target ->
+-                    if (rule == AppExit.AUTO) exits.remove(target) else exits[target] = rule
++                if (customUuid != null && (customs.toMap() + targets.associateWith { customUuid }).values.toSet().size > CustomExitSlots.MAX_ACTIVE) {
++                    toast(getString(R.string.app_exit_custom_limit, CustomExitSlots.MAX_ACTIVE))
++                    return@confirmBrowserExit
++                }
++                if (customUuid != null) {
++                    val planned = planSheetSlots(customs.toMap() + targets.associateWith { customUuid })
++                    val slot = planned[customUuid]
++                    targets.forEach { target ->
++                        customs[target] = customUuid
++                        if (slot != null) exits[target] = AppExit.ruleForSlot(slot) else exits.remove(target)
++                    }
++                } else {
++                    targets.forEach { target ->
++                        customs.remove(target)
++                        if (rule == AppExit.AUTO) exits.remove(target) else exits[target] = rule
++                    }
+                 }
+                 if (rule != AppExit.AUTO) {
+                     when (mode) {
+@@ -10545,7 +10662,7 @@
+             if (mode == Prefs.APPS_ALL) {
+                 if (exitsOn) {
+                     val anchor = view.findViewById<View>(R.id.appExit) ?: view
+-                    showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg, exits)) { picked -> pickExit(app.pkg, picked) }
++                    showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg, exits), customs) { picked, pickedUuid -> pickExit(app.pkg, picked, pickedUuid) }
+                 }
+                 return@setOnItemClickListener
+             }
+@@ -10553,7 +10670,7 @@
+             val out = (mode == Prefs.APPS_ONLY && app.pkg !in selected) || (mode == Prefs.APPS_EXCEPT && app.pkg in selected)
+             if (out) {
+                 val drop = if (AppServices.serviceOf(app.pkg)?.title == "Telegram") telegramPackages() else listOf(app.pkg)
+-                drop.forEach { p -> exits.remove(p) }
++                drop.forEach { p -> exits.remove(p); customs.remove(p) }
+             }
+             sheet.appsCount.text = countText()
+             adapter.notifyDataSetChanged()
+@@ -10764,6 +10881,7 @@
+                 block = allow.normalizeBlockSelection(blockChecks.filter { it.value.isChecked }.keys.toSet()),
+                 direct = directChecks.filter { it.value.isChecked }.keys.toSet(),
+                 exits = exits.toMap(),
++                customExits = customs.toMap(),
+                 secondLists = listSecond.toSet(),
+             )
+             val prev = start
+@@ -10856,6 +10974,8 @@
+         val direct: Set<String> = emptySet(),
+         /** Выход приложений (с 1.10.39): пакет → «Всегда WARP» или «Второй выход». */
+         val exits: Map<String, Int> = emptyMap(),
++        /** Назначения своих выходов (с 1.10.52.13): пакет → uuid профиля «Моих конфигов». */
++        val customExits: Map<String, String> = emptyMap(),
+         /** Списки, назначенные второму выходу; остальные идут через первый (WARP). */
+         val secondLists: Set<String> = emptySet(),
+     )
+@@ -10920,10 +11040,17 @@
+         prefs.featBrowserSites = now.browserSites
+         // Выход приложений — тоже только изменённое (с 1.10.44-beta4): пока шторка была открыта, бета
+         // могла поставить «Второй выход» по умолчанию (SecondDefaults) — его не теряем.
+-        if (now.exits != start.exits) {
++        if (now.exits != start.exits || now.customExits != start.customExits) {
+             val merged = prefs.appExits.toMutableMap()
+             (start.exits.keys - now.exits.keys).forEach { merged.remove(it) }
+             now.exits.forEach { (pkg, rule) -> if (start.exits[pkg] != rule) merged[pkg] = rule }
++            // Свои назначения (uuid) сохраняем до записи правил: сеттер appExits перечитывает
++            // appExitsCustom (иначе строки «pkg|c|uuid» потерялись бы).
++            val mergedCustom = prefs.appExitsCustom.toMutableMap()
++            (start.customExits.keys - now.customExits.keys).forEach { mergedCustom.remove(it) }
++            now.customExits.forEach { (pkg, uuid) -> mergedCustom[pkg] = uuid }
++            mergedCustom.keys.forEach { merged.remove(it) }
++            prefs.appExitsCustom = mergedCustom
+             prefs.appExits = merged
+         }
+         syncListLinkedApps(updateUi = false)
+--- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
+@@ -871,11 +871,47 @@
+     /**
+      * Выход по приложениям (с 1.10.39, см. AppExit): пакет → «Всегда WARP» или «Второй выход».
+      * Приложения без записи — «Само», по адресам. Хранится строками «пакет|правило».
++     *
++     * В одном строковом наборе лежат и свои выходы (с 1.10.52.13): «пакет|c|uuid» — приложение
++     * целиком через свой профиль из «Моих конфигов». Старые сборки такие строки не разбирают —
++     * откат приложения правила не ломает. Здесь читаются обе формы; записывает этот сеттер только
++     * числовые правила (свои строки должен передать [appExitsCustom]).
+      */
+     var appExits: Map<String, Int>
+-        get() = dev.warpscout.core.tunnel.AppExit.decodeAll(sp.getStringSet("appExits", emptySet()).orEmpty())
+-        set(v) {
+-            sp.edit().putStringSet("appExits", dev.warpscout.core.tunnel.AppExit.encodeAll(v).toSet()).apply()
++        get() {
++            val lines = sp.getStringSet("appExits", emptySet()).orEmpty()
++            val rules = dev.warpscout.core.tunnel.AppExit.decodeAll(lines).toMutableMap()
++            val custom = dev.warpscout.core.tunnel.AppExit.decodeAllCustom(lines)
++            val entries = runCatching { CustomExitConfigs.load(context) }.getOrDefault(emptyList())
++            val plan = dev.warpscout.core.tunnel.CustomExitPlan.of(custom, entries.map { it.id }.toSet()) { id -> id }
++            custom.forEach { (pkg, id) ->
++                rules.remove(pkg)
++                plan.slotById[id]?.let { rules[pkg] = dev.warpscout.core.tunnel.AppExit.ruleForSlot(it) }
++            }
++            return rules
++        }
++        set(v) {
++            // Свои выходы сохраняем: сеттер вызывается из интерфейса при смене WARP/Второй выход —
++            // назначенные профили терять нельзя.
++            val custom = appExitsCustom
++            sp.edit().putStringSet(
++                "appExits",
++                (dev.warpscout.core.tunnel.AppExit.encodeAll(v) +
++                    dev.warpscout.core.tunnel.AppExit.encodeAllCustom(custom)).toSet()
++            ).apply()
++            pushToService()
++        }
++
++    /** Свои выходы (с 1.10.52.13): пакет → uuid профиля из «Моих конфигов». */
++    var appExitsCustom: Map<String, String>
++        get() = dev.warpscout.core.tunnel.AppExit.decodeAllCustom(sp.getStringSet("appExits", emptySet()).orEmpty())
++        set(v) {
++            val numeric = appExits
++            sp.edit().putStringSet(
++                "appExits",
++                (dev.warpscout.core.tunnel.AppExit.encodeAll(numeric.filterKeys { it !in v }) +
++                    dev.warpscout.core.tunnel.AppExit.encodeAllCustom(v)).toSet()
++            ).apply()
+             pushToService()
+         }
+ 
+@@ -885,7 +921,7 @@
+      * приложение со «Вторым выходом» шло бы через туннель, а кнопки в его строке не видно.
+      */
+     fun appExitsActive(): Map<String, Int> =
+-        if (secondExitOn && android.os.Build.VERSION.SDK_INT >= 29) appExits else emptyMap()
++        if (android.os.Build.VERSION.SDK_INT >= 29) appExits.filterValues { secondExitOn || it != dev.warpscout.core.tunnel.AppExit.SECOND } else emptyMap()
+ 
+     /** Приложения с выходом «Второй выход» — целиком через второй выход. */
+     fun secondExitApps(): Set<String> =
+@@ -1723,6 +1759,11 @@
+             addressScopedRouting = !primaryProtonNow,
+             // «Само» автоматически уводит новое соединение на второй выход только при отказе WARP.
+             appAuto = secondExitOn && !primaryProtonNow,
++            // Свои выходы приложений (с 1.10.52.13): «пакет → uuid профиля». Действуют независимо от
++            // второго выхода — профиль свой, свой и подъём. Сервис поднимает по одному туннелю на
++            // уникальный профиль (максимум CustomExitSlots.MAX_ACTIVE).
++            appExitsCustom = if (primaryProtonNow) emptyList() else
++                dev.warpscout.core.tunnel.AppExit.encodeAllCustom(appExitsCustom),
+             // Обход DPI в туннеле (с 1.10.49-beta3) рассчитан на WARP; в режиме Proton-direct его отключаем.
+             dpiBypass = featDpiBypass && !primaryProtonNow,
+             dpiPlans = if (primaryProtonNow) emptyList() else runCatching { DpiCheck.servicePlans(context) }.getOrDefault(emptyList()),
+--- a/app/src/main/kotlin/dev/warpscout/app/status/TunnelStatusBus.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/status/TunnelStatusBus.kt
+@@ -131,6 +131,11 @@
+         listeners.add(listener)
+         if (loaded) runCatching { listener(current) }
+     }
++
++    fun removeListener(listener: (TunnelStatus) -> Unit) { listeners.remove(listener) }
++
++    /** Synchronous refresh for the quick-settings tile before it handles a tap. */
++    fun refreshNow(context: Context) { applySnapshot(context.applicationContext, read(context.applicationContext)) }
+ 
+     /**
+      * Текущее состояние для интерфейса. Скрывает «мёртвый» снимок: если сервис молчит дольше
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1034,6 +1034,9 @@
+     <string name="app_exit_menu_auto_tg">Само</string>
+     <string name="app_exit_menu_warp">WARP</string>
+     <string name="app_exit_menu_second">Второй выход</string>
++    <!-- 1.10.52.13: приложение целиком через профиль из «Моих конфигов» -->
++    <string name="app_exit_custom_missing">Свой выход (профиль удалён)</string>
++    <string name="app_exit_custom_limit">Активных своих выходов — не больше %1$d. Этот профиль уже назначен другим приложениям — добавить его сюда можно, а новый активный появится, если освободить место.</string>
+     <string name="app_exit_hint">«Само»: WARP с автопереходом на второй выход при сбое.</string>
+     <string name="app_exit_row_partial">%1$s · ⚠ не весь трафик попадёт в туннель</string>
+     <string name="browser_exit_warning_title">Второй выход для браузера</string>
+--- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/TunnelTileService.kt
++++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/TunnelTileService.kt
+@@ -29,6 +29,11 @@
+  * (`TileService.requestListeningState`).
+  */
+ class TunnelTileService : TileService() {
++    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
++    private var listening = false
++    private val statusListener: (dev.warpscout.core.state.TunnelStatus) -> Unit = {
++        mainHandler.post { if (listening) updateTile() }
++    }
+ 
+     /**
+      * Плитка живёт в процессе интерфейса, а туннель — в своём: состояние приходится читать из
+@@ -50,9 +55,16 @@
+ 
+     override fun onStartListening() {
+         super.onStartListening()
+-        // Снимок мог устареть, пока шторка была закрыта: перечитываем перед показом.
+-        runCatching { TunnelStatusBus.refresh(this) }
++        listening = true
++        TunnelStatusBus.addListener(statusListener)
++        runCatching { TunnelStatusBus.refreshNow(this) }
+         updateTile()
++    }
++
++    override fun onStopListening() {
++        listening = false
++        TunnelStatusBus.removeListener(statusListener)
++        super.onStopListening()
+     }
+ 
+     override fun onTileAdded() {
+@@ -62,7 +74,7 @@
+ 
+     override fun onClick() {
+         // Снимок мог устареть, пока шторка была открыта: решаем по свежему.
+-        runCatching { TunnelStatusBus.refresh(this) }
++        runCatching { TunnelStatusBus.refreshNow(this) }
+         // Выключаем и работающий туннель, и тот, что сервис держит в ожидании повтора. Это решение
+         // человека: после него сервис сам туннель не включает (см. EXTRA_BY_USER).
+         if (TunnelState.up || TunnelState.wanted) {
+--- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
++++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
+@@ -12,6 +12,7 @@
+ import android.os.PowerManager
+ import androidx.core.app.NotificationCompat
+ import dev.warpscout.app.ConfigShortlist
++import dev.warpscout.app.CustomExitConfigs
+ import dev.warpscout.app.EndpointMemory
+ import dev.warpscout.app.NoiseMemory
+ import dev.warpscout.app.NetworkDiagnostics
+@@ -67,6 +68,8 @@
+ import dev.warpscout.core.tunnel.AppExitTable
+ import dev.warpscout.core.tunnel.AppAuto
+ import dev.warpscout.core.tunnel.AwgChannel
++import dev.warpscout.core.tunnel.CustomExitPlan
++import dev.warpscout.core.tunnel.CustomExitSlots
+ import dev.warpscout.core.tunnel.ExitNat
+ import dev.warpscout.core.tunnel.InnerUdpChannel
+ import dev.warpscout.core.tunnel.NatPacketIn
+@@ -512,6 +515,15 @@
+     private var dispatcher: TunDispatcher? = null
+ 
+     /**
++     * Свои выходы приложений этой сессии (с 1.10.52.13, см. CustomExitPlan): слот → data plane,
++     * поток и канал-внутри-WARP. Сокет напрямую держит сам data plane (его канал закрывает).
++     * Под замком [life]; живут ровно эту сессию туннеля.
++     */
++    private val customPlanes = HashMap<Int, DataPlane>()
++    private val customWorkers = HashMap<Int, Thread>()
++    private val customInner = HashMap<Int, InnerUdpChannel>()
++
++    /**
+      * Диспетчер со вторым выходом. С 1.10.49-beta3 диспетчер бывает и с одним выходом — ради обхода DPI
+      * (см. dpiSetup); всё, что про второй выход (Telegram, автовыбор, адреса), смотрит только сюда.
+      */
+@@ -1221,6 +1233,17 @@
+         // Ручное правило Telegram («Всегда WARP» или «Второй выход») имеет приоритет над автоматикой.
+         val primaryProton = serviceSettings().primaryProton
+         val exitRules = if (primaryProton) emptyMap() else appExitRules()
++        // Свои выходы приложений (с 1.10.52.13): активные профили этой сессии — по назначениям
++        // «пакет → uuid» из настроек и «Моим конфигам». В режиме основного Proton их нет, как и
++        // прочего разделения (весь трафик — один выход).
++        val settingsNow = serviceSettings()
++        val customExits: List<CustomExit> = if (primaryProton || quietSession) emptyList()
++        else runCatching { customExitTargets(settingsNow) }.getOrDefault(emptyList())
++        if (customExits.isNotEmpty()) {
++            TunnelDebug.stage(
++                "свои выходы приложений: ${customExits.joinToString(", ") { "«${it.name}»" }} — поднимаю вместе с туннелем"
++            )
++        }
+         tgFixed = telegramFixed(exitRules)
+         val tgWanted = when (tgFixed) {
+             AppExit.SECOND -> secondCfg != null && !quietSession
+@@ -1339,7 +1362,12 @@
+             .onFailure { TunnelDebug.problem("обход DPI: не включился (${it.javaClass.simpleName}: ${it.message?.take(80)})") }
+             .getOrNull()
+         val lanes = when {
+-            secondReady -> listOf(PacketQueueIn("основной"), PacketQueueIn("второй"))
++            // Очереди своих выходов — за вторым (рукав = 2 + слот, см. AppExit.customSlot).
++            secondReady || customExits.isNotEmpty() -> buildList {
++                add(PacketQueueIn("основной"))
++                add(if (secondReady) PacketQueueIn("второй") else PacketQueueIn("второго нет").apply { paused = true })
++                customExits.sortedBy { it.slot }.forEach { add(it.lane) }
++            }
+             primaryProton -> listOf(
+                 PacketQueueIn("основной"),
+                 PacketQueueIn("Proton недоступен").apply { paused = true }
+@@ -1383,10 +1411,18 @@
+             null
+         }
+         // Ответы своего сервера забирает текущий канал второго выхода: при автопоиске Proton (с
+-        // 1.10.31) сервер меняется на ходу, а с ним — и канал.
++        // 1.10.31) сервер меняется на ходу, а с ним — и канал. С 1.10.52.13 этим же краном пользуются
++        // свои выходы приложений: у каждого свой InnerUdpChannel (порт свой — разбор по нему).
+         val innerRef = java.util.concurrent.atomic.AtomicReference<InnerUdpChannel?>(innerChannel)
+-        val primaryOut: OutputStream = if (innerChannel != null) {
+-            TapPacketOut(tunOut) { packet, len -> innerRef.get()?.accept(packet, len) ?: false }
++        val primaryOut: OutputStream = if (innerChannel != null || customExits.isNotEmpty()) {
++            TapPacketOut(tunOut) { packet, len ->
++                (innerRef.get()?.accept(packet, len) ?: false) ||
++                    run {
++                        val custom = customInnerRef.get()
++                        if (custom.isEmpty()) false
++                        else custom.values.any { runCatching { it.accept(packet, len) }.getOrDefault(false) }
++                    }
++            }
+         } else {
+             tunOut
+         }
+@@ -1397,9 +1433,23 @@
+         }
+         if (splitter != null) {
+             splitter.secondFailClosed = primaryProton
+-            if (secondReady && !primaryProton) {
++            if ((secondReady || customExits.isNotEmpty()) && !primaryProton) {
+                 // Выход по приложениям (с 1.10.39): правило приложения перекрывает решение по адресу.
+-                splitter.appExits = runCatching { buildAppExits(exitRules, auto = !quietSession && serviceSettings().appAuto) }
++                // Свои выходы (с 1.10.52.13): пакет → слот активного профиля (рукав = 2 + слот).
++                val customRules = HashMap<String, Int>()
++                val customNames = ArrayList<String>()
++                customExits.sortedBy { it.slot }.forEach { exit ->
++                    while (customNames.size <= exit.slot) customNames += "свой выход"
++                    customNames[exit.slot] = exit.name
++                }
++                val assigned = AppExit.decodeAllCustom(settingsNow.appExitsCustom)
++                customExits.forEach { exit ->
++                    assigned.forEach { (pkg, uuid) -> if (uuid == exit.id) customRules[pkg] = exit.slot }
++                }
++                splitter.appExits = runCatching {
++                    buildAppExits(exitRules, auto = !quietSession && serviceSettings().appAuto,
++                        customRules = customRules, customNames = customNames)
++                }
+                     .onFailure { TunnelDebug.stage("выход по приложениям: не включился (${it.javaClass.simpleName}) — у всех «Само»") }
+                     .getOrNull()
+             } else if (!primaryProton && exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
+@@ -1887,6 +1937,31 @@
+             }
+         } else {
+             runCatching { secondSock?.close() }
++        }
++
++        // Свои выходы приложений (с 1.10.52.13): каждый — свой поток и data plane поверх своей
++        // очереди (см. runCustomExit). Падают и поднимаются сами, основной туннель не роняют.
++        if (customExits.isNotEmpty()) {
++            val customThreads = customExits.map { exit ->
++                Thread({
++                    runCustomExit(
++                        exit, cfg, tunOut,
++                        inject = { packet -> lanes[0].offer(packet) },
++                        handshake = handshake,
++                        alive = { alive() },
++                    )
++                }, "warpscout-exit-${exit.slot}").apply { isDaemon = true }
++            }
++            val ownsCustom = synchronized(life) {
++                if (alive()) {
++                    customExits.zip(customThreads).forEach { (exit, t) -> customWorkers[exit.slot] = t }
++                    customThreads.forEach { it.start() }
++                    true
++                } else {
++                    false
++                }
++            }
++            if (!ownsCustom) customExits.forEach { runCatching { it.lane.close() } }
+         }
+ 
+         // Handshake ждём НЕ здесь (мы и так на отдельном потоке, а главному потоку делать нечего):
+@@ -2851,8 +2926,17 @@
+      * приложений. Android 10+ сообщает владельца через ConnectivityManager.getConnectionOwnerUid;
+      * если владелец неизвестен, адресный второй выход безопасно не применяется. [auto] означает
+      * автоматический failover: таблица нужна даже без ручных правил.
+-     */
+-    private fun buildAppExits(rules: Map<String, Int>, auto: Boolean = false): AppExitTable? {
++     *
++     * Свои выходы приложений (с 1.10.52.13): [customRules] — пакет → слот активного своего выхода
++     * (0-based; рукав диспетчера = 2 + слот). Такое правило строгое: при лежащем профиле приложение
++     * ждёт, а не сваливается в WARP с чужим регионом.
++     */
++    private fun buildAppExits(
++        rules: Map<String, Int>,
++        auto: Boolean = false,
++        customRules: Map<String, Int> = emptyMap(),
++        customNames: List<String> = emptyList(),
++    ): AppExitTable? {
+         val settings = serviceSettings()
+         // Сам WilyScout — в адресной области (beta4-10.31): проверку второго выхода
+         // (chatgpt.com/cdn-cgi/trace) делает он сам, а адресный выход применялся только к браузерам
+@@ -2860,8 +2944,8 @@
+         // «ушло через WARP — свой сервер его не принял», хотя второй выход работал (журнал 07.12).
+         val addressScopedPackages = (settings.addressScopedApps + packageName).distinct()
+         val restrictAddressRouting = settings.addressScopedRouting
+-        if (rules.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
+-        if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || auto)) {
++        if (rules.isEmpty() && customRules.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
++        if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || customRules.isNotEmpty() || auto)) {
+             TunnelDebug.stage(
+                 if (rules.isEmpty()) "автовыбор выхода: нужен Android 10 или новее — выключен"
+                 else "выход по приложениям: нужен Android 10 или новее — ручные правила недоступны"
+@@ -2898,6 +2982,13 @@
+             byUid[info.uid] = AppExit.stronger(byUid[info.uid] ?: AppExit.AUTO, rule)
+             names[info.uid] = info.label
+             if (rule == AppExit.SECOND && dev.warpscout.core.lists.AppServices.strictSecond(pkg)) strict += info.uid
++        }
++        // Свои выходы приложений (с 1.10.52.13): пакет → слот активного профиля. Правило строгое
++        // всегда (иначе при лежащем профиле приложение молча ушло бы в WARP с чужим регионом).
++        customRules.forEach { (pkg, slot) ->
++            val info = resolveAppInfo(pkg) ?: return@forEach
++            byUid[info.uid] = AppExit.stronger(byUid[info.uid] ?: AppExit.AUTO, AppExit.ruleForSlot(slot))
++            names[info.uid] = info.label
+         }
+         // Спутники получают правило своего сервиса (beta4-10.31). Gemini на Android — оболочка:
+         // запросы к Google и проверку страны делает приложение Google, и в туннель оно попадает
+@@ -2920,7 +3011,11 @@
+         if (byUid.isNotEmpty()) {
+             TunnelDebug.stage(
+                 "выход по приложениям: " + byUid.entries.joinToString(", ") { (uid, rule) ->
+-                    "${names[uid]} — " + if (rule == AppExit.SECOND) "второй выход" else "WARP"
++                    "${names[uid]} — " + when {
++                        AppExit.isCustom(rule) -> "«" + (customNames.getOrNull(AppExit.customSlot(rule)) ?: "свой выход") + "»"
++                        rule == AppExit.SECOND -> "второй выход"
++                        else -> "WARP"
++                    }
+                 } + (if (missing.isNotEmpty()) "; нет на телефоне: ${missing.joinToString(", ")}" else "")
+             )
+         }
+@@ -2940,6 +3035,7 @@
+             strict = strict,
+             addressScopedUids = addressScopedUids,
+             restrictAddressRouting = restrictAddressRouting,
++            customNames = customNames,
+         )
+     }
+ 
+@@ -5010,14 +5106,225 @@
+         return runCatching { WgConf.toWarpConfig("второй выход", text) }.getOrNull()
+     }
+ 
+-    /**
+-     * Как поднимать второй выход (с 1.10.31).
+-     *
+-     * [inner] — внутри основного туннеля (WARP): провайдер видит только WARP. [nat] — подмена
+-     * адреса отправителя на адрес из второго конфига (без неё обычный сервер WireGuard молча
+-     * отбрасывал наши пакеты: у них был адрес WARP). [awg] — параметры AmneziaWG, если сервер их ждёт.
+-     * [mss] — предел сегмента TCP для туннеля в туннеле (0 — не урезать).
+-     */
++    // ------------------------------------------------------------ свои выходы приложений (1.10.52.13)
++    //
++    // Приложение целиком через свой профиль из «Моих конфигов» (назначение: длинное нажатие на
++    // приложение → «Выход…»). На каждый уникальный назначенный профиль — свой туннель (data plane,
++    // поток, очередь в диспетчере); сервер у профиля один, перебора, как у Proton Free, нет.
++    // Туннель внутри WARP (провайдер видит только WARP); IPv6-адрес у сервера есть — обёртки нет,
++    // она собирается IPv4, и тогда подключение напрямую с защищённого сокета. Выход строгий:
++    // пока профиль лежит, его приложения ждут, а не сваливаются в WARP (диспетчер придерживает).
++
++    /** Подхватить ответы серверов своих выходов из основного потока (см. TapPacketOut ниже). */
++    private val customInnerRef = java.util.concurrent.atomic.AtomicReference<Map<Int, InnerUdpChannel>>(emptyMap())
++
++    /** Один активный свой выход сессии: слот, профиль, разобранный конфиг и очередь диспетчера. */
++    private class CustomExit(
++        val slot: Int,
++        val id: String,
++        val name: String,
++        val cfgText: String,
++        val cfg: WarpConfig,
++        val lane: PacketQueueIn,
++    )
++
++    /**
++     * Активные свои выходы на эту сессию (читаются один раз при подъёме): слот → профиль.
++     * Профиль, который не разобрался, в список не попадает — его приложения идут через основной
++     * выход (в журнал — строка про это). Порядок слотов детерминирован (см. CustomExitPlan).
++     */
++    private fun customExitTargets(settings: ServiceSettings): List<CustomExit> {
++        val assigned = AppExit.decodeAllCustom(settings.appExitsCustom)
++        if (assigned.isEmpty()) return emptyList()
++        val entries = runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
++        if (entries.isEmpty()) {
++            TunnelDebug.stage(
++                "свои выходы: назначены ${assigned.size} прил., а «Мои конфиги» пусты — приложения идут через основной выход"
++            )
++            return emptyList()
++        }
++        val plan = CustomExitPlan.of(
++            assigned,
++            entries.map { it.id }.toSet(),
++        ) { id -> entries.firstOrNull { it.id == id }?.name ?: "свой выход" }
++        if (plan.orphaned.isNotEmpty()) {
++            TunnelDebug.stage(
++                "свои выходы: профили удалены из «Моих конфигов» у ${plan.orphaned.size} прил. — они идут через основной выход"
++            )
++        }
++        if (plan.overflowed.isNotEmpty()) {
++            TunnelDebug.stage(
++                "свои выходы: активных не больше ${CustomExitSlots.MAX_ACTIVE} — у ${plan.overflowed.size} прил. " +
++                    "профиль не влез (назначение сохранено; поднимется, если освободится место): " +
++                    plan.overflowed.sorted().joinToString(", ")
++            )
++        }
++        return plan.slotById.entries.sortedBy { it.value }.mapNotNull { (id, slot) ->
++            val entry = entries.firstOrNull { it.id == id } ?: return@mapNotNull null
++            val cfg = runCatching { WgConf.toWarpConfig(entry.name, entry.config) }.getOrNull()
++            if (cfg == null) {
++                TunnelDebug.error(
++                    "свой выход «${entry.name}»: конфиг не разбирается — его приложения идут через основной выход",
++                    "проверь конфиг в «Моих конфигах»"
++                )
++                return@mapNotNull null
++            }
++            CustomExit(slot, entry.id, entry.name, entry.config, cfg, PacketQueueIn("свой: ${entry.name}"))
++        }
++    }
++
++    /** Один запуск своего выхода: канал, data plane и поток оживления с повторами (см. SecondRetry). */
++    private fun runCustomExit(
++        exit: CustomExit,
++        cfg: WarpConfig,
++        tunOut: OutputStream,
++        inject: (ByteArray) -> Unit,
++        handshake: CountDownLatch,
++        alive: () -> Boolean,
++    ) {
++        val label = exit.name
++        val lane = exit.lane
++        var totalUp = 0L
++        var totalDown = 0L
++        var attempt = 0
++        var round = 0
++        while (alive()) {
++            val plan = planExit(cfg, exit.cfg, exit.cfgText, viaWarp = true, "выход «$label»")
++            if (plan == null) {
++                // Конфиг не читается — повторять бессмысленно: очередь на паузе до конца сессии,
++                // приложения ждут (строгий выход). Строка про это — из planExit.
++                lane.paused = true
++                return
++            }
++            val base: UdpChannel? = if (plan.inner && plan.local4 != null && plan.remote4 != null) {
++                // Внутри WARP: ждём его рукопожатия, иначе инициации уйдут впустую.
++                val waitUntil = System.currentTimeMillis() + 30_000L
++                var primaryUp = false
++                while (!primaryUp && alive() && System.currentTimeMillis() < waitUntil) {
++                    primaryUp = try {
++                        handshake.await(500, TimeUnit.MILLISECONDS)
++                    } catch (e: InterruptedException) {
++                        break
++                    }
++                }
++                if (!primaryUp || !alive()) {
++                    if (alive()) TunnelDebug.stage("выход «$label» не запущен: основной туннель не поднялся")
++                    return
++                }
++                InnerUdpChannel(
++                    inject = inject,
++                    localIp = plan.local4,
++                    remoteIp = plan.remote4,
++                    remotePort = exit.cfg.endpoint.port,
++                    maxPacket = cfg.mtu.coerceIn(576, 1420),
++                ).also { ch ->
++                    synchronized(life) { customInner[exit.slot] = ch }
++                    customInnerRef.set(HashMap(customInner))
++                }
++            } else {
++                openSecondSocket(exit.cfg, plan.remote)?.let { sock ->
++                    runCatching { SocketUdpChannel(sock, exit.cfg.endpoint, 0) }.getOrNull()
++                }
++            }
++            if (base == null) {
++                // Канал не открылся (сеть?): повтор через растущую паузу.
++                attempt++
++                round++
++                lane.paused = true
++                val delay = SecondRetry.delayMs(round)
++                TunnelDebug.stage("выход «$label»: канал не открылся — повторю через ${SecondRetry.text(delay)}")
++                if (!waitSecondRetry(delay) || !alive()) return
++                continue
++            }
++            val udp: UdpChannel = plan.awg?.let { params ->
++                AwgChannel(base, params, plan.localPublic, plan.peerPublic)
++            } ?: base
++            var self: DataPlane? = null
++            val dp = DataPlane(
++                udp = udp,
++                tunInput = NatPacketIn(lane.view(), plan.nat, plan.mss) { reject ->
++                    runCatching { tunOut.write(reject, 0, reject.size) }
++                },
++                tunOutput = NatPacketOut(tunOut, plan.nat, plan.mss),
++                config = exit.cfg,
++                settings = if (plan.inner) {
++                    NetSettings(attempts = 5, timeoutMs = 2000, retryEveryMs = 800, junkPacketsBeforeHandshake = 1)
++                } else {
++                    NetSettings(attempts = 3, timeoutMs = 1000, retryEveryMs = 500, junkPacketsBeforeHandshake = 1)
++                },
++                freshStall = true,
++                onFatal = { reason ->
++                    TunnelDebug.stage("выход «$label»: $reason")
++                    runCatching { self?.stop() }
++                },
++                log = { line ->
++                    when {
++                        line.contains("туннель поднят") -> {
++                            lane.paused = false
++                            val rounds = round
++                            round = 0
++                            if (rounds > 0) {
++                                TunnelDebug.ok("выход «$label» снова работает (с $rounds-го повтора) — его приложения идут через него")
++                            } else {
++                                TunnelDebug.ok("выход «$label» поднят")
++                            }
++                        }
++                        line.contains("не прошёл") || line.contains("невозможен") ->
++                            TunnelDebug.error(
++                                "выход «$label»: $line",
++                                "проверь конфиг и его endpoint; если сервер перестал отвечать сразу после обновления — " +
++                                    "перезапусти на нём WireGuard/AmneziaWG"
++                            )
++                        else -> TunnelDebug.stage("«$label»: $line")
++                    }
++                }
++            )
++            self = dp
++            val owns = synchronized(life) {
++                if (alive()) {
++                    customPlanes[exit.slot] = dp
++                    true
++                } else {
++                    false
++                }
++            }
++            if (!owns) {
++                runCatching { dp.stop() }
++                return
++            }
++            val startedAt = System.currentTimeMillis()
++            runCatching { dp.run() }
++            val lived = System.currentTimeMillis() - startedAt
++            totalUp += dp.bytesUp
++            totalDown += dp.bytesDown
++            synchronized(life) {
++                if (customPlanes[exit.slot] === dp) customPlanes.remove(exit.slot)
++                customInner.remove(exit.slot)?.let { customInnerRef.set(HashMap(customInner)) }
++            }
++            if (!alive()) break
++            attempt++
++            // Проработал минуту — сервер живой, сессия просто кончилась: поднимаем снова сразу.
++            // Не ответил или умер сразу — пауза по кругу (см. SecondRetry), очередь на паузе.
++            if (dp.handshakeOk && !dp.freshDead && lived >= 60_000L) {
++                round = 0
++                TunnelDebug.stage("выход «$label»: сессия закончилась — поднимаю снова")
++                continue
++            }
++            lane.paused = true
++            round++
++            val delay = SecondRetry.delayMs(round)
++            TunnelDebug.stage(
++                if (dp.handshakeOk) "выход «$label»: сервер не пропускает данные — повторю через ${SecondRetry.text(delay)}"
++                else "выход «$label»: сервер не ответил — повторю через ${SecondRetry.text(delay)}"
++            )
++            if (!waitSecondRetry(delay) || !alive()) break
++        }
++        runCatching { lane.close() }
++        if (totalUp > 0 || totalDown > 0) {
++            TunnelDebug.stage("выход «$label» остановлен: прошло $totalUp вверх / $totalDown вниз")
++        }
++    }
++
+     private class SecondPlan(
+         val inner: Boolean,
+         val remote: java.net.InetAddress?,
+@@ -5032,37 +5339,50 @@
+ 
+     private fun planSecondExit(cfg: WarpConfig, second: WarpConfig): SecondPlan? {
+         val settings = serviceSettings()
+-        val localPublic = runCatching { Crypto.publicOf(Crypto.unBase64(second.account.privateB64)) }.getOrNull()
+-        val peerPublic = runCatching { Crypto.unBase64(second.account.peerPublicB64) }.getOrNull()
++        return planExit(cfg, second, settings.secondConf, settings.secondViaWarp, "второй выход")
++    }
++
++    /**
++     * Как поднимать выход поверх основного туннеля (второй выход с 1.10.31; свои выходы приложений
++     * с 1.10.52.13 — для них [confText] и [label] свои, из профиля из «Моих конфигов»).
++     *
++     * [inner] — внутри основного туннеля (WARP): провайдер видит только WARP. [nat] — подмена
++     * адреса отправителя на адрес из конфига выхода (без неё обычный сервер WireGuard молча
++     * отбрасывал наши пакеты: у них был адрес WARP). [awg] — параметры AmneziaWG, если сервер их ждёт.
++     * [mss] — предел сегмента TCP для туннеля в туннеле (0 — не урезать).
++     */
++    private fun planExit(cfg: WarpConfig, exit: WarpConfig, confText: String, viaWarp: Boolean, label: String): SecondPlan? {
++        val localPublic = runCatching { Crypto.publicOf(Crypto.unBase64(exit.account.privateB64)) }.getOrNull()
++        val peerPublic = runCatching { Crypto.unBase64(exit.account.peerPublicB64) }.getOrNull()
+         if (localPublic == null || peerPublic == null || localPublic.size != 32 || peerPublic.size != 32) {
+-            TunnelDebug.error("второй выход: ключи конфига не читаются", "трафик идёт через WARP")
++            TunnelDebug.error("$label: ключи конфига не читаются", "трафик идёт через WARP")
+             return null
+         }
+-        val remote = resolveOutside(second.endpoint.host)
++        val remote = resolveOutside(exit.endpoint.host)
+         if (remote == null) {
+             TunnelDebug.error(
+-                "второй выход: адрес сервера ${second.endpoint.host} не найден",
+-                "трафик идёт через WARP; проверь Endpoint во втором конфиге"
++                "$label: адрес сервера ${exit.endpoint.host} не найден",
++                "трафик идёт через WARP; проверь Endpoint в конфиге"
+             )
+             return null
+         }
+         val tun6 = cfg.account.ipv6?.takeIf { cfg.enableIpv6Address && it.isNotBlank() }
+-        val nat = ExitNat.of(cfg.account.ipv4, tun6, settings.secondConf)
+-        val awg = AwgChannel.paramsOf(settings.secondConf)
++        val nat = ExitNat.of(cfg.account.ipv4, tun6, confText)
++        val awg = AwgChannel.paramsOf(confText)
+         val local4 = PacketMath.addrOf(cfg.account.ipv4)
+         val remote4 = remote.address.takeIf { it.size == 4 }
+         // Внутри WARP — только к IPv4-адресу сервера (пакеты-обёртки собираются IPv4).
+-        val inner = settings.secondViaWarp && local4 != null && remote4 != null
+-        if (settings.secondViaWarp && !inner) {
+-            TunnelDebug.stage("второй выход: у сервера нет IPv4-адреса — подключаюсь напрямую, не через WARP")
++        val inner = viaWarp && local4 != null && remote4 != null
++        if (viaWarp && !inner) {
++            TunnelDebug.stage("$label: у сервера нет IPv4-адреса — подключаюсь напрямую, не через WARP")
+         }
+         // Обёртка внутри WARP: 20 (IPv4) + 8 (UDP) + 32 (WireGuard) + добавка S4; и ещё 60 на
+         // заголовки IPv6 + TCP — так сегмент влезает в MTU основного туннеля без дробления.
+         val mss = if (inner) (cfg.mtu.coerceIn(576, 1420) - 28 - 32 - (awg?.s4 ?: 0) - 60).coerceAtLeast(536) else 0
+         TunnelDebug.stage(
+-            "второй выход: " + (if (inner) "через WARP" else "напрямую") +
+-                " к ${remote.hostAddress}:${second.endpoint.port}" +
+-                (if (nat.v4) ", адрес отправителя — из второго конфига" else ", адреса IPv4 во втором конфиге нет") +
++            "$label: " + (if (inner) "через WARP" else "напрямую") +
++                " к ${remote.hostAddress}:${exit.endpoint.port}" +
++                (if (nat.v4) ", адрес отправителя — из конфига" else ", адреса IPv4 в конфиге нет") +
+                 (if (tun6 != null && !nat.v6) ", IPv6 у сервера нет — сайты пойдут по IPv4" else "") +
+                 (awg?.let { ", ${it.describe()}" } ?: "")
+         )
+@@ -5504,6 +5824,8 @@
+         var p2: DataPlane? = null
+         var s2: DatagramSocket? = null
+         var w2: Thread? = null
++        var cp: List<DataPlane> = emptyList()
++        var cw: List<Thread> = emptyList()
+         var p: DataPlane? = null
+         var w: Thread? = null
+         var s: DatagramSocket? = null
+@@ -5520,6 +5842,12 @@
+             secondSocket = null
+             w2 = worker2
+             worker2 = null
++            cp = customPlanes.values.toList()
++            customPlanes.clear()
++            cw = customWorkers.values.toList()
++            customWorkers.clear()
++            customInner.clear()
++            customInnerRef.set(emptyMap())
+             p = plane
+             plane = null
+             w = worker
+@@ -5556,8 +5884,12 @@
+             TunnelState.second = TunnelStatus.SECOND_OFF
+             TunnelState.secondPeer = ""
+         }
++        // Свои выходы приложений (с 1.10.52.13): гасим их потоки и плоскости вместе с сессией.
++        cp.forEach { runCatching { it.stop() } }
+         // Поток второго выхода может ждать повтора (см. waitSecondRetry) — будим, чтобы вышел.
++        // Ту же паузу используют и свои выходы.
+         w2?.let { if (it !== Thread.currentThread()) runCatching { it.interrupt(); it.join(500) } }
++        cw.forEach { t2 -> if (t2 !== Thread.currentThread()) runCatching { t2.interrupt(); t2.join(500) } }
+         runCatching { p?.stop() }
+         // Поток закрыт → читающий его цикл выйдет сам; join только из чужого потока.
+         w?.let { if (it !== Thread.currentThread()) runCatching { it.join(1000) } }
+--- a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
+@@ -447,6 +447,12 @@
+      */
+     val appAuto: Boolean = false,
+     /**
++     * Свои выходы приложений (с 1.10.52.13, см. CustomExitPlan): строки «пакет|c|uuid профиля».
++     * Профили лежат в «Моих конфигах» приложения; сервис поднимает по одному туннелю на уникальный
++     * uuid (максимум CustomExitSlots.MAX_ACTIVE) и назначает рукава 2, 3, 4… в [AppExitTable].
++     */
++    val appExitsCustom: List<String> = emptyList(),
++    /**
+      * Обход DPI в туннеле (с 1.10.49-beta3, см. dev.warpscout.core.dpi.DpiRelay): YouTube и X —
+      * напрямую с приёмом, где «Проверить DPI» нашла, что приём помогает. По умолчанию включён.
+      */
+@@ -508,6 +514,7 @@
+         "addressScopedApps" to JsonVal.arr(addressScopedApps.map { JsonVal.str(it) }),
+         "addressScopedRouting" to JsonVal.bool(addressScopedRouting),
+         "appAuto" to JsonVal.bool(appAuto),
++        "appExitsCustom" to JsonVal.arr(appExitsCustom.map { JsonVal.str(it) }),
+         "dpiBypass" to JsonVal.bool(dpiBypass),
+         "dpiPlans" to JsonVal.arr(dpiPlans.map { JsonVal.str(it) }),
+         "dpiStrategy" to JsonVal.str(dpiStrategy),
+@@ -571,6 +578,8 @@
+                 addressScopedRouting = obj.bool("addressScopedRouting") ?: false,
+                 // Нет поля (снимок от прежней версии) — эксперимент выключен.
+                 appAuto = obj.bool("appAuto") ?: false,
++                // Нет поля (снимок от прежней версии) — своих выходов у приложений нет.
++                appExitsCustom = strings(obj, "appExitsCustom"),
+                 // Нет поля (снимок от прежней версии) — обход включён, но планов нет: ничего не меняется.
+                 dpiBypass = obj.bool("dpiBypass") ?: true,
+                 dpiPlans = strings(obj, "dpiPlans"),
+--- a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
+@@ -28,6 +28,23 @@
+     const val WARP = 1
+     const val SECOND = 2
+ 
++    /**
++     * Свои выходы приложений (1.10.52.13): правило [CUSTOM_BASE]+слот — приложение целиком через
++     * свой профиль WireGuard/AmneziaWG из «Моих конфигов». Слот — номер профиля среди активных в
++     * этой сессии; рукав диспетчера = 2 + слот (0 — WARP, 1 — второй выход). Вмещаем 12 своих
++     * (RULE_BITS = 4). В хранилище пишется не слот, а uuid профиля («pkg|c|uuid»): слоты съезжают
++     * при удалении профиля, uuid — нет. Свои выходы всегда «строгие» (как «только второй выход» у
++     * TikTok): при лежащем профиле приложение ждёт, а не сваливается в WARP с чужим регионом.
++     */
++    const val CUSTOM_BASE = 4
++
++    fun isCustom(rule: Int): Boolean = rule >= CUSTOM_BASE
++
++    /** Слот своего выхода по правилу (0-based); рукав диспетчера — 2 + слот. */
++    fun customSlot(rule: Int): Int = rule - CUSTOM_BASE
++
++    fun ruleForSlot(slot: Int): Int = CUSTOM_BASE + slot
++
+     /** Строка снимка «пакет|правило» → пара. «Само» не хранится; кривая строка — null. */
+     fun decode(line: String): Pair<String, Int>? {
+         val pkg = line.substringBefore('|').trim()
+@@ -50,8 +67,41 @@
+         .toSortedMap()
+         .map { (pkg, rule) -> encode(pkg, rule) }
+ 
+-    /** Общий uid у нескольких пакетов: «Второй выход» сильнее «WARP», «WARP» сильнее «Само». */
+-    fun stronger(a: Int, b: Int): Int = maxOf(a, b)
++    // ---- Свои выходы: та же строка-набор, но «pkg|c|uuid». Старые сборки такие строки пропускают
++    // (decode выше не разбирает), поэтому откат приложения правила не ломает — они просто молчат.
++
++    fun encodeCustom(pkg: String, uuid: String): String = "$pkg|c|$uuid"
++
++    fun decodeCustom(line: String): Pair<String, String>? {
++        val pkg = line.substringBefore('|').trim()
++        val rest = line.substringAfter('|', "")
++        if (!rest.startsWith("c|")) return null
++        val uuid = rest.removePrefix("c|").trim()
++        if (pkg.isEmpty() || uuid.isEmpty()) return null
++        return pkg to uuid
++    }
++
++    fun decodeAllCustom(lines: Collection<String>): Map<String, String> {
++        val out = LinkedHashMap<String, String>()
++        lines.forEach { line -> decodeCustom(line)?.let { (pkg, uuid) -> out[pkg] = uuid } }
++        return out
++    }
++
++    fun encodeAllCustom(rules: Map<String, String>): List<String> = rules
++        .filter { (pkg, uuid) -> pkg.isNotBlank() && uuid.isNotBlank() }
++        .toSortedMap()
++        .map { (pkg, uuid) -> encodeCustom(pkg, uuid) }
++
++    /**
++     * Общий uid у нескольких пакетов: «второй выход» сильнее «WARP», «WARP» сильнее «Само».
++     * Свои выходы между собой не сравнимы (maxOf взял бы больший слот) — для общего uid действует
++     * первое встреченное своё правило; это редкая конфигурация, и журнал её покажет.
++     */
++    fun stronger(a: Int, b: Int): Int = when {
++        isCustom(a) -> a
++        isCustom(b) -> b
++        else -> maxOf(a, b)
++    }
+ }
+ 
+ /**
+@@ -158,10 +208,15 @@
+     private val addressScopedUids: Set<Int> = emptySet(),
+     /** Ограничивает маршрутизацию по адресу даже при пустом наборе UID (например, Android не знает владельца). */
+     private val restrictAddressRouting: Boolean = false,
++    /** Свои выходы (1.10.52.13): слот (0-based) → имя профиля — для строк журнала. */
++    private val customNames: List<String> = emptyList(),
+ ) {
+-    private val rules: Map<Int, Int> = rules.filterValues { it == AppExit.WARP || it == AppExit.SECOND }
++    private val rules: Map<Int, Int> = rules.filterValues {
++        it == AppExit.WARP || it == AppExit.SECOND || AppExit.isCustom(it)
++    }
+     private val anyWarp = this.rules.values.any { it == AppExit.WARP }
+     private val anySecond = this.rules.values.any { it == AppExit.SECOND }
++    private val anyCustom = this.rules.values.any { AppExit.isCustom(it) }
+ 
+     /**
+      * Автоматический аварийный переход (см. AppAuto): uid → [AppExit.SECOND] или
+@@ -221,6 +276,13 @@
+      * читает один поток — диспетчер tun.
+      */
+     var lastStrict: Boolean = false
++        private set
++
++    /**
++     * Какой выход придержан последним строгим решением (1.10.52.13): «второй выход» или имя своего
++     * профиля — диспетчер пишет его в журнал, когда придерживает пакеты.
++     */
++    var lastStrictExit: String = "второй выход"
+         private set
+ 
+     /**
+@@ -300,6 +362,11 @@
+     var movedToWarp: Long = 0L
+         private set
+ 
++    /** Пакетов, ушедших в свои выходы по правилу приложения (1.10.52.13). */
++    @Volatile
++    var movedToCustom: Long = 0L
++        private set
++
+     /**
+      * Android не называет владельцев совсем: первые [FAIL_LIMIT] запросов подряд без ответа. Тогда
+      * дальше не спрашиваем — каждый вопрос стоит вызова системы, а толку нет; в журнале — строка.
+@@ -325,8 +392,8 @@
+             lingerSecond = false
+             lingerWarp = false
+         }
+-        val need = (base == 1 && (anyWarp || autoWarp || lingerWarp || restrictAddressRouting)) ||
+-            (base == 0 && (anySecond || autoSecond || lingerSecond))
++        val need = (base == 1 && (anyWarp || autoWarp || lingerWarp || restrictAddressRouting || anyCustom)) ||
++            (base == 0 && (anySecond || autoSecond || lingerSecond || anyCustom))
+         if (!need) return base
+         if (len < 1 || len > p.size) return base
+         return try {
+@@ -385,7 +452,10 @@
+ 
+                 AppExit.SECOND, SECOND_STRICT -> {
+                     if (base != 1) movedToSecond++
+-                    if (rule == SECOND_STRICT) lastStrict = true
++                    if (rule == SECOND_STRICT) {
++                        lastStrict = true
++                        lastStrictExit = "второй выход"
++                    }
+                     if (uid >= 0) {
+                         val n = perUid.getOrPut(uid) { LongArray(2) }
+                         n[0]++
+@@ -394,7 +464,23 @@
+                     1
+                 }
+ 
+-                else -> addressBase
++                else -> {
++                    // Свой выход (1.10.52.13): рукав = 2 + слот; всегда строгий — при лежащем
++                    // профиле приложение ждёт, а не едет в WARP с чужим регионом.
++                    if (AppExit.isCustom(rule)) {
++                        movedToCustom++
++                        lastStrict = true
++                        lastStrictExit = customNames.getOrNull(AppExit.customSlot(rule)) ?: "свой выход"
++                        if (uid >= 0) {
++                            val n = perUid.getOrPut(uid) { LongArray(2) }
++                            n[0]++
++                            n[1] += len.toLong()
++                        }
++                        2 + AppExit.customSlot(rule)
++                    } else {
++                        addressBase
++                    }
++                }
+             }
+         } catch (e: Exception) {
+             base
+@@ -428,10 +514,15 @@
+         if (announced.add(uid)) {
+             val name = names[uid] ?: "uid $uid"
+             log(
+-                when (effective) {
+-                    SECOND_STRICT -> "выход по приложениям: $name — целиком и только через второй выход (так выбрано): " +
++                when {
++                    AppExit.isCustom(effective) -> {
++                        val exit = customNames.getOrNull(AppExit.customSlot(effective)) ?: "свой выход"
++                        "выход по приложениям: $name — целиком через «$exit» (так выбрано): " +
++                            "если этот выход ляжет, $name подождёт его, через WARP не пойдёт"
++                    }
++                    effective == SECOND_STRICT -> "выход по приложениям: $name — целиком и только через второй выход (так выбрано): " +
+                         "если второй выход ляжет, $name подождёт его, через WARP не пойдёт"
+-                    AppExit.SECOND -> "выход по приложениям: $name — целиком через второй выход (так выбрано)"
++                    effective == AppExit.SECOND -> "выход по приложениям: $name — целиком через второй выход (так выбрано)"
+                     else -> "выход по приложениям: $name — всегда через WARP, второй выход для него выключен (так выбрано)"
+                 }
+             )
+@@ -492,8 +583,10 @@
+         val avg = if (lookups > 0) lookupNanos / lookups / 1000 else 0L
+         return "выход по приложениям: запросов владельца $lookups (не названо $misses), в среднем ${avg} мкс, " +
+             "дольше всего ${maxLookupNanos / 1000} мкс; пакетов через второй выход по правилу $movedToSecond, " +
+-            "через WARP по правилу $movedToWarp" + (if (auto.isNotEmpty()) "; автовыбор: правил ${auto.size}" else "") +
+-            secondUsageText(false).let { if (it.isEmpty()) "" else "; во второй выход по правилам (вверх): $it" } +
++            "через WARP по правилу $movedToWarp" +
++            (if (movedToCustom > 0) ", в свои выходы по правилу $movedToCustom" else "") +
++            (if (auto.isNotEmpty()) "; автовыбор: правил ${auto.size}" else "") +
++            secondUsageText(false).let { if (it.isEmpty()) "" else "; в выходы по правилам (вверх): $it" } +
+             if (disabled) " — выключено: Android не отвечает" else ""
+     }
+ 
+--- /dev/null
++++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/CustomExits.kt
+@@ -0,0 +1,65 @@
++package dev.warpscout.core.tunnel
++
++/**
++ * Свои выходы (1.10.52.13): «это приложение — целиком через мой профиль WireGuard/AmneziaWG».
++ *
++ * Человек добавляет свои конфиги в «Мои конфиги» и назначает их приложениям (длинное нажатие на
++ * приложение → «Выход…»). Назначение хранится парой «пакет → uuid профиля» ([AppExit.decodeCustom]/
++ * [AppExit.encodeCustom]) — не номером профиля в списке: uuid не съезжает при удалении других
++ * профилей. Подъёмом занимается сервис: на каждого уникального профиля из назначений поднимается
++ * свой туннель (своя очередь [PacketQueueIn] в [TunDispatcher], рукав = 2 + слот), а таблица
++ * [AppExitTable] получает правила [AppExit.ruleForSlot].
++ *
++ * Лимит [MAX_ACTIVE] держим осознанно низким: каждый активный свой выход — это постоянный поток +
++ * data plane (поток чтения, keepalive'ы, NAT-таблица), и на телефоне счёт идёт на батарею и память.
++ * Назначать профиль можно скольким угодно приложениям — лимит только на число *разных* активных
++ * профилей. Выше лимита назначения сохраняются, но поднимаются первые [MAX_ACTIVE] — об этом
++ * сервис пишет в журнал, а интерфейс показывает у назначенного выхода «не активен».
++ */
++object CustomExitSlots {
++    const val MAX_ACTIVE = 3
++}
++
++/**
++ * Раскладка назначений по активным слотам.
++ *
++ * Вход: [assigned] — «пакет → uuid» (из настроек), [knownIds] — профили, которые сейчас есть
++ * в «Моих конфигах» (удалённый профиль поднимать нечем), [limit] — максимум активных выходов.
++ * Порядок слотов детерминирован: uuid по алфавиту — чтобы одна и та же раскладка давала один и тот
++ * же набор рукавов при перезапуске туннеля (журнал и правила в потоке тогда сопоставимы).
++ */
++class CustomExitPlan private constructor(
++    /** uuid профиля → слот (0-based; рукав диспетчера = 2 + слот). */
++    val slotById: Map<String, Int>,
++    /** Имена профилей в порядке слотов — для журнала и таблицы приложений. */
++    val names: List<String>,
++    /** Пакеты, чей профиль удалён из «Моих конфигов» — они пойдут через основной выход. */
++    val orphaned: Set<String>,
++    /** Пакеты, чей профиль есть, но не влез в лимит активных выходов (тоже через основной). */
++    val overflowed: Set<String>,
++) {
++    /** Активных выходов. */
++    val size: Int get() = slotById.size
++
++    companion object {
++        fun of(
++            assigned: Map<String, String>,
++            knownIds: Set<String>,
++            limit: Int = CustomExitSlots.MAX_ACTIVE,
++            nameOf: (String) -> String,
++        ): CustomExitPlan {
++            val wanted = LinkedHashSet<String>()
++            val orphaned = LinkedHashSet<String>()
++            for ((pkg, uuid) in assigned) {
++                if (uuid in knownIds) wanted += uuid else orphaned += pkg
++            }
++            val sorted = wanted.sorted()
++            val active = sorted.take(limit.coerceAtLeast(0))
++            val inactive = sorted.drop(limit.coerceAtLeast(0)).toSet()
++            val overflowed = assigned.filterValues { it in inactive }.keys.toSet()
++            val slotById = LinkedHashMap<String, Int>()
++            active.forEachIndexed { i, uuid -> slotById[uuid] = i }
++            return CustomExitPlan(slotById, active.map(nameOf), orphaned, overflowed)
++        }
++    }
++}
+--- a/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
+@@ -579,9 +579,10 @@
+             val pin = if (anyPinned) pinnedLane(buf, n) else -1
+             val table = appExits
+             val wanted = if (pin >= 0) pin else table?.decide(buf, n, byAddress) ?: byAddress
++            val wantedUsable = wanted in lanes.indices && lanes[wanted].usable()
+             // В режиме основного Proton выход из строя не должен незаметно возвращать трафик в WARP:
+             // либо второй канал доступен, либо пакет отбрасывается (fail-closed).
+-            if (secondFailClosed && wanted == 1 && (lanes.size < 2 || !lanes[1].usable())) {
++            if (secondFailClosed && wanted == 1 && !wantedUsable) {
+                 dropped++
+                 if (!strictSaid) {
+                     strictSaid = true
+@@ -589,36 +590,32 @@
+                 }
+                 continue
+             }
+-            // «Только второй выход» (TikTok, с 1.10.44-beta1): второй выход лёг — пакет не уходит в
+-            // WARP, а придерживается (приложение повторит само). Иначе TikTok увидел бы российский адрес
+-            // московской площадки WARP и снова запомнил бы регион.
+-            if (pin < 0 && wanted == 1 && table != null && table.lastStrict &&
+-                (lanes.size < 2 || !lanes[1].usable())
+-            ) {
++            // «Только второй выход» (TikTok, с 1.10.44-beta1) и свои выходы приложений (с 1.10.52.13):
++            // выход лёг — пакет не уходит в WARP, а придерживается (приложение повторит само). Иначе
++            // TikTok увидел бы российский адрес московской площадки WARP и снова запомнил бы регион, —
++            // и тот же смысл у приложения, которому выбран свой выход: ему нужен именно тот регион.
++            if (pin < 0 && wanted > 0 && table != null && table.lastStrict && !wantedUsable) {
+                 strictHeld++
+                 if (!strictSaid) {
+                     strictSaid = true
++                    val exit = table.lastStrictExit
+                     log(
+-                        "${table.strictNames()}: второй выход сейчас не работает — пакеты придерживаю, " +
+-                            "через WARP не пускаю (иначе увидит российский адрес и запомнит регион)"
++                        "${table.strictNames()}: «$exit» сейчас не работает — пакеты придерживаю, " +
++                            "через WARP не пускаю (иначе увидит чужой адрес и запомнит регион)"
+                     )
+                 }
+                 continue
+             }
+-            // Если второй выход отказал (сессию не поднял или умер), его подсети не теряются:
++            // Если второй выход (или свой) отказал (сессию не поднял или умер), его подсети не теряются:
+             // трафик возвращается в основной туннель — регион будет не тот, зато сайт работает.
+             // Так же и приложения с «Второй выход» (решил человек 23.11): идут через WARP.
+-            val lane = when {
+-                wanted !in lanes.indices -> 0
+-                !lanes[wanted].usable() -> 0
+-                else -> wanted
+-            }
++            val lane = if (wantedUsable) wanted else 0
+             // Молчаливый возврат в WARP — с 1.10.51-beta4-10.31 одной строкой в журнале: иначе
+             // выглядит так, будто второй выход работает, а приложение (и проверка страны у Gemini)
+             // видит российский адрес.
+-            if (wanted == 1 && lane == 0 && !fallbackSaid) {
++            if (wanted > 0 && lane == 0 && !fallbackSaid) {
+                 fallbackSaid = true
+-                log("второй выход сейчас не работает — приложения с «Второй выход» идут через WARP, пока он не поднимется")
++                log("один из выходов сейчас не работает — его приложения идут через WARP, пока он не поднимется")
+             }
+             if (lane in lanes.indices) {
+                 lanes[lane].offer(buf, n)
