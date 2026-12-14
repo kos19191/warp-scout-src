@@ -25,6 +25,7 @@ object XrayProbe {
         var settingsReport = ""
         var baseline = ""
         var activity = ""
+        var nativeProbe = ""
         try {
             val outbound = XrayLinks.outbound(link)
             if (detailed) settingsReport = inspectSettings(link, outbound)
@@ -52,6 +53,9 @@ object XrayProbe {
                     "${target.host} напрямую: ${directTls(target)}"
                 }
             }
+            // Run sequentially: upstream pingBatch rejects an active managed Xray instance.
+            // Keep the normal SOCKS check as the criterion for usability by the current VPN path.
+            if (detailed) nativeProbe = XrayRuntime.probeOutbound(outbound)
             session = XrayRuntime.start(mapOf("probe" to link), diagnostic?.absolutePath) { true }
             val endpoint = session.endpoints.getValue("probe")
             val reports = ArrayList<String>()
@@ -66,10 +70,11 @@ object XrayProbe {
                 reports += "HTTP через Xray: ${plainHttp(endpoint)}"
                 activity = "Xray защитить сокет: запросов ${session.protectCalls.get()}, отказов ${session.protectFailures.get()}."
             }
-            outcome = Result(success, listOf(settingsReport, reachability.trim(), baseline, reports.joinToString("; "), activity)
+            outcome = Result(success, listOf(settingsReport, reachability.trim(), baseline, nativeProbe, reports.joinToString("; "), activity)
                 .filter { it.isNotBlank() }.joinToString("\n"))
         } catch (error: Exception) {
-            outcome = Result(false, reachability + "Подготовка Xray: ${errorKind(error)}")
+            outcome = Result(false, listOf(reachability.trim(), nativeProbe, "Подготовка Xray: ${errorKind(error)}")
+                .filter { it.isNotBlank() }.joinToString("\n"))
         } finally {
             session?.let { runCatching { XrayRuntime.stop(it) } }
         }

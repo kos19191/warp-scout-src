@@ -104,6 +104,46 @@ object XrayRuntime {
         }
     }
 
+    /** Run the upstream outbound probe without a managed core or local SOCKS listener. */
+    fun probeOutbound(outbound: JSONObject): String = synchronized(lock) {
+        if (active != null) return@synchronized "Штатная проверка Xray: пропущена, движок занят."
+        try {
+            val state = request("getXrayState", JSONObject())
+            val data = state.optJSONObject("data")
+            if (!state.optBoolean("success", false) || data == null || data.optBoolean("running", false)) {
+                return@synchronized "Штатная проверка Xray: пропущена, движок занят или его состояние неизвестно."
+            }
+            // The caller requires all VPNs to be off. Match the regular probe's dialer and DNS.
+            val controller = object : DialerController {
+                override fun protectFd(fd: Long): Boolean = fd >= 0 && fd <= Int.MAX_VALUE
+            }
+            try {
+                LibXray.registerDialerController(controller)
+                LibXray.setDNS(controller, "1.1.1.1:53")
+                val config = JSONObject().put("outbounds", JSONArray().put(outbound))
+                val payload = JSONObject().put("configs", JSONArray().put(JSONObject().put("xrayJson", config.toString())))
+                    .put("timeout", 12).put("url", "https://one.one.one.one/cdn-cgi/trace")
+                val response = request("pingBatch", payload)
+                val result = response.optJSONObject("data")?.optJSONArray("results")?.optJSONObject(0)
+                when {
+                    !response.optBoolean("success", false) || result == null ->
+                        "Штатная проверка Xray: не удалось выполнить запрос движка."
+                    result.optBoolean("success", false) ->
+                        "Штатная проверка Xray без SOCKS: сайт ответил (${result.optLong("delay")} мс)."
+                    result.optLong("delay") == 11000L ->
+                        "Штатная проверка Xray без SOCKS: превышено время ожидания."
+                    else -> "Штатная проверка Xray без SOCKS: сайт не ответил; причина не определена."
+                }
+            } finally {
+                runCatching { LibXray.resetDNS() }
+                LibXray.registerDialerController(denyController)
+            }
+        } catch (_: Throwable) {
+            // Native error strings can contain endpoint and credential data.
+            "Штатная проверка Xray: не удалось выполнить запрос движка."
+        }
+    }
+
     /** A stale session cannot stop a newer one. */
     fun stop(session: Session): Boolean = synchronized(lock) {
         if (active !== session.token) return@synchronized false
