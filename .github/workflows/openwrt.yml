@@ -38,17 +38,29 @@ jobs:
 
       - name: "Скачать OpenWrt SDK ${{ matrix.release }} ${{ matrix.target }}"
         run: |
-          set -euo pipefail
+          set -eu
           base="https://downloads.openwrt.org/releases/${{ matrix.release }}/targets/${{ matrix.target }}"
-          file=$(curl -fsSL "$base/" | grep -oE 'openwrt-sdk-[^"]+\.tar\.zst' | head -n1)
+          code=$(curl -sS -o /tmp/list.html -w '%{http_code}' "$base/" || echo 000)
+          if [ "$code" != "200" ]; then
+            echo "::error::Листинг SDK недоступен: $base → HTTP $code"
+            exit 1
+          fi
+          file=$(grep -oE 'openwrt-sdk-[^"<]+\.tar\.zst' /tmp/list.html | sort -u | head -n1 || true)
           if [ -z "$file" ]; then
-            echo "::error::SDK не найден: $base"
+            echo "::error::В листинге нет openwrt-sdk: $base"
+            grep -oE 'href="[^"]+"' /tmp/list.html | head -20 || true
             exit 1
           fi
           echo "SDK: $file"
           curl -fL --retry 3 -o /tmp/sdk.tar.zst "$base/$file"
           tar -I zstd -xf /tmp/sdk.tar.zst -C /tmp
-          mv /tmp/openwrt-sdk-* "$GITHUB_WORKSPACE/sdk"
+          sdkdir=$(find /tmp -maxdepth 1 -type d -name 'openwrt-sdk-*' | head -n1)
+          if [ -z "$sdkdir" ]; then
+            echo "::error::tar распаковал, но каталога openwrt-sdk-* нет"
+            ls -la /tmp | head -30
+            exit 1
+          fi
+          mv "$sdkdir" "$GITHUB_WORKSPACE/sdk"
           echo "SLUG=$(echo '${{ matrix.target }}' | tr / -)" >> "$GITHUB_ENV"
 
       - name: "Собрать пакет"
