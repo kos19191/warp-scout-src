@@ -121,14 +121,18 @@ jobs:
             msg+="%0ADISK: $(df -h / | tail -1)"
             local l
             while IFS= read -r l; do
+              l=${l:0:400}
               l=${l//%/}
               [ -n "$l" ] && msg+="%0A$l"
             done < <( {
-                grep -E 'make\[[0-9]+\]: \*\*\*|make: \*\*\*|ERROR:|Prereq|No space|Nothing provides|undefined reference|error:' \
-                  /tmp/b.log 2>/dev/null \
-                  | grep -vE 'Werror|Wmissing|Wold|Wformat|Wstrict' | tail -n 14
+                grep -E 'make(\[[0-9]+\])?: \*\*\*|Prereq check|No space left|Nothing provides' \
+                  /tmp/b.log 2>/dev/null | tail -n 12
+                echo '--- ошибки компиляции ---'
+                grep -E ': error:|undefined reference' /tmp/b.log 2>/dev/null \
+                  | grep -vE 'Werror|Wmissing' | tail -n 6
                 echo '--- последние строки лога ---'
-                tail -n 8 /tmp/b.log 2>/dev/null
+                tail -n 6 /tmp/b.log 2>/dev/null
+                echo "--- размер лога: $(wc -l < /tmp/b.log 2>/dev/null) строк"
               } )
             echo "::error::$msg"
             {
@@ -146,7 +150,7 @@ jobs:
           ./scripts/feeds install -a >> /tmp/b.log 2>&1 || fail "feeds install"
           # без .config make уходит в интерактивный menuconfig — генерируем молча
           make defconfig >> /tmp/b.log 2>&1 || fail "make defconfig"
-          make package/wilyscout/compile -j"$(nproc)" V=s >> /tmp/b.log 2>&1 \
+          make package/wilyscout/compile -j"$(nproc)" >> /tmp/b.log 2>&1 \
             || fail "make package/wilyscout/compile"
           mkdir -p "$GITHUB_WORKSPACE/out"
           found=0
