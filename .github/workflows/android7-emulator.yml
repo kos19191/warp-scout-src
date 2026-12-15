@@ -44,10 +44,8 @@ jobs:
             adb shell dumpsys activity activities > results/activities.txt
             adb logcat -d -v time > results/logcat.txt
             adb shell ps | grep "dev.warpscout.app.tunnel.android7" | tee results/pid.txt
-            if grep -q 'FATAL EXCEPTION' results/logcat.txt && grep -q 'Process: dev.warpscout.app.tunnel.android7' results/logcat.txt; then
-              echo 'App crash found in logcat'
-              exit 1
-            fi
+            grep -q 'package="dev.warpscout.app.tunnel.android7"' results/window.xml
+            ! grep -q 'FATAL EXCEPTION' results/logcat.txt
       - name: Summarize diagnostics
         if: always()
         shell: bash
