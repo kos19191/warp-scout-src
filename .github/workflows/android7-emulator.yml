@@ -31,7 +31,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
-            set -euo pipefail
+            set -eu
             mkdir -p results
             adb logcat -c
             adb install apk/WilyScout-1.10.51.2-android7-draft.apk
@@ -46,6 +46,20 @@ jobs:
               echo 'App crash found in logcat'
               exit 1
             fi
+      - name: Summarize diagnostics
+        if: always()
+        shell: bash
+        run: |
+          for file in results/launch.txt results/pid.txt results/window.xml; do
+            if [ -f "$file" ]; then
+              text=$(head -c 6000 "$file" | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
+              echo "::notice title=$file::$text"
+            fi
+          done
+          if [ -f results/logcat.txt ]; then
+            text=$(grep -A 25 'FATAL EXCEPTION' results/logcat.txt | head -c 6000 | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g' || true)
+            [ -z "$text" ] || echo "::warning title=Crashes::$text"
+          fi
       - name: Save diagnostic logs
         if: always()
         uses: actions/upload-artifact@v4
