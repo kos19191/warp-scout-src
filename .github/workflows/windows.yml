@@ -441,3 +441,22 @@ jobs:
           else
             gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA"
           fi
+
+  restore-app-latest:
+    name: "GitHub Latest остаётся за Android-приложением"
+    needs: [release-linux, release-windows]
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: "Не смешивать Latest приложения и rolling-каналы десктопа"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APP_ID=$(gh api repos/kos19191/warp-scout-src/releases/tags/v1.10.51.2 --jq .id)
+          DESKTOP_ID=$(gh api repos/kos19191/warp-scout-src/releases/tags/desktop-windows-preview --jq .id)
+          gh api repos/kos19191/warp-scout-src/releases/$DESKTOP_ID --method PATCH -F make_latest=false >/dev/null
+          gh api repos/kos19191/warp-scout-src/releases/$APP_ID --method PATCH -F make_latest=true >/dev/null
+          echo "Общий Latest восстановлен: v1.10.51.2 (Android); desktop остаётся в отдельных тегах desktop-*-preview."
