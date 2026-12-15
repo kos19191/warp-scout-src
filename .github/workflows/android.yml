@@ -570,6 +570,13 @@ jobs:
     uses: ./.github/workflows/stable512-english.yml
     secrets: inherit
 
+  stable512_system_language:
+    name: "Build system language 1.10.51.2"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable512-system-language'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/stable512-system-language.yml
+
   android7_draft_upload:
     name: "Attach Android 7 draft APK"
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'android7-upload'
@@ -806,7 +813,7 @@ jobs:
   # а беты/вспомогательные сборки публикует как prerelease. Автоудаление релизов отключено выше.
   restore:
     name: "Восстановление релизов из исходных CI-артефактов"
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft' && github.event.inputs.restore_releases != 'android7-test' && github.event.inputs.restore_releases != 'stable-release-test' && github.event.inputs.restore_releases != 'android7-upload'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft' && github.event.inputs.restore_releases != 'android7-test' && github.event.inputs.restore_releases != 'stable-release-test' && github.event.inputs.restore_releases != 'android7-upload' && github.event.inputs.restore_releases != 'stable512-system-language'
     runs-on: ubuntu-latest
     permissions:
       contents: write

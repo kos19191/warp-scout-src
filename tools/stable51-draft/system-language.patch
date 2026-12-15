@@ -1,0 +1,60 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,7 +16,7 @@
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 254
++        versionCode = 255
+         versionName = "1.10.51.2"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+--- a/app/src/main/kotlin/dev/warpscout/app/Lang.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Lang.kt
+@@ -1,6 +1,7 @@
+ package dev.warpscout.app
+ 
+ import android.content.Context
++import android.content.res.Resources
+ import androidx.appcompat.app.AppCompatDelegate
+ import androidx.core.os.LocaleListCompat
+ 
+@@ -30,7 +31,7 @@
+         val want = when (runCatching { Prefs(context).appLanguage }.getOrDefault(Prefs.LANG_SYSTEM)) {
+             Prefs.LANG_RU -> "ru"
+             Prefs.LANG_EN -> "en"
+-            else -> ""
++            else -> if (systemRussian()) "ru" else "en"
+         }
+         val have = runCatching { AppCompatDelegate.getApplicationLocales().toLanguageTags() }.getOrDefault("")
+         if (have == want) return
+@@ -41,6 +42,10 @@
+             )
+         }
+     }
++
++    /** Use the device locale, not the app's overridden locale. */
++    private fun systemRussian(): Boolean =
++        Resources.getSystem().configuration.locales.get(0)?.language == "ru"
+ 
+     /** Английский ли сейчас эффективен в этом контексте (выбором или системной локалью). */
+     fun isEnglish(context: Context): Boolean =
+@@ -53,7 +58,7 @@
+     fun serviceEnglish(langField: String): Boolean = when (langField) {
+         "en" -> true
+         "ru" -> false
+-        else -> java.util.Locale.getDefault().language == "en"
++        else -> !systemRussian()
+     }
+ 
+     /**
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -612,6 +612,7 @@
+ 
+     override fun onResume() {
+         super.onResume()
++        runCatching { Lang.applyFromPrefs(this) }
+         screenResumed = true
+         // Экран достроен: дальше выбор вкладки — действие человека, разделы сворачиваются как обычно.
+         suppressAccordionClose = false
