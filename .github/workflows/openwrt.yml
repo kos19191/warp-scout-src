@@ -125,13 +125,13 @@ jobs:
               l=${l//%/}
               [ -n "$l" ] && msg+="%0A$l"
             done < <( {
-                grep -E 'make(\[[0-9]+\])?: \*\*\*|Prereq check|No space left|Nothing provides' \
-                  /tmp/b.log 2>/dev/null | tail -n 12
+                (grep -E 'make(\[[0-9]+\])?: \*\*\*|Prereq check|No space left|Nothing provides' \
+                  /tmp/b.log 2>/dev/null | tail -n 12) || true
                 echo '--- ошибки компиляции ---'
-                grep -E ': error:|undefined reference' /tmp/b.log 2>/dev/null \
-                  | grep -vE 'Werror|Wmissing' | tail -n 6
+                (grep -E ': error:|undefined reference' /tmp/b.log 2>/dev/null \
+                  | grep -vE 'Werror|Wmissing' | tail -n 6) || true
                 echo '--- последние строки лога ---'
-                tail -n 6 /tmp/b.log 2>/dev/null
+                (tail -n 10 /tmp/b.log 2>/dev/null) || true
                 echo "--- размер лога: $(wc -l < /tmp/b.log 2>/dev/null) строк"
               } )
             echo "::error::$msg"
