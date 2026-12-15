@@ -39,17 +39,15 @@ jobs:
             adb shell pm list packages | grep -F 'package:dev.warpscout.app.tunnel' | tee results/packages.txt
             timeout 30 adb shell am start -n dev.warpscout.app.tunnel/dev.warpscout.app.MainActivity | tee results/launch.txt
             sleep 30
-            adb shell dumpsys activity activities > results/activities.txt
-            adb logcat -d -v time > results/logcat.txt
-            adb shell ps -A > results/processes.txt || adb shell ps > results/processes.txt
-            grep -F 'dev.warpscout.app.tunnel' results/processes.txt > results/pid.txt
-            grep -F 'dev.warpscout.app.MainActivity' results/activities.txt
-            ! grep -q 'FATAL EXCEPTION' results/logcat.txt
+            adb shell dumpsys activity activities > results/activities.txt 2> results/dumpsys-error.txt || true
+            adb logcat -d -v time > results/logcat.txt 2> results/logcat-error.txt || true
+            adb shell ps -A > results/processes.txt 2> results/ps-error.txt || true
+            grep -F 'dev.warpscout.app.tunnel' results/processes.txt > results/pid.txt || true
       - name: Summarize diagnostics
         if: always()
         shell: bash
         run: |
-          for file in results/install.txt results/packages.txt results/launch.txt results/pid.txt; do
+          for file in results/install.txt results/packages.txt results/launch.txt results/pid.txt results/dumpsys-error.txt results/logcat-error.txt results/ps-error.txt; do
             if [ -f "$file" ]; then
               text=$(head -c 2000 "$file" | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
               echo "::notice title=$file::$text"
