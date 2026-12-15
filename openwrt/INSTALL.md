@@ -16,12 +16,33 @@ git clone -b arena/7a3e91ab-warp-scout-src \
 
 Всё, что относится к роутеру, лежит в каталоге `openwrt/`.
 
-**Готовый `.ipk`** — на данный момент не публикуется: пакет собирается
-локально по инструкции ниже. Если бинари появятся — их будут класть в
-<https://github.com/kos19191/warp-scout-src/releases>, и тогда шаг 3
-можно будет пропустить.
+## 1.1 Готовые пакеты — скачать и залить (рекомендуется)
 
-Сборка идёт только под Linux — на чистом Windows `.ipk` не собрать.
+CI собирает пакет под популярные таргеты при каждом изменении `openwrt/`.
+Готовые файлы лежат в релизе:
+
+**<https://github.com/kos19191/warp-scout-src/releases/tag/openwrt-preview>**
+
+Какой файл брать:
+
+| Ваш роутер | Файл |
+|---|---|
+| Релиз OpenWrt **25.12 и новее** (пакетный менеджер `apk`) | `wilyscout-25.12-<таргет>.apk` |
+| Релиз OpenWrt **24.10 и старше** (пакетный менеджер `opkg`) | `wilyscout-24.10-<таргет>.ipk` |
+
+Таргет в имени файла: `x86-64`, `mediatek-filogic`, `ramips-mt7621`,
+`rockchip-armv8`, `ipq40xx`, `ath79-generic`. Какой таргет у роутера:
+погуглите «openwrt <модель> target» или посмотрите в
+`/etc/openwrt_release`. Нет вашего таргета — напишите модель, добавим
+в CI (или соберите сами, раздел 3).
+
+Заливка и установка — раздел 4. **Файлы не переименовывать**: `.ipk` и
+`.apk` — разные форматы, «просто поменять расширение» не работает.
+
+<details>
+<summary>Если готовых файлов нет или нужен другой таргет — собрать самому</summary>
+
+Сборка идёт только под Linux — на чистом Windows пакет не собрать.
 Но ничего не страшно: ставится **WSL2** (подсистема Linux внутри
 Windows, работает на обычном ПК без виртуалок «для гостей»), и дальше
 всё делается в её терминале. Ниже — путь для Windows, в конце — для
@@ -162,10 +183,16 @@ SFTP к `192.168.1.1`, пользователь `root`, перетащить ф�
 ### 4.2 Установить и включить службу
 
 Откройте SSH-сессию (`ssh root@192.168.1.1` в PowerShell, PuTTY или
-терминал WSL) и выполните:
+терминал WSL) и выполните **для вашего пакетного менеджера**:
 
 ```sh
-opkg install /tmp/wilyscout_0.1.0_*.ipk
+# OpenWrt 25.12 и новее (apk):
+apk add --allow-untrusted /tmp/wilyscout*.apk
+
+# OpenWrt 24.10 и старше (opkg):
+opkg install /tmp/wilyscout*.ipk
+
+# служба (одинаково):
 /etc/init.d/wilyscout enable
 /etc/init.d/wilyscout start
 ```
@@ -202,8 +229,13 @@ uci commit wilyscout
 ## 6. Обновление и удаление
 
 ```sh
-opkg install /tmp/wilyscout_0.1.0_<новый>_*.ipk   # поверх старого
-opkg remove wilyscout                              # удалить
+# 25.12+ (apk):
+apk add --allow-untrusted /tmp/wilyscout*.apk      # поверх старого
+apk del wilyscout                                  # удалить
+
+# 24.10 и старше (opkg):
+opkg install /tmp/wilyscout*.ipk
+opkg remove wilyscout
 ```
 
 Конфиг `/etc/config/wilyscout` остаётся (conffile).
@@ -239,3 +271,4 @@ PYTHON=~/wsv/bin/python sh tests/run_tests.sh
 | Поднял — нет интернета | Журнал в панели («точка входа», handshake); помогает «Подбор точек» |
 | Ошибка `python3` при сборке SDK | SDK требует `python3` в WSL — установить пакет (шаг 2.2) |
 | `tar: zstd: not found` | `sudo apt install -y zstd` |
+</details>

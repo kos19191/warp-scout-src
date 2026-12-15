@@ -1,0 +1,107 @@
+name: openwrt
+
+# Собирает пакет wilyscout под популярные таргеты OpenWrt через официальный
+# SDK и публикует готовые файлы в prerelease-релиз openwrt-preview.
+# .ipk — для 24.10 и старше (opkg), .apk — для 25.12+ (apk).
+
+on:
+  push:
+    branches: [ main, 'arena/**' ]
+    paths: [ 'openwrt/**', '.github/workflows/openwrt.yml' ]
+  workflow_dispatch:
+
+concurrency:
+  group: openwrt-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: "${{ matrix.release }} · ${{ matrix.target }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [ '24.10', '25.12' ]
+        target:
+          - x86/64
+          - mediatek/filogic
+          - ramips/mt7621
+          - rockchip/armv8
+          - ipq40xx
+          - ath79/generic
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: "Скачать OpenWrt SDK ${{ matrix.release }} ${{ matrix.target }}"
+        run: |
+          set -euo pipefail
+          base="https://downloads.openwrt.org/releases/${{ matrix.release }}/targets/${{ matrix.target }}"
+          file=$(curl -fsSL "$base/" | grep -oE 'openwrt-sdk-[^"]+\.tar\.zst' | head -n1)
+          if [ -z "$file" ]; then
+            echo "::error::SDK не найден: $base"
+            exit 1
+          fi
+          echo "SDK: $file"
+          curl -fL --retry 3 -o /tmp/sdk.tar.zst "$base/$file"
+          tar -I zstd -xf /tmp/sdk.tar.zst -C /tmp
+          mv /tmp/openwrt-sdk-* "$GITHUB_WORKSPACE/sdk"
+          echo "SLUG=$(echo '${{ matrix.target }}' | tr / -)" >> "$GITHUB_ENV"
+
+      - name: "Собрать пакет"
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/sdk"
+          cp -r "$GITHUB_WORKSPACE/openwrt" package/wilyscout
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          make defconfig
+          make package/wilyscout/compile -j"$(nproc)" V=s
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          found=0
+          while IFS= read -r f; do
+            ext="${f##*.}"
+            cp "$f" "$GITHUB_WORKSPACE/out/wilyscout-${{ matrix.release }}-${SLUG}.${ext}"
+            found=1
+          done < <(find bin -name 'wilyscout_*' \( -name '*.ipk' -o -name '*.apk' \))
+          if [ "$found" -ne 1 ]; then
+            echo "::error::пакет не появился в bin/"
+            find bin -name 'wilyscout*' -o -name '*wilyscout*' | head
+            exit 1
+          fi
+          ls -la "$GITHUB_WORKSPACE/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wilyscout-${{ matrix.release }}-${{ env.SLUG }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    name: "Опубликовать в Release"
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: pkgs
+          merge-multiple: true
+
+      - name: "Загрузить файлы в openwrt-preview"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ls -la pkgs
+          gh release view openwrt-preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create openwrt-preview --repo "$GITHUB_REPOSITORY" --prerelease \
+              --title "Пакеты OpenWrt (сборка CI)" \
+              --notes "wilyscoutd для OpenWrt. Скачайте файл под свой таргет и релиз OpenWrt:
+          - **24.10 и старше** (opkg): файл .ipk → opkg install
+          - **25.12 и новее** (apk): файл .apk → apk add --allow-untrusted"
+          gh release upload openwrt-preview pkgs/* --clobber --repo "$GITHUB_REPOSITORY"
