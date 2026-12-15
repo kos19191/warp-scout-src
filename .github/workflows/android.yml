@@ -570,6 +570,14 @@ jobs:
     uses: ./.github/workflows/stable512-english.yml
     secrets: inherit
 
+  android7_draft:
+    name: "Android 7 private draft"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'android7-draft'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android7-draft.yml
+    secrets: inherit
+
   # APK, который можно скачать одной ссылкой, а не искать в артефактах прогона.
   # Запускается только на тег v* и вручную (workflow_dispatch → publish_release=true):
   # пуш в main релиз не создаёт, чтобы не плодить «latest-preview»-черновики.
@@ -775,7 +783,7 @@ jobs:
   # а беты/вспомогательные сборки публикует как prerelease. Автоудаление релизов отключено выше.
   restore:
     name: "Восстановление релизов из исходных CI-артефактов"
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft'
     runs-on: ubuntu-latest
     permissions:
       contents: write

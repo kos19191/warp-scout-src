@@ -1,0 +1,44 @@
+name: Android 7 private build
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patches
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply stable and Android 7 changes
+        run: |
+          git -C stable apply ../branch/tools/stable51-draft/stable51.2.patch
+          git -C stable apply ../branch/tools/android7-draft/android7.patch
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build private APK without tests
+        working-directory: stable
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease
+      - name: Package APK
+        run: |
+          set -euo pipefail
+          APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' | head -1)
+          [ -n "$APK" ]
+          mkdir -p out
+          cp "$APK" out/WilyScout-1.10.51.2-android7-draft.apk
+          (cd out && sha256sum WilyScout-1.10.51.2-android7-draft.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WilyScout-Android7-draft
+          path: out/*
+          retention-days: 90
+          if-no-files-found: error

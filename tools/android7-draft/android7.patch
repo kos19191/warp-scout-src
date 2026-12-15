@@ -1,0 +1,109 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -12,12 +12,12 @@
+ 
+     defaultConfig {
+         applicationId = "dev.warpscout.app"
+-        minSdk = 26
++        minSdk = 24
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 254
+-        versionName = "1.10.51.2"
++        versionCode = 255
++        versionName = "1.10.51.2-android7"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+@@ -28,7 +28,7 @@
+         buildConfigField(
+             "String",
+             "BUILD_REV",
+-            "\"" + ("stable512draft") + "\""
++            "\"" + ("android7draft") + "\""
+         )
+         // Бета задаётся betaChannel независимо от versionName. Ставится отдельным приложением рядом с
+         // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
+@@ -49,8 +49,8 @@
+             buildConfigField("boolean", "TUNNEL_SUPPORTED", "true")
+             // Открывается упрощённым экраном: кнопка подключения, резервная точка, проверка связи.
+             buildConfigField("boolean", "DEFAULT_SIMPLE", "true")
+-            resValue("string", "app_name", if (beta) "WilyScout β" else "WilyScout")
+-            applicationIdSuffix = ".tunnel"
++            resValue("string", "app_name", "WilyScout Android 7")
++            applicationIdSuffix = ".tunnel.android7"
+         }
+     }
+ 
+@@ -109,6 +109,7 @@
+     }
+ 
+     compileOptions {
++        isCoreLibraryDesugaringEnabled = true
+         sourceCompatibility = JavaVersion.VERSION_17
+         targetCompatibility = JavaVersion.VERSION_17
+     }
+@@ -138,6 +139,7 @@
+ }
+ 
+ dependencies {
++    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+     implementation(project(":core"))
+     // OkHttp убран в 1.10.52.9: он нужен был только MASQUE H2/TCP, а тот выключен в beta4-10.44
+     // (сеть режет TLS до Cloudflare), а в 52.9 его закомментированные файлы удалены из дерева —
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -11240,6 +11240,10 @@
+      * 1.10.38–1.10.39 так и висело, хотя ничего не происходило.
+      */
+     private fun checkForUpdate() {
++        if (BuildConfig.APPLICATION_ID.endsWith(".android7")) {
++            updateNote(getString(R.string.android7_manual_updates))
++            return
++        }
+         UpdateFlow.busyText(this)?.let { text ->
+             updateNote(text)
+             return
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1389,4 +1389,5 @@
+     <string name="lang_ru">Русский</string>
+     <string name="lang_en">English</string>
+     <string name="lang_changed">язык интерфейса: English</string>
++    <string name="android7_manual_updates">В этом отдельном черновике обновления устанавливаются вручную.</string>
+ </resources>
+--- a/app/src/main/res/values-en/strings.xml
++++ b/app/src/main/res/values-en/strings.xml
+@@ -1341,4 +1341,5 @@
+     <string name="sites_auto_loading">Refreshing subnets and sites…</string>
+     <string name="app_exit_custom_missing">Custom exit (profile deleted)</string>
+     <string name="app_exit_custom_limit">At most %1$d different custom exits can be active. To add another, first remove all assignments for one of the active exits.</string>
++    <string name="android7_manual_updates">Updates for this separate draft are installed manually.</string>
+ </resources>
+--- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
++++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
+@@ -8057,7 +8057,10 @@
+             // startForegroundService из фона на Android 12+ может быть запрещён
+             // (ForegroundServiceStartNotAllowedException). Тогда пробуем обычный startService:
+             // он тоже поднимет сервис, а startForeground мы вызываем сами в onStartCommand.
+-            val first = runCatching { context.startForegroundService(intent) }
++            val first = runCatching {
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
++                else context.startService(intent)
++            }
+             if (first.isFailure) {
+                 val why = first.exceptionOrNull()
+                 TunnelState.status = "сервис не запустился: ${why?.message}"
+@@ -8168,7 +8171,10 @@
+                 action = ACTION_AUTOSTART
+                 putExtra(EXTRA_REASON, reason)
+             }
+-            val first = runCatching { context.startForegroundService(intent) }
++            val first = runCatching {
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
++                else context.startService(intent)
++            }
+             if (first.isFailure) {
+                 val why = first.exceptionOrNull()
+                 TunnelDebug.error("автоподъём: сервис не запустился: ${why?.javaClass?.simpleName} ${why?.message}")
