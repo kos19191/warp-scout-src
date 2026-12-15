@@ -570,6 +570,14 @@ jobs:
     uses: ./.github/workflows/stable512-english.yml
     secrets: inherit
 
+  android7_emulator:
+    name: "Android 7 emulator"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'android7-test'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/android7-emulator.yml
+
   android7_draft:
     name: "Android 7 private draft"
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'android7-draft'
@@ -783,7 +791,7 @@ jobs:
   # а беты/вспомогательные сборки публикует как prerelease. Автоудаление релизов отключено выше.
   restore:
     name: "Восстановление релизов из исходных CI-артефактов"
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft' && github.event.inputs.restore_releases != 'android7-test'
     runs-on: ubuntu-latest
     permissions:
       contents: write
