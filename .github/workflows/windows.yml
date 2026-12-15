@@ -363,7 +363,7 @@ jobs:
           if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
             gh release create "$TAG" out-linux/* --title "$TITLE" --notes-file notes-linux.md --target "$GITHUB_SHA" --draft
           else
-            gh release create "$TAG" out-linux/* --title "$TITLE" --notes-file notes-linux.md --target "$GITHUB_SHA" --prerelease
+            gh release create "$TAG" out-linux/* --title "$TITLE" --notes-file notes-linux.md --target "$GITHUB_SHA"
           fi
 
   release-windows:
@@ -443,5 +443,5 @@ jobs:
           if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
             gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --draft
           else
-            gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --prerelease
+            gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA"
           fi
