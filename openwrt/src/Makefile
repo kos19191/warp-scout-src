@@ -3,7 +3,9 @@
 
 CC ?= gcc
 CFLAGS ?= -Os -Wall -Wextra -std=c11 -D_GNU_SOURCE
-CFLAGS += -I. -I../third_party/monocypher
+# Отдельная переменная: пакетный Makefile OpenWrt передаёт CFLAGS командной
+# строкой, а она перекрывает присваивания в этом файле (в т.ч. +=).
+INCFLAGS := -I. -I../third_party/monocypher
 LDFLAGS ?=
 LDLIBS = -lpthread
 
@@ -18,16 +20,16 @@ SCAN = ../tests/test_scan.c
 all: wilyscoutd test_unit test_probe test_scan
 
 wilyscoutd: $(DAEMON) www.h
-	$(CC) $(CFLAGS) -o $@ $(DAEMON) $(LDFLAGS) $(LDLIBS)
+	$(CC) $(CFLAGS) $(INCFLAGS) -o $@ $(DAEMON) $(LDFLAGS) $(LDLIBS)
 
 test_unit: ../tests/test_unit.c $(COMMON) $(MONO)
-	$(CC) $(CFLAGS) -o $@ ../tests/test_unit.c $(COMMON) $(MONO)
+	$(CC) $(CFLAGS) $(INCFLAGS) -o $@ ../tests/test_unit.c $(COMMON) $(MONO)
 
 test_probe: ../tests/test_probe.c $(COMMON) scan.c $(MONO)
-	$(CC) $(CFLAGS) -o $@ ../tests/test_probe.c $(COMMON) scan.c $(MONO)
+	$(CC) $(CFLAGS) $(INCFLAGS) -o $@ ../tests/test_probe.c $(COMMON) scan.c $(MONO)
 
 test_scan: ../tests/test_scan.c $(COMMON) scan.c $(MONO)
-	$(CC) $(CFLAGS) -o $@ ../tests/test_scan.c $(COMMON) scan.c $(MONO)
+	$(CC) $(CFLAGS) $(INCFLAGS) -o $@ ../tests/test_scan.c $(COMMON) scan.c $(MONO)
 
 # www.h встраивается в бинарь
 www.h: ../www/index.html ../tools/embed_www.py
