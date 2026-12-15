@@ -31,14 +31,18 @@ jobs:
           - mediatek/filogic
           - ramips/mt7621
           - rockchip/armv8
-          - ipq40xx
+          - ipq40xx/generic
           - ath79/generic
     steps:
       - uses: actions/checkout@v5
 
+      - name: "Освободить место на диске"
+        run: sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+
       - name: "Скачать OpenWrt SDK ${{ matrix.release }} ${{ matrix.target }}"
         run: |
-          set -eu
+          set -Eeuo pipefail
+          trap 'echo "::error::строка $LINENO, код $?"' ERR
           rel="${{ matrix.release }}"
           tgt="${{ matrix.target }}"
           # downloads.openwrt.org хранит только версии-патчи (24.10.8, 25.12.6) —
@@ -53,7 +57,6 @@ jobs:
               | sed -E 's/^href="//; s|/\"$||' | sort -Vu | sort -Vr || true)
           if [ -z "$dirs" ]; then
             echo "::error::Серия ${rel} не найдена в releases/"
-            grep -oE 'href="[^"]+/"' /tmp/rel.html | head -30 || true
             exit 1
           fi
           base=""
@@ -69,6 +72,18 @@ jobs:
           fi
           file=$(grep -oE 'openwrt-sdk-[^"<]+\.tar\.zst' /tmp/t.html \
               | sort -u | head -n1 || true)
+          # разбитый таргет (ipq40xx/generic, …): спускаемся в подкаталоги
+          if [ -z "$file" ]; then
+            for sub in $(grep -oE 'href="[^"]+/"' /tmp/t.html \
+                | sed -E 's/^href="//; s|/"$||' | grep -v '^\.\.' || true); do
+              b2="$base$sub/"
+              c2=$(curl -sS -o /tmp/t.html -w '%{http_code}' "$b2" || echo 000)
+              [ "$c2" = "200" ] || continue
+              file=$(grep -oE 'openwrt-sdk-[^"<]+\.tar\.zst' /tmp/t.html \
+                  | sort -u | head -n1 || true)
+              if [ -n "$file" ]; then base="$b2"; break; fi
+            done
+          fi
           if [ -z "$file" ]; then
             echo "::error::В листинге нет openwrt-sdk: $base"
             grep -oE 'href="[^"]+"' /tmp/t.html | head -20 || true
@@ -85,16 +100,28 @@ jobs:
           fi
           mv "$sdkdir" "$GITHUB_WORKSPACE/sdk"
           echo "SLUG=$(echo '${{ matrix.target }}' | tr / -)" >> "$GITHUB_ENV"
+          df -h / | tail -1
 
       - name: "Собрать пакет"
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          fail() {
+            echo "::error::$1"
+            grep -nE 'error|Error|ERROR|No space|undefined|Nothing provides' \
+              /tmp/b.log 2>/dev/null | tail -n 20 | sed 's/^/::error:: /' || true
+            echo "--- хвост лога ---"
+            tail -n 40 /tmp/b.log 2>/dev/null || true
+            df -h / | tail -1
+            exit 1
+          }
+          df -h / | tail -1
           cd "$GITHUB_WORKSPACE/sdk"
-          cp -r "$GITHUB_WORKSPACE/openwrt" package/wilyscout
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-          make defconfig
-          make package/wilyscout/compile -j"$(nproc)" V=s
+          cp -r "$GITHUB_WORKSPACE/openwrt" package/wilyscout || fail "cp openwrt"
+          ./scripts/feeds update -a > /tmp/b.log 2>&1 || fail "feeds update"
+          ./scripts/feeds install -a >> /tmp/b.log 2>&1 || fail "feeds install"
+          make defconfig >> /tmp/b.log 2>&1 || fail "make defconfig"
+          make package/wilyscout/compile -j"$(nproc)" >> /tmp/b.log 2>&1 \
+            || fail "make package/wilyscout/compile"
           mkdir -p "$GITHUB_WORKSPACE/out"
           found=0
           while IFS= read -r f; do
@@ -103,11 +130,10 @@ jobs:
             found=1
           done < <(find bin -name 'wilyscout_*' \( -name '*.ipk' -o -name '*.apk' \))
           if [ "$found" -ne 1 ]; then
-            echo "::error::пакет не появился в bin/"
-            find bin -name 'wilyscout*' -o -name '*wilyscout*' | head
-            exit 1
+            fail "пакет не появился в bin/ (found=$found)"
           fi
           ls -la "$GITHUB_WORKSPACE/out"
+          df -h / | tail -1
 
       - uses: actions/upload-artifact@v4
         with:
