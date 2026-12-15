@@ -144,6 +144,8 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/openwrt" package/wilyscout || fail "cp openwrt"
           ./scripts/feeds update -a > /tmp/b.log 2>&1 || fail "feeds update"
           ./scripts/feeds install -a >> /tmp/b.log 2>&1 || fail "feeds install"
+          # без .config make уходит в интерактивный menuconfig — генерируем молча
+          make defconfig >> /tmp/b.log 2>&1 || fail "make defconfig"
           make package/wilyscout/compile -j"$(nproc)" V=s >> /tmp/b.log 2>&1 \
             || fail "make package/wilyscout/compile"
           mkdir -p "$GITHUB_WORKSPACE/out"
