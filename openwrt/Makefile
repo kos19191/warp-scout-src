@@ -18,7 +18,7 @@ define Package/wilyscout
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WilyScout — подбор точек входа и туннель Cloudflare WARP
-  DEPENDS:=+kmod-wireguard +wireguard-tools +curl +ip +ca-bundle +libpthread
+  DEPENDS:=+kmod-wireguard +wireguard-tools +curl +ip +ca-bundle
 endef
 
 define Package/wilyscout/description
