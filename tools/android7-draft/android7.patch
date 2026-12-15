@@ -11,7 +11,7 @@
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 254
 -        versionName = "1.10.51.2"
-+        versionCode = 255
++        versionCode = 256
 +        versionName = "1.10.51.2-android7"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
@@ -52,6 +52,19 @@
      implementation(project(":core"))
      // OkHttp убран в 1.10.52.9: он нужен был только MASQUE H2/TCP, а тот выключен в beta4-10.44
      // (сеть режет TLS до Cloudflare), а в 52.9 его закомментированные файлы удалены из дерева —
+--- /dev/null
++++ b/app/src/main/kotlin/dev/warpscout/app/AnimationCompat.kt
+@@ -0,0 +1,10 @@
++package dev.warpscout.app
++
++import android.animation.ValueAnimator
++import android.content.Context
++import android.os.Build
++import android.provider.Settings
++
++internal fun animationsEnabled(context: Context): Boolean =
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ValueAnimator.areAnimatorsEnabled()
++    else runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f }.getOrDefault(true)
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -11240,6 +11240,10 @@
@@ -65,6 +78,73 @@
          UpdateFlow.busyText(this)?.let { text ->
              updateNote(text)
              return
+--- a/app/src/main/kotlin/dev/warpscout/app/PowerOrbView.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/PowerOrbView.kt
+@@ -165,7 +165,7 @@
+ 
+     private val waveFrame = object : android.view.Choreographer.FrameCallback {
+         override fun doFrame(frameTimeNanos: Long) {
+-            if (!waveConnect || !isAttachedToWindow || !isShown || !ValueAnimator.areAnimatorsEnabled()) {
++            if (!waveConnect || !isAttachedToWindow || !isShown || !animationsEnabled(context)) {
+                 waveTicking = false
+                 return
+             }
+@@ -274,7 +274,7 @@
+             val cx = width / 2f
+             val cy = height / 2f
+             // Анимации выключены в системе — волна рисуется неподвижной (фаза 0), без бегущих кадров.
+-            val nowMs = if (ValueAnimator.areAnimatorsEnabled()) android.os.SystemClock.uptimeMillis() else 0L
++            val nowMs = if (animationsEnabled(context)) android.os.SystemClock.uptimeMillis() else 0L
+             drawWaveGrid(canvas, cx, cy, size / 2f, nowMs)
+             val k = orbScale.coerceIn(0.05f, 1f)
+             canvas.save()
+@@ -292,7 +292,7 @@
+         painter?.let { p ->
+             p.draw(
+                 canvas, width, height, state, shownProgress, android.os.SystemClock.uptimeMillis(), flashStart,
+-                ValueAnimator.areAnimatorsEnabled()
++                animationsEnabled(context)
+             )
+             return
+         }
+@@ -386,7 +386,7 @@
+             // Choreographer (с 1.10.52.9), в такт vsync: раньше был свой таймер на 33 мс, и на занятом
+             // главном потоке кадры шли толчками. При выключенных в системе анимациях сетка рисуется
+             // один раз неподвижной — уважение к настройке человека и экономия батареи.
+-            val animate = ValueAnimator.areAnimatorsEnabled()
++            val animate = animationsEnabled(context)
+             if (visible && animate && !waveTicking) {
+                 waveTicking = true
+                 waveLastFrameNs = 0L
+@@ -401,7 +401,7 @@
+             return
+         }
+         val need = if (premium) {
+-            visible && ValueAnimator.areAnimatorsEnabled() &&
++            visible && animationsEnabled(context) &&
+                 (state == STATE_CONNECTING || targetProgress >= 0f || flashing())
+         } else {
+             state == STATE_CONNECTING && targetProgress < 0f && visible
+--- a/app/src/main/kotlin/dev/warpscout/app/RouteMapView.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/RouteMapView.kt
+@@ -156,7 +156,7 @@
+         invalidate()
+     }
+ 
+-    private fun animating(now: Long): Boolean = ValueAnimator.areAnimatorsEnabled() && when (mode) {
++    private fun animating(now: Long): Boolean = animationsEnabled(context) && when (mode) {
+         MODE_CONNECTING -> true
+         MODE_ON -> startedAt > 0L && now - startedAt < DRAW_MS + BRANCH_MS + 60L
+         else -> false
+@@ -349,7 +349,7 @@
+         if (width <= 0 || height <= 0) return
+         buildBase()?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+         val now = SystemClock.uptimeMillis()
+-        val animate = ValueAnimator.areAnimatorsEnabled()
++        val animate = animationsEnabled(context)
+         val pts = route()
+         val cum = FloatArray(pts.size)
+         for (i in 1 until pts.size) cum[i] = cum[i - 1] + hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -1389,4 +1389,5 @@
