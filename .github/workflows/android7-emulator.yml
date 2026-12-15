@@ -37,7 +37,7 @@ jobs:
             adb install apk/WilyScout-1.10.51.2-android7-draft.apk | tee results/install.txt
             adb shell pm list packages | grep -i warpscout | tee results/packages.txt || true
             "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/aapt" dump badging apk/WilyScout-1.10.51.2-android7-draft.apk | head -10 > results/badging.txt
-            adb shell am start -W -n dev.warpscout.app.tunnel.android7/dev.warpscout.app.MainActivity | tee results/launch.txt
+            timeout 30 adb shell am start -n dev.warpscout.app.tunnel.android7/dev.warpscout.app.MainActivity | tee results/launch.txt
             sleep 25
             adb shell uiautomator dump /sdcard/window.xml || true
             adb pull /sdcard/window.xml results/window.xml || true
