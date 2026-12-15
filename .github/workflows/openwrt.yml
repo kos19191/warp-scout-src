@@ -116,12 +116,27 @@ jobs:
         run: |
           set -Eeuo pipefail
           fail() {
-            echo "::error::$1"
-            grep -nE 'error:|Error [0-9]|ERROR:|Prereq|missing|not found|No space|undefined|Nothing provides' \
-              /tmp/b.log 2>/dev/null | tail -n 25 | sed 's/^/::error:: /' || true
-            echo "--- хвост лога ---"
-            tail -n 50 /tmp/b.log 2>/dev/null || true
-            df -h / | tail -1
+            # РОВНО одна аннотация (лимит ~10 на шаг) — компактный дамп.
+            local msg="$1"
+            msg+="%0ADISK: $(df -h / | tail -1)"
+            local l
+            while IFS= read -r l; do
+              l=${l//%/}
+              [ -n "$l" ] && msg+="%0A$l"
+            done < <( {
+                grep -E 'make\[[0-9]+\]: \*\*\*|make: \*\*\*|ERROR:|Prereq|No space|Nothing provides|undefined reference|error:' \
+                  /tmp/b.log 2>/dev/null \
+                  | grep -vE 'Werror|Wmissing|Wold|Wformat|Wstrict' | tail -n 14
+                echo '--- последние строки лога ---'
+                tail -n 8 /tmp/b.log 2>/dev/null
+              } )
+            echo "::error::$msg"
+            {
+              echo "### fail: $1"
+              echo '```'
+              echo "$msg" | sed 's/%0A/\n/g'
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
             exit 1
           }
           df -h / | tail -1
@@ -129,7 +144,6 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/openwrt" package/wilyscout || fail "cp openwrt"
           ./scripts/feeds update -a > /tmp/b.log 2>&1 || fail "feeds update"
           ./scripts/feeds install -a >> /tmp/b.log 2>&1 || fail "feeds install"
-          make defconfig >> /tmp/b.log 2>&1 || fail "make defconfig"
           make package/wilyscout/compile -j"$(nproc)" V=s >> /tmp/b.log 2>&1 \
             || fail "make package/wilyscout/compile"
           mkdir -p "$GITHUB_WORKSPACE/out"
@@ -144,6 +158,18 @@ jobs:
           fi
           ls -la "$GITHUB_WORKSPACE/out"
           df -h / | tail -1
+
+      - name: "Лог при ошибке"
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-${{ matrix.release }}-${{ strategy.job-index }}
+          path: |
+            /tmp/b.log
+            /tmp/t.html
+            /tmp/rel.html
+          if-no-files-found: ignore
+          retention-days: 5
 
       - uses: actions/upload-artifact@v4
         with:
