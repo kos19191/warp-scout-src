@@ -570,6 +570,14 @@ jobs:
     uses: ./.github/workflows/stable512-english.yml
     secrets: inherit
 
+  android7_draft_upload:
+    name: "Attach Android 7 draft APK"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'android7-upload'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/android7-draft-upload.yml
+
   stable_release_emulator:
     name: "Stable release emulator"
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable-release-test'
@@ -798,7 +806,7 @@ jobs:
   # а беты/вспомогательные сборки публикует как prerelease. Автоудаление релизов отключено выше.
   restore:
     name: "Восстановление релизов из исходных CI-артефактов"
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft' && github.event.inputs.restore_releases != 'android7-test' && github.event.inputs.restore_releases != 'stable-release-test'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft' && github.event.inputs.restore_releases != 'android7-test' && github.event.inputs.restore_releases != 'stable-release-test' && github.event.inputs.restore_releases != 'android7-upload'
     runs-on: ubuntu-latest
     permissions:
       contents: write

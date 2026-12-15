@@ -1,0 +1,20 @@
+name: Attach Android 7 draft APK
+on:
+  workflow_call:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: WilyScout-Android7-draft
+          run-id: 49563277953
+          github-token: ${{ github.token }}
+          path: files
+      - name: Attach files to existing unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v1.10.51.2-android7-draft files/WilyScout-1.10.51.2-android7-draft.apk files/SHA256SUMS.txt --repo kos19191/warp-scout-src
