@@ -39,16 +39,39 @@ jobs:
       - name: "Скачать OpenWrt SDK ${{ matrix.release }} ${{ matrix.target }}"
         run: |
           set -eu
-          base="https://downloads.openwrt.org/releases/${{ matrix.release }}/targets/${{ matrix.target }}"
-          code=$(curl -sS -o /tmp/list.html -w '%{http_code}' "$base/" || echo 000)
+          rel="${{ matrix.release }}"
+          tgt="${{ matrix.target }}"
+          # downloads.openwrt.org хранит только версии-патчи (24.10.8, 25.12.6) —
+          # ищем последний патч серии в корне releases/
+          code=$(curl -sS -o /tmp/rel.html -w '%{http_code}' \
+              'https://downloads.openwrt.org/releases/' || echo 000)
           if [ "$code" != "200" ]; then
-            echo "::error::Листинг SDK недоступен: $base → HTTP $code"
+            echo "::error::Листинг releases/ недоступен → HTTP $code"
             exit 1
           fi
-          file=$(grep -oE 'openwrt-sdk-[^"<]+\.tar\.zst' /tmp/list.html | sort -u | head -n1 || true)
+          dirs=$(grep -oE "href=\"${rel}[^\"]*/\"" /tmp/rel.html \
+              | sed -E 's/^href="//; s|/\"$||' | sort -Vu | sort -Vr || true)
+          if [ -z "$dirs" ]; then
+            echo "::error::Серия ${rel} не найдена в releases/"
+            grep -oE 'href="[^"]+/"' /tmp/rel.html | head -30 || true
+            exit 1
+          fi
+          base=""
+          for d in $dirs; do
+            b="https://downloads.openwrt.org/releases/$d/targets/$tgt/"
+            c=$(curl -sS -o /tmp/t.html -w '%{http_code}' "$b" || echo 000)
+            echo "пробую $b → HTTP $c"
+            if [ "$c" = "200" ]; then base="$b"; break; fi
+          done
+          if [ -z "$base" ]; then
+            echo "::error::Нет targets/$tgt в серии ${rel}; пробовал: $dirs"
+            exit 1
+          fi
+          file=$(grep -oE 'openwrt-sdk-[^"<]+\.tar\.zst' /tmp/t.html \
+              | sort -u | head -n1 || true)
           if [ -z "$file" ]; then
             echo "::error::В листинге нет openwrt-sdk: $base"
-            grep -oE 'href="[^"]+"' /tmp/list.html | head -20 || true
+            grep -oE 'href="[^"]+"' /tmp/t.html | head -20 || true
             exit 1
           fi
           echo "SDK: $file"
