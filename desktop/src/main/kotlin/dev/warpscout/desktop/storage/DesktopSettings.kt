@@ -27,6 +27,12 @@ data class OwnConfig(
     val lastUsedAtMs: Long = 0L
 )
 
+/** Язык интерфейса приложения. Выбор хранится в настройках и не зависит от языка ОС. */
+enum class InterfaceLanguage(val title: String) {
+    RU("Русский"),
+    EN("English")
+}
+
 enum class ThemeMode(val title: String) {
     DARK("Тёмная"),
     LIGHT("Светлая"),
@@ -132,6 +138,7 @@ val TuningPriority.hint: String
 
 /** Все пользовательские настройки десктопного приложения. */
 data class DesktopSettings(
+    val interfaceLanguage: InterfaceLanguage = InterfaceLanguage.RU,
     val theme: ThemeMode = ThemeMode.DARK,
     val designStyle: DesignStyle = DesignStyle.PREMIUM,
     val softTone: SoftTone = SoftTone.LAVENDER,

@@ -145,6 +145,7 @@ class DesktopStore(val paths: DesktopPaths) {
 
     companion object {
         fun settingsToJson(s: DesktopSettings): JsonVal.Obj = JsonVal.obj(
+            "interfaceLanguage" to JsonVal.str(s.interfaceLanguage.name),
             "theme" to JsonVal.str(s.theme.name),
             "designStyle" to JsonVal.str(s.designStyle.name),
             "softTone" to JsonVal.str(s.softTone.name),
@@ -267,6 +268,7 @@ class DesktopStore(val paths: DesktopPaths) {
             fun strList(key: String, fallback: List<String>): List<String> =
                 o.arr(key)?.items?.mapNotNull { (it as? JsonVal.Str)?.v } ?: fallback
             return DesktopSettings(
+                interfaceLanguage = o.str("interfaceLanguage")?.let { runCatching { InterfaceLanguage.valueOf(it) }.getOrNull() } ?: d.interfaceLanguage,
                 theme = o.str("theme")?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.theme,
                 designStyle = o.str("designStyle")?.let { runCatching { DesignStyle.valueOf(it) }.getOrNull() } ?: d.designStyle,
                 softTone = o.str("softTone")?.let { runCatching { SoftTone.valueOf(it) }.getOrNull() } ?: d.softTone,

@@ -88,11 +88,14 @@ fun DesktopApp(
         }
 
         if (!state.settings.welcomeShown) {
-            WelcomeDialog(controller = controller, onDismiss = { controller.updateSettings { it.copy(welcomeShown = true) } })
+            CompositionLocalProvider(LocalUiLanguage provides state.settings.interfaceLanguage) {
+                WelcomeDialog(controller = controller, onDismiss = { controller.updateSettings { it.copy(welcomeShown = true) } })
+            }
         }
 
         // Кадры и растр-кэши — внутрь провайдера: экраны берут их из CompositionLocal.
         CompositionLocalProvider(
+            LocalUiLanguage provides state.settings.interfaceLanguage,
             LocalVisualMotion provides motion,
             LocalWindowFocused provides windowVisible
         ) {

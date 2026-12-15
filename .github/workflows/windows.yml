@@ -308,9 +308,7 @@ jobs:
     name: "Linux → GitHub Release"
     needs: linux-package
     # Как и для Windows: в приватный черновик на каждую ветку arena/*, публично — только по кнопке.
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true') ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/arena/'))
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -369,9 +367,7 @@ jobs:
   release-windows:
     name: "Windows → GitHub Release"
     needs: windows-package
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true') ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/arena/'))
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write

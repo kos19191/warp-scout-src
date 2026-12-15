@@ -36,6 +36,7 @@ import dev.warpscout.desktop.engine.DesktopController
 import dev.warpscout.desktop.engine.DesktopUiState
 import dev.warpscout.desktop.storage.DesignStyle
 import dev.warpscout.desktop.storage.GlassTone
+import dev.warpscout.desktop.storage.InterfaceLanguage
 import dev.warpscout.desktop.storage.SoftTone
 import dev.warpscout.desktop.storage.ThemeMode
 import dev.warpscout.desktop.tunnel.EngineLocator
@@ -61,6 +62,22 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        WarpCard {
+            SectionHeader(
+                title = "Язык интерфейса",
+                subtitle = "Выбор сохраняется и применяется сразу ко всем экранам."
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                InterfaceLanguage.entries.forEach { language ->
+                    FilterChip(
+                        selected = s.interfaceLanguage == language,
+                        onClick = { controller.updateSettings { it.copy(interfaceLanguage = language) } },
+                        label = { Text(language.title) }
+                    )
+                }
+            }
+        }
+
         // --- 0. Обновления из GitHub Releases ---
         val upd = state.update
         WarpCard(
