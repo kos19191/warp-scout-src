@@ -37,13 +37,13 @@ jobs:
             adb install apk/WilyScout-1.10.51.2-android7-draft.apk | tee results/install.txt
             adb shell pm list packages | grep -i warpscout | tee results/packages.txt || true
             "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/aapt" dump badging apk/WilyScout-1.10.51.2-android7-draft.apk | head -10 > results/badging.txt
-            adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p dev.warpscout.app.tunnel.android7 | tee results/launch.txt
+            adb shell am start -W -n dev.warpscout.app.tunnel.android7/dev.warpscout.app.MainActivity | tee results/launch.txt
             sleep 25
             adb shell uiautomator dump /sdcard/window.xml || true
             adb pull /sdcard/window.xml results/window.xml || true
             adb shell dumpsys activity activities > results/activities.txt
             adb logcat -d -v time > results/logcat.txt
-            adb shell pidof dev.warpscout.app.tunnel.android7 | tee results/pid.txt
+            adb shell ps | grep "dev.warpscout.app.tunnel.android7" | tee results/pid.txt
             if grep -q 'FATAL EXCEPTION' results/logcat.txt && grep -q 'Process: dev.warpscout.app.tunnel.android7' results/logcat.txt; then
               echo 'App crash found in logcat'
               exit 1
