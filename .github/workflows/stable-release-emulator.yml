@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [26, 35]
+        api: [28, 30]
     steps:
       - name: Download published release
         env:
@@ -25,6 +25,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Install and launch stable release
+        timeout-minutes: 10
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
@@ -39,9 +40,9 @@ jobs:
             adb shell pm list packages | grep -F 'package:dev.warpscout.app.tunnel' | tee results/packages.txt
             timeout 30 adb shell am start -n dev.warpscout.app.tunnel/dev.warpscout.app.MainActivity | tee results/launch.txt
             sleep 30
-            adb shell dumpsys activity activities > results/activities.txt 2> results/dumpsys-error.txt || true
-            adb logcat -d -v time > results/logcat.txt 2> results/logcat-error.txt || true
-            adb shell ps -A > results/processes.txt 2> results/ps-error.txt || true
+            timeout 20 adb shell dumpsys activity activities > results/activities.txt 2> results/dumpsys-error.txt || true
+            timeout 20 adb logcat -d -v time > results/logcat.txt 2> results/logcat-error.txt || true
+            timeout 20 adb shell ps -A > results/processes.txt 2> results/ps-error.txt || true
             grep -F 'dev.warpscout.app.tunnel' results/processes.txt > results/pid.txt || true
       - name: Summarize diagnostics
         if: always()
