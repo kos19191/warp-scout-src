@@ -39,6 +39,16 @@ jobs:
       - name: "Освободить место на диске"
         run: sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
 
+      - name: "Хост-зависимости OpenWrt (prereq)"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang bison flex gawk gcc-multilib g++-multilib \
+            gettext libncurses-dev libssl-dev python3 python3-setuptools \
+            python3-dev rsync unzip zlib1g-dev file swig libelf-dev \
+            device-tree-compiler python3-pyelftools python3-pytest \
+            libpython3-dev ccache
+
       - name: "Скачать OpenWrt SDK ${{ matrix.release }} ${{ matrix.target }}"
         run: |
           set -Eeuo pipefail
@@ -107,10 +117,10 @@ jobs:
           set -Eeuo pipefail
           fail() {
             echo "::error::$1"
-            grep -nE 'error|Error|ERROR|No space|undefined|Nothing provides' \
-              /tmp/b.log 2>/dev/null | tail -n 20 | sed 's/^/::error:: /' || true
+            grep -nE 'error:|Error [0-9]|ERROR:|Prereq|missing|not found|No space|undefined|Nothing provides' \
+              /tmp/b.log 2>/dev/null | tail -n 25 | sed 's/^/::error:: /' || true
             echo "--- хвост лога ---"
-            tail -n 40 /tmp/b.log 2>/dev/null || true
+            tail -n 50 /tmp/b.log 2>/dev/null || true
             df -h / | tail -1
             exit 1
           }
@@ -120,7 +130,7 @@ jobs:
           ./scripts/feeds update -a > /tmp/b.log 2>&1 || fail "feeds update"
           ./scripts/feeds install -a >> /tmp/b.log 2>&1 || fail "feeds install"
           make defconfig >> /tmp/b.log 2>&1 || fail "make defconfig"
-          make package/wilyscout/compile -j"$(nproc)" >> /tmp/b.log 2>&1 \
+          make package/wilyscout/compile -j"$(nproc)" V=s >> /tmp/b.log 2>&1 \
             || fail "make package/wilyscout/compile"
           mkdir -p "$GITHUB_WORKSPACE/out"
           found=0
