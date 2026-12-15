@@ -160,7 +160,8 @@ jobs:
             ext="${f##*.}"
             cp "$f" "$GITHUB_WORKSPACE/out/wilyscout-${{ matrix.release }}-${SLUG}.${ext}"
             found=1
-          done < <(find bin -name 'wilyscout_*' \( -name '*.ipk' -o -name '*.apk' \))
+          done < <(find bin \( -name 'wilyscout_*' -o -name 'wilyscout-*' \) \
+              \( -name '*.ipk' -o -name '*.apk' \))
           if [ "$found" -ne 1 ]; then
             fail "пакет не появился в bin/ (found=$found)"
           fi
