@@ -301,9 +301,11 @@ jobs:
               print(f"===== {path} ({len(lines)} lines) =====")
               print("\n".join(lines[-120:]))
               if path == "/tmp/apk.log":
-                  errs = [f"{i+1}: {l}" for i, l in enumerate(lines) if re.match(r"^(e: |\* What went wrong:|FAILURE:|> |Caused by:|Execution failed|BUILD FAILED)", l)]
-                  snippet = "\n".join(errs[:120]) if errs else "\n".join(lines[-80:])
-                  emit("apk.log", snippet)
+                  tail = [f"{len(lines)-80+i+1}: {l}" for i, l in enumerate(lines[-80:])] if len(lines) > 80 else [f"{i+1}: {l}" for i, l in enumerate(lines)]
+                  emit("apk.log-tail", "\n".join(tail))
+                  errs = [f"{i+1}: {l}" for i, l in enumerate(lines) if re.search(r"^(e: |\* What went wrong:|FAILURE:|> Task .*FAILED|Caused by:|Execution failed|BUILD FAILED)|error:|ERROR:|Missing classes", l)]
+                  if errs:
+                      emit("apk.log-errs", "\n".join(errs[:100]))
               elif path == "/tmp/selftest.log" and "BUILD FAILED" in data:
                   errs = [f"{i+1}: {l}" for i, l in enumerate(lines) if re.match(r"^(e: |\* What went wrong:|FAILURE:|> |Caused by:|.*✗)", l)]
                   emit("selftest.log", "\n".join(errs[:120] or lines[-60:]))

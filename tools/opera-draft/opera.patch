@@ -34,10 +34,28 @@ index 0af6ee9..b6c35c2 100644
      }
  
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index d701d54..5aa342a 100644
+index d701d54..ffa114e 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-@@ -432,6 +432,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -20,6 +20,7 @@ import com.google.android.material.button.MaterialButton
+ import com.google.android.material.checkbox.MaterialCheckBox
+ import com.google.android.material.radiobutton.MaterialRadioButton
+ import dev.warpscout.app.databinding.ActivityMainBinding
++import dev.warpscout.app.databinding.LayoutOperaSectionBinding
+ import dev.warpscout.app.status.ServiceSettingsStore
+ import dev.warpscout.core.state.TunnelStatus
+ import dev.warpscout.app.status.TunnelStatusBus
+@@ -67,6 +68,9 @@ const val ACTION_PROTON_RENEW = "dev.warpscout.app.action.PROTON_RENEW"
+ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+ 
+     private lateinit var binding: ActivityMainBinding
++    private val operaUi: LayoutOperaSectionBinding by lazy(LazyThreadSafetyMode.NONE) {
++        LayoutOperaSectionBinding.bind(binding.root.findViewById(R.id.operaSectionRoot))
++    }
+     private lateinit var prefs: Prefs
+     private val engine by lazy { Engine.shared(this) }
+     private val tunnel by lazy { TunnelFactory.create(this) }
+@@ -432,6 +436,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              runCatching { setupThemeToggle() }
              runCatching { setupDesignToggle() }
              runCatching { setupLanguage() }
@@ -45,7 +63,7 @@ index d701d54..5aa342a 100644
              runCatching { applyDesign() }.onFailure { t ->
                  TunnelDebug.error("оформление «Премиум» не настроилось: " + SafeMode.describe(t))
              }
-@@ -569,6 +570,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -569,6 +574,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          }
          welcome?.dismiss()
          welcome = null
@@ -54,15 +72,15 @@ index d701d54..5aa342a 100644
          runCatching { routeScreen?.dismiss() }
          routeScreen = null
          stopTunnelPolling()
-@@ -1735,6 +1738,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1735,6 +1742,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.appsListBody.visibility = View.VISIBLE
              fold.add(GROUP_APPS_LIST, requireNotNull(binding.root.findViewWithTag<View>("routeAppsHead")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsBody")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsArrow")))
              fold.add(GROUP_ROUTES_SECOND_EXIT, binding.bypassSecondHead, binding.bypassSecondBody, binding.bypassSecondArrow)
-+            fold.add(GROUP_ROUTES_OPERA, binding.operaHead, binding.operaBody, binding.operaArrow)
++            fold.add(GROUP_ROUTES_OPERA, operaUi.operaHead, operaUi.operaBody, operaUi.operaArrow)
              // Список приложений начинается свёрнутым, как и «Второй выход» (1.10.51-beta4-10.17):
              // раньше он держался раскрытым с прошлого захода, и вкладка открывалась сразу длинной.
              fold.close(GROUP_APPS_LIST)
-@@ -2488,6 +2492,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2488,6 +2496,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val kept = plan.kept.map { pkg ->
              labelOfPackage(pkg) + " — " + when (plan.exits[pkg]) {
                  AppExit.SECOND -> "уже второй выход"
@@ -70,7 +88,7 @@ index d701d54..5aa342a 100644
                  AppExit.WARP -> "всегда WARP"
                  else -> if (prefs.appsMode == Prefs.APPS_EXCEPT) "исключено из туннеля" else "снято с туннеля руками"
              }
-@@ -2706,6 +2711,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2706,6 +2715,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.checkAppsSystem.visibility = if (needsList) View.VISIBLE else View.GONE
          binding.appsBox.visibility = if (needsList) View.VISIBLE else View.GONE
          binding.appsRowsScroll.visibility = if (needsList) View.VISIBLE else View.GONE
@@ -78,7 +96,7 @@ index d701d54..5aa342a 100644
          // Свёрнутый список (с 1.10.49-beta6): заголовок с итогом прячется вместе со списком. Ошибка в
          // подписи не должна мешать остальному — отметки и выходы важнее.
          runCatching {
-@@ -5048,6 +5054,109 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5048,6 +5058,109 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * Страна второго выхода для Proton VPN Free: сервер в ней приложение находит само (см.
       * SecondProton). Применится при следующем подключении — как и остальные настройки туннеля.
       */
@@ -91,12 +109,12 @@ index d701d54..5aa342a 100644
 +            getString(R.string.opera_region_am),
 +            getString(R.string.opera_region_as),
 +        )
-+        binding.spinnerOperaRegion.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
-+        binding.spinnerOperaRegion.setSelection(codes.indexOf(prefs.operaRegion).coerceAtLeast(0))
-+        binding.switchOperaEnabled.isChecked = prefs.operaEnabled
-+        binding.switchOperaViaWarp.isChecked = prefs.operaViaWarp
++        operaUi.spinnerOperaRegion.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
++        operaUi.spinnerOperaRegion.setSelection(codes.indexOf(prefs.operaRegion).coerceAtLeast(0))
++        operaUi.switchOperaEnabled.isChecked = prefs.operaEnabled
++        operaUi.switchOperaViaWarp.isChecked = prefs.operaViaWarp
 +
-+        binding.switchOperaEnabled.setOnCheckedChangeListener { _, checked ->
++        operaUi.switchOperaEnabled.setOnCheckedChangeListener { _, checked ->
 +            if (checked == prefs.operaEnabled) return@setOnCheckedChangeListener
 +            prefs.operaEnabled = checked
 +            TunnelDebug.stage("Opera VPN: " + if (checked) "включён" else "выключен")
@@ -109,7 +127,7 @@ index d701d54..5aa342a 100644
 +            markSettingsDirty(getString(R.string.dirty_opera))
 +        }
 +
-+        binding.spinnerOperaRegion.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
++        operaUi.spinnerOperaRegion.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
 +            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
 +                val code = codes.getOrNull(position) ?: return
 +                if (code == prefs.operaRegion) return
@@ -122,7 +140,7 @@ index d701d54..5aa342a 100644
 +            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
 +        }
 +
-+        binding.switchOperaViaWarp.setOnCheckedChangeListener { _, checked ->
++        operaUi.switchOperaViaWarp.setOnCheckedChangeListener { _, checked ->
 +            if (checked == prefs.operaViaWarp) return@setOnCheckedChangeListener
 +            prefs.operaViaWarp = checked
 +            TunnelDebug.stage("Opera VPN: транспорт — " + if (checked) "через WARP" else "напрямую")
@@ -130,15 +148,15 @@ index d701d54..5aa342a 100644
 +            markSettingsDirty(getString(R.string.dirty_opera))
 +        }
 +
-+        binding.btnOperaCheck.setOnClickListener {
++        operaUi.btnOperaCheck.setOnClickListener {
 +            if (!tunnel.supported) return@setOnClickListener
 +            tunnel.requestOperaCheck()
-+            binding.textOperaState.text = getString(
++            operaUi.textOperaState.text = getString(
 +                R.string.opera_state_starting,
 +                prefs.operaRegion,
 +                getString(if (prefs.operaViaWarp) R.string.opera_via_label_warp else R.string.opera_via_label_direct),
 +            )
-+            binding.textOperaState.setTextColor(androidx.core.content.ContextCompat.getColor(this, R.color.state_off))
++            operaUi.textOperaState.setTextColor(androidx.core.content.ContextCompat.getColor(this, R.color.state_off))
 +        }
 +
 +        val listener: (TunnelStatus) -> Unit = { runOnUiThread { updateOperaState() } }
@@ -157,8 +175,8 @@ index d701d54..5aa342a 100644
 +            val apps = prefs.appExitsOpera
 +            val region = prefs.operaRegion
 +            val viaLabel = getString(if (prefs.operaViaWarp) R.string.opera_via_label_warp else R.string.opera_via_label_direct)
-+            binding.spinnerOperaRegion.isEnabled = enabled
-+            binding.switchOperaViaWarp.isEnabled = enabled
++            operaUi.spinnerOperaRegion.isEnabled = enabled
++            operaUi.switchOperaViaWarp.isEnabled = enabled
 +            val snap = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
 +            val up = tunnel.supported && tunnel.isUp
 +            val (text, colorRes) = when {
@@ -178,17 +196,17 @@ index d701d54..5aa342a 100644
 +                !up -> getString(R.string.opera_state_waiting_tunnel, apps.size, region, viaLabel) to R.color.state_off
 +                else -> getString(R.string.opera_state_starting, region, viaLabel) to R.color.state_off
 +            }
-+            if (binding.textOperaState.text.toString() != text) {
-+                binding.textOperaState.text = text
++            if (operaUi.textOperaState.text.toString() != text) {
++                operaUi.textOperaState.text = text
 +            }
-+            binding.textOperaState.setTextColor(androidx.core.content.ContextCompat.getColor(this, colorRes))
++            operaUi.textOperaState.setTextColor(androidx.core.content.ContextCompat.getColor(this, colorRes))
 +        }
 +    }
 +
      private fun setupSecondCountry() {
          val codes = listOf("") + ProtonFree.countries(SecondProton.servers(this))
          secondCountryCodes = codes
-@@ -5658,6 +5767,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5658,6 +5771,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              val up = tunnel.supported && tunnel.isUp
              val snap = if (up) runCatching { TunnelStatusBus.snapshot(this) }.getOrNull() else null
              renderSecondProton(up, snap)
@@ -196,7 +214,7 @@ index d701d54..5aa342a 100644
              binding.textSecondState.text = buildString {
                  when {
                      !prefs.secondExitOn -> append(getString(R.string.second_off))
-@@ -7805,6 +7915,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7805,6 +7919,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          }
          binding.textConnStatus.text = text
          binding.textConnStatus.setTextColor(color)
@@ -204,7 +222,7 @@ index d701d54..5aa342a 100644
          updateSimple()
      }
  
-@@ -8719,6 +8830,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8719,6 +8834,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private fun appExitsAvailable(): Boolean {
          if (Build.VERSION.SDK_INT < 29) return false
          if (secondExitAvailable()) return true
@@ -212,7 +230,7 @@ index d701d54..5aa342a 100644
          return runCatching { CustomExitConfigs.load(this).isNotEmpty() }.getOrDefault(false)
      }
  
-@@ -8733,6 +8845,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8733,6 +8849,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          when (rule) {
              AppExit.WARP -> R.string.app_exit_warp
              AppExit.SECOND -> R.string.app_exit_second
@@ -220,7 +238,7 @@ index d701d54..5aa342a 100644
              else -> R.string.app_exit_auto
          }
      )
-@@ -8764,8 +8877,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8764,8 +8881,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          return rules.entries
              .sortedBy { labelOfPackage(it.key).lowercase() }
              .joinToString(", ") { (pkg, rule) ->
@@ -236,7 +254,7 @@ index d701d54..5aa342a 100644
                  "${labelOfPackage(pkg)} — $exit"
              }
      }
-@@ -8777,7 +8895,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8777,7 +8899,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * незаметно расширить маршруты: это поменяло бы выход и для других приложений.
       */
      private fun exitPartialFor(rule: Int, appsMode: Int = prefs.appsMode): Boolean {
@@ -245,7 +263,7 @@ index d701d54..5aa342a 100644
          val browser = runCatching { prefs.browserSitesWanted() }.getOrDefault(false)
          val partialRoutes = prefs.routesMode != 0 || browser
          if (!partialRoutes) return false
-@@ -8819,6 +8937,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8819,6 +8941,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
          val secondOn = secondExitAvailable()
          if (secondOn) menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
@@ -260,7 +278,7 @@ index d701d54..5aa342a 100644
          // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
          // 100+индекс. Текущий узнаём по uuid в назначениях (prefs.appExitsCustom): номер слота в
          // правиле при переименованиях/переупорядочении съезжается, uuid — нет. Профиль, удалённый
-@@ -8843,6 +8969,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8843,6 +8973,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              runCatching {
                  when {
                      item.itemId in 1..3 -> onPick(item.itemId - 1, null)
@@ -268,7 +286,7 @@ index d701d54..5aa342a 100644
                      item.itemId == 10_000 -> { /* строка-индикатор удалённого профиля: не выбирается */ }
                      else -> onPick(AppExit.CUSTOM_BASE, profiles.getOrNull(item.itemId - 100)?.id)
                  }
-@@ -8932,7 +9059,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8932,7 +9063,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private fun confirmBrowserExit(
          pkg: String, rule: Int, mode: Int, partialRoutes: Boolean, apply: () -> Unit
      ) {
@@ -277,7 +295,7 @@ index d701d54..5aa342a 100644
              apply()
              return
          }
-@@ -10335,6 +10462,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -10335,6 +10466,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              else -> exits.keys
          }
          activeApps.forEach { pkg ->
@@ -285,15 +303,15 @@ index d701d54..5aa342a 100644
              val svc = dev.warpscout.core.lists.AppServices.serviceOf(pkg) ?: return@forEach
              val isSecond = (exits[pkg] == AppExit.SECOND)
              val target = if (isSecond) secondBuckets else firstBuckets
-@@ -11802,6 +11930,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11802,6 +11934,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
              binding.listsAccordionHead to R.drawable.ic_nav_routes,
              binding.bypassSecondHead to R.drawable.ic_server,
-+            binding.operaHead to R.drawable.ic_server,
++            operaUi.operaHead to R.drawable.ic_server,
          )
          for ((head, icon) in heads) {
              if (head == null) continue
-@@ -12052,15 +12181,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12052,15 +12185,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val byLabel = compareBy<String> { labelOfPackage(it).lowercase() }
          val exits = prefs.appExitsActive()
          val second = exits.filterValues { it == AppExit.SECOND }.keys.sortedWith(byLabel)
@@ -314,7 +332,7 @@ index d701d54..5aa342a 100644
                  if (warp.isNotEmpty()) {
                      out += RouteScreen.Group(RouteScreen.KIND_WARP, appNames(warp), getString(R.string.route_sub_warp, sites), warp)
                  }
-@@ -12189,6 +12322,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12189,6 +12326,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          const val GROUP_BYPASS_TG = "bypass_tg"
          const val GROUP_BYPASS_AUTO = "auto"
          const val GROUP_ROUTES_SECOND_EXIT = "routes_second_exit"
@@ -519,98 +537,118 @@ index 423ed77..23d9537 100644
          if (BuildConfig.BETA) return checkBeta(currentVersion, buildRev)
          val viaApi = runCatching { latestFromApi() }
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 55e031a..741b851 100644
+index 55e031a..bf58742 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -1472,6 +1472,88 @@
+@@ -1472,6 +1472,12 @@
  
                  <View style="@style/SettingsGroupDivider" />
  
-+                <!-- 5. Отдельный выход Opera VPN (только TCP, для выбранных приложений, Android 10+). -->
-+                <LinearLayout
-+                    android:id="@+id/operaHead"
-+                    style="@style/SettingsGroupHead">
-+
-+                    <LinearLayout
-+                        android:layout_width="0dp"
-+                        android:layout_height="wrap_content"
-+                        android:layout_weight="1"
-+                        android:orientation="vertical">
-+
-+                        <TextView
-+                            style="@style/SettingsGroupTitle"
-+                            android:text="@string/group_opera_title" />
-+
-+                        <TextView
-+                            style="@style/SettingsGroupSummary"
-+                            android:text="@string/group_opera_summary" />
-+                    </LinearLayout>
-+
-+                    <ImageView
-+                        android:id="@+id/operaArrow"
-+                        style="@style/SettingsGroupArrow" />
-+                </LinearLayout>
-+
-+                <LinearLayout
-+                    android:id="@+id/operaBody"
-+                    style="@style/SettingsGroupBody">
-+
-+                    <com.google.android.material.materialswitch.MaterialSwitch
-+                        android:id="@+id/switchOperaEnabled"
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:text="@string/opera_enable" />
-+
-+                    <TextView
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:layout_marginTop="6dp"
-+                        android:text="@string/opera_region_label"
-+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
-+
-+                    <Spinner
-+                        android:id="@+id/spinnerOperaRegion"
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:minHeight="48dp" />
-+
-+                    <com.google.android.material.materialswitch.MaterialSwitch
-+                        android:id="@+id/switchOperaViaWarp"
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:layout_marginTop="6dp"
-+                        android:text="@string/opera_via_warp" />
-+
-+                    <com.google.android.material.button.MaterialButton
-+                        android:id="@+id/btnOperaCheck"
-+                        style="@style/Widget.Material3.Button.TonalButton"
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:layout_marginTop="6dp"
-+                        android:text="@string/btn_opera_check" />
-+
-+                    <TextView
-+                        android:id="@+id/textOperaState"
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:layout_marginTop="6dp"
-+                        android:textAppearance="?attr/textAppearanceBodySmall" />
-+
-+                    <TextView
-+                        android:id="@+id/textOperaHint"
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:layout_marginTop="4dp"
-+                        android:text="@string/opera_hint"
-+                        android:textAppearance="?attr/textAppearanceBodySmall"
-+                        android:textColor="?attr/colorOnSurfaceVariant" />
-+                </LinearLayout>
-+
-+                <View style="@style/SettingsGroupDivider" />
++                <!-- 5. Отдельный выход Opera VPN (вынесен в layout_opera_section.xml из-за лимита 255 параметров ViewBinding). -->
++                <include
++                    layout="@layout/layout_opera_section"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content" />
 +
                  <TextView
                      android:id="@+id/textRoutesState"
                      android:layout_width="match_parent"
+diff --git a/app/src/main/res/layout/layout_opera_section.xml b/app/src/main/res/layout/layout_opera_section.xml
+new file mode 100644
+index 0000000..318e44f
+--- /dev/null
++++ b/app/src/main/res/layout/layout_opera_section.xml
+@@ -0,0 +1,90 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Отдельная разметка для секции Opera VPN: activity_main.xml уже на лимите 253 id (ViewBinding / JVM 255). -->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:id="@+id/operaSectionRoot"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:orientation="vertical">
++
++    <!-- 5. Отдельный выход Opera VPN (только TCP, для выбранных приложений, Android 10+). -->
++    <LinearLayout
++        android:id="@+id/operaHead"
++        style="@style/SettingsGroupHead">
++
++        <LinearLayout
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:orientation="vertical">
++
++            <TextView
++                style="@style/SettingsGroupTitle"
++                android:text="@string/group_opera_title" />
++
++            <TextView
++                style="@style/SettingsGroupSummary"
++                android:text="@string/group_opera_summary" />
++        </LinearLayout>
++
++        <ImageView
++            android:id="@+id/operaArrow"
++            style="@style/SettingsGroupArrow" />
++    </LinearLayout>
++
++    <LinearLayout
++        android:id="@+id/operaBody"
++        style="@style/SettingsGroupBody">
++
++        <com.google.android.material.materialswitch.MaterialSwitch
++            android:id="@+id/switchOperaEnabled"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:text="@string/opera_enable" />
++
++        <TextView
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="6dp"
++            android:text="@string/opera_region_label"
++            android:textAppearance="?attr/textAppearanceBodyMedium" />
++
++        <Spinner
++            android:id="@+id/spinnerOperaRegion"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:minHeight="48dp" />
++
++        <com.google.android.material.materialswitch.MaterialSwitch
++            android:id="@+id/switchOperaViaWarp"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="6dp"
++            android:text="@string/opera_via_warp" />
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/btnOperaCheck"
++            style="@style/Widget.Material3.Button.TonalButton"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="6dp"
++            android:text="@string/btn_opera_check" />
++
++        <TextView
++            android:id="@+id/textOperaState"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="6dp"
++            android:textAppearance="?attr/textAppearanceBodySmall" />
++
++        <TextView
++            android:id="@+id/textOperaHint"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="4dp"
++            android:text="@string/opera_hint"
++            android:textAppearance="?attr/textAppearanceBodySmall"
++            android:textColor="?attr/colorOnSurfaceVariant" />
++    </LinearLayout>
++
++    <View style="@style/SettingsGroupDivider" />
++</LinearLayout>
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
 index 9ae62ab..5e7d357 100644
 --- a/app/src/main/res/values-en/strings.xml
