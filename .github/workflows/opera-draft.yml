@@ -81,29 +81,59 @@ jobs:
             exit 1
           fi
 
-      - name: "Run live Opera CONNECT probe (EU / AM / AS)"
+      - name: "Inspect live Opera TLS chains & run CONNECT probe (EU / AM / AS, bundled CA only)"
         run: |
           set -uo pipefail
+          python3 - <<'PY' > /tmp/opera-certs.log 2>&1 || true
+          import subprocess, re
+          def inspect(label, host, port, sni):
+              cmd = ["openssl", "s_client", "-connect", f"{host}:{port}", "-showcerts", "-verify_return_error"]
+              if sni:
+                  cmd += ["-servername", sni]
+              else:
+                  cmd += ["-noservername"]
+              r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+              pems = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', r.stdout, re.S)
+              parts = []
+              for p in pems:
+                  x = subprocess.run(["openssl", "x509", "-noout", "-subject", "-issuer"], input=p, capture_output=True, text=True)
+                  lines = [l.split("=", 1)[1].strip() for l in x.stdout.splitlines() if "=" in l]
+                  parts.append(" <- ".join(lines))
+              v = [l.strip() for l in r.stdout.splitlines() if "Verify return code:" in l]
+              print(f"{label}: certs={len(pems)} verify={v[0] if v else '?'} | " + " || ".join(parts))
+          for lbl, h, p, sni in [
+              ("api-with-sni", "api2.sec-tunnel.com", 443, "api2.sec-tunnel.com"),
+              ("api-no-sni", "api2.sec-tunnel.com", 443, None),
+          ]:
+              try:
+                  inspect(lbl, h, p, sni)
+              except Exception as e:
+                  print(f"{lbl}: ERR {e}")
+          PY
+          cat /tmp/opera-certs.log || true
+          certs_esc=$(python3 -c 'import sys; s=open("/tmp/opera-certs.log").read().strip()[:3000]; print(s.replace("%","%25").replace("\r","%0D").replace("\n","%0A"))' 2>/dev/null || true)
+          [ -n "$certs_esc" ] && echo "::notice title=opera-certs::$certs_esc"
+
           cd src
           pass=0
           eu_ok=0
           am_ok=0
           for reg in EU AM AS; do
-            echo "=== opera-probe --region $reg ==="
-            if timeout 60 ./gradlew --no-daemon --max-workers=2 -q :cli:run --args="opera-probe --region $reg" > "/tmp/opera-$reg.log" 2>&1; then
+            echo "=== opera-probe --region $reg --bundled-ca-only ==="
+            if timeout 60 ./gradlew --no-daemon --max-workers=2 -q :cli:run --args="opera-probe --region $reg --bundled-ca-only" > "/tmp/opera-$reg.log" 2>&1; then
               cat "/tmp/opera-$reg.log"
-              summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered)' "/tmp/opera-$reg.log" | sed -E 's/discovered ([0-9]+) proxies for ([A-Z]+): ([^,]+, [^,]+).*/discovered \1 for \2: \3.../' | tr '\n' ' | ')
+              summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered)' "/tmp/opera-$reg.log" | sed -E 's/discovered ([0-9]+) proxies for ([A-Z]+): ([^,]+, [^,]+).*/discovered \1 for \2: \3.../' | tr '\n' ' ')
               echo "::notice title=opera-probe-$reg::${summary:0:350}"
               pass=$((pass + 1))
               [ "$reg" = "EU" ] && eu_ok=1
               [ "$reg" = "AM" ] && am_ok=1
             else
               cat "/tmp/opera-$reg.log"
-              tail_line=$(tail -n 3 "/tmp/opera-$reg.log" | tr '\n' ' ')
-              echo "::warning title=opera-probe-$reg::FAILED: ${tail_line:0:190}"
+              tail_line=$(tail -n 5 "/tmp/opera-$reg.log" | tr '\n' ' ')
+              echo "::warning title=opera-probe-$reg::FAILED: ${tail_line:0:400}"
             fi
           done
-          echo "::notice title=opera-probe-summary::passed=$pass/3 EU=$eu_ok AM=$am_ok"
+          echo "::notice title=opera-probe-summary::passed=$pass/3 EU=$eu_ok AM=$am_ok (bundled-ca-only)"
           if [ "$pass" -eq 0 ]; then
             echo "::error title=opera-probe::All regions failed live CONNECT probe"
             exit 1
@@ -162,9 +192,11 @@ jobs:
           lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
           echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
           echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
-          echo "$pkg_line" | grep -q "versionCode='257'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='258'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
           echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
           echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
+          unzip -l "$APK" > /tmp/apk-contents.log
+          grep -q 'dev/warpscout/core/opera/mozilla-roots.pem' /tmp/apk-contents.log || { echo "::error title=meta::mozilla-roots.pem missing from APK"; exit 1; }
 
           cp "$APK" "out/$APK_NAME"
           ( cd out && sha256sum "$APK_NAME" | tee SHA256SUMS.txt )
@@ -192,6 +224,7 @@ jobs:
             /tmp/patch-status.txt
             /tmp/stubcheck.log
             /tmp/selftest.log
+            /tmp/opera-certs.log
             /tmp/opera-EU.log
             /tmp/opera-AM.log
             /tmp/opera-AS.log
@@ -213,6 +246,7 @@ jobs:
             echo "### Что добавлено"
             echo "- Отдельный выход **Opera VPN** для выбранных приложений (Android 10+ через \`getConnectionOwnerUid\`), без изменения основного выхода WARP и второго выхода Proton/WG."
             echo "- Реализация на чистом Kotlin в \`:core\` (без Go-бинарника \`opera-proxy\`, без локального слушателя \`127.0.0.1\`, со строгой проверкой TLS-сертификатов)."
+            echo "- Для Android 8–13 (где нет новых корневых CA вроде \`ISRG Root X2\`) добавлен резервный набор из 113 корневых сертификатов Mozilla NSS (\`certifi 2026.11.20\`, MPL-2.0) — проверяется только после системного хранилища, строгая проверка цепочки и имени хоста сохранена."
             echo "- Транспорт по умолчанию — **через WARP** (есть переключатель «напрямую» в «Маршруты → Opera VPN»). Регионы: \`EU\` (по умолчанию), \`AM\`, \`AS\`."
             echo "- Строгий режим (**fail-closed**): при запуске/сбое Opera пакеты назначенных приложений придерживаются и **не** возвращаются в WARP. Только TCP (IPv4/IPv6): QUIC (UDP 443) отклоняется (\`ICMP Port Unreachable\`), прочий UDP отбрасывается, DNS (порт 53) остаётся на WARP."
             echo
@@ -222,7 +256,7 @@ jobs:
             echo "| Файл | \`$APK_NAME\` |"
             echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
             echo "| Название | \`WilyScout Opera\` |"
-            echo "| Версия | \`1.10.51.2-opera-draft\` (\`versionCode 257\`) |"
+            echo "| Версия | \`1.10.51.2-opera-draft\` (\`versionCode 258\`) |"
             echo "| minSdk / targetSdk | Android 8.0 (26) / 35 (выбор выхода по приложениям — Android 10+) |"
             echo "| Размер | \`$SIZE\` байт |"
             echo "| SHA-256 | \`$SHA256\` |"
