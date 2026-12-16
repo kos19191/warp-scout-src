@@ -120,15 +120,19 @@ jobs:
           am_ok=0
           for reg in EU AM AS; do
             echo "=== opera-probe --region $reg --bundled-ca-only ==="
-            if timeout 60 ./gradlew --no-daemon --max-workers=2 -q :cli:run --args="opera-probe --region $reg --bundled-ca-only" > "/tmp/opera-$reg.log" 2>&1; then
+            extra=""
+            [ "$reg" = "EU" ] && extra="--check-host www.google.com"
+            if timeout 60 ./gradlew --no-daemon --max-workers=2 -q :cli:run --args="opera-probe --region $reg --bundled-ca-only $extra" > "/tmp/opera-$reg.log" 2>&1; then
               cat "/tmp/opera-$reg.log"
-              summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered)' "/tmp/opera-$reg.log" | sed -E 's/discovered ([0-9]+) proxies for ([A-Z]+): ([^,]+, [^,]+).*/discovered \1 for \2: \3.../' | tr '\n' ' ')
+              summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered|check-host)' "/tmp/opera-$reg.log" | sed -E 's/discovered ([0-9]+) proxies for ([A-Z]+): ([^,]+, [^,]+).*/discovered \1 for \2: \3.../' | tr '\n' ' ')
               echo "::notice title=opera-probe-$reg::${summary:0:350}"
               if [ "$reg" = "EU" ]; then
                 eu_ip=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "/tmp/opera-EU.log" || true)
                 if [ -n "$eu_ip" ]; then
-                  eu_cert=$(openssl s_client -connect "${eu_ip}:443" -servername eu0.sec-tunnel.com -showcerts </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer 2>/dev/null | tr '\n' ' ' || true)
-                  echo "::notice title=opera-eu-cert::$eu_ip -> ${eu_cert:0:300}"
+                  eu_cert=$(openssl s_client -connect "${eu_ip}:443" -servername eu0.sec-tunnel.com </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer 2>/dev/null | tr '\n' ' ' || true)
+                  eu_nosni=$(openssl s_client -connect "${eu_ip}:443" -noservername </dev/null 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | tr '\n' ' ' || true)
+                  eu_fake=$(openssl s_client -connect "${eu_ip}:443" -servername nplus1.ru </dev/null 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | tr '\n' ' ' || true)
+                  echo "::notice title=opera-eu-cert::$eu_ip | sni=${eu_cert:0:120} | nosni=${eu_nosni:0:60} | fake=${eu_fake:0:60}"
                 fi
               fi
               pass=$((pass + 1))
@@ -147,6 +151,18 @@ jobs:
             fi
           done
           echo "::notice title=opera-probe-summary::passed=$pass/3 EU=$eu_ok AM=$am_ok (bundled-ca-only)"
+          # Also live-verify direct-mode DPI tricks (tlsrec on API+proxy + suppressed SNI on proxy) with strict bundled CA.
+          echo "=== opera-probe --region EU --bundled-ca-only --no-sni --tlsrec ==="
+          if timeout 60 ./gradlew --no-daemon --max-workers=2 -q :cli:run --args="opera-probe --region EU --bundled-ca-only --no-sni --tlsrec" > /tmp/opera-direct-tricks.log 2>&1; then
+            cat /tmp/opera-direct-tricks.log
+            ds=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered)' /tmp/opera-direct-tricks.log | tr '\n' ' ')
+            echo "::notice title=opera-probe-nosni-tlsrec::OK: ${ds:0:350}"
+          else
+            cat /tmp/opera-direct-tricks.log
+            de=$(grep -E '^\[opera\]|^ошибка:' /tmp/opera-direct-tricks.log | tail -n 8 | tr '\n' ' ')
+            [ -n "$de" ] || de=$(tail -n 8 /tmp/opera-direct-tricks.log | tr '\n' ' ')
+            echo "::warning title=opera-probe-nosni-tlsrec::FAILED: ${de:0:450}"
+          fi
           if [ "$pass" -eq 0 ]; then
             echo "::error title=opera-probe::All regions failed live CONNECT probe"
             exit 1
@@ -205,7 +221,7 @@ jobs:
           lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
           echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
           echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
-          echo "$pkg_line" | grep -q "versionCode='258'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='259'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
           echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
           echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
           unzip -l "$APK" > /tmp/apk-contents.log
@@ -238,6 +254,7 @@ jobs:
             /tmp/stubcheck.log
             /tmp/selftest.log
             /tmp/opera-certs.log
+            /tmp/opera-direct-tricks.log
             /tmp/opera-EU.log
             /tmp/opera-AM.log
             /tmp/opera-AS.log
@@ -269,7 +286,7 @@ jobs:
             echo "| Файл | \`$APK_NAME\` |"
             echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
             echo "| Название | \`WilyScout Opera\` |"
-            echo "| Версия | \`1.10.51.2-opera-draft\` (\`versionCode 258\`) |"
+            echo "| Версия | \`1.10.51.2-opera-draft\` (\`versionCode 259\`) |"
             echo "| minSdk / targetSdk | Android 8.0 (26) / 35 (выбор выхода по приложениям — Android 10+) |"
             echo "| Размер | \`$SIZE\` байт |"
             echo "| SHA-256 | \`$SHA256\` |"
