@@ -211,3 +211,22 @@ jobs:
           - **24.10 и старше** (opkg): файл .ipk → opkg install
           - **25.12 и новее** (apk): файл .apk → apk add --allow-untrusted"
           gh release upload openwrt-preview pkgs/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  installer:
+    name: Windows installer exe
+    needs: [publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build wilyscout-installer.exe (zig cc, x86_64-windows-gnu)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet ziglang
+          "$RUNNER_TEMP/zig/bin/python" -m ziglang cc -target x86_64-windows-gnu -O2 \
+            -o wilyscout-installer.exe openwrt/installer/installer.c
+      - name: Attach installer to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload openwrt-preview wilyscout-installer.exe --clobber
