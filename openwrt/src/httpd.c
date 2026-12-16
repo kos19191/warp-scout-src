@@ -228,7 +228,7 @@ static void handle_request(client_t *c)
 
 int ws_httpd_start(int *listen_fd, char *err, size_t errcap)
 {
-    const char *bind_addr = ws_cfg_get("panel_bind", "0.0.0.0");
+    const char *bind_addr = ws_cfg_get("panel_bind", "127.0.0.1");
     int port = (int)ws_cfg_get_int("panel_port", 8088);
     int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (s < 0) { snprintf(err, errcap, "socket: %s", strerror(errno)); return -1; }
@@ -256,7 +256,10 @@ int ws_httpd_start(int *listen_fd, char *err, size_t errcap)
     fcntl(s, F_SETFL, O_NONBLOCK);
     g_listen = s;
     *listen_fd = s;
-    wlog("панель: http://%s:%d/", bind_addr, port);
+    if (strcmp(bind_addr, "127.0.0.1") == 0)
+        wlog("панель: LuCI → Сервисы → WilyScout (localhost %d)", port);
+    else
+        wlog("панель: http://%s:%d/", bind_addr, port);
     return 0;
 }
 

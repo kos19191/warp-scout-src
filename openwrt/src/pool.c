@@ -13,10 +13,13 @@ const char *const WS_AWG_SUBNETS[14] = {
 };
 
 const int WS_AWG_PORTS[WS_N_PORTS] = {
-    500, 854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939,
+    /* Стандартные порты WARP — первыми, как их использует десктопный клиент
+     * (engage.cloudflareclient.com слушает именно их). */
+    2408, 500, 1701, 4500,
+    854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939,
     942, 943, 945, 946, 955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070,
-    1074, 1180, 1387, 1701, 2408, 2506, 3138, 3476, 3581, 3854, 4177, 4198,
-    4233, 4500, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854,
+    1074, 1180, 1387, 2506, 3138, 3476, 3581, 3854, 4177, 4198,
+    4233, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854,
     8886
 };
 
@@ -96,6 +99,9 @@ int ws_pool_build(const ws_pool_spec_t *spec, ws_endpoint_t *out, int cap)
     }
 
     if (spec->mode == WS_POOL_FULL) {
+        /* engage — первым, как у десктопного клиента */
+        for (int p = 0; p < 4 && n < cap; p++)
+            add_ep(out, &n, cap, WS_AWG_HOSTNAMES[0], WS_AWG_PORTS[p]);
         for (int s = 0; s < N_SUBNETS && n < cap; s++) {
             char host[WS_HOST_MAX];
             for (int o = 1; o <= 10 && n < cap; o++) {
@@ -112,6 +118,9 @@ int ws_pool_build(const ws_pool_spec_t *spec, ws_endpoint_t *out, int cap)
     int samples = spec->samples_per_key;
     if (samples < 1) samples = 1;
     if (samples > 10) samples = 10;
+    /* engage — первым, как у десктопного клиента (стандартные порты) */
+    for (int p = 0; p < 4 && n < cap; p++)
+        add_ep(out, &n, cap, WS_AWG_HOSTNAMES[0], WS_AWG_PORTS[p]);
     for (int s = 0; s < N_SUBNETS && n < cap; s++) {
         int octets[10];
         for (int i = 0; i < 10; i++) octets[i] = i + 1;
@@ -137,9 +146,5 @@ int ws_pool_build(const ws_pool_spec_t *spec, ws_endpoint_t *out, int cap)
             }
         }
     }
-    /* хостнеймы: по samplesPerKey портов */
-    for (int h = 0; h < 1 && n < cap; h++)
-        for (int p = 0; p < samples && n < cap; p++)
-            add_ep(out, &n, cap, WS_AWG_HOSTNAMES[h], WS_AWG_PORTS[p]);
     return n;
 }

@@ -110,6 +110,8 @@ details summary{cursor:pointer;color:var(--acc);font-size:14px}
       <select id="ipv6"><option value="0">нет</option><option value="1">да</option></select></label>
     <label class="f">Поднимать при старте
       <select id="connect_on_start"><option value="1">да</option><option value="0">нет</option></select></label>
+    <label class="f">Dry run (ничего не применять)
+      <select id="dry_run"><option value="0">нет</option><option value="1">да</option></select></label>
     <label class="f">Токен панели (пусто = без пароля)
       <input id="panel_token" type="password" placeholder="без изменений"></label>
     <label class="f" style="flex-basis:100%">Свой список точек (ip:port или host:port, по одной в строке)
@@ -131,13 +133,14 @@ details summary{cursor:pointer;color:var(--acc);font-size:14px}
 </div>
 
 <script>
+const BASE=location.pathname.endsWith('/')?location.pathname:location.pathname+'/';
 let tk=localStorage.getItem('ws_token')||'';
 let cfg=null;
 const $=id=>document.getElementById(id);
 function hdr(){return tk?{'X-Token':tk}:{}}
 async function api(path,opt){
   opt=opt||{};opt.headers=Object.assign({},opt.headers,hdr());
-  const r=await fetch(path,opt);
+  const r=await fetch(BASE+String(path).replace(/^\//,''),opt);
   if(r.status===401)throw 401;
   const t=await r.text();
   try{return JSON.parse(t)}catch(e){return t}
@@ -213,22 +216,23 @@ async function loadCfg(){
   try{cfg=await api('/api/config');}catch(e){return}
   for(const k of ['pool_mode','scan_count','mtu','keepalive','interface','dns',
                   'address','scan_timeout','scan_attempts','ipv6',
-                  'connect_on_start','endpoints']){
+                  'connect_on_start','endpoints','dry_run']){
     if($(k)&&cfg[k]!==undefined)$(k).value=cfg[k];
   }
   if($('panel_token'))$('panel_token').placeholder=
     cfg.panel_token_set?'•••••• (задан)':'пусто (без пароля)';
   document.querySelectorAll('.card .mut').forEach(()=>{});
   const dry=document.querySelectorAll('details .mut');
+  const dtr=v=>v===true||v===1||v==='1';
   if(cfg.dry_run!==undefined)
     for(const m of dry)if(m.textContent.indexOf('dry_run')===0)
-      m.classList.toggle('hide',!cfg.dry_run);
+      m.classList.toggle('hide',!dtr(cfg.dry_run));
 }
 async function saveCfg(){
   const body={};
   for(const k of ['pool_mode','scan_count','mtu','keepalive','interface','dns',
                   'address','scan_timeout','scan_attempts','ipv6',
-                  'connect_on_start','endpoints']){
+                  'connect_on_start','endpoints','dry_run']){
     if($(k))body[k]=$(k).value;
   }
   const tok=$('panel_token');

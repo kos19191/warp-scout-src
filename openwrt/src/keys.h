@@ -10,7 +10,8 @@ typedef struct {
     uint8_t peer[32];      /* публичный ключ сервера */
     char ipv4[46];         /* адрес в туннеле */
     char ipv6[64];         /* пусто, если не нужен */
-    char source[32];       /* откуда ключ: mirror / cache / manual */
+    char endpoint[80];     /* дефолтная точка входа из регистрации (может быть пусто) */
+    char source[32];       /* откуда ключ: official / mirror / cache / manual */
 } ws_account_t;
 
 /* Основной путь как в приложении: свежий с зеркал → кеш → ручной из конфига.

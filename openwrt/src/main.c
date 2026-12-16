@@ -83,9 +83,14 @@ static void on_progress(int done, int total,
               r->verdict == WS_VERDICT_COOKIE_REPLY))
         g_st.scan_found++;
     pthread_mutex_unlock(&g_st.mu);
-    if (r)
-        wlog("  %s:%u → %s (%.0f мс)", r->ep.host, r->ep.port,
-             ws_verdict_name(r->verdict), r->rtt);
+    if (r) {
+        if (r->rtt >= 0)
+            wlog("  %s:%u → %s (%.0f мс)", r->ep.host, r->ep.port,
+                 ws_verdict_name(r->verdict), r->rtt);
+        else
+            wlog("  %s:%u → %s", r->ep.host, r->ep.port,
+                 ws_verdict_name(r->verdict));
+    }
 }
 
 static void build_pool(ws_endpoint_t **eps_out, int *n_out)
@@ -196,6 +201,10 @@ static void do_scan(void)
     for (int i = 0; i < g_st.n_shortlist && i < 3; i++)
         wlog("кандидат %d: %s:%u", i + 1, res[i].ep.host, res[i].ep.port);
     wlog("подбор завершён: живых %d/%d", alive, n);
+    if (alive == 0)
+        wlog("ни одна точка не ответила. Если WARP работает на ПК — "
+             "провайдер может блокировать UDP к WARP: сравните "
+             "(warp-cli tunnel protocol set wireguard) и нажмите «Проверки»");
 
     free(res);
     free(eps);
@@ -245,59 +254,54 @@ static void do_connect(void)
     wlog("ключи: %s (%s)", acc.source, acc.ipv4);
 
     /* кандидаты: прошлая удачная точка, затем shortlist из скана */
-    char cands[WS_MAX_SHORTLIST + 2][80];
+    char cands[WS_MAX_SHORTLIST + 4][80];
     int nc = 0;
     const char *last = ws_cfg_get("last_endpoint", "");
     if (last[0]) snprintf(cands[nc++], 80, "%s", last);
+    /* дефолтная точка из регистрации + engage, как у десктопного клиента */
+    if (acc.endpoint[0]) snprintf(cands[nc++], 80, "%s", acc.endpoint);
+    snprintf(cands[nc++], 80, "engage.cloudflareclient.com:2408");
 
     pthread_mutex_lock(&g_st.mu);
-    for (int i = 0; i < g_st.n_shortlist && nc < WS_MAX_SHORTLIST + 2; i++) {
+    for (int i = 0; i < g_st.n_shortlist && nc < WS_MAX_SHORTLIST + 4; i++) {
         snprintf(cands[nc++], 80, "%s:%u",
                  g_st.shortlist[i].host, g_st.shortlist[i].port);
     }
-    int from_scan = g_st.n_shortlist;
     pthread_mutex_unlock(&g_st.mu);
 
-    if (nc == 0) {
-        /* нет ни прошлой точки, ни shortlist — быстрый скан */
-        wlog("точек нет — сканирую");
-        do_scan();
-        pthread_mutex_lock(&g_st.mu);
-        for (int i = 0; i < g_st.n_shortlist && nc < WS_MAX_SHORTLIST + 2; i++)
-            snprintf(cands[nc++], 80, "%s:%u",
-                     g_st.shortlist[i].host, g_st.shortlist[i].port);
-        from_scan = g_st.n_shortlist;
-        pthread_mutex_unlock(&g_st.mu);
-    }
-    if (nc == 0) {
-        pthread_mutex_lock(&g_st.mu);
-        g_st.st = WS_ST_BACKOFF;
-        g_st.retry_at = time(NULL) + 300;
-        snprintf(g_st.detail, sizeof g_st.detail,
-                 "нет ни одной живой точки — повтор через 5 мин");
-        pthread_mutex_unlock(&g_st.mu);
-        wlog("ни одной живой точки — пауза 5 минут");
-        return;
-    }
-    (void)from_scan;
-
+    /* Волна 1 — быстрые кандидаты (прошлый, дефолтный, engage), как их
+     * использует десктопный клиент. Волна 2 — свежий скан и живые точки. */
     int max_try = nc < 6 ? nc : 6;
-    for (int i = 0; i < max_try; i++) {
-        if (g_stop) return;
-        if (try_endpoint(&acc, cands[i]) == 0) {
+    for (int wave = 0; wave < 2; wave++) {
+        if (wave == 1) {
+            wlog("быстрые точки не ответили — сканирую");
+            do_scan();
             pthread_mutex_lock(&g_st.mu);
-            g_st.st = WS_ST_CONNECTED;
-            g_st.applied = 1;
-            g_st.handshake_at = time(NULL);
-            snprintf(g_st.endpoint, sizeof g_st.endpoint, "%s", cands[i]);
-            snprintf(g_st.detail, sizeof g_st.detail, "подключено: %s", cands[i]);
+            nc = 0;
+            for (int i = 0; i < g_st.n_shortlist && nc < WS_MAX_SHORTLIST + 4; i++)
+                snprintf(cands[nc++], 80, "%s:%u",
+                         g_st.shortlist[i].host, g_st.shortlist[i].port);
             pthread_mutex_unlock(&g_st.mu);
-            ws_cfg_set("last_endpoint", cands[i]);
-            ws_cfg_set("enabled", "1");
-            ws_cfg_save();
-            wlog("ПОДКЛЮЧЕНО: %s", cands[i]);
-            push_job(JOB_CHECKS);
-            return;
+            max_try = nc < 6 ? nc : 6;
+            if (max_try == 0) break;
+        }
+        for (int i = 0; i < max_try; i++) {
+            if (g_stop) return;
+            if (try_endpoint(&acc, cands[i]) == 0) {
+                pthread_mutex_lock(&g_st.mu);
+                g_st.st = WS_ST_CONNECTED;
+                g_st.applied = 1;
+                g_st.handshake_at = time(NULL);
+                snprintf(g_st.endpoint, sizeof g_st.endpoint, "%s", cands[i]);
+                snprintf(g_st.detail, sizeof g_st.detail, "подключено: %s", cands[i]);
+                pthread_mutex_unlock(&g_st.mu);
+                ws_cfg_set("last_endpoint", cands[i]);
+                ws_cfg_set("enabled", "1");
+                ws_cfg_save();
+                wlog("ПОДКЛЮЧЕНО: %s", cands[i]);
+                push_job(JOB_CHECKS);
+                return;
+            }
         }
     }
 

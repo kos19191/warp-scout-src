@@ -195,7 +195,10 @@ static void test_pool(void)
     spec.mode = WS_POOL_FULL;
     spec.max_endpoints = 100000;
     int nf = ws_pool_build(&spec, a, 8192);
-    check("pool full = 14×10×52 = 7280", nf == 14 * 10 * 52);
+    check("pool full = 4 engage + 14×10×52 = 7284", nf == 4 + 14 * 10 * 52);
+    check("pool full: engage первым",
+          nf > 0 && strcmp(a[0].host, "engage.cloudflareclient.com") == 0 &&
+          a[0].port == 2408);
 
     spec.mode = WS_POOL_EXPLICIT;
     spec.explicit_list = "127.0.0.1:34567, 162.159.192.*:943 # комментарий";
