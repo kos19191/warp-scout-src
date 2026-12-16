@@ -7,6 +7,10 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        region: [EU, AM]
     steps:
       - name: Download pinned upstream client
         env:
@@ -19,7 +23,7 @@ jobs:
       - name: Probe HTTP and HTTPS through Opera
         run: |
           set -u
-          ./opera-proxy.linux-amd64 -country EU -bind-address 127.0.0.1:18080 >/tmp/opera-proxy.log 2>&1 &
+          ./opera-proxy.linux-amd64 -country "${{ matrix.region }}" -bind-address 127.0.0.1:18080 >/tmp/opera-proxy.log 2>&1 &
           p=$!
           trap 'kill "$p" 2>/dev/null || true' EXIT
           ready=0
@@ -30,8 +34,10 @@ jobs:
           done
           if [ "$ready" != 1 ]; then echo '::error title=Opera::Proxy did not become ready'; exit 1; fi
           echo '::notice title=Opera::Local proxy is accepting connections'
+          fail=0
           for url in http://example.com https://example.com; do
-            status=$(curl --silent --show-error --max-time 30 --output /dev/null --write-out '%{http_code}' --proxy http://127.0.0.1:18080 "$url") || { echo "::error title=Opera::$url request failed"; exit 1; }
-            echo "::notice title=Opera::$url HTTP $status"
-            [ "$status" = 200 ] || exit 1
+            status=$(curl --silent --show-error --max-time 30 --output /dev/null --write-out '%{http_code}' --proxy http://127.0.0.1:18080 "$url") || fail=1
+            echo "::notice title=Opera::${{ matrix.region }} $url HTTP $status"
+            [ "$status" = 200 ] || fail=1
           done
+          [ "$fail" = 0 ] || { echo '::error title=Opera::At least one HTTP or HTTPS request failed'; exit 1; }
