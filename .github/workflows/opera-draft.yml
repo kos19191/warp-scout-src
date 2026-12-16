@@ -125,7 +125,10 @@ jobs:
               echo "::warning title=sdk::sdkmanager not found; relying on preinstalled SDK / AGP"
             fi
           fi
-          ls "$SDK/platforms" "$SDK/build-tools" 2>&1 || true
+          plats=$(ls "$SDK/platforms" 2>/dev/null | tr '\n' ' ' || true)
+          bts=$(ls "$SDK/build-tools" 2>/dev/null | tr '\n' ' ' || true)
+          echo "platforms: $plats | build-tools: $bts"
+          echo "::notice title=sdk::SDK=$SDK platforms=[$plats] build-tools=[$bts]"
 
       - name: "Build :app:assembleTunnelRelease"
         run: |
@@ -284,11 +287,26 @@ jobs:
       - name: "Diagnostics on failure"
         if: failure()
         run: |
-          for f in /tmp/stubcheck.log /tmp/selftest.log /tmp/opera-EU.log /tmp/opera-AM.log /tmp/opera-AS.log /tmp/apk.log; do
-            [ -f "$f" ] || continue
-            echo "===== $f ====="
-            tail -n 80 "$f" || true
-            grep -nE '^(e: |e:  )|^> Task .*FAILED|FAILED|error:|Exception|Caused by|✗' "$f" | head -35 | while IFS= read -r line; do
-              echo "::error title=$(basename "$f")::${line:0:400}"
-            done
-          done
+          python3 - <<'PY'
+          import os, re
+          def emit(title, text):
+              text = text[-12000:]
+              esc = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print(f"::error title={title}::{esc}")
+          for path in ["/tmp/apk.log", "/tmp/selftest.log", "/tmp/stubcheck.log", "/tmp/opera-EU.log", "/tmp/opera-AM.log", "/tmp/opera-AS.log"]:
+              if not os.path.exists(path):
+                  continue
+              data = open(path, errors="replace").read()
+              lines = data.splitlines()
+              print(f"===== {path} ({len(lines)} lines) =====")
+              print("\n".join(lines[-120:]))
+              if path == "/tmp/apk.log":
+                  errs = [f"{i+1}: {l}" for i, l in enumerate(lines) if re.match(r"^(e: |\* What went wrong:|FAILURE:|> |Caused by:|Execution failed|BUILD FAILED)", l)]
+                  snippet = "\n".join(errs[:120]) if errs else "\n".join(lines[-80:])
+                  emit("apk.log", snippet)
+              elif path == "/tmp/selftest.log" and "BUILD FAILED" in data:
+                  errs = [f"{i+1}: {l}" for i, l in enumerate(lines) if re.match(r"^(e: |\* What went wrong:|FAILURE:|> |Caused by:|.*✗)", l)]
+                  emit("selftest.log", "\n".join(errs[:120] or lines[-60:]))
+              elif path == "/tmp/stubcheck.log" and "OK" not in data:
+                  emit("stubcheck.log", "\n".join(lines[-40:]))
+          PY
