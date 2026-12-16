@@ -1,0 +1,37 @@
+name: Opera upstream connectivity research
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Download pinned upstream client
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v1.30.0 --repo Alexey71/opera-proxy --pattern opera-proxy.linux-amd64
+          echo '04a0412c9e3b55be78c483cfd2aaca415a0b77dca09befd7c990da1a28f431a8  opera-proxy.linux-amd64' | sha256sum -c -
+          chmod +x opera-proxy.linux-amd64
+      - name: Probe HTTP and HTTPS through Opera
+        run: |
+          set -u
+          ./opera-proxy.linux-amd64 -country EU -bind-address 127.0.0.1:18080 >/tmp/opera-proxy.log 2>&1 &
+          p=$!
+          trap 'kill "$p" 2>/dev/null || true' EXIT
+          ready=0
+          for i in {1..60}; do
+            if ! kill -0 "$p" 2>/dev/null; then break; fi
+            if timeout 1 bash -c '</dev/tcp/127.0.0.1/18080' 2>/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          if [ "$ready" != 1 ]; then echo '::error title=Opera::Proxy did not become ready'; exit 1; fi
+          echo '::notice title=Opera::Local proxy is accepting connections'
+          for url in http://example.com https://example.com; do
+            status=$(curl --silent --show-error --max-time 30 --output /dev/null --write-out '%{http_code}' --proxy http://127.0.0.1:18080 "$url") || { echo "::error title=Opera::$url request failed"; exit 1; }
+            echo "::notice title=Opera::$url HTTP $status"
+            [ "$status" = 200 ] || exit 1
+          done
