@@ -92,8 +92,8 @@ jobs:
             echo "=== opera-probe --region $reg ==="
             if timeout 60 ./gradlew --no-daemon --max-workers=2 -q :cli:run --args="opera-probe --region $reg" > "/tmp/opera-$reg.log" 2>&1; then
               cat "/tmp/opera-$reg.log"
-              summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered)' "/tmp/opera-$reg.log" | tr '\n' ' ')
-              echo "::notice title=opera-probe-$reg::${summary:0:190}"
+              summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered)' "/tmp/opera-$reg.log" | sed -E 's/discovered ([0-9]+) proxies for ([A-Z]+): ([^,]+, [^,]+).*/discovered \1 for \2: \3.../' | tr '\n' ' | ')
+              echo "::notice title=opera-probe-$reg::${summary:0:350}"
               pass=$((pass + 1))
               [ "$reg" = "EU" ] && eu_ok=1
               [ "$reg" = "AM" ] && am_ok=1
@@ -112,8 +112,20 @@ jobs:
       - name: "Install Android SDK 35"
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses > /tmp/sdk-licenses.log 2>&1 || true
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" > /tmp/sdk-install.log 2>&1
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK=$SDK"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          if [ ! -d "$SDK/platforms/android-35" ] || [ ! -d "$SDK/build-tools/35.0.0" ]; then
+            SDKMGR=$(command -v sdkmanager 2>/dev/null || find "$SDK" -maxdepth 4 -name sdkmanager -type f 2>/dev/null | head -1 || true)
+            if [ -n "$SDKMGR" ]; then
+              yes | "$SDKMGR" --licenses > /tmp/sdk-licenses.log 2>&1 || true
+              "$SDKMGR" --install "platforms;android-35" "build-tools;35.0.0" > /tmp/sdk-install.log 2>&1
+            else
+              echo "::warning title=sdk::sdkmanager not found; relying on preinstalled SDK / AGP"
+            fi
+          fi
+          ls "$SDK/platforms" "$SDK/build-tools" 2>&1 || true
 
       - name: "Build :app:assembleTunnelRelease"
         run: |
@@ -130,7 +142,9 @@ jobs:
           [ -n "$APK" ] && [ -f "$APK" ] || { echo "::error title=apk::No release APK found"; exit 1; }
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER="$SDK/build-tools/35.0.0/apksigner"
+          [ -x "$APKSIGNER" ] || APKSIGNER=$(find "$SDK/build-tools" -name apksigner -type f | sort | tail -1)
           AAPT2="$SDK/build-tools/35.0.0/aapt2"
+          [ -x "$AAPT2" ] || AAPT2=$(find "$SDK/build-tools" -name aapt2 -type f | sort | tail -1)
           sig_out=$("$APKSIGNER" verify --print-certs "$APK" 2>&1)
           echo "$sig_out" | tee /tmp/apksigner.log
           echo "$sig_out" | grep -qi "$PINNED_SHA256" || { echo "::error title=sig::APK not signed with pinned keystore"; exit 1; }

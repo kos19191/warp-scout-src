@@ -1562,10 +1562,10 @@ index 36ab599..3be1438 100644
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/opera/OperaApi.kt b/core/src/main/kotlin/dev/warpscout/core/opera/OperaApi.kt
 new file mode 100644
-index 0000000..746d2e6
+index 0000000..d8fb966
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/opera/OperaApi.kt
-@@ -0,0 +1,1111 @@
+@@ -0,0 +1,1112 @@
 +package dev.warpscout.core.opera
 +
 +import dev.warpscout.core.json.JsonVal
@@ -2109,7 +2109,8 @@ index 0000000..746d2e6
 +            "/v4/discover",
 +            mapOf(
 +                "serial_no" to serialNo,
-+                "requested_geo" to region,
++                // SurfEasy v4 expects requested_geo as "\"CC\",," (see opera-proxy main.go).
++                "requested_geo" to "\"$region\",,",
 +            ),
 +        )
 +        checkStatus(res)
@@ -3808,10 +3809,10 @@ index 0cf3393..7a54b0e 100644
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 new file mode 100644
-index 0000000..3959600
+index 0000000..9ab47a9
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,638 @@
 +package dev.warpscout.core.test
 +
 +import dev.warpscout.core.dpi.TcpPacket
@@ -3977,6 +3978,7 @@ index 0000000..3959600
 +    private fun mockApiChecks() {
 +        val sawCookies = LinkedBlockingQueue<String>()
 +        val sawPaths = LinkedBlockingQueue<String>()
++        val sawDiscoverBodies = LinkedBlockingQueue<String>()
 +        val sawAuthCount = AtomicInteger(0)
 +        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
 +        val t = Thread({
@@ -4018,6 +4020,7 @@ index 0000000..3959600
 +                    sawAuthCount.incrementAndGet()
 +                    sawPaths.add(path)
 +                    sawCookies.add(hdrs["cookie"].orEmpty())
++                    if (path == "/v4/discover") sawDiscoverBodies.add(String(body, 0, off, Charsets.UTF_8))
 +                    val (json, setCookie, chunked) = when (path) {
 +                        "/v4/register_subscriber" -> Triple("""{"return_code":{"0":"OK"},"data":{}}""", "sid=FIRST; Path=/; HttpOnly", false)
 +                        "/v4/register_device" -> Triple("""{"return_code":{"0":"OK"},"data":{"device_id":"DEV-1","device_password":"PW-1"}}""", "", true)
@@ -4066,6 +4069,8 @@ index 0000000..3959600
 +            val c2 = sawCookies.poll(1, TimeUnit.SECONDS)
 +            val c3 = sawCookies.poll(1, TimeUnit.SECONDS)
 +            ok("opera api: cookie jar forwards sid", c1 == "" && c2 == "sid=FIRST" && c3 == "sid=FIRST", "$c1|$c2|$c3")
++            val dBody = sawDiscoverBodies.poll(1, TimeUnit.SECONDS).orEmpty()
++            ok("opera api: discover encodes requested_geo", dBody.contains("requested_geo=%22EU%22%2C%2C"), dBody)
 +
 +            val sess2 = api.refresh(sess)
 +            val c4 = sawCookies.poll(1, TimeUnit.SECONDS)
