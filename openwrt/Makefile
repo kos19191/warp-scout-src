@@ -18,7 +18,9 @@ define Package/wilyscout
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WilyScout — подбор точек входа и туннель Cloudflare WARP
-  DEPENDS:=+kmod-wireguard +wireguard-tools +curl +ip +ca-bundle
+  # luci-lua-runtime: без него LuCI ≥23.05 (ucode-диспетчер) молча
+  # пропускает Lua-контроллеры — пункт «Сервисы → WilyScout» не появляется.
+  DEPENDS:=+kmod-wireguard +wireguard-tools +curl +ip +ca-bundle +luci-lua-runtime
 endef
 
 define Package/wilyscout/description
