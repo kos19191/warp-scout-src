@@ -141,28 +141,30 @@ jobs:
         id: pack
         run: |
           set -euo pipefail
-          APK=$(find src/app/build/outputs/apk/tunnel/release -name '*.apk' | sort | head -1)
+          APK=$(find src/app/build/outputs/apk/tunnel/release -name '*.apk' | sort | awk 'NR==1{print}')
           [ -n "$APK" ] && [ -f "$APK" ] || { echo "::error title=apk::No release APK found"; exit 1; }
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER="$SDK/build-tools/35.0.0/apksigner"
           [ -x "$APKSIGNER" ] || APKSIGNER=$(find "$SDK/build-tools" -name apksigner -type f | sort | tail -1)
           AAPT2="$SDK/build-tools/35.0.0/aapt2"
           [ -x "$AAPT2" ] || AAPT2=$(find "$SDK/build-tools" -name aapt2 -type f | sort | tail -1)
-          sig_out=$("$APKSIGNER" verify --print-certs "$APK" 2>&1)
-          echo "$sig_out" | tee /tmp/apksigner.log
-          echo "$sig_out" | grep -qi "$PINNED_SHA256" || { echo "::error title=sig::APK not signed with pinned keystore"; exit 1; }
+          "$APKSIGNER" verify --print-certs "$APK" > /tmp/apksigner.log 2>&1 || { echo "::error title=sig::apksigner verify failed"; exit 1; }
+          cat /tmp/apksigner.log
+          grep -qi "$PINNED_SHA256" /tmp/apksigner.log || { echo "::error title=sig::APK not signed with pinned keystore"; exit 1; }
 
-          badging=$("$AAPT2" dump badging "$APK" 2>&1)
-          echo "$badging" | head -n 40 | tee /tmp/badging.log
-          pkg_line=$(echo "$badging" | grep '^package:' | head -1)
-          sdk_line=$(echo "$badging" | grep '^sdkVersion:' | head -1)
-          tgt_line=$(echo "$badging" | grep '^targetSdkVersion:' | head -1)
-          lbl_line=$(echo "$badging" | grep "^application-label:" | head -1)
-          echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line"
-          echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'"
-          echo "$pkg_line" | grep -q "versionCode='257'"
-          echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-draft'"
-          echo "$lbl_line" | grep -q "WilyScout Opera"
+          "$AAPT2" dump badging "$APK" > /tmp/badging-full.log 2>&1 || { echo "::error title=aapt2::aapt2 dump badging failed"; exit 1; }
+          head -n 40 /tmp/badging-full.log > /tmp/badging.log
+          cat /tmp/badging.log
+          pkg_line=$(grep -m1 '^package:' /tmp/badging-full.log || true)
+          sdk_line=$(grep -m1 '^sdkVersion:' /tmp/badging-full.log || true)
+          tgt_line=$(grep -m1 '^targetSdkVersion:' /tmp/badging-full.log || true)
+          lbl_line=$(grep -m1 '^application-label:' /tmp/badging-full.log || true)
+          lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
+          echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
+          echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='257'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
+          echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
 
           cp "$APK" "out/$APK_NAME"
           ( cd out && sha256sum "$APK_NAME" | tee SHA256SUMS.txt )
@@ -232,9 +234,9 @@ jobs:
 
           # Ищем именно существующий черновик по tag_name (или опубликованный, чтобы не перезаписать публичный).
           EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq ".[] | select(.tag_name == \"$TAG\" and .draft == true) | .id" | head -1)
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft == true) | .id" | awk 'NR==1{print}')
           EXISTING_PUB=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq ".[] | select(.tag_name == \"$TAG\" and .draft == false) | .id" | head -1)
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft == false) | .id" | awk 'NR==1{print}')
           if [ -n "$EXISTING_PUB" ]; then
             echo "::error title=release::A published release already exists for tag $TAG — refusing to modify it"
             exit 1
@@ -293,19 +295,21 @@ jobs:
               text = text[-12000:]
               esc = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
               print(f"::error title={title}::{esc}")
-          for path in ["/tmp/apk.log", "/tmp/selftest.log", "/tmp/stubcheck.log", "/tmp/opera-EU.log", "/tmp/opera-AM.log", "/tmp/opera-AS.log"]:
+          for path in ["/tmp/apk.log", "/tmp/selftest.log", "/tmp/stubcheck.log", "/tmp/apksigner.log", "/tmp/badging.log", "/tmp/opera-EU.log", "/tmp/opera-AM.log", "/tmp/opera-AS.log"]:
               if not os.path.exists(path):
                   continue
               data = open(path, errors="replace").read()
               lines = data.splitlines()
               print(f"===== {path} ({len(lines)} lines) =====")
               print("\n".join(lines[-120:]))
-              if path == "/tmp/apk.log":
+              if path == "/tmp/apk.log" and "BUILD FAILED" in data:
                   tail = [f"{len(lines)-80+i+1}: {l}" for i, l in enumerate(lines[-80:])] if len(lines) > 80 else [f"{i+1}: {l}" for i, l in enumerate(lines)]
                   emit("apk.log-tail", "\n".join(tail))
                   errs = [f"{i+1}: {l}" for i, l in enumerate(lines) if re.search(r"^(e: |\* What went wrong:|FAILURE:|> Task .*FAILED|Caused by:|Execution failed|BUILD FAILED)|error:|ERROR:|Missing classes", l)]
                   if errs:
                       emit("apk.log-errs", "\n".join(errs[:100]))
+              elif path in ("/tmp/apksigner.log", "/tmp/badging.log"):
+                  emit(os.path.basename(path), "\n".join(lines[:40]))
               elif path == "/tmp/selftest.log" and "BUILD FAILED" in data:
                   errs = [f"{i+1}: {l}" for i, l in enumerate(lines) if re.match(r"^(e: |\* What went wrong:|FAILURE:|> |Caused by:|.*✗)", l)]
                   emit("selftest.log", "\n".join(errs[:120] or lines[-60:]))

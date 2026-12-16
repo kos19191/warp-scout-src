@@ -650,9 +650,16 @@ index 0000000..318e44f
 +    <View style="@style/SettingsGroupDivider" />
 +</LinearLayout>
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index 9ae62ab..5e7d357 100644
+index 9ae62ab..03da7b9 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">WilyScout</string>
++    <string name="app_name">WilyScout Opera</string>
+     <string name="app_name_long">WilyScout — automatic WARP/AWG endpoint finder</string>
+     <string name="import_title">Import config</string>
+     <string name="vpn_notification">WilyScout: tunnel active</string>
 @@ -1005,10 +1005,13 @@
      <string name="app_exit_auto">Auto</string>
      <string name="app_exit_warp">WARP</string>
