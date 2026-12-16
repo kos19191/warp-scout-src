@@ -2679,10 +2679,10 @@ index 0000000..746d2e6
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/opera/OperaTcpRelay.kt b/core/src/main/kotlin/dev/warpscout/core/opera/OperaTcpRelay.kt
 new file mode 100644
-index 0000000..13aa093
+index 0000000..39d8bd8
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/opera/OperaTcpRelay.kt
-@@ -0,0 +1,1025 @@
+@@ -0,0 +1,1029 @@
 +package dev.warpscout.core.opera
 +
 +import dev.warpscout.core.dpi.ByteRing
@@ -3230,25 +3230,29 @@ index 0000000..13aa093
 +        }
 +    }
 +
-+    private fun nextUp(f: Flow, dst: ByteArray): Int = f.lock.withLock {
-+        while (true) {
-+            if (f.state == STATE_CLOSED || stopped.get()) return -1
-+            if (f.up.size > 0) {
-+                val oldFree = f.up.free()
-+                val n = f.up.read(dst, 0, dst.size)
-+                val newFree = f.up.free()
-+                f.lastActivityAt = clock()
-+                if (oldFree < f.mss && newFree >= f.mss && f.state == STATE_ESTABLISHED) {
-+                    sendAckLocked(f)
++    private fun nextUp(f: Flow, dst: ByteArray): Int {
++        return f.lock.withLock {
++            while (true) {
++                if (f.state == STATE_CLOSED || stopped.get()) return@withLock -1
++                if (f.up.size > 0) {
++                    val oldFree = f.up.free()
++                    val n = f.up.read(dst, 0, dst.size)
++                    val newFree = f.up.free()
++                    f.lastActivityAt = clock()
++                    if (oldFree < f.mss && newFree >= f.mss && f.state == STATE_ESTABLISHED) {
++                        sendAckLocked(f)
++                    }
++                    return@withLock n
 +                }
-+                return n
++                if (f.upFin) return@withLock -1
++                try {
++                    f.cond.await(1L, TimeUnit.SECONDS)
++                } catch (_: InterruptedException) {
++                    return@withLock -1
++                }
 +            }
-+            if (f.upFin) return -1
-+            try {
-+                f.cond.await(1L, TimeUnit.SECONDS)
-+            } catch (_: InterruptedException) {
-+                return -1
-+            }
++            @Suppress("UNREACHABLE_CODE")
++            -1
 +        }
 +    }
 +
@@ -3804,7 +3808,7 @@ index 0cf3393..7a54b0e 100644
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 new file mode 100644
-index 0000000..8e2d06e
+index 0000000..3959600
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 @@ -0,0 +1,634 @@
@@ -4009,7 +4013,7 @@ index 0000000..8e2d06e
 +                            "Content-Length: 0\r\nConnection: close\r\n\r\n"
 +                        out.write(resp.toByteArray())
 +                        out.flush()
-+                        continue
++                        return@use
 +                    }
 +                    sawAuthCount.incrementAndGet()
 +                    sawPaths.add(path)
@@ -4285,7 +4289,7 @@ index 0000000..8e2d06e
 +        val table = AppExitTable(
 +            rules = mapOf(10042 to AppExit.OPERA),
 +            names = mapOf(10042 to "Chrome"),
-+            owner = { 10042 },
++            owner = { _, _, _ -> 10042 },
 +            operaLane = 2,
 +        )
 +        val tcpPkt = TcpPacket.build(false, byteArrayOf(10, 0, 0, 2), byteArrayOf(1, 1, 1, 1), 44444, 443, 1, 0, TcpPacket.SYN, 16384)

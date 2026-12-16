@@ -274,7 +274,7 @@ jobs:
             [ -f "$f" ] || continue
             echo "===== $f ====="
             tail -n 80 "$f" || true
-            grep -nE '^(e: |e:  )|^> Task .*FAILED|FAILED|error:|Exception|Caused by|✗' "$f" | head -25 | while IFS= read -r line; do
-              echo "::error title=$(basename "$f")::${line:0:190}"
+            grep -nE '^(e: |e:  )|^> Task .*FAILED|FAILED|error:|Exception|Caused by|✗' "$f" | head -35 | while IFS= read -r line; do
+              echo "::error title=$(basename "$f")::${line:0:400}"
             done
           done
