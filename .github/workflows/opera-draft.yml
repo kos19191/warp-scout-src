@@ -124,13 +124,26 @@ jobs:
               cat "/tmp/opera-$reg.log"
               summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered)' "/tmp/opera-$reg.log" | sed -E 's/discovered ([0-9]+) proxies for ([A-Z]+): ([^,]+, [^,]+).*/discovered \1 for \2: \3.../' | tr '\n' ' ')
               echo "::notice title=opera-probe-$reg::${summary:0:350}"
+              if [ "$reg" = "EU" ]; then
+                eu_ip=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "/tmp/opera-EU.log" || true)
+                if [ -n "$eu_ip" ]; then
+                  eu_cert=$(openssl s_client -connect "${eu_ip}:443" -servername eu0.sec-tunnel.com -showcerts </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer 2>/dev/null | tr '\n' ' ' || true)
+                  echo "::notice title=opera-eu-cert::$eu_ip -> ${eu_cert:0:300}"
+                fi
+              fi
               pass=$((pass + 1))
               [ "$reg" = "EU" ] && eu_ok=1
               [ "$reg" = "AM" ] && am_ok=1
             else
               cat "/tmp/opera-$reg.log"
-              tail_line=$(tail -n 5 "/tmp/opera-$reg.log" | tr '\n' ' ')
-              echo "::warning title=opera-probe-$reg::FAILED: ${tail_line:0:400}"
+              err_lines=$(grep -E '^\[opera\]|^ошибка:' "/tmp/opera-$reg.log" | tail -n 10 | tr '\n' ' ')
+              [ -n "$err_lines" ] || err_lines=$(tail -n 10 "/tmp/opera-$reg.log" | tr '\n' ' ')
+              echo "::warning title=opera-probe-$reg::FAILED: ${err_lines:0:500}"
+              eu_ip=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "/tmp/opera-$reg.log" || true)
+              if [ -n "$eu_ip" ]; then
+                eu_cert=$(python3 -c 'import subprocess,re,sys; r=subprocess.run(["openssl","s_client","-connect",sys.argv[1]+":443","-servername",sys.argv[2],"-showcerts"],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=10); pems=re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",r.stdout,re.S); out=["<-".join(l.split("=",1)[1].strip() for l in subprocess.run(["openssl","x509","-noout","-subject","-issuer"],input=p,capture_output=True,text=True).stdout.splitlines() if "=" in l) for p in pems]; print(" || ".join(out))' "$eu_ip" "$(echo "$reg" | tr A-Z a-z)0.sec-tunnel.com" 2>/dev/null || true)
+                [ -n "$eu_cert" ] && echo "::warning title=opera-$reg-cert::$eu_ip -> ${eu_cert:0:450}"
+              fi
             fi
           done
           echo "::notice title=opera-probe-summary::passed=$pass/3 EU=$eu_ok AM=$am_ok (bundled-ca-only)"
