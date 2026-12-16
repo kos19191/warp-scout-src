@@ -1,0 +1,280 @@
+name: opera-draft
+
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+
+jobs:
+  build_opera_draft:
+    name: "WilyScout Opera v1.10.51.2-opera-draft"
+    runs-on: ubuntu-latest
+    env:
+      BASE_SHA: "5e8949e576e27c10a7b5c7a2427b9fdd124dec01"
+      PATCH_SHA: "4a370a315a1391e1148475a57e1852533f2b770d"
+      PINNED_SHA256: "76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0"
+      TAG: "v1.10.51.2-opera-draft"
+      APK_NAME: "WilyScout-Opera-1.10.51.2-opera-draft.apk"
+    steps:
+      - name: "Checkout branch"
+        uses: actions/checkout@v5
+        with:
+          path: repo
+          fetch-depth: 1
+
+      - name: "Assemble exact v1.10.51.2 tree and apply opera.patch"
+        run: |
+          set -euo pipefail
+          mkdir -p src base-patches out
+          git -C repo fetch --depth=1 --no-tags origin "$BASE_SHA" "$PATCH_SHA"
+          git -C repo archive "$BASE_SHA" | tar -x -C src
+          git -C repo archive "$PATCH_SHA" tools/stable51-draft | tar -x -C base-patches
+          cd src
+          git init -q
+          git config user.email "ci@local"
+          git config user.name "ci"
+          git apply --check ../base-patches/tools/stable51-draft/stable51.2.patch
+          git apply ../base-patches/tools/stable51-draft/stable51.2.patch
+          git apply --check ../base-patches/tools/stable51-draft/system-language.patch
+          git apply ../base-patches/tools/stable51-draft/system-language.patch
+          git apply --check ../repo/tools/opera-draft/opera.patch
+          git apply ../repo/tools/opera-draft/opera.patch
+          git status -s > /tmp/patch-status.txt
+          cat /tmp/patch-status.txt
+          chmod +x gradlew
+          echo "::notice title=patch::Applied stable51.2 + system-language + opera.patch cleanly ($(wc -l < /tmp/patch-status.txt) paths)"
+
+      - name: "Validate Android XML resources (no SDK)"
+        run: |
+          set -euo pipefail
+          python3 src/tools/android_stub_check.py 2>&1 | tee /tmp/stubcheck.log
+
+      - name: "Setup JDK 17"
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: "Setup Gradle"
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: "Run offline :cli:selftest (including OperaChecks)"
+        run: |
+          set -o pipefail
+          cd src
+          ./gradlew --no-daemon --max-workers=2 :cli:selftest 2>&1 | tee /tmp/selftest.log
+          ok_cnt=$(grep -c '✓' /tmp/selftest.log || true)
+          fail_cnt=$(grep -c '✗' /tmp/selftest.log || true)
+          opera_cnt=$(grep -ci 'opera ' /tmp/selftest.log || true)
+          echo "::notice title=selftest::ok=$ok_cnt fail=$fail_cnt opera_lines=$opera_cnt"
+          if [ "$fail_cnt" -gt 0 ]; then
+            grep -h '✗' /tmp/selftest.log | head -20 | while IFS= read -r line; do
+              echo "::error title=selftest-fail::${line:0:190}"
+            done
+            exit 1
+          fi
+          if [ "$opera_cnt" -lt 20 ]; then
+            echo "::error title=selftest::Expected >= 20 Opera check lines, got $opera_cnt"
+            exit 1
+          fi
+
+      - name: "Run live Opera CONNECT probe (EU / AM / AS)"
+        run: |
+          set -uo pipefail
+          cd src
+          pass=0
+          eu_ok=0
+          am_ok=0
+          for reg in EU AM AS; do
+            echo "=== opera-probe --region $reg ==="
+            if timeout 60 ./gradlew --no-daemon --max-workers=2 -q :cli:run --args="opera-probe --region $reg" > "/tmp/opera-$reg.log" 2>&1; then
+              cat "/tmp/opera-$reg.log"
+              summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered)' "/tmp/opera-$reg.log" | tr '\n' ' ')
+              echo "::notice title=opera-probe-$reg::${summary:0:190}"
+              pass=$((pass + 1))
+              [ "$reg" = "EU" ] && eu_ok=1
+              [ "$reg" = "AM" ] && am_ok=1
+            else
+              cat "/tmp/opera-$reg.log"
+              tail_line=$(tail -n 3 "/tmp/opera-$reg.log" | tr '\n' ' ')
+              echo "::warning title=opera-probe-$reg::FAILED: ${tail_line:0:190}"
+            fi
+          done
+          echo "::notice title=opera-probe-summary::passed=$pass/3 EU=$eu_ok AM=$am_ok"
+          if [ "$pass" -eq 0 ]; then
+            echo "::error title=opera-probe::All regions failed live CONNECT probe"
+            exit 1
+          fi
+
+      - name: "Install Android SDK 35"
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /tmp/sdk-licenses.log 2>&1 || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" > /tmp/sdk-install.log 2>&1
+
+      - name: "Build :app:assembleTunnelRelease"
+        run: |
+          set -o pipefail
+          cd src
+          test -f app/debug.keystore || { echo "::error title=keystore::missing app/debug.keystore"; exit 1; }
+          ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease 2>&1 | tee /tmp/apk.log
+
+      - name: "Verify APK signature, manifest metadata, and package"
+        id: pack
+        run: |
+          set -euo pipefail
+          APK=$(find src/app/build/outputs/apk/tunnel/release -name '*.apk' | sort | head -1)
+          [ -n "$APK" ] && [ -f "$APK" ] || { echo "::error title=apk::No release APK found"; exit 1; }
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$SDK/build-tools/35.0.0/apksigner"
+          AAPT2="$SDK/build-tools/35.0.0/aapt2"
+          sig_out=$("$APKSIGNER" verify --print-certs "$APK" 2>&1)
+          echo "$sig_out" | tee /tmp/apksigner.log
+          echo "$sig_out" | grep -qi "$PINNED_SHA256" || { echo "::error title=sig::APK not signed with pinned keystore"; exit 1; }
+
+          badging=$("$AAPT2" dump badging "$APK" 2>&1)
+          echo "$badging" | head -n 40 | tee /tmp/badging.log
+          pkg_line=$(echo "$badging" | grep '^package:' | head -1)
+          sdk_line=$(echo "$badging" | grep '^sdkVersion:' | head -1)
+          tgt_line=$(echo "$badging" | grep '^targetSdkVersion:' | head -1)
+          lbl_line=$(echo "$badging" | grep "^application-label:" | head -1)
+          echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line"
+          echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'"
+          echo "$pkg_line" | grep -q "versionCode='257'"
+          echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-draft'"
+          echo "$lbl_line" | grep -q "WilyScout Opera"
+
+          cp "$APK" "out/$APK_NAME"
+          ( cd out && sha256sum "$APK_NAME" | tee SHA256SUMS.txt )
+          sha=$(awk '{print $1}' out/SHA256SUMS.txt)
+          size=$(stat -c%s "out/$APK_NAME")
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "size=$size" >> "$GITHUB_OUTPUT"
+          echo "::notice title=apk-ready::$APK_NAME size=$size sha256=$sha"
+
+      - name: "Upload CI APK artifact"
+        uses: actions/upload-artifact@v4
+        with:
+          name: wilyscout-opera-draft-apk
+          path: |
+            out/*.apk
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: "Upload build & test logs"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opera-draft-logs
+          path: |
+            /tmp/patch-status.txt
+            /tmp/stubcheck.log
+            /tmp/selftest.log
+            /tmp/opera-EU.log
+            /tmp/opera-AM.log
+            /tmp/opera-AS.log
+            /tmp/apk.log
+            /tmp/apksigner.log
+            /tmp/badging.log
+          if-no-files-found: ignore
+
+      - name: "Create or update unpublished Draft GitHub Release"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA256: ${{ steps.pack.outputs.sha256 }}
+          SIZE: ${{ steps.pack.outputs.size }}
+        run: |
+          set -euo pipefail
+          {
+            echo "**Черновая непубличная сборка** на базе точного кода \`v1.10.51.2\` (\`5e8949e5\` + \`stable51.2.patch\` + \`system-language.patch\`)."
+            echo
+            echo "### Что добавлено"
+            echo "- Отдельный выход **Opera VPN** для выбранных приложений (Android 10+ через \`getConnectionOwnerUid\`), без изменения основного выхода WARP и второго выхода Proton/WG."
+            echo "- Реализация на чистом Kotlin в \`:core\` (без Go-бинарника \`opera-proxy\`, без локального слушателя \`127.0.0.1\`, со строгой проверкой TLS-сертификатов)."
+            echo "- Транспорт по умолчанию — **через WARP** (есть переключатель «напрямую» в «Маршруты → Opera VPN»). Регионы: \`EU\` (по умолчанию), \`AM\`, \`AS\`."
+            echo "- Строгий режим (**fail-closed**): при запуске/сбое Opera пакеты назначенных приложений придерживаются и **не** возвращаются в WARP. Только TCP (IPv4/IPv6): QUIC (UDP 443) отклоняется (\`ICMP Port Unreachable\`), прочий UDP отбрасывается, DNS (порт 53) остаётся на WARP."
+            echo
+            echo "### Установка (рядом с обычным WilyScout)"
+            echo "| Поле | Значение |"
+            echo "|---|---|"
+            echo "| Файл | \`$APK_NAME\` |"
+            echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
+            echo "| Название | \`WilyScout Opera\` |"
+            echo "| Версия | \`1.10.51.2-opera-draft\` (\`versionCode 257\`) |"
+            echo "| minSdk / targetSdk | Android 8.0 (26) / 35 (выбор выхода по приложениям — Android 10+) |"
+            echo "| Размер | \`$SIZE\` байт |"
+            echo "| SHA-256 | \`$SHA256\` |"
+            echo
+            echo "Контрольные суммы — \`SHA256SUMS.txt\`. Собрано из коммита \`${GITHUB_SHA:0:7}\`, прогон: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "_Внимание: сборка проверена офлайн-тестами \`:cli:selftest\`, live-пробой \`CONNECT\` с Linux-раннера и верификацией APK; проверка на реальном устройстве Android ещё не выполнялась._"
+          } > notes.md
+
+          # Ищем именно существующий черновик по tag_name (или опубликованный, чтобы не перезаписать публичный).
+          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft == true) | .id" | head -1)
+          EXISTING_PUB=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft == false) | .id" | head -1)
+          if [ -n "$EXISTING_PUB" ]; then
+            echo "::error title=release::A published release already exists for tag $TAG — refusing to modify it"
+            exit 1
+          fi
+
+          if [ -n "$EXISTING_ID" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/$EXISTING_ID" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="WilyScout Opera 1.10.51.2-opera-draft" \
+              -F draft=true \
+              -F body=@notes.md > /tmp/release.json
+            # Удаляем старые ассеты с тем же именем перед загрузкой.
+            for asset_name in "$APK_NAME" "SHA256SUMS.txt"; do
+              aid=$(jq -r --arg n "$asset_name" '.assets[]? | select(.name == $n) | .id' /tmp/release.json)
+              if [ -n "$aid" ]; then
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/$aid"
+              fi
+            done
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="WilyScout Opera 1.10.51.2-opera-draft" \
+              -F draft=true \
+              -F body=@notes.md > /tmp/release.json
+          fi
+
+          RID=$(jq -r '.id' /tmp/release.json)
+          UPLOAD_URL="https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RID}/assets"
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary "@out/$APK_NAME" \
+            "${UPLOAD_URL}?name=${APK_NAME}" > /dev/null
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: text/plain; charset=utf-8" \
+            --data-binary "@out/SHA256SUMS.txt" \
+            "${UPLOAD_URL}?name=SHA256SUMS.txt" > /dev/null
+
+          # Проверяем, что релиз действительно остался черновиком (draft == true).
+          FINAL=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RID}")
+          IS_DRAFT=$(echo "$FINAL" | jq -r '.draft')
+          HTML_URL=$(echo "$FINAL" | jq -r '.html_url')
+          ASSETS=$(echo "$FINAL" | jq -r '[.assets[].name] | join(", ")')
+          echo "::notice title=draft-release::id=$RID draft=$IS_DRAFT url=$HTML_URL assets=$ASSETS"
+          [ "$IS_DRAFT" = "true" ] || { echo "::error title=release::Release is NOT a draft!"; exit 1; }
+
+      - name: "Diagnostics on failure"
+        if: failure()
+        run: |
+          for f in /tmp/stubcheck.log /tmp/selftest.log /tmp/opera-EU.log /tmp/opera-AM.log /tmp/opera-AS.log /tmp/apk.log; do
+            [ -f "$f" ] || continue
+            echo "===== $f ====="
+            tail -n 80 "$f" || true
+            grep -nE '^(e: |e:  )|^> Task .*FAILED|FAILED|error:|Exception|Caused by|✗' "$f" | head -25 | while IFS= read -r line; do
+              echo "::error title=$(basename "$f")::${line:0:190}"
+            done
+          done
