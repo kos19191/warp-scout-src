@@ -5820,7 +5820,7 @@ index 0cf3393..2bbbaa2 100644
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 new file mode 100644
-index 0000000..1b15801
+index 0000000..3d870e4
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 @@ -0,0 +1,893 @@
@@ -6415,7 +6415,7 @@ index 0000000..1b15801
 +        val out2 = LinkedBlockingQueue<ByteArray>()
 +        val tun2 = object : OutputStream() {
 +            override fun write(b: Int) {}
-+            override fun write(b: Int, off: Int, len: Int) { out2.add(b.copyOfRange(off, off + len)) }
++            override fun write(b: ByteArray, off: Int, len: Int) { out2.add(b.copyOfRange(off, off + len)) }
 +        }
 +        val targets2 = LinkedBlockingQueue<String>()
 +        val relayNoV6 = OperaTcpRelay(
@@ -6493,7 +6493,7 @@ index 0000000..1b15801
 +        val ht = Thread({
 +            runCatching {
 +                httpSrv.accept().use { s ->
-+                    httpSaw.set(readRawHeaders(s.getInputStream()))
++                    httpSaw.set(readRawHeaders(s.getInputStream()).joinToString("\n"))
 +                    s.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\nOK".toByteArray())
 +                    s.getOutputStream().flush()
 +                }
