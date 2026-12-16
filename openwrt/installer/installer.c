@@ -538,6 +538,24 @@ int main(void)
              "  opkg update\n"
              "  opkg install \"/tmp/$N\"\n"
              "fi\n"
+             /* пункт меню LuCI требует luci-lua-runtime (ошибка не фатальна) */
+             "if command -v apk >/dev/null 2>&1; then\n"
+             "  apk add luci-lua-runtime >/dev/null 2>&1 || \\\n"
+             "    echo 'ВНИМАНИЕ: luci-lua-runtime не установился - пункт меню LuCI не появится, поставьте его в разделе Software.'\n"
+             "else\n"
+             "  (opkg update >/dev/null 2>&1 && opkg install luci-lua-runtime >/dev/null 2>&1) || \\\n"
+             "    echo 'ВНИМАНИЕ: luci-lua-runtime не установился - пункт меню LuCI не появится, поставьте его в разделе Software.'\n"
+             "fi\n"
+             /* LuCI: сброс кеша меню + перезапуск веб-сервера */
+             "rm -f /tmp/luci-indexcache* 2>/dev/null || true\n"
+             "rm -rf /tmp/luci-modulecache 2>/dev/null || true\n"
+             "if [ -x /etc/init.d/uhttpd ]; then /etc/init.d/uhttpd restart >/dev/null 2>&1 || true; fi\n"
+             /* настройки под сценарий «всё через LuCI» */
+             "if [ -f /etc/config/wilyscout ]; then\n"
+             "  uci -q set wilyscout.main.panel_bind='127.0.0.1'\n"
+             "  uci -q set wilyscout.main.dry_run='0'\n"
+             "  uci -q commit wilyscout\n"
+             "fi\n"
              "/etc/init.d/wilyscout enable\n"
              "/etc/init.d/wilyscout stop >/dev/null 2>&1 || true\n"
              "/etc/init.d/wilyscout start\n"
@@ -590,6 +608,10 @@ int main(void)
     printf("  2. Нажмите «Подключить» — подбор точек и туннель.\n");
     printf("  3. По умолчанию трафик не трогается, пока вы сами не\n");
     printf("     подключите. Автозапуск — в Настройках панели.\n");
+    printf("\nУстановлено автоматически: пакет, luci-lua-runtime (меню),\n");
+    printf("сброс кеша LuCI, панель закрыта на 127.0.0.1 (вход через LuCI).\n");
+    printf("Если пункта «WilyScout» нет — откройте Software и доустановите\n");
+    printf("luci-lua-runtime, затем обновите страницу.\n");
     printf("\nЕсли панель не открывается: ssh root@%s, затем logread -e wilyscoutd\n",
            g_ip);
     wait_key();
