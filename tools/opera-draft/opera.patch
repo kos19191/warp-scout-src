@@ -125,7 +125,7 @@ index 5a3b19b..7fd504a 100644
  
      /** Name a profile by its endpoint when one isn't supplied. */
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index d701d54..9b44402 100644
+index d701d54..06d979c 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -20,6 +20,7 @@ import com.google.android.material.button.MaterialButton
@@ -390,18 +390,13 @@ index d701d54..9b44402 100644
              }
              // Подбор мог пройти в фоне — список «Доступность» показываем свежим (с 1.10.49-beta5 он
              // на вкладке «Обход», раньше был в «Журнале»).
-@@ -1728,13 +1807,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
-      * раскрытым, как в разметке: спрятать выбор приложений хуже, чем показать его.
-      */
+@@ -1730,11 +1809,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private fun setupAppsListFold() {
--        val fold = SettingsAccordion(prefs) { open ->
--            getString(if (open) R.string.group_expanded else R.string.group_collapsed)
--        }
-+        val fold = SettingsAccordion(
-+            prefs = prefs,
-+            stateText = { open -> getString(if (open) R.string.group_expanded else R.string.group_collapsed) },
-+            onToggle = { key, open -> if (key == GROUP_APPS_LIST && open && appsListDirty) rebuildAppsList() },
-+        )
+         val fold = SettingsAccordion(prefs) { open ->
+             getString(if (open) R.string.group_expanded else R.string.group_collapsed)
++        }.apply {
++            onToggle = { key, open -> if (key == GROUP_APPS_LIST && open && appsListDirty) rebuildAppsList() }
+         }
          runCatching {
              binding.appsListBody.visibility = View.VISIBLE
              fold.add(GROUP_APPS_LIST, requireNotNull(binding.root.findViewWithTag<View>("routeAppsHead")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsBody")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsArrow")))
@@ -1487,18 +1482,19 @@ index 262ab15..199df19 100644
      }
  
 diff --git a/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt b/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt
-index d7f9a9a..3ee1ca7 100644
+index d7f9a9a..b080ef6 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt
-@@ -16,6 +16,7 @@ import android.view.View
- class SettingsAccordion(
-     private val prefs: Prefs,
+@@ -18,6 +18,8 @@ class SettingsAccordion(
      private val stateText: (open: Boolean) -> String,
-+    private val onToggle: ((key: String, open: Boolean) -> Unit)? = null,
  ) {
  
++    var onToggle: ((key: String, open: Boolean) -> Unit)? = null
++
      private class Group(val key: String, val head: View, val body: View, val arrow: View)
-@@ -63,7 +64,10 @@ class SettingsAccordion(
+ 
+     private val groups = LinkedHashMap<String, Group>()
+@@ -63,7 +65,10 @@ class SettingsAccordion(
          val now = prefs.settingsOpen
          val next = if (open) now + key else now - key
          if (next != now) prefs.settingsOpen = next
