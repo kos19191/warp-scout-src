@@ -130,18 +130,19 @@ jobs:
             echo "=== opera-probe --region $reg --bundled-ca-only ==="
             extra=""
             [ "$reg" = "EU" ] && extra="--probe-ip 77.111.247.19,77.111.247.80"
-            [ "$reg" = "AM" ] && extra="--check-host www.google.com,2606:4700:4700::1111"
+            [ "$reg" = "AM" ] && extra="--check-host www.google.com,149.154.166.121:443,149.154.167.41:5222,149.154.166.121:80,cdn4.telesco.pe:443,2606:4700:4700::1111"
             if timeout 60 ./gradlew --no-daemon --max-workers=2 -q :cli:run --args="opera-probe --region $reg --bundled-ca-only $extra" > "/tmp/opera-$reg.log" 2>&1; then
               cat "/tmp/opera-$reg.log"
               summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered|check-host|probe-ip|jwtCountry)' "/tmp/opera-$reg.log" | sed -E 's/discovered ([0-9]+) proxies for ([A-Z]+): ([^)]+\), [^)]+\)).*/discovered \1 for \2: \3.../' | tr '\n' ' ')
-              echo "::notice title=opera-probe-$reg::${summary:0:650}"
+              echo "::notice title=opera-probe-$reg::${summary:0:950}"
               if [ "$reg" = "EU" ]; then
                 eu_ip=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "/tmp/opera-EU.log" | awk 'NR==1{print}' || true)
                 if [ -n "$eu_ip" ]; then
                   eu_cert=$(openssl s_client -connect "${eu_ip}:443" -servername eu0.sec-tunnel.com </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer 2>/dev/null | tr '\n' ' ' || true)
                   eu_nosni=$(openssl s_client -connect "${eu_ip}:443" -noservername </dev/null 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | tr '\n' ' ' || true)
                   eu_fake=$(openssl s_client -connect "${eu_ip}:443" -servername max.ru </dev/null 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | tr '\n' ' ' || true)
-                  echo "::notice title=opera-eu-cert::$eu_ip | sni=${eu_cert:0:120} | nosni=${eu_nosni:0:60} | fake_max=${eu_fake:0:60}"
+                  eu_alpn=$(openssl s_client -connect "${eu_ip}:443" -servername eu0.sec-tunnel.com -alpn h2,http/1.1 </dev/null 2>/dev/null | grep -m1 'ALPN' | tr -d '\r' || true)
+                  echo "::notice title=opera-eu-cert::$eu_ip | sni=${eu_cert:0:120} | nosni=${eu_nosni:0:60} | fake_max=${eu_fake:0:60} | ${eu_alpn:0:40}"
                 fi
               fi
               pass=$((pass + 1))
