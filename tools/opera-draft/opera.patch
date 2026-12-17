@@ -6662,10 +6662,10 @@ index 0000000..3b4f8f5
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/opera/OperaTcpRelay.kt b/core/src/main/kotlin/dev/warpscout/core/opera/OperaTcpRelay.kt
 new file mode 100644
-index 0000000..a650016
+index 0000000..b0b73e0
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/opera/OperaTcpRelay.kt
-@@ -0,0 +1,1437 @@
+@@ -0,0 +1,1428 @@
 +package dev.warpscout.core.opera
 +
 +import dev.warpscout.core.dpi.ByteRing
@@ -6726,7 +6726,7 @@ index 0000000..a650016
 +    private var proxyIndex = 0
 +    private var consecutiveFails = 0
 +    private val failed500Hosts = LinkedHashSet<String>()
-+    private val bad502Proxies = HashSet<String>()
++    private val bad502Indices = HashSet<Int>()
 +    private var tcpFailWaveAtMs = 0L
 +    private var tcpWrapCount = 0
 +    private val authSignaled = AtomicBoolean(false)
@@ -6787,7 +6787,7 @@ index 0000000..a650016
 +            } else 0
 +            consecutiveFails = 0
 +            failed500Hosts.clear()
-+            bad502Proxies.clear()
++            bad502Indices.clear()
 +            tcpFailWaveAtMs = 0L
 +            tcpWrapCount = 0
 +            authSignaled.set(false)
@@ -6834,8 +6834,7 @@ index 0000000..a650016
 +                    for (step in 0 until n - 1) {
 +                        val cand = (curIdx + startOffset + step) % n
 +                        if (cand == curIdx) continue
-+                        val cp = s.proxies[cand]
-+                        if ("${cp.ip}:${cp.port}" !in bad502Proxies) {
++                        if (cand !in bad502Indices) {
 +                            pickIdx = cand
 +                            break
 +                        }
@@ -6951,8 +6950,7 @@ index 0000000..a650016
 +                if (pick.isAlternate) {
 +                    if (e.statusCode == 502) {
 +                        val added = synchronized(lock) {
-+                            sessionRef.get() === pick.session &&
-+                                bad502Proxies.add("${pick.proxy.ip}:${pick.proxy.port}")
++                            sessionRef.get() === pick.session && bad502Indices.add(pick.idx)
 +                        }
 +                        if (added) runCatching { onProxy502?.invoke(pick.session, pick.proxy) }
 +                        if (attempt + 1 < attempts) continue
@@ -7043,7 +7041,7 @@ index 0000000..a650016
 +            }
 +            if (tripped) {
 +                val curProxy = session.proxies[proxyIndex]
-+                if (is502 && bad502Proxies.add("${curProxy.ip}:${curProxy.port}")) {
++                if (is502 && bad502Indices.add(proxyIndex)) {
 +                    marked502 = curProxy
 +                }
 +                consecutiveFails = 0
@@ -7052,8 +7050,7 @@ index 0000000..a650016
 +                val n = session.proxies.size
 +                var nextIdx = -1
 +                for (i in proxyIndex + 1 until n) {
-+                    val p = session.proxies[i]
-+                    if ("${p.ip}:${p.port}" !in bad502Proxies) {
++                    if (i !in bad502Indices) {
 +                        nextIdx = i
 +                        break
 +                    }
@@ -7065,10 +7062,7 @@ index 0000000..a650016
 +                    // HTTP 500 proves the Opera proxy itself completed TLS and answered HTTP
 +                    // (e.g. Google telemetry / IPv6-only targets failing on Opera's side); wrap
 +                    // around and keep the tunnel alive instead of falsely pausing all apps.
-+                    val firstGood = (0 until n).firstOrNull {
-+                        val p = session.proxies[it]
-+                        "${p.ip}:${p.port}" !in bad502Proxies
-+                    }
++                    val firstGood = (0 until n).firstOrNull { it !in bad502Indices }
 +                    if (firstGood != null) {
 +                        switchedTo = if (firstGood != proxyIndex) session.proxies[firstGood] else null
 +                        proxyIndex = firstGood
@@ -7078,10 +7072,7 @@ index 0000000..a650016
 +                        exhausted = true
 +                    }
 +                } else if (isTcpConnect && tcpWrapCount < maxTcpWraps) {
-+                    val firstGood = (0 until n).firstOrNull {
-+                        val p = session.proxies[it]
-+                        "${p.ip}:${p.port}" !in bad502Proxies
-+                    }
++                    val firstGood = (0 until n).firstOrNull { it !in bad502Indices }
 +                    if (firstGood != null) {
 +                        tcpWrapCount++
 +                        switchedTo = if (firstGood != proxyIndex) session.proxies[firstGood] else null
