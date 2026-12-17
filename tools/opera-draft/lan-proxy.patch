@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 1b3fd51..9879b52 100644
+index 1b3fd51..ce58f8d 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -16,8 +16,8 @@ android {
@@ -8,7 +8,7 @@ index 1b3fd51..9879b52 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 265
 -        versionName = "1.10.51.2-opera-draft"
-+        versionCode = 267
++        versionCode = 268
 +        versionName = "1.10.51.2-opera-lan-draft"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
@@ -18,7 +18,7 @@ index 1b3fd51..9879b52 100644
              "String",
              "BUILD_REV",
 -            "\"" + ("opera512draft9") + "\""
-+            "\"" + ("opera512lan2") + "\""
++            "\"" + ("opera512lan3") + "\""
          )
          // Бета задаётся betaChannel независимо от versionName. Ставится отдельным приложением рядом с
          // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
@@ -812,7 +812,7 @@ index 0000000..dd727e0
 +    }
 +}
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index 06d979c..c25ec79 100644
+index 06d979c..9397934 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -450,6 +450,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -833,7 +833,71 @@ index 06d979c..c25ec79 100644
          screenResumed = true
          // Экран достроен: дальше выбор вкладки — действие человека, разделы сворачиваются как обычно.
          suppressAccordionClose = false
-@@ -4153,6 +4157,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -755,7 +759,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         // До профилей был один secondConf. Переносим его в соответствующий слот, не теряя Proton,
+         // и восстанавливаем выбранный слот при следующем запуске.
+         val activeSecondConf = prefs.secondConf
+-        if (activeSecondConf.isNotBlank()) {
++        if (prefs.secondProfile == Prefs.SECOND_PROFILE_OPERA) {
++            // Профиль второго выхода Opera VPN: не перезаписываем его сохранённым WireGuard-конфигом.
++            if (prefs.secondExitOn && !prefs.operaEnabled) prefs.operaEnabled = true
++        } else if (activeSecondConf.isNotBlank()) {
+             if (ProtonFree.isProton(activeSecondConf)) {
+                 if (prefs.secondProtonConf.isBlank()) prefs.secondProtonConf = activeSecondConf
+                 prefs.secondProfile = 1
+@@ -768,6 +775,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             if (savedProfile.isNotBlank()) prefs.secondConf = savedProfile
+         }
+         if (prefs.primaryProton) {
++            prefs.primaryOpera = false
+             val proton = prefs.secondProtonConf
+             if (ProtonFree.isProton(proton) && runCatching { WgConf.toWarpConfig("Proton", proton) != null }.getOrDefault(false)) {
+                 prefs.secondProfile = 1
+@@ -777,6 +785,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             } else {
+                 prefs.primaryProton = false
+             }
++        } else if (prefs.primaryOpera && !prefs.operaEnabled) {
++            prefs.operaEnabled = true
+         }
+         binding.editSecondConf.setText(prefs.secondConf)
+         binding.editSecondDomains.setText(prefs.secondDomains)
+@@ -832,14 +842,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         prefs.exportAllowedIps = binding.root.findViewWithTag<com.google.android.material.checkbox.MaterialCheckBox>("checkExportAllowedIps")?.isChecked ?: prefs.exportAllowedIps
+         prefs.routesMode = routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition)
+         prefs.secondExitOn = binding.switchSecondExit.isChecked
+-        prefs.secondConf = binding.editSecondConf.text?.toString()?.trim().orEmpty()
+-        if (prefs.secondProfile == 1) {
+-            prefs.secondProtonConf = prefs.secondConf
+-        } else {
+-            prefs.secondOwnConf = prefs.secondConf
+-            if (prefs.secondConf.isNotBlank() && !ProtonFree.isProton(prefs.secondConf)) {
+-                runCatching { WgConf.toWarpConfig("Свой выход", prefs.secondConf) }.getOrNull()
+-                    ?.let { CustomExitConfigs.add(this, it.endpoint.render(), prefs.secondConf) }
++        if (prefs.secondProfile != Prefs.SECOND_PROFILE_OPERA) {
++            prefs.secondConf = binding.editSecondConf.text?.toString()?.trim().orEmpty()
++            if (prefs.secondProfile == 1) {
++                prefs.secondProtonConf = prefs.secondConf
++            } else {
++                prefs.secondOwnConf = prefs.secondConf
++                if (prefs.secondConf.isNotBlank() && !ProtonFree.isProton(prefs.secondConf)) {
++                    runCatching { WgConf.toWarpConfig("Свой выход", prefs.secondConf) }.getOrNull()
++                        ?.let { CustomExitConfigs.add(this, it.endpoint.render(), prefs.secondConf) }
++                }
+             }
+         }
+         prefs.secondDomains = binding.editSecondDomains.text?.toString()?.trim().orEmpty()
+@@ -1817,6 +1829,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             fold.add(GROUP_APPS_LIST, requireNotNull(binding.root.findViewWithTag<View>("routeAppsHead")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsBody")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsArrow")))
+             fold.add(GROUP_ROUTES_SECOND_EXIT, binding.bypassSecondHead, binding.bypassSecondBody, binding.bypassSecondArrow)
+             fold.add(GROUP_ROUTES_OPERA, operaUi.operaHead, operaUi.operaBody, operaUi.operaArrow)
++            if (prefs.primaryOpera || prefs.isSecondOpera) {
++                fold.open(GROUP_ROUTES_OPERA)
++            }
+             // Список приложений начинается свёрнутым, как и «Второй выход» (1.10.51-beta4-10.17):
+             // раньше он держался раскрытым с прошлого захода, и вкладка открывалась сразу длинной.
+             fold.close(GROUP_APPS_LIST)
+@@ -4153,6 +4168,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.btnTunnel.setText(if (tunnel.isUp) R.string.btn_tunnel_off else R.string.btn_tunnel_on)
          val found = error == null && result?.best != null
          val target = result?.best?.endpoint?.render().orEmpty()
@@ -845,7 +909,7 @@ index 06d979c..c25ec79 100644
          when {
              // Подбор уже поднял туннель сам (авто-применение). Переключатель на поднятом
              // туннеле его ВЫКЛЮЧАЕТ — раньше «подобрать и подключиться» так и гасило только что
-@@ -4165,6 +4174,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4165,6 +4185,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              // До подбора туннель работал — возвращаем его при любом исходе: ошибка, отмена,
              // «живых точек нет». Раньше в этих случаях человек оставался без туннеля.
              tunnelWasUp && !tunnel.isUp -> runCatching { restoreTunnelAfterScan(found, target) }
@@ -857,7 +921,40 @@ index 06d979c..c25ec79 100644
              connect && error == null && result != null -> banner(getString(R.string.scan_no_point))
          }
          // Первый успешный подбор автоматически настраивает безаккаунтный Proton только после
-@@ -5150,7 +5164,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4377,6 +4402,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         binding.switchSecondExit.setOnCheckedChangeListener { _, isChecked ->
+             if (isChecked == prefs.secondExitOn) return@setOnCheckedChangeListener
+             prefs.secondExitOn = isChecked
++            if (isChecked && prefs.secondProfile == Prefs.SECOND_PROFILE_OPERA && !prefs.operaEnabled) {
++                prefs.operaEnabled = true
++                operaUi.switchOperaEnabled.isChecked = true
++            }
+             updateSecondState()
+             markSettingsDirty(getString(R.string.dirty_second_exit))
+         }
+@@ -4423,9 +4452,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         binding.root.findViewWithTag<View>("btnSecondOwnProfile")?.setOnClickListener {
+             selectSecondProfile(0)
+         }
++        binding.root.findViewWithTag<View>("btnSecondOpera")?.setOnClickListener {
++            selectSecondOpera()
++        }
+         binding.root.findViewWithTag<View>("btnPrimaryWarp")?.setOnClickListener { setPrimaryProton(false) }
+         binding.root.findViewWithTag<View>("btnPrimaryProton")?.setOnClickListener { setPrimaryProton(true) }
+         binding.root.findViewWithTag<View>("btnPrimaryOwn")?.setOnClickListener { setPrimaryOwn() }
++        binding.root.findViewWithTag<View>("btnPrimaryOpera")?.setOnClickListener { setPrimaryOpera() }
+         binding.root.findViewWithTag<View>("btnSecondWarp")?.setOnClickListener { selectSecondWarp() }
+         // Конфиг второго выхода вставляют копипастом: пока он не разобран, включённый
+         // переключатель ничего не значит. Поэтому состояние пересчитываем сразу, а не
+@@ -4448,6 +4481,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                     return@doAfterTextChanged
+                 }
+             }
++            if (prefs.secondProfile == Prefs.SECOND_PROFILE_OPERA) return@doAfterTextChanged
+             prefs.secondConf = raw
+             if (prefs.secondProfile == 1) prefs.secondProtonConf = raw else prefs.secondOwnConf = raw
+             refreshSecondProfileChoices()
+@@ -5150,7 +5184,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          resetStalePin(result, best)
          binding.textBest.text = best?.let {
              getString(R.string.best_endpoint, it.endpoint.render(), it.junk.name, result.report.best?.score ?: 0)
@@ -871,7 +968,7 @@ index 06d979c..c25ec79 100644
          binding.textKeys.text = getString(R.string.keys_source, result.accountSource)
          setConfigPreview(
              exportConfig()?.let { runCatching { ConfigComposer.render(it, prefs) }.getOrNull() }
-@@ -5209,6 +5228,139 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5209,6 +5248,139 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       */
      private var operaStatusListener: ((TunnelStatus) -> Unit)? = null
  
@@ -1011,7 +1108,444 @@ index 06d979c..c25ec79 100644
      private fun setupOpera() {
          val codes = dev.warpscout.core.opera.OperaApi.REGIONS
          val labels = listOf(
-@@ -7136,8 +7288,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5250,11 +5422,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             if (checked == prefs.operaEnabled) return@setOnCheckedChangeListener
+             prefs.operaEnabled = checked
+             TunnelDebug.stage("Opera VPN: " + if (checked) "включён" else "выключен")
++            if (!checked) {
++                var roleChanged = false
++                if (prefs.primaryOpera) {
++                    prefs.primaryOpera = false
++                    roleChanged = true
++                }
++                if (prefs.secondProfile == Prefs.SECOND_PROFILE_OPERA && prefs.secondExitOn) {
++                    prefs.secondExitOn = false
++                    binding.switchSecondExit.isChecked = false
++                    roleChanged = true
++                }
++                if (roleChanged) refreshRoutesState()
++            }
+             runCatching {
+                 rebuildAppsList()
+                 updateAppsState()
+                 refreshEmbeddedTunnelingPanel()
+             }
++            updateSecondState()
+             updateOperaState()
+             markSettingsDirty(getString(R.string.dirty_opera))
+         }
+@@ -5265,6 +5451,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 if (code == prefs.operaRegion) return
+                 prefs.operaRegion = code
+                 TunnelDebug.stage("Opera VPN: регион — $code")
++                if (prefs.primaryOpera || prefs.isSecondOpera) updateSecondState()
+                 updateOperaState()
+                 markSettingsDirty(getString(R.string.dirty_opera))
+             }
+@@ -5276,6 +5463,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             if (checked == prefs.operaViaWarp) return@setOnCheckedChangeListener
+             prefs.operaViaWarp = checked
+             TunnelDebug.stage("Opera VPN: транспорт — " + if (checked) "через WARP" else "напрямую")
++            if (prefs.primaryOpera || prefs.isSecondOpera) updateSecondState()
+             updateOperaState()
+             markSettingsDirty(getString(R.string.dirty_opera))
+         }
+@@ -5295,6 +5483,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         val listener: (TunnelStatus) -> Unit = {
+             runOnUiThread {
+                 updateOperaState()
++                if (uiReady() && (prefs.primaryOpera || prefs.isSecondOpera)) {
++                    updateSecondState()
++                }
+                 if (uiReady() && TunnelStatusBus.death != TunnelStatusBus.DEATH_NONE) {
+                     runCatching {
+                         updateConnStatus()
+@@ -5325,9 +5516,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             operaUi.editOperaProxy.isEnabled = enabled
+             val snap = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+             val up = tunnel.supported && tunnel.isUp
++            val isPrimaryOpera = prefs.primaryOpera && enabled
++            val isSecondOpera = prefs.isSecondOpera
+             val (text, colorRes) = when {
+                 !enabled -> getString(R.string.opera_state_off) to R.color.state_off
+-                !supported -> getString(R.string.opera_state_unsupported) to R.color.state_off
++                !supported && !isPrimaryOpera && !isSecondOpera -> getString(R.string.opera_state_unsupported) to R.color.state_off
+                 snap?.opera == TunnelStatus.OPERA_STARTING -> getString(R.string.opera_state_starting, region, viaLabel) to R.color.state_off
+                 snap?.opera == TunnelStatus.OPERA_UP -> getString(
+                     R.string.opera_state_up,
+@@ -5343,6 +5536,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                     R.string.opera_state_failed,
+                     snap.operaError.ifBlank { "ошибка подключения" },
+                 ) to R.color.state_error
++                isPrimaryOpera && !up -> getString(R.string.opera_state_waiting_primary, region, viaLabel) to R.color.state_off
++                isSecondOpera && !up -> getString(R.string.opera_state_waiting_second, region, viaLabel) to R.color.state_off
++                isPrimaryOpera || isSecondOpera -> getString(R.string.opera_state_starting, region, viaLabel) to R.color.state_off
+                 apps.isEmpty() -> getString(R.string.opera_state_idle) to R.color.state_off
+                 !up -> getString(R.string.opera_state_waiting_tunnel, apps.size, region, viaLabel) to R.color.state_off
+                 else -> getString(R.string.opera_state_starting, region, viaLabel) to R.color.state_off
+@@ -5378,7 +5574,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+ 
+     /** «Proton VPN Free: сервер выбирается сам…» и на каком сервере второй выход сейчас. */
+     private fun renderSecondProton(up: Boolean, snap: TunnelStatus?) {
+-        val proton = prefs.secondExitOn && ProtonFree.isProton(prefs.secondConf)
++        val proton = prefs.secondExitOn && !prefs.primaryOpera && !prefs.isSecondOpera && ProtonFree.isProton(prefs.secondConf)
+         binding.panelSecondProton.visibility = if (proton) View.VISIBLE else View.GONE
+         if (!proton) return
+         val servers = SecondProton.servers(this)
+@@ -5489,16 +5685,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             return
+         }
+         val conf = prefs.secondConf
++        val operaSecond = prefs.isSecondOpera
+         when {
+             !prefs.secondExitOn -> {
+                 secondDone(getString(R.string.second_res_off), RES_FAIL)
+                 return
+             }
+-            conf.isBlank() -> {
++            !operaSecond && conf.isBlank() -> {
+                 secondDone(getString(R.string.second_need_conf), RES_FAIL)
+                 return
+             }
+-            runCatching { WgConf.toWarpConfig("второй выход", conf) }.getOrNull() == null -> {
++            !operaSecond && runCatching { WgConf.toWarpConfig("второй выход", conf) }.getOrNull() == null -> {
+                 secondDone(getString(R.string.second_bad_conf), RES_FAIL)
+                 return
+             }
+@@ -5587,9 +5784,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             return
+         }
+         val snap = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+-        when (snap?.second) {
+-            TunnelStatus.SECOND_UP -> runSecondCheck(fromButton = true)
+-            TunnelStatus.SECOND_STARTING -> {
++        val ready = if (prefs.isSecondOpera) snap?.opera == TunnelStatus.OPERA_UP else snap?.second == TunnelStatus.SECOND_UP
++        val starting = if (prefs.isSecondOpera) snap?.opera == TunnelStatus.OPERA_STARTING else snap?.second == TunnelStatus.SECOND_STARTING
++        val failed = if (prefs.isSecondOpera) snap?.opera == TunnelStatus.OPERA_FAILED else snap?.second == TunnelStatus.SECOND_FAILED
++        when {
++            ready -> runSecondCheck(fromButton = true)
++            starting -> {
+                 if (attempt < 10) {
+                     secondProgress(getString(R.string.second_step_wait_up))
+                     tunnelHandler.postDelayed({ runCatching { waitSecondThenCheck(attempt + 1) } }, 2_000L)
+@@ -5597,7 +5797,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                     finishSecond(secondBuilt + "\n" + getString(R.string.second_res_still_starting), RES_WARN)
+                 }
+             }
+-            TunnelStatus.SECOND_FAILED -> {
++            failed -> {
+                 secondWantReconnect = true
+                 finishSecond(secondBuilt + "\n" + getString(R.string.second_res_failed), RES_FAIL)
+             }
+@@ -5662,7 +5862,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+      * [fromButton] — проверка — последний шаг кнопки: итог дописывается к уже сделанному.
+      */
+     private fun runSecondCheck(fromButton: Boolean = false) {
+-        if (!prefs.secondExitOn || prefs.secondConf.isBlank()) {
++        if (!prefs.secondExitOn || (!prefs.isSecondOpera && prefs.secondConf.isBlank())) {
+             if (fromButton) finishSecond(secondBuilt, RES_INFO)
+             return
+         }
+@@ -5682,7 +5882,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         // Второй выход в этой сессии не работает — запрос ушёл бы через WARP, и «выход: RU»
+         // приписался бы своему серверу. Не проверяем: состояние и так видно в строке выше.
+         val snap = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+-        if (snap?.second != TunnelStatus.SECOND_UP) {
++        val upNow = if (prefs.isSecondOpera) snap?.opera == TunnelStatus.OPERA_UP else snap?.second == TunnelStatus.SECOND_UP
++        if (!upNow) {
+             updateSecondState()
+             if (fromButton) finishSecond(secondBuilt + "\n" + getString(R.string.second_res_failed), RES_FAIL)
+             return
+@@ -5739,16 +5940,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+      * когда он поднимется (и только если второй выход в нём заработал).
+      */
+     private fun scheduleSecondCheck(attempt: Int = 0) {
+-        if (!prefs.secondExitOn || prefs.secondConf.isBlank()) return
++        if (prefs.primaryProton || prefs.primaryOpera || !prefs.secondExitOn ||
++            (!prefs.isSecondOpera && prefs.secondConf.isBlank())
++        ) return
+         if (attempt == 0 && !(tunnel.supported && (tunnel.isUp || tunnel.active))) return
+         tunnelHandler.postDelayed({
+             runCatching {
+                 if (isFinishing || isDestroyed) return@runCatching
+                 val snap = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+                 val up = tunnel.supported && tunnel.isUp
++                val secondUp = if (prefs.isSecondOpera) snap?.opera == TunnelStatus.OPERA_UP else snap?.second == TunnelStatus.SECOND_UP
++                val secondFailed = if (prefs.isSecondOpera) snap?.opera == TunnelStatus.OPERA_FAILED else snap?.second == TunnelStatus.SECOND_FAILED
+                 when {
+-                    up && snap?.second == TunnelStatus.SECOND_UP -> runSecondCheck()
+-                    up && snap?.second == TunnelStatus.SECOND_FAILED -> {
++                    up && secondUp -> runSecondCheck()
++                    up && secondFailed -> {
+                         updateSecondState()
+                         secondDone(getString(R.string.second_res_failed), RES_FAIL)
+                     }
+@@ -5777,7 +5982,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         if (secondRefreshRunning || preparingRoutes) return
+         // Не собралось (DoH молчит) — следующая попытка не раньше чем через полчаса.
+         if (System.currentTimeMillis() - secondRefreshTriedAt < 30 * 60_000L) return
+-        if (prefs.primaryProton || !prefs.secondExitOn || prefs.secondConf.isBlank() || prefs.secondCidrs.isBlank()) return
++        if (prefs.primaryProton || prefs.primaryOpera || !prefs.secondExitOn ||
++            (!prefs.isSecondOpera && prefs.secondConf.isBlank()) || prefs.secondCidrs.isBlank()
++        ) return
+         // Правила сборки поменялись (1.10.35 — поддомены ChatGPT, Claude, Gemini; 1.10.38 — Grok) —
+         // собираем сразу, не дожидаясь суток: иначе после обновления вход в ChatGPT (а теперь и Grok)
+         // ещё сутки шёл бы через WARP.
+@@ -5800,12 +6007,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         }.apply { isDaemon = true; name = "warpscout-second-daily" }.start()
+     }
+ 
+-    /** Показать две отдельные сохранённые конфигурации и отметить активный выход. */
++    /** Показать отдельные сохранённые профили и отметить активный выход. */
+     private fun refreshSecondProfileChoices() {
+         if (!::binding.isInitialized) return
+         val own = prefs.secondOwnConf.isNotBlank()
+         val proton = prefs.secondProtonConf.isNotBlank()
+-        // Три варианта видны всегда: «WARP» полезен и когда своих профилей ещё нет.
++        // Четыре варианта видны всегда: «WARP» и «Opera VPN» доступны без WireGuard-конфига.
+         binding.root.findViewWithTag<View>("secondProfileChoices")?.visibility = View.VISIBLE
+         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondWarp")?.let {
+             // «WARP» — отдельного второго выхода нет: всё идёт через основной выход.
+@@ -5814,19 +6021,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         }
+         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondOwnProfile")?.let {
+             it.isEnabled = own
+-            it.isChecked = prefs.secondExitOn && prefs.secondProfile == 0 && own
++            it.isChecked = prefs.secondExitOn && prefs.secondProfile == Prefs.SECOND_PROFILE_OWN && own
+         }
+         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondProtonProfile")?.let {
+             it.isEnabled = proton
+-            it.isChecked = prefs.secondExitOn && prefs.secondProfile == 1 && proton
++            it.isChecked = prefs.secondExitOn && prefs.secondProfile == Prefs.SECOND_PROFILE_PROTON && proton
++        }
++        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondOpera")?.let {
++            it.isEnabled = true
++            it.isChecked = prefs.secondExitOn && prefs.secondProfile == Prefs.SECOND_PROFILE_OPERA
+         }
+     }
+ 
+     private fun refreshPrimaryExitControls() {
+         if (!::binding.isInitialized) return
++        val isPrimaryOpera = prefs.primaryOpera && !prefs.primaryProton
++        val primaryOverride = prefs.primaryProton || isPrimaryOpera
++        val viaLabel = getString(if (prefs.operaViaWarp) R.string.opera_via_label_warp else R.string.opera_via_label_direct)
+         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryWarp")?.let {
+             it.isEnabled = true
+-            it.isChecked = !prefs.primaryProton
++            it.isChecked = !primaryOverride
+         }
+         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryProton")?.let {
+             it.isEnabled = Build.VERSION.SDK_INT >= 29 && ProtonFree.isProton(prefs.secondProtonConf) &&
+@@ -5837,20 +6051,31 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             it.isEnabled = runCatching { WgConf.toWarpConfig("свой", prefs.secondOwnConf) != null }.getOrDefault(false)
+             it.isChecked = prefs.primaryProton && prefs.primaryOwn
+         }
++        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryOpera")?.let {
++            it.isEnabled = true
++            it.isChecked = isPrimaryOpera
++        }
+         binding.root.findViewWithTag<android.widget.TextView>("primaryExitNote")?.let { note ->
+-            note.visibility = if (prefs.primaryProton) View.VISIBLE else View.GONE
+-            if (prefs.primaryProton) {
+-                note.setText(if (prefs.primaryOwn) R.string.primary_exit_own_note else R.string.primary_exit_proton_note)
++            note.visibility = if (primaryOverride) View.VISIBLE else View.GONE
++            when {
++                prefs.primaryProton -> note.setText(if (prefs.primaryOwn) R.string.primary_exit_own_note else R.string.primary_exit_proton_note)
++                isPrimaryOpera -> note.text = getString(R.string.primary_exit_opera_note, prefs.operaRegion, viaLabel)
+             }
+         }
+-        binding.switchSecondViaWarp.visibility = if (prefs.primaryProton) View.GONE else View.VISIBLE
+-        binding.switchSecondExit.isEnabled = !prefs.primaryProton
+-        binding.editSecondConf.isEnabled = !prefs.primaryProton
+-        binding.btnSecondResolve.isEnabled = !prefs.primaryProton && !secondBusy
++        val hideWgConf = isPrimaryOpera || (prefs.secondExitOn && prefs.secondProfile == Prefs.SECOND_PROFILE_OPERA)
++        binding.root.findViewWithTag<View>("tilSecondConf")?.visibility = if (hideWgConf) View.GONE else View.VISIBLE
++        binding.switchSecondViaWarp.visibility = if (primaryOverride || prefs.isSecondOpera) View.GONE else View.VISIBLE
++        binding.switchSecondExit.isEnabled = !primaryOverride
++        binding.editSecondConf.isEnabled = !primaryOverride
++        binding.btnSecondResolve.isEnabled = !primaryOverride && !secondBusy
+     }
+ 
+     /** Выбрать главный egress. Proton использует прямой second data plane, full-tunnel routes и fail-closed. */
+     private fun setPrimaryProton(enable: Boolean) {
++        if (!enable && !prefs.primaryProton && !prefs.primaryOpera) {
++            refreshPrimaryExitControls()
++            return
++        }
+         if (enable && prefs.primaryProton) {
+             // Уже Proton/свой: переключаем профиль, если человек нажал другую кнопку.
+             if (enable && prefs.primaryOwn) {
+@@ -5875,6 +6100,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             prefs.secondExitOn = true
+             binding.switchSecondExit.isChecked = true
+         }
++        prefs.primaryOpera = false
+         prefs.primaryProton = enable
+         if (enable) prefs.primaryOwn = false
+         refreshSecondProfileChoices()
+@@ -5895,6 +6121,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             return
+         }
+         if (prefs.primaryProton && prefs.primaryOwn) return
++        prefs.primaryOpera = false
+         prefs.secondProfile = 0
+         prefs.secondConf = own
+         binding.editSecondConf.setText(own)
+@@ -5909,6 +6136,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         markSettingsDirty(getString(R.string.dirty_second_exit))
+     }
+ 
++    /** Основной выход — Opera VPN (весь TCP-трафик, fail-closed, DNS через базовый WARP). */
++    private fun setPrimaryOpera() {
++        if (prefs.primaryOpera && !prefs.primaryProton) {
++            appsListFold?.open(GROUP_ROUTES_OPERA)
++            refreshPrimaryExitControls()
++            return
++        }
++        if (!prefs.operaEnabled) {
++            prefs.operaEnabled = true
++            operaUi.switchOperaEnabled.isChecked = true
++        }
++        prefs.primaryProton = false
++        prefs.primaryOwn = false
++        prefs.primaryOpera = true
++        appsListFold?.open(GROUP_ROUTES_OPERA)
++        refreshSecondProfileChoices()
++        refreshPrimaryExitControls()
++        refreshRoutesState()
++        updateSecondState()
++        markSettingsDirty(getString(R.string.dirty_second_exit))
++    }
++
+     /**
+      * Второй выход = WARP: отдельного профиля нет, выбранные приложения идут как все — через
+      * основной выход. Так же, как «WARP» в меню выхода приложения.
+@@ -5920,20 +6169,33 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         }
+         prefs.secondExitOn = false
+         binding.switchSecondExit.isChecked = false
++        if (prefs.secondProfile == Prefs.SECOND_PROFILE_OPERA) {
++            prefs.secondProfile = if (prefs.secondProtonConf.isNotBlank() && prefs.secondOwnConf.isBlank()) {
++                Prefs.SECOND_PROFILE_PROTON
++            } else {
++                Prefs.SECOND_PROFILE_OWN
++            }
++        }
+         refreshSecondProfileChoices()
+         updateSecondState()
+         markSettingsDirty(getString(R.string.dirty_second_exit))
+     }
+ 
+-    /** Переключить активный маршрутный профиль; обе конфигурации остаются сохранены. */
++    /** Переключить активный маршрутный профиль; обе WireGuard-конфигурации остаются сохранены. */
+     private fun selectSecondProfile(profile: Int) {
+         val conf = if (profile == 1) prefs.secondProtonConf else prefs.secondOwnConf
+-        if (conf.isBlank()) return
++        if (conf.isBlank()) {
++            refreshSecondProfileChoices()
++            return
++        }
+         if (!prefs.secondExitOn) {
+             prefs.secondExitOn = true
+             binding.switchSecondExit.isChecked = true
+         }
+-        if (prefs.secondProfile == profile && prefs.secondConf == conf) return
++        if (prefs.secondProfile == profile && prefs.secondConf == conf) {
++            refreshSecondProfileChoices()
++            return
++        }
+         prefs.secondProfile = profile
+         binding.editSecondConf.setText(conf)
+         prefs.secondConf = conf
+@@ -5942,6 +6204,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         markSettingsDirty(getString(R.string.dirty_second_exit))
+     }
+ 
++    /** Второй выход по умолчанию — Opera VPN (без перезаписи сохранённых WireGuard-профилей). */
++    private fun selectSecondOpera() {
++        if (!prefs.operaEnabled) {
++            prefs.operaEnabled = true
++            operaUi.switchOperaEnabled.isChecked = true
++        }
++        val already = prefs.secondExitOn && prefs.secondProfile == Prefs.SECOND_PROFILE_OPERA
++        prefs.secondProfile = Prefs.SECOND_PROFILE_OPERA
++        if (!prefs.secondExitOn) {
++            prefs.secondExitOn = true
++            binding.switchSecondExit.isChecked = true
++        }
++        appsListFold?.open(GROUP_ROUTES_OPERA)
++        refreshSecondProfileChoices()
++        updateSecondState()
++        if (!already) markSettingsDirty(getString(R.string.dirty_second_exit))
++    }
++
+     private fun updateSecondState() {
+         if (!uiReady()) return
+         refreshSecondProfileChoices()
+@@ -5966,8 +6246,62 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             renderSecondProton(up, snap)
+             updateOperaState()
+             binding.textSecondState.text = buildString {
++                val operaViaLabel = getString(if (prefs.operaViaWarp) R.string.opera_via_label_warp else R.string.opera_via_label_direct)
++                fun appendOperaLive() {
++                    if (!up) return
++                    append("\n").append(
++                        when (snap?.opera) {
++                            TunnelStatus.OPERA_UP -> getString(R.string.opera_second_state_up, snap.operaPeer.ifBlank { prefs.operaRegion })
++                            TunnelStatus.OPERA_STARTING -> getString(R.string.opera_second_state_starting)
++                            TunnelStatus.OPERA_FAILED -> getString(R.string.opera_second_state_failed, snap.operaError.ifBlank { "ошибка" })
++                            else -> getString(R.string.second_apply_note)
++                        }
++                    )
++                }
+                 when {
++                    prefs.primaryOpera && !prefs.primaryProton -> {
++                        append(getString(R.string.primary_opera_status, prefs.operaRegion, operaViaLabel))
++                        appendOperaLive()
++                    }
+                     !prefs.secondExitOn -> append(getString(R.string.second_off))
++                    prefs.isSecondOpera -> {
++                        if (prefs.secondCidrs.isBlank()) {
++                            append(getString(R.string.second_opera_need_cidrs, prefs.operaRegion, operaViaLabel))
++                            appendOperaLive()
++                        } else {
++                            append(
++                                getString(
++                                    R.string.second_opera_on_summary,
++                                    prefs.operaRegion,
++                                    operaViaLabel,
++                                    prefs.secondRoutesNote.ifBlank { "адресов: ${routeCount(prefs.secondCidrs)}" },
++                                    agoText(prefs.secondRoutesAt),
++                                )
++                            )
++                            if (SecondRoutes.signature(prefs) != prefs.secondBuiltSig) {
++                                append("\n").append(getString(R.string.second_changed))
++                            }
++                            appendOperaLive()
++                            val check = ExitCheck.decode(prefs.secondCheck)
++                            append("\n").append(
++                                when {
++                                    check == null -> getString(R.string.second_check_none)
++                                    check.code == ExitCheck.FAIL -> getString(R.string.second_check_fail, check.detail, clock(check.at))
++                                    check.code == ExitCheck.VIA_WARP -> getString(R.string.second_check_warp, clock(check.at))
++                                    check.code == ExitCheck.NOT_ROUTED -> getString(R.string.second_check_not_routed, clock(check.at))
++                                    check.code == "RU" -> getString(R.string.second_check_ru, clock(check.at))
++                                    else -> getString(R.string.second_check_ok, check.code, check.detail, clock(check.at)) +
++                                        if (check.ms >= 0) getString(R.string.second_check_ms, check.ms) else ""
++                                }
++                            )
++                            if (prefs.secondSources.isEmpty()) {
++                                append("\n").append(getString(R.string.second_lists_none))
++                            }
++                            if (prefs.appsMode == Prefs.APPS_ONLY && prefs.appsSelected.isNotEmpty()) {
++                                append("\n").append(getString(R.string.second_apps_warn))
++                            }
++                        }
++                    }
+                     // Конфиг вставлен, но не разбирается — это единственная ошибка, которую человек
+                     // не увидит сам: переключатель включён, а сервера фактически нет.
+                     prefs.secondConf.isBlank() -> append(getString(R.string.second_need_conf))
+@@ -7136,8 +7470,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              return
          }
          animateShield()
@@ -1040,7 +1574,7 @@ index 06d979c..c25ec79 100644
          // На какой точке туннель работал до переключения: если выбранная не поднимется, итог
          // называем честно — «работает прежняя», а не просто «туннель поднят».
          val liveBefore = if (tunnel.isUp) TunnelDebug.endpoint.trim() else ""
-@@ -7367,14 +7537,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7367,14 +7719,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      prefs.endpointCursor = prefs.endpointCursor + 1
                      // В панель — только последняя причина: полный список из пяти точек в неё не
                      // влезает и обрезается на полуслове. Всё остальное уже в журнале.
@@ -1072,7 +1606,7 @@ index 06d979c..c25ec79 100644
                      showPage(TAB_START)
                  }
              }
-@@ -7681,10 +7860,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7681,10 +8042,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * было вообще, и проверенные подбором точки в перебор не попадали. Плюс точки, которые только
       * что не поднялись, уезжают в конец очереди — второй перебор не должен повторять первый.
       */
@@ -1090,7 +1624,7 @@ index 06d979c..c25ec79 100644
          val frozenHere = if (netKey.isBlank()) emptySet() else NoiseMemory.frozen(this, netKey)
          val replacementMask: dev.warpscout.core.model.JunkProfile? = if (frozenHere.isEmpty()) null else runCatching {
              val available = prefs.availableJunkProfiles
-@@ -7695,6 +7880,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7695,6 +8062,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          }.getOrNull()
          fun add(cfg: WarpConfig?, allowFrozen: Boolean = false) {
              if (cfg == null || out.size >= MAX_ENDPOINT_TRIES) return
@@ -1105,11 +1639,192 @@ index 06d979c..c25ec79 100644
              // Если сервис всё равно заменит замерзающий шум на рабочий профиль из NoiseMemory,
              // подменяем его ДО дедупликации (с 1.10.51-beta4-4): иначе один и тот же адрес с
              // «imported», «chrome:apteka.ru» и «none» занимает три слота из шести.
+@@ -8699,7 +9074,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         val net = netKindNow().ifBlank { "сеть" }
+         val exitSummary = snap?.takeIf { linkFresh && it.linkWeb == TunnelStatus.LINK_OK }?.linkExit
+         val country = exitPlace(exitSummary)
+-        val protonCountry = secondExitCountry(snap)
++        val primaryOpera = prefs.primaryOpera && !prefs.primaryProton && prefs.operaEnabled
++        val operaPeerLabel = snap?.takeIf { up && it.opera == TunnelStatus.OPERA_UP }?.operaPeer?.takeIf { it.isNotBlank() }
++        val protonCountry = if (prefs.isSecondOpera) {
++            operaPeerLabel?.let { "Opera · $it" }
++        } else {
++            secondExitCountry(snap)
++        }
+         val where = if (endpoint.isBlank()) {
+             ""
+         } else {
+@@ -8707,6 +9088,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             if (prefs.primaryProton) {
+                 parts += protonCountry?.takeIf { it.isNotBlank() }?.let { getString(R.string.where_primary_proton, it) }
+                     ?: getString(R.string.where_primary_proton_unknown)
++            } else if (primaryOpera) {
++                parts += getString(R.string.where_primary_opera, operaPeerLabel ?: prefs.operaRegion)
+             } else {
+                 if (country.isNotBlank()) parts += getString(R.string.where_exit, country)
+                 protonCountry?.let { second ->
+@@ -8718,7 +9101,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         if (premium) {
+             // «Премиум» (с 1.10.49-beta7): то же самое — карточкой маршрута над карточками.
+             if (s.simpleWhere.visibility != View.GONE) s.simpleWhere.visibility = View.GONE
+-            runCatching { renderRouteCard(state, net, endpoint, country, protonCountry, prefs.primaryProton) }
++            runCatching {
++                renderRouteCard(
++                    state, net, endpoint, country,
++                    if (primaryOpera) (operaPeerLabel ?: prefs.operaRegion) else protonCountry,
++                    prefs.primaryProton,
++                    primaryOpera = primaryOpera,
++                )
++            }
+         } else {
+             s.simpleWhere.text = where
+             s.simpleWhere.visibility = if (where.isBlank()) View.INVISIBLE else View.VISIBLE
+@@ -9041,8 +9431,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+      */
+     /** Второй выход настроен и включён (без учёта своих профилей) — для правил «через второй выход». */
+     private fun secondExitAvailable(): Boolean =
+-        prefs.secondExitOn &&
+-            runCatching { WgConf.toWarpConfig("второй выход", prefs.secondConf) != null }.getOrDefault(false)
++        prefs.isSecondOpera ||
++            (prefs.secondExitOn &&
++                runCatching { WgConf.toWarpConfig("второй выход", prefs.secondConf) != null }.getOrDefault(false))
+ 
+     /**
+      * Доступны ли выходы приложений (кнопка выхода в строке, «весь трафик»): второй выход настроен
+@@ -12215,6 +12606,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             binding.listsAccordionHead to R.drawable.ic_nav_routes,
+             binding.bypassSecondHead to R.drawable.ic_server,
+             operaUi.operaHead to R.drawable.ic_server,
++            binding.root.findViewById<LinearLayout>(R.id.lanShareEntry) to R.drawable.ic_set_lan,
+         )
+         for ((head, icon) in heads) {
+             if (head == null) continue
+@@ -12290,7 +12682,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     }
+ 
+     /** Карточка маршрута упрощённого экрана («Премиум»): то же, что строка «где мы», в две строки. */
+-    private fun renderRouteCard(state: Int, net: String, endpoint: String, country: String, second: String?, primaryProton: Boolean) {
++    private fun renderRouteCard(
++        state: Int,
++        net: String,
++        endpoint: String,
++        country: String,
++        second: String?,
++        primaryProton: Boolean,
++        primaryOpera: Boolean = false,
++    ) {
+         val s = binding.simple
+         val line1: CharSequence
+         val line2: CharSequence
+@@ -12304,6 +12704,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                     parts += out?.let { getString(R.string.where_primary_proton, it) }
+                         ?: getString(R.string.where_primary_proton_unknown)
+                     out?.let { values += it }
++                } else if (primaryOpera) {
++                    val out = second?.takeIf { it.isNotBlank() } ?: prefs.operaRegion
++                    parts += getString(R.string.where_primary_opera, out)
++                    values += out
+                 } else {
+                     if (country.isNotBlank()) {
+                         parts += getString(R.string.where_exit, country)
+@@ -12418,28 +12822,44 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         val endpoint = if (up) TunnelDebug.endpoint.trim().ifBlank { snap?.endpoint.orEmpty() } else prefs.lastEndpoint
+         val exitSummary = snap?.takeIf { linkOk }?.linkExit
+         val place = if (linkOk) exitPlace(exitSummary) else ""
+-        val second = if (up) secondExitCountry(snap) else null
+-        val peer = snap?.secondPeer.orEmpty()
+-        val via = getString(
+-            when {
+-                prefs.primaryProton -> R.string.route_primary_proton_direct
+-                prefs.secondViaWarp -> R.string.route_second_note
+-                else -> R.string.route_second_direct
+-            }
+-        )
++        val primaryOpera = prefs.primaryOpera && !prefs.primaryProton && prefs.operaEnabled
++        val primaryOverride = prefs.primaryProton || primaryOpera
++        val operaViaLabel = getString(if (prefs.operaViaWarp) R.string.opera_via_label_warp else R.string.opera_via_label_direct)
++        val operaPeer = snap?.takeIf { up && it.opera == TunnelStatus.OPERA_UP }?.operaPeer?.takeIf { it.isNotBlank() }
++        val second = when {
++            !up -> null
++            prefs.isSecondOpera -> operaPeer?.let { "Opera VPN · $it" }
++            else -> secondExitCountry(snap)
++        }
++        val peer = if (prefs.isSecondOpera || primaryOpera) (operaPeer ?: prefs.operaRegion) else snap?.secondPeer.orEmpty()
++        val via = when {
++            prefs.primaryProton -> getString(R.string.route_primary_proton_direct)
++            primaryOpera -> getString(R.string.route_primary_opera, prefs.operaRegion, operaViaLabel)
++            prefs.isSecondOpera -> getString(R.string.route_sub_opera, prefs.operaRegion)
++            prefs.secondViaWarp -> getString(R.string.route_second_note)
++            else -> getString(R.string.route_second_direct)
++        }
+         val secondDetail = listOf(peer, via).filter { it.isNotBlank() }.joinToString(" · ")
+-        val groups = if (prefs.primaryProton) emptyList() else routeGroups()
+-        val mainExitPlace = if (prefs.primaryProton) second.orEmpty() else place
+-        val mainExitDetail = if (prefs.primaryProton) getString(R.string.route_primary_proton_direct) else exitSummary.orEmpty()
++        val groups = if (primaryOverride) emptyList() else routeGroups()
++        val mainExitPlace = when {
++            prefs.primaryProton -> second.orEmpty()
++            primaryOpera -> operaPeer ?: prefs.operaRegion
++            else -> place
++        }
++        val mainExitDetail = when {
++            prefs.primaryProton -> getString(R.string.route_primary_proton_direct)
++            primaryOpera -> getString(R.string.route_primary_opera, prefs.operaRegion, operaViaLabel)
++            else -> exitSummary.orEmpty()
++        }
+         val labels = HashMap<String, String>()
+         groups.forEach { g -> g.pkgs.forEach { labels[it] = labelOfPackage(it) } }
+         return RouteScreen.Info(
+             secondEnabled = prefs.secondExitOn,
+             mode = mode, stateText = stateText, stateColor = stateColor, net = net,
+             endpoint = endpoint, entryNote = getString(R.string.route_entry_note), exitPlace = mainExitPlace,
+-            exitDetail = mainExitDetail, primaryProton = prefs.primaryProton,
+-            secondConfigured = prefs.secondExitOn && !prefs.primaryProton,
+-            second = if (prefs.primaryProton) null else second, secondDetail = secondDetail, groups = groups, labels = labels,
++            exitDetail = mainExitDetail, primaryProton = prefs.primaryProton, primaryOpera = primaryOpera,
++            secondConfigured = prefs.secondExitOn && !primaryOverride,
++            second = if (primaryOverride) null else second, secondDetail = secondDetail, groups = groups, labels = labels,
+         )
+     }
+ 
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-index 199df19..79f764e 100644
+index 199df19..a4dfbb7 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-@@ -973,6 +973,121 @@ class Prefs(private val context: Context) {
+@@ -395,8 +395,11 @@ class Prefs(private val context: Context) {
+ 
+     /** 0 — «Свой», 1 — Proton; выбранный профиль задаёт содержимое [secondConf]. */
+     var secondProfile: Int
+-        get() = sp.getInt("secondProfile", 0).coerceIn(0, 1)
+-        set(v) = sp.edit().putInt("secondProfile", v.coerceIn(0, 1)).apply()
++        get() = sp.getInt("secondProfile", 0).coerceIn(0, 2)
++        set(v) {
++            sp.edit().putInt("secondProfile", v.coerceIn(0, 2)).apply()
++            pushToService()
++        }
+ 
+     /** Домены, которые должны идти через второй выход (для человека и для повторного сбора IP). */
+     var secondDomains: String
+@@ -458,6 +461,18 @@ class Prefs(private val context: Context) {
+             pushToService()
+         }
+ 
++    /** Основной выход всего трафика — Opera VPN (только TCP, fail-closed, DNS остаётся на WARP). */
++    var primaryOpera: Boolean
++        get() = sp.getBoolean("primaryOpera", false)
++        set(v) {
++            sp.edit().putBoolean("primaryOpera", v).apply()
++            pushToService()
++        }
++
++    /** Выбран ли Opera VPN в качестве активного профиля второго выхода. */
++    val isSecondOpera: Boolean
++        get() = secondExitOn && secondProfile == SECOND_PROFILE_OPERA && operaEnabled
++
+     /** Второй выход внутри WARP (по умолчанию) или напрямую — см. ServiceSettings.secondViaWarp. */
+     var secondViaWarp: Boolean
+         get() = sp.getBoolean("secondViaWarp", true)
+@@ -973,6 +988,121 @@ class Prefs(private val context: Context) {
              pushToService()
          }
  
@@ -1231,8 +1946,131 @@ index 199df19..79f764e 100644
      /**
       * Правила, которые действуют сейчас: второй выход/Opera включены и Android 10+ (раньше система не
       * говорит VPN, чьё соединение).
-@@ -1886,6 +2001,22 @@ class Prefs(private val context: Context) {
-             operaApps = if (primaryProtonNow || !operaEnabled) emptyList() else appExitsOpera.sorted(),
+@@ -1618,7 +1748,7 @@ class Prefs(private val context: Context) {
+     fun allowedIps(): String {
+         // Основной выход Proton: весь захваченный Android VPN-трафик должен попасть в tun,
+         // после чего сервис отправит его напрямую во второй WireGuard data plane.
+-        if (primaryProton && ProtonFree.isProton(secondProtonConf)) return "0.0.0.0/0, ::/0"
++        if ((primaryProton && ProtonFree.isProton(secondProtonConf)) || (primaryOpera && operaEnabled)) return "0.0.0.0/0, ::/0"
+         // Полный захват выбранных приложений включается автоматически, когда нужен для второго выхода.
+         if (runCatching { secondWholeActive() }.getOrDefault(false) ||
+             runCatching { operaWholeActive() }.getOrDefault(false)
+@@ -1631,7 +1761,7 @@ class Prefs(private val context: Context) {
+      * соединения из выбранных списков/сайтов действительно дошли до диспетчера и выбрали выход. */
+     fun allowedIpsForTunnel(): String {
+         val base = allowedIps()
+-        if (primaryProton || !secondExitOn || secondCidrs.isBlank() || addressScopedApps().isEmpty()) return base
++        if (primaryProton || (primaryOpera && operaEnabled) || !secondExitOn || secondCidrs.isBlank() || addressScopedApps().isEmpty()) return base
+         return onlyUsable(dev.warpscout.core.config.SplitRoutes.union(base, secondCidrs))
+     }
+ 
+@@ -1706,6 +1836,7 @@ class Prefs(private val context: Context) {
+      */
+     fun routesNote(): String {
+         if (primaryProton) return "основной выход Proton VPN: весь трафик напрямую"
++        if (primaryOpera && operaEnabled) return "основной выход Opera VPN ($operaRegion): весь TCP-трафик, DNS через WARP"
+         if (runCatching { secondWholeActive() }.getOrDefault(false)) {
+             val rest = "сайты не из списков"
+             return "весь трафик выбранных приложений вместо «${routesModeName()}»: на «Второй выход» стоят " +
+@@ -1811,7 +1942,14 @@ class Prefs(private val context: Context) {
+             primaryOwn -> runCatching { WgConf.toWarpConfig("свой", primaryConfText) != null }.getOrDefault(false)
+             else -> ProtonFree.isProton(primaryConfText)
+         }
+-        val effectiveSecondConf = if (primaryProtonNow) primaryConfText else secondConf
++        val primaryOperaNow = primaryOpera && operaEnabled && !primaryProtonNow
++        val primaryOverride = primaryProtonNow || primaryOperaNow
++        val secondOperaNow = !primaryOverride && secondExitOn && secondProfile == SECOND_PROFILE_OPERA && operaEnabled
++        val effectiveSecondConf = when {
++            primaryProtonNow -> primaryConfText
++            primaryOperaNow || secondOperaNow -> ""
++            else -> secondConf
++        }
+         // Тройки подбора для каждой сети — сервис перебирает их сам, когда текущая точка замолчит.
+         val shortlist = runCatching { ConfigShortlist.load(context) }.getOrDefault(emptyList())
+         fun endpointsOf(group: String): List<String> = shortlist
+@@ -1820,11 +1958,11 @@ class Prefs(private val context: Context) {
+             .filter { it.isNotEmpty() }
+             .distinct()
+         return ServiceSettings(
+-            secondExitOn = secondExitOn || primaryProtonNow,
++            secondExitOn = (secondExitOn && !primaryOperaNow) || primaryProtonNow,
+             secondConf = effectiveSecondConf,
+-            secondCidrs = if (primaryProtonNow) "0.0.0.0/0, ::/0" else secondCidrs,
+-            appsMode = if (primaryProtonNow) ServiceSettings.APPS_ALL else appsMode,
+-            appsSelected = if (primaryProtonNow) emptyList() else appsSelected.toList().sorted(),
++            secondCidrs = if (primaryOverride) "0.0.0.0/0, ::/0" else secondCidrs,
++            appsMode = if (primaryOverride) ServiceSettings.APPS_ALL else appsMode,
++            appsSelected = if (primaryOverride) emptyList() else appsSelected.toList().sorted(),
+             primaryProton = primaryProtonNow,
+             failover = failoverQueue,
+             backup = backupEndpoint,
+@@ -1837,36 +1975,41 @@ class Prefs(private val context: Context) {
+             speedAuto = featSpeedAuto,
+             freezeReconnect = featFreezeReconnect,
+             dnsInTunnel = featDnsInTunnel,
+-            secondViaWarp = if (primaryProtonNow) false else secondViaWarp,
++            secondViaWarp = if (primaryOverride) false else secondViaWarp,
+             // Proton Free: серверы по порядку перебора; пусто — один сервер из конфига.
+-            secondPeers = runCatching { SecondProton.candidates(context, this) }.getOrDefault(emptyList()),
++            secondPeers = if (primaryOperaNow || secondOperaNow) emptyList()
++            else runCatching { SecondProton.candidates(context, this) }.getOrDefault(emptyList()),
+             // Маршруты «Туннелирования» (с 1.10.33): сервис ставит их любому конфигу при подъёме —
+             // и точке из подбора, и сохранённому для автоподъёма.
+-            routes = if (primaryProtonNow) "0.0.0.0/0, ::/0" else runCatching { allowedIpsForTunnel() }.getOrDefault(""),
++            routes = if (primaryOverride) "0.0.0.0/0, ::/0" else runCatching { allowedIpsForTunnel() }.getOrDefault(""),
+             routesConfigured = true,
+             // Текущие «мусорные» параметры AWG: сервис поднимает туннель и меняет шум с ними.
+             junkJc = junkJc,
+             junkJmin = junkJmin,
+             junkJmax = junkJmax,
+-            routesNote = if (primaryProtonNow) "основной выход Proton VPN — весь трафик напрямую" else runCatching { routesNote() }.getOrDefault(""),
++            routesNote = when {
++                primaryProtonNow -> "основной выход Proton VPN — весь трафик напрямую"
++                primaryOperaNow -> "основной выход Opera VPN ($operaRegion) — весь TCP-трафик, DNS через WARP"
++                else -> runCatching { routesNote() }.getOrDefault("")
++            },
+             abroadSearch = featAbroadSearch,
+             // «Само» у Telegram автоматически проверяет медиа и использует второй выход при отказе WARP.
+-            tgSecond = secondExitOn && !primaryProtonNow,
++            tgSecond = secondExitOn && !primaryOverride && !secondOperaNow,
+             // Выход по приложениям (с 1.10.39): сервис читает его при подъёме туннеля. Только
+             // действующие правила — при выключенном втором выходе их нет.
+-            appExits = if (primaryProtonNow) emptyList() else dev.warpscout.core.tunnel.AppExit.encodeAll(appExitsActive()),
+-            addressScopedApps = if (primaryProtonNow) emptyList() else addressScopedApps().sorted(),
+-            addressScopedRouting = !primaryProtonNow,
++            appExits = if (primaryOverride) emptyList() else dev.warpscout.core.tunnel.AppExit.encodeAll(appExitsActive()),
++            addressScopedApps = if (primaryOverride) emptyList() else addressScopedApps().sorted(),
++            addressScopedRouting = !primaryOverride,
+             // «Само» автоматически уводит новое соединение на второй выход только при отказе WARP.
+-            appAuto = secondExitOn && !primaryProtonNow,
++            appAuto = secondExitOn && !primaryOverride && !secondOperaNow,
+             // Свои выходы приложений (с 1.10.52.13): «пакет → uuid профиля». Действуют независимо от
+             // второго выхода — профиль свой, свой и подъём. Сервис поднимает по одному туннелю на
+             // уникальный профиль (максимум CustomExitSlots.MAX_ACTIVE).
+-            appExitsCustom = if (primaryProtonNow) emptyList() else
++            appExitsCustom = if (primaryOverride) emptyList() else
+                 dev.warpscout.core.tunnel.AppExit.encodeAllCustom(appExitsCustom),
+-            // Обход DPI в туннеле (с 1.10.49-beta3) рассчитан на WARP; в режиме Proton-direct его отключаем.
+-            dpiBypass = featDpiBypass && !primaryProtonNow,
+-            dpiPlans = if (primaryProtonNow) emptyList() else runCatching { DpiCheck.servicePlans(context) }.getOrDefault(emptyList()),
++            // Обход DPI в туннеле (с 1.10.49-beta3) рассчитан на WARP; в режиме Proton/Opera-primary его отключаем.
++            dpiBypass = featDpiBypass && !primaryOverride,
++            dpiPlans = if (primaryOverride) emptyList() else runCatching { DpiCheck.servicePlans(context) }.getOrDefault(emptyList()),
+ 
+             // Выбор стратегии (с 1.10.49-beta4): общая, по сервисам и своя строка ByeDPI.
+             dpiStrategy = dpiStrategy,
+@@ -1880,12 +2023,30 @@ class Prefs(private val context: Context) {
+                 LANG_EN -> "en"
+                 else -> ""
+             },
+-            operaEnabled = operaEnabled && !primaryProtonNow,
++            operaEnabled = (operaEnabled || primaryOperaNow || secondOperaNow) && !primaryProtonNow,
+             operaRegion = operaRegion,
+             operaViaWarp = operaViaWarp,
+-            operaApps = if (primaryProtonNow || !operaEnabled) emptyList() else appExitsOpera.sorted(),
++            primaryOpera = primaryOperaNow,
++            secondOpera = secondOperaNow,
++            operaApps = if (primaryOverride || !operaEnabled) emptyList() else appExitsOpera.sorted(),
              operaFakeSni = operaFakeSni,
              operaUpstreamProxy = operaUpstreamProxy,
 +            lanProxyEnabled = lanProxyEnabled,
@@ -1254,7 +2092,7 @@ index 199df19..79f764e 100644
          )
      }
  
-@@ -1922,7 +2053,8 @@ class Prefs(private val context: Context) {
+@@ -1922,7 +2083,8 @@ class Prefs(private val context: Context) {
          verifyThroughTunnel = verifyInTunnel,
          tunnelSettleMs = 8000,
          seekAbroad = featAbroadSearch,
@@ -1264,6 +2102,68 @@ index 199df19..79f764e 100644
      )
  
      companion object {
+@@ -1935,6 +2097,10 @@ class Prefs(private val context: Context) {
+         const val POOL_MASQUE = 1
+         const val POOL_FULL = 2
+ 
++        const val SECOND_PROFILE_OWN = 0
++        const val SECOND_PROFILE_PROTON = 1
++        const val SECOND_PROFILE_OPERA = 2
++
+         /** Вид экрана ещё не выбирали — решает сборка (BuildConfig.DEFAULT_SIMPLE). */
+         const val UI_DEFAULT = 0
+         const val UI_SIMPLE = 1
+diff --git a/app/src/main/kotlin/dev/warpscout/app/RouteScreen.kt b/app/src/main/kotlin/dev/warpscout/app/RouteScreen.kt
+index cb89029..beacf6d 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/RouteScreen.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/RouteScreen.kt
+@@ -42,6 +42,8 @@ class RouteScreen(
+         val exitDetail: String,
+         /** Основной интернет-egress сейчас Proton, а не WARP. */
+         val primaryProton: Boolean = false,
++        /** Основной интернет-egress сейчас Opera VPN, а не WARP. */
++        val primaryOpera: Boolean = false,
+         /** Второй выход настроен и включён в настройках. */
+         val secondConfigured: Boolean,
+         val secondEnabled: Boolean = false,
+@@ -112,7 +114,7 @@ class RouteScreen(
+ 
+     private fun render(info: Info, first: Boolean) {
+         val v = views ?: return
+-        val key = listOf(info.mode, info.stateText, info.endpoint, info.exitPlace, info.second, info.net, info.primaryProton).joinToString("|")
++        val key = listOf(info.mode, info.stateText, info.endpoint, info.exitPlace, info.second, info.net, info.primaryProton, info.primaryOpera).joinToString("|")
+         if (!first && key == shownKey) return
+         shownKey = key
+ 
+@@ -125,10 +127,10 @@ class RouteScreen(
+         val map = v.routeMap
+         map.youLabel = s(R.string.route_map_you, info.net)
+         map.entryLabel = if (info.endpoint.isNotBlank()) s(R.string.route_map_entry, info.endpoint) else ""
+-        map.warpLabel = if (info.primaryProton) {
+-            s(R.string.route_map_primary_proton, info.exitPlace.ifBlank { s(R.string.route_map_unknown) })
+-        } else {
+-            s(R.string.route_map_warp, info.exitPlace.ifBlank { s(R.string.route_map_unknown) })
++        map.warpLabel = when {
++            info.primaryProton -> s(R.string.route_map_primary_proton, info.exitPlace.ifBlank { s(R.string.route_map_unknown) })
++            info.primaryOpera -> s(R.string.route_map_primary_opera, info.exitPlace.ifBlank { s(R.string.route_map_unknown) })
++            else -> s(R.string.route_map_warp, info.exitPlace.ifBlank { s(R.string.route_map_unknown) })
+         }
+         map.secondLabel = if (info.secondConfigured && (info.second != null || info.mode != RouteMapView.MODE_ON)) {
+             s(R.string.route_map_second, info.second?.ifBlank { null } ?: s(R.string.route_map_unknown))
+diff --git a/app/src/main/kotlin/dev/warpscout/app/SecondRoutes.kt b/app/src/main/kotlin/dev/warpscout/app/SecondRoutes.kt
+index 58691cb..2d11749 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/SecondRoutes.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/SecondRoutes.kt
+@@ -80,7 +80,8 @@ object SecondRoutes {
+ 
+     /** Пора ли собирать: выбор поменялся, адресов нет или они старше суток. */
+     fun needsBuild(prefs: Prefs, now: Long = System.currentTimeMillis()): Boolean =
+-        !prefs.primaryProton && prefs.secondExitOn && prefs.secondConf.isNotBlank() &&
++        !prefs.primaryProton && !prefs.primaryOpera && prefs.secondExitOn &&
++            (prefs.isSecondOpera || prefs.secondConf.isNotBlank()) &&
+             (prefs.secondCidrs.isBlank() || signature(prefs) != prefs.secondBuiltSig ||
+                 rulesChanged(prefs) || now - prefs.secondRoutesAt > STALE_MS)
+ 
 diff --git a/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt b/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
 index 727c606..45f2686 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
@@ -1338,6 +2238,37 @@ index 0000000..fc8de5b
 +        }.getOrDefault(LanProxyStatus())
 +    }
 +}
+diff --git a/app/src/main/res/drawable/ic_set_lan.xml b/app/src/main/res/drawable/ic_set_lan.xml
+new file mode 100644
+index 0000000..1b97a10
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_set_lan.xml
+@@ -0,0 +1,25 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Раздел «Раздача в LAN / по Wi-Fi» (значок в едином стиле со значками разделов «Настроек» и «Маршрутов»). -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#00000000"
++        android:pathData="M5.64,18.36A9,9 0 0,1 5.64,5.64M18.36,5.64A9,9 0 0,1 18.36,18.36"
++        android:strokeWidth="2"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round" />
++    <path
++        android:fillColor="#00000000"
++        android:pathData="M8.46,15.54A5,5 0 0,1 8.46,8.46M15.54,8.46A5,5 0 0,1 15.54,15.54"
++        android:strokeWidth="2"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round" />
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M10.4,12A1.6,1.6 0 1,0 13.6,12A1.6,1.6 0 1,0 10.4,12Z" />
++</vector>
 diff --git a/app/src/main/res/layout/activity_lan_share.xml b/app/src/main/res/layout/activity_lan_share.xml
 new file mode 100644
 index 0000000..9b429d5
@@ -1909,25 +2840,209 @@ index 0000000..9b429d5
 +    </ScrollView>
 +</LinearLayout>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index bf58742..1ea0673 100644
+index bf58742..c02faef 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -1478,6 +1478,14 @@
+@@ -1268,37 +1268,59 @@
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+                         android:layout_marginTop="4dp"
+-                        android:orientation="horizontal">
++                        android:orientation="vertical">
+ 
+-                        <com.google.android.material.button.MaterialButton
+-                            android:tag="btnPrimaryWarp"
+-                            style="@style/Widget.Material3.Button.OutlinedButton"
+-                            android:layout_width="0dp"
++                        <LinearLayout
++                            android:layout_width="match_parent"
+                             android:layout_height="wrap_content"
+-                            android:layout_weight="1"
+-                            android:checkable="true"
+-                            android:text="@string/primary_exit_warp" />
++                            android:orientation="horizontal">
+ 
+-                        <com.google.android.material.button.MaterialButton
+-                            android:tag="btnPrimaryProton"
+-                            style="@style/Widget.Material3.Button.OutlinedButton"
+-                            android:layout_width="0dp"
+-                            android:layout_height="wrap_content"
+-                            android:layout_marginStart="6dp"
+-                            android:layout_weight="1"
+-                            android:checkable="true"
+-                            android:text="@string/primary_exit_proton" />
++                            <com.google.android.material.button.MaterialButton
++                                android:tag="btnPrimaryWarp"
++                                style="@style/Widget.Material3.Button.OutlinedButton"
++                                android:layout_width="0dp"
++                                android:layout_height="wrap_content"
++                                android:layout_weight="1"
++                                android:checkable="true"
++                                android:text="@string/primary_exit_warp" />
+ 
+-                        <!-- 1.10.51-beta4-10.18: свой конфиг тоже может быть основным выходом -->
+-                        <com.google.android.material.button.MaterialButton
+-                            android:tag="btnPrimaryOwn"
+-                            style="@style/Widget.Material3.Button.OutlinedButton"
+-                            android:layout_width="0dp"
++                            <com.google.android.material.button.MaterialButton
++                                android:tag="btnPrimaryProton"
++                                style="@style/Widget.Material3.Button.OutlinedButton"
++                                android:layout_width="0dp"
++                                android:layout_height="wrap_content"
++                                android:layout_marginStart="6dp"
++                                android:layout_weight="1"
++                                android:checkable="true"
++                                android:text="@string/primary_exit_proton" />
++                        </LinearLayout>
++
++                        <LinearLayout
++                            android:layout_width="match_parent"
+                             android:layout_height="wrap_content"
+-                            android:layout_marginStart="6dp"
+-                            android:layout_weight="1"
+-                            android:checkable="true"
+-                            android:text="@string/primary_exit_own" />
++                            android:layout_marginTop="6dp"
++                            android:orientation="horizontal">
++
++                            <!-- 1.10.51-beta4-10.18: свой конфиг тоже может быть основным выходом -->
++                            <com.google.android.material.button.MaterialButton
++                                android:tag="btnPrimaryOwn"
++                                style="@style/Widget.Material3.Button.OutlinedButton"
++                                android:layout_width="0dp"
++                                android:layout_height="wrap_content"
++                                android:layout_weight="1"
++                                android:checkable="true"
++                                android:text="@string/primary_exit_own" />
++
++                            <com.google.android.material.button.MaterialButton
++                                android:tag="btnPrimaryOpera"
++                                style="@style/Widget.Material3.Button.OutlinedButton"
++                                android:layout_width="0dp"
++                                android:layout_height="wrap_content"
++                                android:layout_marginStart="6dp"
++                                android:layout_weight="1"
++                                android:checkable="true"
++                                android:text="@string/primary_exit_opera" />
++                        </LinearLayout>
+                     </LinearLayout>
+ 
+                     <TextView
+@@ -1322,39 +1344,62 @@
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+                         android:layout_marginTop="4dp"
+-                        android:orientation="horizontal">
++                        android:orientation="vertical">
+ 
+-                        <com.google.android.material.button.MaterialButton
+-                            android:tag="btnSecondWarp"
+-                            style="@style/Widget.Material3.Button.OutlinedButton"
+-                            android:layout_width="0dp"
++                        <LinearLayout
++                            android:layout_width="match_parent"
+                             android:layout_height="wrap_content"
+-                            android:layout_weight="1"
+-                            android:checkable="true"
+-                            android:text="@string/second_profile_warp" />
++                            android:orientation="horizontal">
+ 
+-                        <com.google.android.material.button.MaterialButton
+-                            android:tag="btnSecondProtonProfile"
+-                            style="@style/Widget.Material3.Button.OutlinedButton"
+-                            android:layout_width="0dp"
+-                            android:layout_height="wrap_content"
+-                            android:layout_marginStart="6dp"
+-                            android:layout_weight="1"
+-                            android:checkable="true"
+-                            android:text="@string/second_profile_proton" />
++                            <com.google.android.material.button.MaterialButton
++                                android:tag="btnSecondWarp"
++                                style="@style/Widget.Material3.Button.OutlinedButton"
++                                android:layout_width="0dp"
++                                android:layout_height="wrap_content"
++                                android:layout_weight="1"
++                                android:checkable="true"
++                                android:text="@string/second_profile_warp" />
+ 
+-                        <com.google.android.material.button.MaterialButton
+-                            android:tag="btnSecondOwnProfile"
+-                            style="@style/Widget.Material3.Button.OutlinedButton"
+-                            android:layout_width="0dp"
++                            <com.google.android.material.button.MaterialButton
++                                android:tag="btnSecondProtonProfile"
++                                style="@style/Widget.Material3.Button.OutlinedButton"
++                                android:layout_width="0dp"
++                                android:layout_height="wrap_content"
++                                android:layout_marginStart="6dp"
++                                android:layout_weight="1"
++                                android:checkable="true"
++                                android:text="@string/second_profile_proton" />
++                        </LinearLayout>
++
++                        <LinearLayout
++                            android:layout_width="match_parent"
+                             android:layout_height="wrap_content"
+-                            android:layout_marginStart="6dp"
+-                            android:layout_weight="1"
+-                            android:checkable="true"
+-                            android:text="@string/second_profile_own" />
++                            android:layout_marginTop="6dp"
++                            android:orientation="horizontal">
++
++                            <com.google.android.material.button.MaterialButton
++                                android:tag="btnSecondOwnProfile"
++                                style="@style/Widget.Material3.Button.OutlinedButton"
++                                android:layout_width="0dp"
++                                android:layout_height="wrap_content"
++                                android:layout_weight="1"
++                                android:checkable="true"
++                                android:text="@string/second_profile_own" />
++
++                            <com.google.android.material.button.MaterialButton
++                                android:tag="btnSecondOpera"
++                                style="@style/Widget.Material3.Button.OutlinedButton"
++                                android:layout_width="0dp"
++                                android:layout_height="wrap_content"
++                                android:layout_marginStart="6dp"
++                                android:layout_weight="1"
++                                android:checkable="true"
++                                android:text="@string/second_profile_opera" />
++                        </LinearLayout>
+                     </LinearLayout>
+ 
+                     <com.google.android.material.textfield.TextInputLayout
++                        android:tag="tilSecondConf"
+                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+@@ -1402,6 +1447,12 @@
+                             android:minHeight="48dp" />
+                     </LinearLayout>
+ 
++                    <!-- Настройки Opera VPN (вынесены в layout_opera_section.xml из-за лимита 255 параметров ViewBinding). -->
++                    <include
++                        layout="@layout/layout_opera_section"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content" />
++
+                     <com.google.android.material.materialswitch.MaterialSwitch
+                         android:id="@+id/switchSecondViaWarp"
+                         android:layout_width="match_parent"
+@@ -1472,9 +1523,9 @@
+ 
+                 <View style="@style/SettingsGroupDivider" />
+ 
+-                <!-- 5. Отдельный выход Opera VPN (вынесен в layout_opera_section.xml из-за лимита 255 параметров ViewBinding). -->
++                <!-- 5. Раздача в LAN / по Wi-Fi (вынесена в отдельный layout без новых ID в activity_main.xml). -->
+                 <include
+-                    layout="@layout/layout_opera_section"
++                    layout="@layout/layout_lan_share_entry"
                      android:layout_width="match_parent"
                      android:layout_height="wrap_content" />
  
-+                <View style="@style/SettingsGroupDivider" />
-+
-+                <!-- 6. Раздача в LAN / по Wi-Fi (вынесена в отдельный layout без новых ID в activity_main.xml). -->
-+                <include
-+                    layout="@layout/layout_lan_share_entry"
-+                    android:layout_width="match_parent"
-+                    android:layout_height="wrap_content" />
-+
-                 <TextView
-                     android:id="@+id/textRoutesState"
-                     android:layout_width="match_parent"
-@@ -1996,6 +2004,12 @@
+@@ -1996,6 +2047,12 @@
                              android:text="@string/tunnel_priority_stability" />
                      </RadioGroup>
  
@@ -2047,6 +3162,23 @@ index 0000000..cb52608
 +        style="@style/SettingsGroupArrow"
 +        android:src="@drawable/ic_chevron_right" />
 +</LinearLayout>
+diff --git a/app/src/main/res/layout/layout_opera_section.xml b/app/src/main/res/layout/layout_opera_section.xml
+index dbde89a..c5f79cc 100644
+--- a/app/src/main/res/layout/layout_opera_section.xml
++++ b/app/src/main/res/layout/layout_opera_section.xml
+@@ -6,7 +6,11 @@
+     android:layout_height="wrap_content"
+     android:orientation="vertical">
+ 
+-    <!-- 5. Отдельный выход Opera VPN (только TCP, для выбранных приложений, Android 10+). -->
++    <!-- Настройки Opera VPN внутри «Второго выхода» (только TCP). -->
++    <View
++        style="@style/SettingsGroupDivider"
++        android:layout_marginTop="@dimen/space_s" />
++
+     <LinearLayout
+         android:id="@+id/operaHead"
+         style="@style/SettingsGroupHead">
 diff --git a/app/src/main/res/layout/layout_simple.xml b/app/src/main/res/layout/layout_simple.xml
 index 643bb5b..06b71a5 100644
 --- a/app/src/main/res/layout/layout_simple.xml
@@ -2068,11 +3200,33 @@ index 643bb5b..06b71a5 100644
          <View
              android:id="@+id/simpleModeLine"
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index 65df0a9..622119f 100644
+index 65df0a9..f9ee8c4 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
-@@ -1368,4 +1368,100 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
-     <string name="opera_hint">TCP only: QUIC (UDP 443) is rejected, other UDP is dropped, DNS stays on WARP. If Opera is down, assigned apps never fall back to WARP. Pick \"Opera VPN\" next to an app in Tunneling.</string>
+@@ -317,7 +317,7 @@
+     <string name="route_all_dd">All sites</string>
+     <string name="route_lists_dd">Only sites from lists (the \"Lists\" button)</string>
+     <string name="route_manual_dd">Only my sites (the \"Sites\" button)</string>
+-    <string name="section_second_exit">Proton VPN or your own server</string>
++    <string name="section_second_exit">Proton VPN, your own server, or Opera VPN</string>
+     <string name="second_switch">Enable second exit</string>
+     <string name="second_profile_warp">WARP</string>
+     <string name="second_profile_proton">Proton VPN</string>
+@@ -1345,7 +1345,7 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
+     <string name="app_exit_custom_missing">Custom exit (profile deleted)</string>
+     <string name="app_exit_custom_limit">At most %1$d different custom exits can be active. To add another, first remove all assignments for one of the active exits.</string>
+     <string name="group_opera_title">Opera VPN</string>
+-    <string name="group_opera_summary">Separate per-app exit · TCP only · Android 10+</string>
++    <string name="group_opera_summary">Region, transport (via WARP or direct), and check · TCP only</string>
+     <string name="opera_enable">Enable Opera VPN exit</string>
+     <string name="opera_region_label">Opera VPN region</string>
+     <string name="opera_region_eu">Europe (EU)</string>
+@@ -1365,7 +1365,117 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
+     <string name="opera_state_check_failed_live">Check failed: %1$s. Live exit (%2$s) is still running.</string>
+     <string name="opera_via_label_warp">via WARP</string>
+     <string name="opera_via_label_direct">direct</string>
+-    <string name="opera_hint">TCP only: QUIC (UDP 443) is rejected, other UDP is dropped, DNS stays on WARP. If Opera is down, assigned apps never fall back to WARP. Pick \"Opera VPN\" next to an app in Tunneling.</string>
++    <string name="opera_hint">TCP only: QUIC (UDP 443) is rejected, other UDP is dropped, DNS stays on WARP. When set as the main exit, all TCP traffic goes through Opera without falling back to WARP (blocked if down); the base WARP tunnel is still required for DNS and VPN lifecycle. You can also assign it as the second exit or per app in Tunneling (Android 10+).</string>
      <string name="dirty_opera">Opera VPN exit</string>
      <string name="route_sub_opera">via Opera VPN (%1$s, TCP only)</string>
 +
@@ -2171,13 +3325,49 @@ index 65df0a9..622119f 100644
 +    <string name="lan_ago_min">%1$dm ago</string>
 +    <string name="lan_ago_hr">%1$dh ago</string>
 +    <string name="lan_share_footer_hint">Both devices must be on the same Wi-Fi network or connected to your hotspot. TCP only (no UDP/QUIC). Standard Wi-Fi QR codes on Android cannot carry proxy settings — configure the proxy manually, via PAC, or scan a QR code above. Client counters live in RAM only and clear when the tunnel stops.</string>
++    <string name="primary_exit_opera">Opera VPN</string>
++    <string name="second_profile_opera">Opera VPN</string>
++    <string name="primary_exit_opera_note">All TCP traffic goes through Opera VPN (%1$s, %2$s). If Opera is down, WARP does not replace it (traffic is blocked). DNS stays on WARP, QUIC (UDP 443) falls back to TCP, and other UDP is dropped. The base WARP tunnel is still required for VPN lifecycle and DNS.</string>
++    <string name="primary_opera_status">Main exit — Opera VPN · %1$s (%2$s)</string>
++    <string name="second_opera_on_summary">Second exit — Opera VPN · %1$s (%2$s)\n%3$s · %4$s</string>
++    <string name="second_opera_need_cidrs">Second exit — Opera VPN · %1$s (%2$s). Site addresses are not built yet (assigned apps still route via Opera). Tap Update addresses or Save and apply.</string>
++    <string name="opera_second_state_up">Opera VPN is up · %1$s</string>
++    <string name="opera_second_state_starting">Opera VPN is connecting…</string>
++    <string name="opera_second_state_failed">Opera VPN unavailable: %1$s</string>
++    <string name="opera_state_waiting_primary">Set as main exit · %1$s (%2$s). Connect the tunnel.</string>
++    <string name="opera_state_waiting_second">Set as second exit · %1$s (%2$s). Connect the tunnel.</string>
++    <string name="where_primary_opera">exit Opera VPN · %1$s</string>
++    <string name="route_primary_opera">all TCP traffic via Opera VPN (%1$s, %2$s)</string>
++    <string name="route_map_primary_opera">Opera VPN exit · %1$s</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 9ffa3ba..c25f880 100644
+index 9ffa3ba..4e10f4a 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1416,4 +1416,100 @@ TELEGRAM
-     <string name="opera_hint">Только TCP: QUIC (UDP 443) отклоняется, прочий UDP отбрасывается, DNS идёт через WARP. При сбое Opera трафик выбранных приложений не возвращается в WARP. Выберите «Opera VPN» напротив нужного приложения в «Туннелировании».</string>
+@@ -304,7 +304,7 @@
+     <string name="route_lists_dd">Только сайты из списков (кнопка «Списки»)</string>
+     <string name="route_manual_dd">Только мои сайты (кнопка «Сайты»)</string>
+     <!-- Краткая подпись второго выхода в разделе «Маршруты». -->
+-    <string name="section_second_exit">Proton VPN или свой сервер</string>
++    <string name="section_second_exit">Proton VPN, свой сервер или Opera VPN</string>
+     <string name="second_switch">Включить второй выход</string>
+     <string name="second_profile_warp">WARP</string>
+     <string name="second_profile_proton">Proton VPN</string>
+@@ -1393,7 +1393,7 @@ TELEGRAM
+     <string name="lang_en">English</string>
+     <string name="lang_changed">язык интерфейса: English</string>
+     <string name="group_opera_title">Opera VPN</string>
+-    <string name="group_opera_summary">Отдельный выход для выбранных приложений · только TCP · Android 10+</string>
++    <string name="group_opera_summary">Регион, транспорт (через WARP или напрямую) и проверка · только TCP</string>
+     <string name="opera_enable">Включить выход Opera VPN</string>
+     <string name="opera_region_label">Регион Opera VPN</string>
+     <string name="opera_region_eu">Европа (EU)</string>
+@@ -1413,7 +1413,117 @@ TELEGRAM
+     <string name="opera_state_check_failed_live">Проверка не прошла: %1$s. Рабочий выход (%2$s) продолжает работать.</string>
+     <string name="opera_via_label_warp">через WARP</string>
+     <string name="opera_via_label_direct">напрямую</string>
+-    <string name="opera_hint">Только TCP: QUIC (UDP 443) отклоняется, прочий UDP отбрасывается, DNS идёт через WARP. При сбое Opera трафик выбранных приложений не возвращается в WARP. Выберите «Opera VPN» напротив нужного приложения в «Туннелировании».</string>
++    <string name="opera_hint">Только TCP: QUIC (UDP 443) отклоняется, прочий UDP отбрасывается, DNS идёт через WARP. При выборе Opera основным выходом весь TCP-трафик идёт через него без возврата в WARP (при сбое трафик блокируется); базовый туннель WARP всё равно нужен для DNS и работы VPN. Можно также назначить вторым выходом или отдельным приложениям в «Туннелировании» (Android 10+).</string>
      <string name="dirty_opera">выход Opera VPN</string>
      <string name="route_sub_opera">через Opera VPN (%1$s, только TCP)</string>
 +
@@ -2276,6 +3466,20 @@ index 9ffa3ba..c25f880 100644
 +    <string name="lan_ago_min">%1$d мин назад</string>
 +    <string name="lan_ago_hr">%1$d ч назад</string>
 +    <string name="lan_share_footer_hint">Оба устройства должны быть в одной сети Wi-Fi или подключены к вашей точке доступа. Поддерживается только TCP (без UDP/QUIC). Обычный Wi-Fi QR в Android не умеет передавать настройки прокси — настройте прокси вручную, через PAC или отсканируйте QR выше. Счётчики клиентов хранятся только в ОЗУ и очищаются при остановке туннеля.</string>
++    <string name="primary_exit_opera">Opera VPN</string>
++    <string name="second_profile_opera">Opera VPN</string>
++    <string name="primary_exit_opera_note">Весь TCP-трафик идёт через Opera VPN (%1$s, %2$s). При сбое Opera WARP его не подменяет (трафик блокируется). DNS идёт через WARP, QUIC (UDP 443) переводится на TCP, прочий UDP отбрасывается. Базовый туннель WARP всё равно нужен для работы VPN и DNS.</string>
++    <string name="primary_opera_status">Основной выход — Opera VPN · %1$s (%2$s)</string>
++    <string name="second_opera_on_summary">Второй выход — Opera VPN · %1$s (%2$s)\n%3$s · %4$s</string>
++    <string name="second_opera_need_cidrs">Второй выход — Opera VPN · %1$s (%2$s). Адреса сайтов ещё не собраны (назначенные приложения всё равно пойдут через Opera). Нажмите «Обновить адреса» или «Сохранить и применить».</string>
++    <string name="opera_second_state_up">Opera VPN работает · %1$s</string>
++    <string name="opera_second_state_starting">Opera VPN подключается…</string>
++    <string name="opera_second_state_failed">Opera VPN недоступен: %1$s</string>
++    <string name="opera_state_waiting_primary">Назначен основным выходом · %1$s (%2$s). Подключите туннель.</string>
++    <string name="opera_state_waiting_second">Назначен вторым выходом · %1$s (%2$s). Подключите туннель.</string>
++    <string name="where_primary_opera">выход Opera VPN · %1$s</string>
++    <string name="route_primary_opera">весь TCP-трафик через Opera VPN (%1$s, %2$s)</string>
++    <string name="route_map_primary_opera">Выход Opera VPN · %1$s</string>
  </resources>
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt b/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
 index 106e51a..2edf064 100644
@@ -2298,7 +3502,7 @@ index 106e51a..2edf064 100644
      // TunnelDebug.lastError почти всегда пуст, и вместо причины показывалось «нет ответа».
      override fun lastError(): String? = TunnelState.error ?: TunnelDebug.lastError
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
-index e1269c9..051cf0c 100644
+index e1269c9..2f22d8e 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 @@ -526,7 +526,12 @@ class WarpVpnService : VpnService() {
@@ -2337,14 +3541,57 @@ index e1269c9..051cf0c 100644
          shutdown()
          if (live === this) live = null
          super.onDestroy()
-@@ -1290,11 +1304,20 @@ class WarpVpnService : VpnService() {
+@@ -1270,46 +1284,72 @@ class WarpVpnService : VpnService() {
+         // Внутри WARP выбрать регион нельзя, поэтому «регион для сайта» = второй туннель рядом.
+         // С 1.10.31 серверов второго выхода может быть несколько (автопоиск Proton Free): начинаем с
+         // первого по порядку, дальше перебирает поток второго выхода (см. ниже).
+-        val secondList = secondCandidates(secondConfig())
++        val settingsNow = serviceSettings()
++        val primaryProton = settingsNow.primaryProton
++        val primaryOpera = !primaryProton && !quietSession && settingsNow.primaryOpera && settingsNow.operaEnabled
++        val primaryOverride = primaryProton || primaryOpera
++        val secondOpera = !primaryOverride && !quietSession && settingsNow.secondExitOn && settingsNow.secondOpera && settingsNow.operaEnabled
++        val operaAsSecondLane = primaryOpera || secondOpera
++        val secondList = if (operaAsSecondLane) emptyList() else secondCandidates(secondConfig())
+         val secondCfg = secondList.firstOrNull()?.second
+         // Telegram «Само» начинает через штатный маршрут; аварийная проверка медиа может увести
+         // новые соединения на второй выход только если WARP не загрузил данные, а второй выход смог.
+         // Ручное правило Telegram («Всегда WARP» или «Второй выход») имеет приоритет над автоматикой.
+-        val primaryProton = serviceSettings().primaryProton
+-        val exitRules = if (primaryProton) emptyMap() else appExitRules()
++        val exitRules = if (primaryOverride) emptyMap() else appExitRules()
+         // Свои выходы приложений (с 1.10.52.13): активные профили этой сессии — по назначениям
+-        // «пакет → uuid» из настроек и «Моим конфигам». В режиме основного Proton их нет, как и
++        // «пакет → uuid» из настроек и «Моим конфигам». В режиме основного Proton/Opera их нет, как и
+         // прочего разделения (весь трафик — один выход).
+-        val settingsNow = serviceSettings()
+-        val customExits: List<CustomExit> = if (primaryProton || quietSession) emptyList()
++        val customExits: List<CustomExit> = if (primaryOverride || quietSession) emptyList()
+         else runCatching { customExitTargets(settingsNow) }.getOrDefault(emptyList())
+         if (customExits.isNotEmpty()) {
+             TunnelDebug.stage(
+                 "свои выходы приложений: ${customExits.joinToString(", ") { "«${it.name}»" }} — поднимаю вместе с туннелем"
+             )
          }
-         val operaApps: List<String> = if (primaryProton || quietSession) emptyList()
+-        val operaApps: List<String> = if (primaryProton || quietSession) emptyList()
++        val operaApps: List<String> = if (primaryOverride || quietSession) emptyList()
          else operaAppsNow(settingsNow)
 +        val wantOperaForLan = !primaryProton && !quietSession &&
 +            settingsNow.operaEnabled && settingsNow.lanProxyEnabled &&
-+            settingsNow.lanProxyExit == dev.warpscout.core.lan.LanProxyConfig.EXIT_OPERA
-+        val wantOpera = operaApps.isNotEmpty() || wantOperaForLan
++            (settingsNow.lanProxyExit == dev.warpscout.core.lan.LanProxyConfig.EXIT_OPERA ||
++                (secondOpera && settingsNow.lanProxyExit == dev.warpscout.core.lan.LanProxyConfig.EXIT_SECOND))
++        val wantOpera = operaAsSecondLane || operaApps.isNotEmpty() || wantOperaForLan
++        if (primaryOpera) {
++            val viaLabel = if (settingsNow.operaViaWarp) "через WARP" else "напрямую"
++            TunnelDebug.stage(
++                "Opera VPN: основной выход всего трафика (регион ${settingsNow.operaRegion}, $viaLabel; только TCP, строгий режим fail-closed, DNS через WARP)"
++            )
++        } else if (secondOpera) {
++            val viaLabel = if (settingsNow.operaViaWarp) "через WARP" else "напрямую"
++            TunnelDebug.stage(
++                "Opera VPN: второй выход по умолчанию (регион ${settingsNow.operaRegion}, $viaLabel; только TCP, DNS через WARP)"
++            )
++        }
          if (operaApps.isNotEmpty()) {
              val viaLabel = if (settingsNow.operaViaWarp) "через WARP" else "напрямую"
              TunnelDebug.stage(
@@ -2358,26 +3605,71 @@ index e1269c9..051cf0c 100644
          }
          tgFixed = telegramFixed(exitRules)
          val tgWanted = when (tgFixed) {
-@@ -1328,7 +1351,7 @@ class WarpVpnService : VpnService() {
+-            AppExit.SECOND -> secondCfg != null && !quietSession
++            AppExit.SECOND -> (secondCfg != null || secondOpera) && !quietSession
+             AppExit.WARP, AppExit.AUTO -> false
+             else -> false
+         }
+         val tunRoutes = runCatching { ExitRouter.of(SplitRoutes.prefixesOf(cfg.allowedIps)) }.getOrNull()
+-        val router = if (primaryProton) {
++        val router = if (primaryOverride) {
+             ExitRouter.of(listOf("0.0.0.0/0", "::/0"))
++        } else if (secondCfg != null || secondOpera) {
++            ExitRouter.of(secondExitCidrs(tgWanted, tunRoutes)).takeIf { !it.isEmpty } ?: ExitRouter.EMPTY
+         } else {
+-            secondCfg?.let { ExitRouter.of(secondExitCidrs(tgWanted, tunRoutes)) }
+-                ?.takeIf { !it.isEmpty } ?: ExitRouter.EMPTY
++            ExitRouter.EMPTY
+         }
+-        val multiExit = (primaryProton || secondCfg != null) && !router.isEmpty
++        val multiExit = (primaryOverride || secondCfg != null || secondOpera) && !router.isEmpty
+         tgViaSecond = multiExit && tgWanted
+         TunnelState.tgSecond = tgViaSecond
+         appAutoUidRules = emptyMap()
+@@ -1328,16 +1368,16 @@ class WarpVpnService : VpnService() {
          }
  
          val builder = builderFor(cfg)
 -        val operaExtraCidrs = if (operaApps.isNotEmpty() && settingsNow.operaViaWarp && !isFullTunnel(cfg) && !primaryProton) {
-+        val operaExtraCidrs = if (wantOpera && settingsNow.operaViaWarp && !isFullTunnel(cfg) && !primaryProton) {
++        val operaExtraCidrs = if (wantOpera && settingsNow.operaViaWarp && !primaryOpera && !isFullTunnel(cfg) && !primaryProton) {
              loadCachedOperaCidrs()
          } else {
              emptyList()
-@@ -1337,7 +1360,7 @@ class WarpVpnService : VpnService() {
+         }
+-        operaFullTunnel = isFullTunnel(cfg)
++        operaFullTunnel = primaryOpera || isFullTunnel(cfg)
          operaRoutesCache = if (operaFullTunnel) null else runCatching {
              ExitRouter.of(SplitRoutes.prefixesOf(cfg.allowedIps) + operaExtraCidrs)
          }.getOrNull()
 -        if (operaApps.isNotEmpty() && settingsNow.operaViaWarp && !isFullTunnel(cfg) && !primaryProton) {
-+        if (wantOpera && settingsNow.operaViaWarp && !isFullTunnel(cfg) && !primaryProton) {
++        if (wantOpera && settingsNow.operaViaWarp && !primaryOpera && !isFullTunnel(cfg) && !primaryProton) {
              operaExtraCidrs.forEach { cidr ->
                  val host = cidr.substringBefore('/').trim()
                  val bits = cidr.substringAfter('/', "").trim().toIntOrNull()
-@@ -1435,7 +1458,7 @@ class WarpVpnService : VpnService() {
-         val dpiOn = if (quietSession || primaryProton) null else runCatching { dpiSetup(exitRules, operaApps.toSet()) }
+@@ -1349,7 +1389,7 @@ class WarpVpnService : VpnService() {
+                     (if (operaExtraCidrs.isNotEmpty()) " (добавлено ${operaExtraCidrs.size} сохранённых адресов Opera)" else "")
+             )
+         }
+-        if (multiExit && !isFullTunnel(cfg) && !primaryProton) {
++        if (multiExit && !isFullTunnel(cfg) && !primaryOverride) {
+             // В split-режиме подсети второго выхода должны попадать в tun, иначе они уйдут мимо.
+             // При «весь трафик» они и так в tun: тысячи лишних маршрутов не добавляем (с 1.10.31
+             // адресов второго выхода стало много — сайты из списков «заблокировано для РФ»).
+@@ -1417,7 +1457,7 @@ class WarpVpnService : VpnService() {
+         val secondReady = secondPlan != null && (secondPlan.inner || secondSock != null)
+         // Экрану — честно: второй выход в этой сессии поднимается, не поднялся или не включён.
+         TunnelState.second = when {
+-            !multiExit -> TunnelStatus.SECOND_OFF
++            !multiExit || operaAsSecondLane -> TunnelStatus.SECOND_OFF
+             secondReady -> TunnelStatus.SECOND_STARTING
+             else -> TunnelStatus.SECOND_FAILED
+         }
+@@ -1432,16 +1472,24 @@ class WarpVpnService : VpnService() {
+         // Обход DPI в туннеле (с 1.10.49-beta3): YouTube, X и (с beta4) Discord напрямую с приёмом, если
+         // «Проверить DPI» на этой сети нашла, что приём помогает, или человек выбрал стратегию сам. Ему нужен диспетчер tun — и без второго выхода (с одним
+         // выходом). Обходить нечего — ровно прежний путь.
+-        val dpiOn = if (quietSession || primaryProton) null else runCatching { dpiSetup(exitRules, operaApps.toSet()) }
++        val dpiOn = if (quietSession || primaryOverride) null else runCatching { dpiSetup(exitRules, operaApps.toSet()) }
              .onFailure { TunnelDebug.problem("обход DPI: не включился (${it.javaClass.simpleName}: ${it.message?.take(80)})") }
              .getOrNull()
 -        val operaLane: PacketQueueIn? = if (operaApps.isNotEmpty() && !primaryProton && !quietSession) {
@@ -2385,7 +3677,43 @@ index e1269c9..051cf0c 100644
              PacketQueueIn("Opera VPN").apply { paused = true }
          } else {
              null
-@@ -1836,6 +1859,7 @@ class WarpVpnService : VpnService() {
+         }
+         var operaLaneIndex = -1
+         val lanes = when {
++            // Opera VPN назначен основным или вторым выходом по умолчанию: занимает рукав 1,
++            // стартует на паузе (fail-closed для основного и строгих приложений до проверки CONNECT).
++            operaAsSecondLane && operaLane != null -> buildList {
++                add(PacketQueueIn("основной"))
++                operaLaneIndex = 1
++                add(operaLane)
++                if (!primaryOpera) customExits.sortedBy { it.slot }.forEach { add(it.lane) }
++            }
+             // Очереди своих выходов — за вторым (рукав = 2 + слот, см. AppExit.customSlot).
+             // Очередь Opera VPN — после своих выходов, стартует на паузе (fail-closed до проверки CONNECT).
+             secondReady || customExits.isNotEmpty() || operaLane != null -> buildList {
+@@ -1517,8 +1565,10 @@ class WarpVpnService : VpnService() {
+             null
+         }
+         if (splitter != null) {
+-            splitter.secondFailClosed = primaryProton
+-            if ((secondReady || customExits.isNotEmpty() || operaLaneIndex > 0) && !primaryProton) {
++            splitter.secondFailClosed = primaryOverride
++            splitter.secondFailClosedLabel = if (primaryOpera) "основной Opera VPN" else "основной Proton"
++            splitter.secondKeepDnsOnPrimary = operaAsSecondLane
++            if ((secondReady || secondOpera || customExits.isNotEmpty() || operaLaneIndex > 0) && !primaryOverride) {
+                 // Выход по приложениям (с 1.10.39): правило приложения перекрывает решение по адресу.
+                 // Свои выходы (с 1.10.52.13): пакет → слот активного профиля (рукав = 2 + слот).
+                 // Opera VPN (1.10.51.2-opera-draft): отдельный строгий рукав [operaLaneIndex].
+@@ -1544,7 +1594,7 @@ class WarpVpnService : VpnService() {
+                 }
+                     .onFailure { TunnelDebug.stage("выход по приложениям: не включился (${it.javaClass.simpleName}) — у всех «Само»") }
+                     .getOrNull()
+-            } else if (!primaryProton && exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
++            } else if (!primaryOverride && exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
+                 // Диспетчер только ради обхода DPI: второго выхода нет — как и без диспетчера, всё через WARP
+                 // (таблицы выхода нет, и «только второй выход» ничего не придерживает).
+                 TunnelDebug.stage("выход по приложениям: второго выхода в этой сессии нет — приложения с «Второй выход» идут через WARP")
+@@ -1836,6 +1886,7 @@ class WarpVpnService : VpnService() {
                                  }
                                  if (myEpoch == epoch.get()) {
                                      TunnelState.second = TunnelStatus.SECOND_UP
@@ -2393,7 +3721,16 @@ index e1269c9..051cf0c 100644
                                      runCatching { syncAppAutoRules() }
                                  }
                              }
-@@ -2106,6 +2130,9 @@ class WarpVpnService : VpnService() {
+@@ -2059,7 +2110,7 @@ class WarpVpnService : VpnService() {
+         // Отдельный выход Opera VPN (1.10.51.2-opera-draft): стартует только если есть назначенные
+         // приложения; пока CONNECT-проверка не прошла, очередь [operaLane] стоит на паузе (fail-closed).
+         if (operaLane != null && splitter != null) {
+-            val fullTun = isFullTunnel(cfg)
++            val fullTun = primaryOpera || isFullTunnel(cfg)
+             val operaRoutes = if (fullTun) null else runCatching {
+                 ExitRouter.of(SplitRoutes.prefixesOf(cfg.allowedIps) + operaExtraCidrs)
+             }.getOrNull()
+@@ -2106,6 +2157,9 @@ class WarpVpnService : VpnService() {
                  // два провала подряд — точка не годится, переходим на следующую. Проверка идёт в
                  // своём потоке, поэтому запускается раньше слежения за трафиком (оно ждёт до 8 с).
                  startLinkCheck(myEpoch, "после подъёма", 1_500L, reconnectOnFail = true, autoSpeed = true)
@@ -2403,11 +3740,59 @@ index e1269c9..051cf0c 100644
                  watchTraffic(startId, myEpoch)
              }
          }.apply { isDaemon = true; name = "warpscout-vpn-watch"; start() }
-@@ -5765,7 +5792,18 @@ class WarpVpnService : VpnService() {
+@@ -2819,6 +2873,11 @@ class WarpVpnService : VpnService() {
+         autoSpeed: Boolean = false,
+     ) {
+         if (!linkCheckBusy.compareAndSet(false, true)) return
++        if (!quietSession && serviceSettings().primaryOpera) {
++            linkCheckBusy.set(false)
++            TunnelDebug.stage("проверка связи WARP пропущена: основной выход — Opera VPN")
++            return
++        }
+         val thread = Thread({
+             try {
+                 if (delayMs > 0L) Thread.sleep(delayMs)
+@@ -4713,6 +4772,11 @@ class WarpVpnService : VpnService() {
+             idleStop(startId)
+             return
+         }
++        val settingsNow = serviceSettings()
++        if (settingsNow.primaryProton || settingsNow.primaryOpera) {
++            idleStop(startId)
++            return
++        }
+         if (splitter == null) {
+             TunnelDebug.stage("адреса второго выхода обновлены — применятся при следующем подключении")
+             return
+@@ -5275,7 +5339,7 @@ class WarpVpnService : VpnService() {
+     /** Конфиг второго выхода (null — выключен или пустой). */
+     private fun secondConfig(): WarpConfig? {
+         val settings = serviceSettings()
+-        if (!settings.secondExitOn) return null
++        if (!settings.secondExitOn || settings.primaryOpera || settings.secondOpera) return null
+         val text = settings.secondConf
+         if (text.isBlank()) return null
+         return runCatching { WgConf.toWarpConfig("второй выход", text) }.getOrNull()
+@@ -5756,16 +5820,30 @@ class WarpVpnService : VpnService() {
+             .setBlocking(false)
+         runCatching { builder.setMetered(false) }   // иначе часть телефонов режет фоновый трафик в туннеле
+         runCatching { builder.addAddress(cfg.account.ipv4.substringBefore('/'), 32) }
+-        val primaryProton = serviceSettings().primaryProton
++        val settingsForBuilder = serviceSettings()
++        val primaryProton = settingsForBuilder.primaryProton
++        val primaryOpera = !primaryProton && settingsForBuilder.primaryOpera && settingsForBuilder.operaEnabled
+         // В Proton-primary нужен IPv6 default route даже если в WARP-конфиге IPv6 выключен:
+         // ULA остаётся только локальным адресом tun, а маршрутизируемые пакеты идут в Proton NAT.
++        // Для Opera-primary фиктивный ULA не добавляем (OperaTcpRelay не принимает голый IPv6 без SNI).
+         val v6 = cfg.account.ipv6?.takeIf { cfg.enableIpv6Address && it.isNotBlank() }
+             ?: "fd00:5753:636f:7574::1/128".takeIf { primaryProton }
+         if (v6 != null) runCatching { builder.addAddress(v6.substringBefore('/'), 128) }
          cfg.dns.forEach { if (it.isNotBlank()) runCatching { builder.addDnsServer(it.trim()) } }
-         // Основной Proton — полный захват tun; обычный WARP — маршруты из настроек и DNS/GitHub.
-         val routeText = if (primaryProton) "0.0.0.0/0, ::/0" else tunRouteText(cfg, log = true, v6 = v6 != null)
+-        // Основной Proton — полный захват tun; обычный WARP — маршруты из настроек и DNS/GitHub.
+-        val routeText = if (primaryProton) "0.0.0.0/0, ::/0" else tunRouteText(cfg, log = true, v6 = v6 != null)
 -        routeText.split(',').map { it.trim() }.filter { it.contains('/') }.forEach { cidr ->
++        // Основной Proton/Opera — полный захват tun; обычный WARP — маршруты из настроек и DNS/GitHub.
++        val routeText = if (primaryProton || primaryOpera) "0.0.0.0/0, ::/0" else tunRouteText(cfg, log = true, v6 = v6 != null)
 +        val rawRoutes = routeText.split(',').map { it.trim() }.filter { it.contains('/') }
 +        val hasDefault = rawRoutes.any { it == "0.0.0.0/0" || it == "::/0" || it == "0:0:0:0:0:0:0:0/0" }
 +        // Исключаем локальные и hotspot-подсети (RFC 1918, link-local, loopback, ULA) из default-маршрута,
@@ -2423,7 +3808,41 @@ index e1269c9..051cf0c 100644
              // IPv6-маршрут без IPv6-адреса на интерфейсе — чёрная дыра (пакеты уходят в tun и
              // пропадают). Проверено на живом запросе: с таким маршрутом Telegram и браузер
              // «открывались наполовину». Поэтому v6-маршруты добавляем только с адресом.
-@@ -8320,6 +8358,7 @@ class WarpVpnService : VpnService() {
+@@ -5792,6 +5870,10 @@ class WarpVpnService : VpnService() {
+             TunnelDebug.stage("приложения: основной Proton — весь трафик телефона включён в прямой выход")
+             return
+         }
++        if (settings.primaryOpera && settings.operaEnabled) {
++            TunnelDebug.stage("приложения: основной Opera VPN — весь трафик телефона включён в туннель (только TCP, DNS через WARP)")
++            return
++        }
+         val selected = settings.appsSelected.filter { it != packageName }
+         when (settings.appsMode) {
+             dev.warpscout.core.state.ServiceSettings.APPS_ONLY -> {
+@@ -5996,7 +6078,7 @@ class WarpVpnService : VpnService() {
+     // ------------------------------------------------ отдельный выход Opera VPN (1.10.51.2-opera-draft)
+ 
+     private fun operaAppsNow(settings: dev.warpscout.core.state.ServiceSettings): List<String> {
+-        if (settings.primaryProton || !settings.operaEnabled || Build.VERSION.SDK_INT < 29) return emptyList()
++        if (settings.primaryProton || settings.primaryOpera || !settings.operaEnabled || Build.VERSION.SDK_INT < 29) return emptyList()
+         return settings.operaApps.map { it.trim() }.filter { it.isNotEmpty() && it != packageName }.distinct().sorted()
+     }
+ 
+@@ -6794,8 +6876,11 @@ class WarpVpnService : VpnService() {
+ 
+     private fun isWarpRussianExit(): Boolean = ExitSite.isRussian(siteSaid)
+ 
+-    private fun canUseSecondExitForOpera(splitter: TunDispatcher?): Boolean =
+-        splitter != null && splitter.multiLane && TunnelState.second == TunnelStatus.SECOND_UP
++    private fun canUseSecondExitForOpera(splitter: TunDispatcher?): Boolean {
++        val s = serviceSettings()
++        if (s.primaryOpera || s.secondOpera) return false
++        return splitter != null && splitter.multiLane && TunnelState.second == TunnelStatus.SECOND_UP
++    }
+ 
+     private fun isOutsideTunnelRoutes(e: Throwable): Boolean =
+         e.message?.contains("вне маршрутов туннеля") == true
+@@ -8320,6 +8405,7 @@ class WarpVpnService : VpnService() {
          val registered = synchronized(life) {
              if (alive()) {
                  operaRelay = relay
@@ -2431,7 +3850,7 @@ index e1269c9..051cf0c 100644
                  true
              } else {
                  false
-@@ -8475,6 +8514,7 @@ class WarpVpnService : VpnService() {
+@@ -8475,6 +8561,7 @@ class WarpVpnService : VpnService() {
                      operaLivePeerLabel = peerLabel
                      operaLiveReady.set(true)
                      TunnelState.setOpera(TunnelStatus.OPERA_UP, peerLabel, "")
@@ -2439,7 +3858,7 @@ index e1269c9..051cf0c 100644
                      val poolNote = if (!viaWarp) ", пул ${poolSession.proxies.size}" else ""
                      TunnelDebug.ok("Opera VPN: работает ($peerLabel$modeTag, ${probe.proxy.tlsServerName} / ${probe.proxy.ip}$poolNote)")
  
-@@ -8669,7 +8709,205 @@ class WarpVpnService : VpnService() {
+@@ -8669,7 +8756,217 @@ class WarpVpnService : VpnService() {
              runCatching { laneView.close() }
              runCatching { relay.stop() }
              runCatching { rxThread.interrupt() }
@@ -2537,10 +3956,13 @@ index e1269c9..051cf0c 100644
 +                },
 +                env = {
 +                    val d = dispatcher
++                    val s = serviceSettings()
++                    val opUp = operaLiveReady.get() && operaPool != null
 +                    dev.warpscout.core.lan.LanProxyServer.EnvSnapshot(
-+                        fullTunnel = operaFullTunnel || serviceSettings().primaryProton,
-+                        operaReady = operaLiveReady.get() && operaPool != null,
-+                        secondReady = d?.multiLane == true && TunnelState.second == TunnelStatus.SECOND_UP,
++                        fullTunnel = operaFullTunnel || s.primaryProton || s.primaryOpera,
++                        operaReady = opUp,
++                        secondReady = if (s.secondOpera && !s.primaryProton && !s.primaryOpera) opUp
++                        else (d?.multiLane == true && TunnelState.second == TunnelStatus.SECOND_UP),
 +                    )
 +                },
 +                onStatus = { st -> dev.warpscout.app.status.LanProxyStatusStore.write(this, st) },
@@ -2585,7 +4007,16 @@ index e1269c9..051cf0c 100644
 +        timeoutMs: Int,
 +        isAlive: () -> Boolean,
 +    ): dev.warpscout.core.lan.LanProxyServer.Upstream {
-+        return when (decision) {
++        val s = serviceSettings()
++        val effectiveDecision = when {
++            decision == dev.warpscout.core.lan.LanDomainRouter.Decision.SECOND &&
++                (s.secondOpera || s.primaryOpera) && s.operaEnabled -> dev.warpscout.core.lan.LanDomainRouter.Decision.OPERA
++            decision == dev.warpscout.core.lan.LanDomainRouter.Decision.WARP &&
++                s.primaryOpera && s.operaEnabled && cfg.exit == dev.warpscout.core.lan.LanProxyConfig.EXIT_AUTO ->
++                dev.warpscout.core.lan.LanDomainRouter.Decision.OPERA
++            else -> decision
++        }
++        return when (effectiveDecision) {
 +            dev.warpscout.core.lan.LanDomainRouter.Decision.DIRECT -> {
 +                val addr = resolveLanHost(host)
 +                val s = protectedTcp()
@@ -2617,7 +4048,7 @@ index e1269c9..051cf0c 100644
 +            }
 +            dev.warpscout.core.lan.LanDomainRouter.Decision.WARP,
 +            dev.warpscout.core.lan.LanDomainRouter.Decision.SECOND -> {
-+                val lane = if (decision == dev.warpscout.core.lan.LanDomainRouter.Decision.SECOND) 1 else 0
++                val lane = if (effectiveDecision == dev.warpscout.core.lan.LanDomainRouter.Decision.SECOND) 1 else 0
 +                val d = dispatcher
 +                if (lane == 1 && (d?.multiLane != true || TunnelState.second != TunnelStatus.SECOND_UP)) {
 +                    throw java.io.IOException("Второй выход не поднят")
@@ -2646,7 +4077,7 @@ index e1269c9..051cf0c 100644
          }
      }
  
-@@ -9189,6 +9427,7 @@ class WarpVpnService : VpnService() {
+@@ -9189,6 +9486,7 @@ class WarpVpnService : VpnService() {
              customInnerRef.set(emptyMap())
              opRelay = operaRelay
              operaRelay = null
@@ -2654,7 +4085,7 @@ index e1269c9..051cf0c 100644
              opWorker = operaWorker
              operaWorker = null
              p = plane
-@@ -9200,6 +9439,7 @@ class WarpVpnService : VpnService() {
+@@ -9200,6 +9498,7 @@ class WarpVpnService : VpnService() {
              t = tun
              tun = null
          }
@@ -2662,7 +4093,7 @@ index e1269c9..051cf0c 100644
          runCatching { d?.stop() }
          // Обход DPI в туннеле (с 1.10.49-beta3): итог сессии — сколько напрямую, сколько через туннель.
          (d?.tap as? DpiRelay)?.let { relay ->
-@@ -9982,7 +10222,13 @@ class WarpVpnService : VpnService() {
+@@ -9982,7 +10281,13 @@ class WarpVpnService : VpnService() {
                      return@Thread
                  }
                  if (found.isEmpty()) {
@@ -2677,7 +4108,7 @@ index e1269c9..051cf0c 100644
                  } else {
                      applyRescue(found, cfg, text, keepOld = true, quick = true)
                  }
-@@ -10022,7 +10268,11 @@ class WarpVpnService : VpnService() {
+@@ -10022,7 +10327,11 @@ class WarpVpnService : VpnService() {
       * с профилями шума и проверкой данных. Туннеля в это время нет, поэтому проба данных никому не
       * мешает. Итог — до трёх точек с данными, быстрые первыми.
       */
@@ -2689,7 +4120,7 @@ index e1269c9..051cf0c 100644
          fun live() = gen == waitGen.get() && wanted && !destroyed
          val prober = WgProber(
              NetSettings(
-@@ -10087,6 +10337,8 @@ class WarpVpnService : VpnService() {
+@@ -10087,6 +10396,8 @@ class WarpVpnService : VpnService() {
          // Подсети, о которых уже известно «выход в России», — поиск выхода за рубежом их пропускает.
          val russianNets = HashSet<String>()
          val sites = HashMap<String, String>()
@@ -2698,7 +4129,7 @@ index e1269c9..051cf0c 100644
          fun enough(): Boolean = if (seekAbroad) {
              found.count { ExitSite.isAbroad(it.site) } >= dev.warpscout.core.tune.Shortlist.LIMIT
          } else {
-@@ -10110,6 +10362,14 @@ class WarpVpnService : VpnService() {
+@@ -10110,6 +10421,14 @@ class WarpVpnService : VpnService() {
                  // Ищем выход за рубежом, а эта точка выходит через Россию: площадка от шума не
                  // зависит — другие профили не пробуем, долгую пробу не тратим.
                  if (seekAbroad && ExitSite.isRussian(r.stats.site)) break
@@ -2713,7 +4144,7 @@ index e1269c9..051cf0c 100644
                  val ms = r.stats.dataMs ?: continue
                  // Один ответ ещё ничего не обещает (журнал 22.11: подбор сервиса нашёл три точки без
                  // шума «с данными», и все замерзали через секунду). Долгая проба: данные должны идти
-@@ -10129,6 +10389,11 @@ class WarpVpnService : VpnService() {
+@@ -10129,6 +10448,11 @@ class WarpVpnService : VpnService() {
          }
          // Где выходят проверенные точки — в память площадок этой сети.
          if (sites.isNotEmpty()) runCatching { SiteMemory.noteAll(this, net, sites) }
@@ -2725,7 +4156,7 @@ index e1269c9..051cf0c 100644
          val siteLine = if (sites.isEmpty()) "" else {
              ", выход: " + sites.values.groupingBy { it }.eachCount().entries
                  .sortedByDescending { ExitSite.rank(it.key) }
-@@ -11299,6 +11564,8 @@ class WarpVpnService : VpnService() {
+@@ -11299,6 +11623,8 @@ class WarpVpnService : VpnService() {
          /** План обхода DPI или его переключатель поменялись (с 1.10.49-beta3, см. handleDpiReload). */
          const val ACTION_DPI_RELOAD = "dev.warpscout.app.tunnel.DPI_RELOAD"
          const val ACTION_OPERA_CHECK = "dev.warpscout.app.tunnel.OPERA_CHECK"
@@ -2734,7 +4165,7 @@ index e1269c9..051cf0c 100644
  
          /** Ответ на вопрос про Telegram (с 1.10.36, см. handleTelegramAnswer): «Переключить» / «Оставить». */
          const val ACTION_TG_SWITCH = "dev.warpscout.app.tunnel.TG_SWITCH"
-@@ -11495,6 +11762,20 @@ class WarpVpnService : VpnService() {
+@@ -11495,6 +11821,20 @@ class WarpVpnService : VpnService() {
              }
          }
  
@@ -5316,10 +6747,20 @@ index c090b59..1b6108b 100644
  
      /**
 diff --git a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
-index 2bbbaa2..f1c2fd0 100644
+index 2bbbaa2..246a9b5 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
-@@ -517,8 +517,60 @@ data class ServiceSettings(
+@@ -511,14 +511,70 @@ data class ServiceSettings(
+     val operaRegion: String = "EU",
+     /** Подключаться к API и прокси Opera через WARP (true) или напрямую через protect() (false). */
+     val operaViaWarp: Boolean = true,
++    /** Opera VPN выбран основным выходом всего трафика (только TCP, fail-closed, DNS через WARP). */
++    val primaryOpera: Boolean = false,
++    /** Opera VPN выбран профилем второго выхода по умолчанию (вместо WireGuard-конфига). */
++    val secondOpera: Boolean = false,
+     /** Пакеты приложений, назначенных на выход Opera VPN (отсортированы). */
+     val operaApps: List<String> = emptyList(),
+     /** Необязательный внешний SNI для прямого подключения к прокси Opera (пусто = автоподбор). */
      val operaFakeSni: String = "",
      /** Необязательный внешний прокси (`socks5://...` или `http://...`) для прямого подключения к Opera. */
      val operaUpstreamProxy: String = "",
@@ -5380,7 +6821,12 @@ index 2bbbaa2..f1c2fd0 100644
      /** Решение для автозапуска после загрузки/обновления с учётом явного разрешения после ручной остановки. */
      fun shouldAutoStart(wasOn: Boolean, stoppedByUser: Boolean): Boolean =
          autoStart && if (stoppedByUser) autoStartAfterManualStop else wasOn
-@@ -571,6 +623,22 @@ data class ServiceSettings(
+@@ -568,9 +624,27 @@ data class ServiceSettings(
+         "operaEnabled" to JsonVal.bool(operaEnabled),
+         "operaRegion" to JsonVal.str(operaRegion),
+         "operaViaWarp" to JsonVal.bool(operaViaWarp),
++        "primaryOpera" to JsonVal.bool(primaryOpera),
++        "secondOpera" to JsonVal.bool(secondOpera),
          "operaApps" to JsonVal.arr(operaApps.map { JsonVal.str(it) }),
          "operaFakeSni" to JsonVal.str(operaFakeSni),
          "operaUpstreamProxy" to JsonVal.str(operaUpstreamProxy),
@@ -5403,7 +6849,12 @@ index 2bbbaa2..f1c2fd0 100644
      ).render()
  
      companion object {
-@@ -646,6 +714,30 @@ data class ServiceSettings(
+@@ -643,9 +717,35 @@ data class ServiceSettings(
+                 operaEnabled = obj.bool("operaEnabled") ?: false,
+                 operaRegion = dev.warpscout.core.opera.OperaApi.normalizeRegion(obj.str("operaRegion")),
+                 operaViaWarp = obj.bool("operaViaWarp") ?: true,
++                primaryOpera = obj.bool("primaryOpera") ?: false,
++                secondOpera = obj.bool("secondOpera") ?: false,
                  operaApps = strings(obj, "operaApps"),
                  operaFakeSni = obj.str("operaFakeSni")?.trim().orEmpty(),
                  operaUpstreamProxy = obj.str("operaUpstreamProxy")?.trim().orEmpty(),
@@ -5436,10 +6887,10 @@ index 2bbbaa2..f1c2fd0 100644
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt
 new file mode 100644
-index 0000000..4366c1b
+index 0000000..0ba98fc
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt
-@@ -0,0 +1,649 @@
+@@ -0,0 +1,742 @@
 +package dev.warpscout.core.test
 +
 +import dev.warpscout.core.config.SplitRoutes
@@ -5453,6 +6904,9 @@ index 0000000..4366c1b
 +import dev.warpscout.core.lists.ListStore
 +import dev.warpscout.core.net.ExitSite
 +import dev.warpscout.core.state.ServiceSettings
++import dev.warpscout.core.tunnel.ExitRouter
++import dev.warpscout.core.tunnel.PacketQueueIn
++import dev.warpscout.core.tunnel.TunDispatcher
 +import java.io.ByteArrayOutputStream
 +import java.io.InputStream
 +import java.io.OutputStream
@@ -5476,6 +6930,7 @@ index 0000000..4366c1b
 +        checkQrEncoder()
 +        checkSplitRoutesExcludeLan()
 +        checkExcludedSites()
++        checkOperaPrimaryAndSecondRouting()
 +    }
 +
 +    private fun checkConfigAndUrls() {
@@ -5608,11 +7063,100 @@ index 0000000..4366c1b
 +            lanSecondIds = listOf("openai"),
 +            lanTunnelSites = "discord.com",
 +            lanSecondDomains = "openai.com",
++            primaryOpera = true,
++            secondOpera = true,
 +        )
 +        val back = ServiceSettings.fromJson(orig.toJson())
-+        check("LAN: ServiceSettings JSON roundtrip", back == orig, "socks=${back?.lanProxySocksPort} http=${back?.lanProxyHttpPort}")
++        check("LAN: ServiceSettings JSON roundtrip", back == orig && back?.primaryOpera == true && back.secondOpera, "socks=${back?.lanProxySocksPort} http=${back?.lanProxyHttpPort} op=${back?.primaryOpera}/${back?.secondOpera}")
 +        val legacy = ServiceSettings.fromJson("""{"ver":1}""")
-+        check("LAN: ServiceSettings старый JSON -> порты по умолчанию", legacy != null && legacy.lanProxySocksPort == 10808 && legacy.lanProxyHttpPort == 10809 && !legacy.lanProxyEnabled, "${legacy?.lanProxySocksPort}/${legacy?.lanProxyHttpPort}")
++        check("LAN: ServiceSettings старый JSON -> порты по умолчанию", legacy != null && legacy.lanProxySocksPort == 10808 && legacy.lanProxyHttpPort == 10809 && !legacy.lanProxyEnabled && !legacy.primaryOpera && !legacy.secondOpera, "${legacy?.lanProxySocksPort}/${legacy?.lanProxyHttpPort}")
++    }
++
++    private fun checkOperaPrimaryAndSecondRouting() {
++        // 1. ExitRouter: ::/0 включается в таблицу и направляет IPv6 в рукав 1 (основной Opera/Proton).
++        val full = ExitRouter.of(listOf("0.0.0.0/0", "::/0"))
++        val v4Https = byteArrayOf(
++            0x45, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0,
++            10, 0, 0, 2,
++            142.toByte(), 250.toByte(), 74, 46,
++            0xC0.toByte(), 0x01, 0x01, 0xBB.toByte(),
++            0, 0, 0, 0, 0, 0, 0, 0, 0x50, 0x02, 0, 0, 0, 0, 0, 0,
++        )
++        val v4Dns = byteArrayOf(
++            0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0,
++            10, 0, 0, 2,
++            1, 1, 1, 1,
++            0xC0.toByte(), 0x02, 0, 53,
++            0, 8, 0, 0,
++        )
++        val v6Https = ByteArray(44).apply {
++            this[0] = 0x60
++            this[5] = 4
++            this[6] = 6 // TCP
++            this[23] = 2 // ::2
++            this[24] = 0x2A; this[25] = 0x00; this[39] = 0x65 // 2a00::65
++            this[40] = 0xC0.toByte(); this[41] = 0x03
++            this[42] = 0x01; this[43] = 0xBB.toByte() // 443
++        }
++        val v6Dns = ByteArray(44).apply {
++            this[0] = 0x60
++            this[5] = 4
++            this[6] = 17 // UDP
++            this[23] = 2
++            this[24] = 0x26; this[25] = 0x06; this[39] = 0x11 // 2606::11
++            this[40] = 0xC0.toByte(); this[41] = 0x04
++            this[42] = 0; this[43] = 53
++        }
++        check("Opera routing: ExitRouter ::/0 -> рукав 1", full.routePacket(v6Https, v6Https.size) == 1 && full.routePacket(v4Https, v4Https.size) == 1 && full.size == 2, "size=${full.size}")
++        check("Opera routing: ExitRouter.route(IPv6) с ::/0 -> 1", full.route(InetAddress.getByName("2a00::65").address) == 1, "")
++
++        // 2. TunDispatcher: при primaryOpera (paused + fail-closed + secondKeepDnsOnPrimary)
++        // DNS (v4/v6) идёт в рукав 0 (WARP), а HTTPS (v4/v6) отбрасывается (не утекает в WARP).
++        fun runPackets(packets: List<ByteArray>, paused: Boolean, failClosed: Boolean): Triple<Long, Long, List<String>> {
++            var idx = 0
++            val inp = object : InputStream() {
++                override fun read(): Int = -1
++                override fun read(b: ByteArray, off: Int, len: Int): Int {
++                    if (idx >= packets.size) return -1
++                    val p = packets[idx++]
++                    System.arraycopy(p, 0, b, off, p.size)
++                    return p.size
++                }
++            }
++            val l0 = PacketQueueIn("warp")
++            val l1 = PacketQueueIn("opera").apply { this.paused = paused }
++            val logs = CopyOnWriteArrayList<String>()
++            val d = TunDispatcher(inp, full, listOf(l0, l1)) { logs.add(it) }
++            d.secondFailClosed = failClosed
++            d.secondFailClosedLabel = "основной Opera VPN"
++            d.secondKeepDnsOnPrimary = true
++            d.run()
++            return Triple(d.sentPrimary, d.sentSecondary, logs)
++        }
++
++        val (p0, p1, pLogs) = runPackets(listOf(v4Dns, v6Dns, v4Https, v6Https), paused = true, failClosed = true)
++        check("Opera routing: paused + fail-closed -> DNS (2) на WARP, HTTPS (2) отброшены", p0 == 2L && p1 == 0L && pLogs.any { it.contains("основной Opera VPN") }, "l0=$p0 l1=$p1 logs=$pLogs")
++        val (u0, u1, _) = runPackets(listOf(v4Dns, v6Dns, v4Https, v6Https), paused = false, failClosed = true)
++        check("Opera routing: active -> DNS (2) на WARP, HTTPS (2) на Opera", u0 == 2L && u1 == 2L, "l0=$u0 l1=$u1")
++        // 3. Pinned Opera TCP к WARP (lane 0) проходит в рукав 0 даже при primaryOpera 0.0.0.0/0.
++        var pinIdx = 0
++        val pinInp = object : InputStream() {
++            override fun read(): Int = -1
++            override fun read(b: ByteArray, off: Int, len: Int): Int {
++                if (pinIdx > 0) return -1
++                pinIdx++
++                System.arraycopy(v4Https, 0, b, off, v4Https.size)
++                return v4Https.size
++            }
++        }
++        val pl0 = PacketQueueIn("warp")
++        val pl1 = PacketQueueIn("opera").apply { paused = true }
++        val pd = TunDispatcher(pinInp, full, listOf(pl0, pl1))
++        pd.secondFailClosed = true
++        pd.secondKeepDnsOnPrimary = true
++        pd.pinAddr(0xC001, InetAddress.getByName("142.250.74.46"), 443, 0)
++        pd.run()
++        check("Opera routing: pinAddr(lane=0) обходит primaryOpera fail-closed", pd.sentPrimary == 1L && pd.sentSecondary == 0L && pd.dropped == 0L, "l0=${pd.sentPrimary} l1=${pd.sentSecondary} drop=${pd.dropped}")
 +    }
 +
 +    private fun checkServerProtocols() {
@@ -6356,3 +7900,156 @@ index 1130a53..c8f86eb 100644
          val result = ArrayList<Candidate>(limit)
          val endpoints = HashSet<String>()
          for (candidate in pool) {
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
+index 84ec5f7..64171eb 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
+@@ -17,7 +17,8 @@ class ExitRouter private constructor(
+     private val v4ByLen: Map<Int, Set<Int>>,
+     private val v6Exact: Set<String>,
+     /** Исходные CIDR'ы — нужны сервису, чтобы добавить маршруты в tun (в split-режиме). */
+-    val cidrs: List<String>
++    val cidrs: List<String>,
++    private val hasV6Default: Boolean = false,
+ ) {
+ 
+     // Плоский массив на 33 длины префикса + список только реально присутствующих длин (убирает
+@@ -27,7 +28,7 @@ class ExitRouter private constructor(
+     private val hasV4Default: Boolean = v4ByLen[0]?.isNotEmpty() == true
+     private val hasV6: Boolean = v6Exact.isNotEmpty()
+ 
+-    val size: Int get() = v4ByLen.values.sumOf { it.size } + v6Exact.size
++    val size: Int get() = v4ByLen.values.sumOf { it.size } + v6Exact.size + if (hasV6Default) 1 else 0
+     val isEmpty: Boolean get() = size == 0
+ 
+     /** Быстрая маршрутизация прямо по сырому IP-пакету без аллокаций. -1 — не валидный IP. */
+@@ -47,8 +48,7 @@ class ExitRouter private constructor(
+ 
+             6 -> {
+                 if (len < 40) return -1
+-                if (!hasV6) return 0
+-                if (v6Exact.contains(hex16(p, 24))) 1 else 0
++                if (hasV6 && v6Exact.contains(hex16(p, 24))) 1 else if (hasV6Default) 1 else 0
+             }
+ 
+             else -> -1
+@@ -69,7 +69,7 @@ class ExitRouter private constructor(
+             return 0
+         }
+         if (dst.size == 16) {
+-            return if (hasV6 && v6Exact.contains(hex16(dst, 0))) 1 else 0
++            return if ((hasV6 && v6Exact.contains(hex16(dst, 0))) || hasV6Default) 1 else 0
+         }
+         return 0
+     }
+@@ -89,6 +89,7 @@ class ExitRouter private constructor(
+             val v4 = HashMap<Int, MutableSet<Int>>()
+             val v6 = HashSet<String>()
+             val kept = ArrayList<String>()
++            var v6Default = false
+             cidrs.forEach { raw ->
+                 val item = raw.trim()
+                 if (item.isEmpty() || '/' !in item) return@forEach
+@@ -105,14 +106,19 @@ class ExitRouter private constructor(
+                     }
+ 
+                     16 -> {
+-                        // Для доменных адресов хватает точного совпадения: DoH отдаёт /128.
+-                        if (len != 128) return@forEach
+-                        v6.add(hex16(bytes, 0))
+-                        kept += item
++                        // Для доменных адресов хватает точного совпадения (DoH отдаёт /128),
++                        // плюс ::/0 для полного захвата (основной Proton / Opera VPN).
++                        if (len == 0) {
++                            v6Default = true
++                            kept += item
++                        } else if (len == 128) {
++                            v6.add(hex16(bytes, 0))
++                            kept += item
++                        }
+                     }
+                 }
+             }
+-            return ExitRouter(v4, v6, kept)
++            return ExitRouter(v4, v6, kept, hasV6Default = v6Default)
+         }
+ 
+         private fun u32(b: ByteArray, off: Int): Int =
+@@ -360,10 +366,21 @@ class TunDispatcher(
+     @Volatile
+     var appExits: AppExitTable? = null
+ 
+-    /** Если основной выбран Proton, не возвращать его пакеты в WARP при отказе второго туннеля. */
++    /** Если основной выбран Proton или Opera, не возвращать его пакеты в WARP при отказе второго туннеля. */
+     @Volatile
+     var secondFailClosed: Boolean = false
+ 
++    /** Подпись основного выхода в сообщении о блокировке (при [secondFailClosed]). */
++    @Volatile
++    var secondFailClosedLabel: String = "основной Proton"
++
++    /**
++     * Оставлять DNS-пакеты (TCP/UDP порт 53) на основном выходе (рукав 0), когда рукав 1 ведёт в
++     * Opera VPN (только TCP): иначе OperaTcpRelay молча отбросит DNS-запросы.
++     */
++    @Volatile
++    var secondKeepDnsOnPrimary: Boolean = false
++
+     /**
+      * Обход DPI в туннеле (с 1.10.49-beta3, см. [PacketTap]): видит пакет первым и забирает соединения,
+      * которые туннель ведёт сам — напрямую с приёмом. null — обхода нет: прежний путь.
+@@ -549,6 +566,34 @@ class TunDispatcher(
+         runCatching { tap?.close() }
+     }
+ 
++    private fun isDnsPacket(p: ByteArray, len: Int): Boolean {
++        if (len < 24 || len > p.size) return false
++        return when ((p[0].toInt() ushr 4) and 0x0F) {
++            4 -> {
++                val ihl = (p[0].toInt() and 0x0F) * 4
++                if (ihl < 20 || len < ihl + 4) return false
++                val fragOffset = ((p[6].toInt() and 0x1F) shl 8) or (p[7].toInt() and 0xFF)
++                if (fragOffset != 0) return false
++                val proto = p[9].toInt() and 0xFF
++                if (proto != 6 && proto != 17) return false
++                val sport = ((p[ihl].toInt() and 0xFF) shl 8) or (p[ihl + 1].toInt() and 0xFF)
++                val dport = ((p[ihl + 2].toInt() and 0xFF) shl 8) or (p[ihl + 3].toInt() and 0xFF)
++                dport == 53 || sport == 53
++            }
++
++            6 -> {
++                if (len < 44) return false
++                val next = p[6].toInt() and 0xFF
++                if (next != 6 && next != 17) return false
++                val sport = ((p[40].toInt() and 0xFF) shl 8) or (p[41].toInt() and 0xFF)
++                val dport = ((p[42].toInt() and 0xFF) shl 8) or (p[43].toInt() and 0xFF)
++                dport == 53 || sport == 53
++            }
++
++            else -> false
++        }
++    }
++
+     override fun run() {
+         val buf = ByteArray(65535)
+         while (!stopped) {
+@@ -578,15 +623,16 @@ class TunDispatcher(
+             }
+             val pin = if (anyPinned) pinnedLane(buf, n) else -1
+             val table = appExits
+-            val wanted = if (pin >= 0) pin else table?.decide(buf, n, byAddress) ?: byAddress
++            val rawWanted = if (pin >= 0) pin else table?.decide(buf, n, byAddress) ?: byAddress
++            val wanted = if (secondKeepDnsOnPrimary && rawWanted == 1 && pin < 0 && isDnsPacket(buf, n)) 0 else rawWanted
+             val wantedUsable = wanted in lanes.indices && lanes[wanted].usable()
+-            // В режиме основного Proton выход из строя не должен незаметно возвращать трафик в WARP:
++            // В режиме основного Proton/Opera выход из строя не должен незаметно возвращать трафик в WARP:
+             // либо второй канал доступен, либо пакет отбрасывается (fail-closed).
+             if (secondFailClosed && wanted == 1 && !wantedUsable) {
+                 dropped++
+                 if (!strictSaid) {
+                     strictSaid = true
+-                    log("основной Proton недоступен — трафик блокирую, через WARP не отправляю")
++                    log("$secondFailClosedLabel недоступен — трафик блокирую, через WARP не отправляю")
+                 }
+                 continue
+             }
