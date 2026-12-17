@@ -66,7 +66,19 @@ static job_t pop_job(void)
 
 /* API для httpd */
 void ws_job_scan(void) { push_job(JOB_SCAN); }
-void ws_job_connect(void) { push_job(JOB_CONNECT); }
+void ws_job_connect(void)
+{
+    /* Кнопка «Подключить» из панели — это и есть включение: раньше
+     * do_connect() падал на enabled=0 и пользователь видел бесконечное
+     * «коннект отключён в настройках». Отключение ставит enabled=0,
+     * следующее нажатие снова включает. */
+    if (!ws_cfg_get_int("enabled", 1)) {
+        ws_cfg_set("enabled", "1");
+        ws_cfg_save();
+        wlog("enabled=0 → включаю по запросу из панели");
+    }
+    push_job(JOB_CONNECT);
+}
 void ws_job_disconnect(void) { push_job(JOB_DISCONNECT); }
 void ws_job_checks(void) { push_job(JOB_CHECKS); }
 
