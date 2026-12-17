@@ -2149,7 +2149,7 @@ index e1269c9..c41c8d1 100644
           * Автоподъём (загрузка телефона, обновление приложения). Решение «поднимать ли» сервис
           * перепроверяет сам: выключенный вручную туннель не включится и отсюда.
 diff --git a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt b/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
-index 007af49..f4506f2 100644
+index 007af49..461ce4a 100644
 --- a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
 +++ b/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
 @@ -48,6 +48,7 @@ fun main(args: Array<String>) {
@@ -2165,7 +2165,7 @@ index 007af49..f4506f2 100644
      println("[opera] refresh OK: proxies=${refreshed.proxies.size}")
  }
 +
-+private fun qrPbm(opts: Map<String, String>) {
++private fun qrPbm(opts: Map<String, String?>) {
 +    val text = opts["text"] ?: error("нужен параметр --text")
 +    val outPath = opts["out"] ?: error("нужен параметр --out")
 +    val scale = opts["scale"]?.toIntOrNull()?.coerceIn(1, 12) ?: 6
