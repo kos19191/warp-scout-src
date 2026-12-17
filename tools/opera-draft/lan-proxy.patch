@@ -5436,7 +5436,7 @@ index 2bbbaa2..f1c2fd0 100644
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt
 new file mode 100644
-index 0000000..9ad27d2
+index 0000000..4366c1b
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt
 @@ -0,0 +1,649 @@
@@ -5876,7 +5876,7 @@ index 0000000..9ad27d2
 +        check("LAN: ExitSite.countSites считает уникальные точки", counts == mapOf("DME" to 2, "LED" to 1), counts.toString())
 +        val rawJson = ServiceSettings(excludedSites = "RU, DME, HEL").toJson()
 +        val rt = ServiceSettings.fromJson(rawJson)
-+        check("LAN: ServiceSettings.excludedSites JSON roundtrip", rt.excludedSites == "RU, DME, HEL", rt.excludedSites)
++        check("LAN: ServiceSettings.excludedSites JSON roundtrip", rt?.excludedSites == "RU, DME, HEL", rt?.excludedSites.orEmpty())
 +    }
 +
 +    private fun checkQrEncoder() {
