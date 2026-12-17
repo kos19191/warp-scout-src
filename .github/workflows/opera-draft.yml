@@ -129,11 +129,12 @@ jobs:
           for reg in EU AM AS; do
             echo "=== opera-probe --region $reg --bundled-ca-only ==="
             extra=""
+            [ "$reg" = "EU" ] && extra="--probe-ip 77.111.247.19,77.111.247.80"
             [ "$reg" = "AM" ] && extra="--check-host www.google.com,2606:4700:4700::1111"
             if timeout 60 ./gradlew --no-daemon --max-workers=2 -q :cli:run --args="opera-probe --region $reg --bundled-ca-only $extra" > "/tmp/opera-$reg.log" 2>&1; then
               cat "/tmp/opera-$reg.log"
-              summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered|check-host)' "/tmp/opera-$reg.log" | sed -E 's/discovered ([0-9]+) proxies for ([A-Z]+): ([^)]+\), [^)]+\)).*/discovered \1 for \2: \3.../' | tr '\n' ' ')
-              echo "::notice title=opera-probe-$reg::${summary:0:450}"
+              summary=$(grep -E '^\[opera\] (CONNECT OK|refresh OK|discovered|check-host|probe-ip|jwtCountry)' "/tmp/opera-$reg.log" | sed -E 's/discovered ([0-9]+) proxies for ([A-Z]+): ([^)]+\), [^)]+\)).*/discovered \1 for \2: \3.../' | tr '\n' ' ')
+              echo "::notice title=opera-probe-$reg::${summary:0:650}"
               if [ "$reg" = "EU" ]; then
                 eu_ip=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "/tmp/opera-EU.log" | awk 'NR==1{print}' || true)
                 if [ -n "$eu_ip" ]; then
@@ -239,7 +240,7 @@ jobs:
           lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
           echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
           echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
-          echo "$pkg_line" | grep -q "versionCode='262'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='263'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
           echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
           echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
           unzip -l "$APK" > /tmp/apk-contents.log
@@ -299,6 +300,7 @@ jobs:
             echo "- В прямом режиме: единый параллельный TCP-залп по всем кэшированным регионам (пул до 12 IP на регион), повторное использование открытого TCP-сокета, щадящий залп по 2–3 сокета с \`connect\` 4,5 с, комбинированные профили \`fakeSNI + chop/tlsrec/disorder/fake5\`, сохранение рабочих профилей на диск и полный компактный вывод всех профилей в журнал."
             echo "- Строгий режим (**fail-closed**): при запуске/сбое Opera пакеты назначенных приложений придерживаются и **не** возвращаются в WARP. Только TCP (IPv4/IPv6): QUIC (UDP 443) отклоняется (\`ICMP Port Unreachable\`), прочий UDP отбрасывается, DNS (порт 53) остаётся на WARP."
             echo "- Изменения \`v262\` (\`opera512draft6\`): динамическая проверка РФ-выхода WARP и второго выхода (не пропускает переход на второй выход на 1-й попытке, сокращён обход до 6 профилей перед переключением); сохранение и вывод точного HTTP-статуса/причины \`CONNECT\` (вкл. при потере SYN на второй цели пробы); мгновенный переход к следующему IP (до 6) после \`HTTP != 200/407\` вместо перебора всех 32 профилей, свежая регистрация через API и повторная проверка новых IP; ограничение возраста переиспользуемого TCP-сокета (15 с) и параллельный DoH."
+            echo "- Изменения \`v263\` (\`opera512draft7\`): исправлены «перекрывающиеся» проверки Opera после перезапуска туннеля (проверка отмены \`isAlive\` в \`probe\` / \`probeFirstWorking\` / \`operaDialer\` и перед логами); на РФ-выходе WARP обычный TLS-перебор прерывается после 1-го тайм-аута вместо ожидания 4 IP × 10 с (и не запускает SNI-обход при \`HTTP 502\` внутри WARP); в прямом режиме ранний выход с заблокированного по IP:443 адреса (~26 с вместо 75 с), запрет повторного перебора TLS-мёртвых IP, дозапрос \`AM\`/\`AS\` напрямую через API вместе с основным регионом, вывод запасных TCP-доступных регионов и рабочего IP, а также одноразовая проверка \`HTTP 502\` с зарубежной сессией (если получена через второй выход) и вывод несекретного \`geo\` из JWT."
             echo
             echo "### Установка (рядом с обычным WilyScout)"
             echo "| Поле | Значение |"
@@ -306,7 +308,7 @@ jobs:
             echo "| Файл | \`$APK_NAME\` |"
             echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
             echo "| Название | \`WilyScout Opera\` |"
-            echo "| Версия | \`1.10.51.2-opera-draft\` (\`versionCode 262\`) |"
+            echo "| Версия | \`1.10.51.2-opera-draft\` (\`versionCode 263\`) |"
             echo "| minSdk / targetSdk | Android 8.0 (26) / 35 (выбор выхода по приложениям — Android 10+) |"
             echo "| Размер | \`$SIZE\` байт |"
             echo "| SHA-256 | \`$SHA256\` |"
