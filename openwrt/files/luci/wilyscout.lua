@@ -53,7 +53,11 @@ function action_proxy(...)
 		error_out(502, "Не удалось создать сокет для wilyscoutd")
 		return
 	end
-	sock:settimeout(20)
+	-- в nixio нет метода settimeout — таймауты через setopt (секунды)
+	pcall(function()
+		sock:setopt("socket", "rcvtimeo", 20)
+		sock:setopt("socket", "sndtimeo", 20)
+	end)
 	if not sock:connect("127.0.0.1", 8088) then
 		sock:close()
 		error_out(502, "Панель wilyscoutd недоступна (127.0.0.1:8088). "
