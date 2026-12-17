@@ -1,0 +1,60 @@
+name: Build stable 1.10.51.3
+on:
+  workflow_call:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply changes
+        run: |
+          git -C stable apply ../branch/tools/stable51-draft/stable51.2.patch
+          git -C stable apply ../branch/tools/stable51-draft/system-language.patch
+          git -C stable apply ../branch/tools/stable51-draft/excluded-nodes-513.patch
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK without tests
+        working-directory: stable
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease
+      - name: Prepare and compare upgrade metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p before out
+          gh release download v1.10.51.2 --pattern WilyScout-1.10.51.2.apk --dir before
+          APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' | head -1)
+          [ -n "$APK" ]
+          TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          info() { "$TOOLS/aapt" dump badging "$1" | grep '^package:'; }
+          pkg() { info "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
+          ver() { info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
+          cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
+          old=before/WilyScout-1.10.51.2.apk
+          [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel' ]
+          [ "$(pkg "$APK")" = "$(pkg "$old")" ]
+          [ "$(ver "$APK")" -gt "$(ver "$old")" ]
+          signature=$(cert "$APK")
+          [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
+          info "$APK" | grep -F "versionName='1.10.51.3'"
+          cp "$APK" out/WilyScout-1.10.51.3.apk
+          (cd out && sha256sum WilyScout-1.10.51.3.apk > SHA256SUMS-1.10.51.3.txt)
+      - name: Upload pending files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload v1.10.51.2 out/WilyScout-1.10.51.3.apk out/SHA256SUMS-1.10.51.3.txt
