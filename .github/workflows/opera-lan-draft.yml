@@ -170,7 +170,7 @@ jobs:
           lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
           echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
           echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
-          echo "$pkg_line" | grep -q "versionCode='266'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='267'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
           echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-lan-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
           echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
           unzip -l "$APK" > /tmp/apk-contents.log
@@ -219,6 +219,11 @@ jobs:
             echo
             echo "_Предыдущий черновик \`v265\` (\`v1.10.51.2-opera-draft\`, ID \`485041217\`) не затронут._"
             echo
+            echo "### Что добавлено в \`v267\` (\`opera512lan2\`)"
+            echo "- **Исправлена маршрутизация локального LAN/hotspot-прокси в полном туннеле:** в \`WarpVpnService.builderFor\` default-маршруты \`0.0.0.0/0\` и \`::/0\` теперь исключают локальные/hotspot-подсети (RFC 1918, link-local, loopback, ULA) с сохранением DNS туннеля (например \`10.2.0.1\` у Proton), чтобы ответные \`SYN-ACK\` и трафик клиентам точки доступа (\`swlan0\`/\`ap0\`/\`wlan0\`) не заворачивались обратно в \`tun0\`. Дополнительно \`LanProxyServer\` вызывает \`VpnService.protect()\` на каждом принятом клиентском сокете."
+            echo "- **Понятнее подсказки и самопроверка в «Раздача в LAN»:** добавлено пояснение, что Android без root не направляет трафик точки доступа в VPN автоматически (пока на втором устройстве не настроен прокси/PAC, оно идёт напрямую и не отображается в списке клиентов), и кнопка **«Проверить локальный прокси»** (живая проверка \`/proxy.pac\` и SOCKS5-приветствия на выбранном локальном IP)."
+            echo "- **«Не использовать узлы» (исключение узлов Cloudflare и стран при выборе):** новый выпадающий список с множественным выбором в **Настройки → Подбор туннеля и автоматика** (страны ISO-2 вроде \`RU\`, \`DE\` и площадки IATA вроде \`DME\`, \`KJA\`, \`HEL\`, плюс ручной ввод любых кодов и кнопка сброса). Исключённые узлы пропускаются при подборе (\`AutoTuner\`), в тройке переключения (\`Shortlist\`), при автоподключении (\`tunnelCandidates\`) и в фоновом rescue-подборе сервиса. Список найденных, но исключённых рабочих узлов показывается **только** тогда, когда без них не удалось найти/подключить ни одной точки."
+            echo
             echo "### Что добавлено в \`v266\` (\`opera512lan1\`)"
             echo "- **Раздача в LAN / по Wi-Fi на чистом Kotlin** (без ZXing и внешних библиотек): встроенные TCP-серверы **SOCKS5** (RFC 1928 \`CONNECT\`, без пароля или RFC 1929 логин/пароль) и **HTTP** (\`CONNECT\` + обычный HTTP-прокси с \`Proxy-Authorization: Basic\`), а также служебные маршруты \`/\` (веб-памятка подключения) и \`/proxy.pac\` (автонастройка прокси) без авторизации и **без** раскрытия пароля."
             echo "- **Запуск и изменение на лету без перезапуска VPN:** отдельный экран «Раздача в LAN / по Wi-Fi» (доступен и на упрощённом экране, и в расширенном режиме под секцией Opera VPN). Смена пароля, режима маршрутизации и выхода не обрывает активный туннель и текущие соединения."
@@ -232,7 +237,7 @@ jobs:
             echo
             echo "### Ограничения"
             echo "- Поддерживается **только TCP** (без UDP/QUIC)."
-            echo "- \`applicationId\` остаётся \`dev.warpscout.app.tunnel.opera\` — установка обновит существующий \`WilyScout Opera\` (\`v265\`) на устройстве (рядом с обычным \`WilyScout\`). Чтобы вернуться к \`v265\`, установите APK из черновика \`485041217\` (после удаления \`v266\`)."
+            echo "- \`applicationId\` остаётся \`dev.warpscout.app.tunnel.opera\` — установка обновит существующий \`WilyScout Opera\` (\`v265\`/\`v266\`) на устройстве (рядом с обычным \`WilyScout\`). Чтобы вернуться к \`v265\`, установите APK из черновика \`485041217\` (после удаления \`v267\`)."
             echo
             echo "### Установка (рядом с обычным WilyScout)"
             echo "| Поле | Значение |"
@@ -240,7 +245,7 @@ jobs:
             echo "| Файл | \`$APK_NAME\` |"
             echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
             echo "| Название | \`WilyScout Opera\` |"
-            echo "| Версия | \`1.10.51.2-opera-lan-draft\` (\`versionCode 266\`) |"
+            echo "| Версия | \`1.10.51.2-opera-lan-draft\` (\`versionCode 267\`) |"
             echo "| minSdk / targetSdk | Android 8.0 (26) / 35 |"
             echo "| Размер | \`$SIZE\` байт |"
             echo "| SHA-256 | \`$SHA256\` |"
@@ -267,7 +272,7 @@ jobs:
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/$EXISTING_ID" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v266)" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v267)" \
               -F draft=true \
               -F body=@notes.md > /tmp/release.json
             for asset_name in "$APK_NAME" "SHA256SUMS.txt"; do
@@ -280,7 +285,7 @@ jobs:
             gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v266)" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v267)" \
               -F draft=true \
               -F body=@notes.md > /tmp/release.json
           fi

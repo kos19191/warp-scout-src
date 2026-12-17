@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 1b3fd51..2052fbe 100644
+index 1b3fd51..9879b52 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -16,8 +16,8 @@ android {
@@ -8,7 +8,7 @@ index 1b3fd51..2052fbe 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 265
 -        versionName = "1.10.51.2-opera-draft"
-+        versionCode = 266
++        versionCode = 267
 +        versionName = "1.10.51.2-opera-lan-draft"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
@@ -18,7 +18,7 @@ index 1b3fd51..2052fbe 100644
              "String",
              "BUILD_REV",
 -            "\"" + ("opera512draft9") + "\""
-+            "\"" + ("opera512lan1") + "\""
++            "\"" + ("opera512lan2") + "\""
          )
          // Бета задаётся betaChannel независимо от versionName. Ставится отдельным приложением рядом с
          // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
@@ -40,12 +40,29 @@ index 0ebbc02..49f2b6b 100644
          <!-- Разбор «warp-scout://import?…»-ссылок и .conf-файлов, открытых приложением -->
          <activity
              android:name=".ImportActivity"
+diff --git a/app/src/main/kotlin/dev/warpscout/app/Engine.kt b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
+index cedc5ee..5abab68 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/Engine.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
+@@ -408,7 +408,11 @@ class Engine(private val context: Context) {
+     private fun saveShortlist(result: TuningResult, network: String, handshakeOnly: Boolean, sink: ProgressSink) {
+         val prefs = Prefs(context)
+         runCatching {
+-            val picked = Shortlist.pick(result.report.candidates, priority = prefs.tunnelPriority)
++            val picked = Shortlist.pick(
++                result.report.candidates,
++                priority = prefs.tunnelPriority,
++                excludedSites = dev.warpscout.core.net.ExitSite.parseExcluded(prefs.excludedSites),
++            )
+             val savedAt = System.currentTimeMillis()
+             val entries = picked.mapNotNull { cand ->
+                 val composed = ConfigComposer.applyPrefs(cand.config, prefs, prefs.junkPool)
 diff --git a/app/src/main/kotlin/dev/warpscout/app/LanShareActivity.kt b/app/src/main/kotlin/dev/warpscout/app/LanShareActivity.kt
 new file mode 100644
-index 0000000..99da424
+index 0000000..dd727e0
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/LanShareActivity.kt
-@@ -0,0 +1,661 @@
+@@ -0,0 +1,748 @@
 +package dev.warpscout.app
 +
 +import android.content.ClipData
@@ -244,11 +261,13 @@ index 0000000..99da424
 +
 +        binding.btnLanRefreshIp.setOnClickListener { refreshIpsAsync() }
 +        binding.btnLanHotspot.setOnClickListener { openHotspotSettings() }
++        binding.btnLanTestProxy.setOnClickListener { testLocalProxyAsync() }
 +
 +        binding.spinnerLanIp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
 +            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
 +                selectedIp = ipCandidates.getOrNull(position)?.ip.orEmpty()
 +                renderQr()
++                renderStatus()
 +            }
 +
 +            override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -472,7 +491,92 @@ index 0000000..99da424
 +            binding.textLanWarning.visibility = View.VISIBLE
 +        }
 +
++        val httpPort = prefs.lanProxyHttpPort
++        val socksPort = prefs.lanProxySocksPort
++        binding.textLanSetupNote.text = when {
++            selectedIp.isNotEmpty() && httpPort > 0 ->
++                getString(R.string.lan_share_setup_note_ip, "$selectedIp:$httpPort", LanProxyConfig.pacUrl(selectedIp, httpPort))
++            selectedIp.isNotEmpty() && socksPort > 0 ->
++                getString(R.string.lan_share_setup_note_ip, "$selectedIp:$socksPort (SOCKS5)", "—")
++            else -> getString(R.string.lan_share_setup_note)
++        }
++
 +        renderClients(st.clients)
++    }
++
++    private fun testLocalProxyAsync() {
++        val ip = selectedIp.trim()
++        val st = lastStatus
++        if (!prefs.lanProxyEnabled || !st.running || ip.isEmpty()) {
++            binding.textLanTestResult.text = getString(R.string.lan_share_test_not_ready)
++            binding.textLanTestResult.visibility = View.VISIBLE
++            return
++        }
++        val httpPort = st.httpPort
++        val socksPort = st.socksPort
++        binding.btnLanTestProxy.isEnabled = false
++        binding.textLanTestResult.text = getString(R.string.lan_share_test_running, ip)
++        binding.textLanTestResult.visibility = View.VISIBLE
++        io.execute {
++            val parts = ArrayList<String>()
++            if (httpPort > 0) {
++                val res = runCatching {
++                    val t0 = System.nanoTime()
++                    java.net.Socket().use { s ->
++                        s.soTimeout = 2_000
++                        s.connect(java.net.InetSocketAddress(ip, httpPort), 2_000)
++                        val req = "GET /proxy.pac HTTP/1.0\r\nHost: $ip:$httpPort\r\nConnection: close\r\n\r\n"
++                        s.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
++                        s.getOutputStream().flush()
++                        val line = s.getInputStream().bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
++                        val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
++                        if (line.startsWith("HTTP/1.") && line.contains(" 200")) {
++                            "HTTP/PAC ✓ ($ms ms)"
++                        } else {
++                            "HTTP/PAC ✗ (${line.ifBlank { "empty" }})"
++                        }
++                    }
++                }.getOrElse { e ->
++                    "HTTP/PAC ✗ (${e.javaClass.simpleName}: ${e.message.orEmpty().take(48)})"
++                }
++                parts.add(res)
++            }
++            if (socksPort > 0) {
++                val res = runCatching {
++                    val t0 = System.nanoTime()
++                    java.net.Socket().use { s ->
++                        s.soTimeout = 2_000
++                        s.connect(java.net.InetSocketAddress(ip, socksPort), 2_000)
++                        s.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
++                        s.getOutputStream().flush()
++                        val buf = ByteArray(2)
++                        var got = 0
++                        val inp = s.getInputStream()
++                        while (got < 2) {
++                            val n = inp.read(buf, got, 2 - got)
++                            if (n < 0) break
++                            got += n
++                        }
++                        val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
++                        if (got == 2 && buf[0].toInt() == 0x05) {
++                            "SOCKS5 ✓ ($ms ms)"
++                        } else {
++                            "SOCKS5 ✗ (bad reply)"
++                        }
++                    }
++                }.getOrElse { e ->
++                    "SOCKS5 ✗ (${e.javaClass.simpleName}: ${e.message.orEmpty().take(48)})"
++                }
++                parts.add(res)
++            }
++            val summary = "$ip · " + parts.joinToString(" · ")
++            mainHandler.post {
++                if (isFinishing || isDestroyed) return@post
++                binding.btnLanTestProxy.isEnabled = true
++                binding.textLanTestResult.text = summary
++                binding.textLanTestResult.visibility = View.VISIBLE
++            }
++        }
 +    }
 +
 +    private fun renderClients(clients: List<LanClientStat>) {
@@ -708,26 +812,66 @@ index 0000000..99da424
 +    }
 +}
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index 06d979c..e576653 100644
+index 06d979c..c25ec79 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-@@ -450,6 +450,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -450,6 +450,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              runCatching { setupDesignToggle() }
              runCatching { setupLanguage() }
              runCatching { setupOpera() }
 +            runCatching { setupLanShare() }
++            runCatching { setupExcludedSites() }
              runCatching { applyDesign() }.onFailure { t ->
                  TunnelDebug.error("оформление «Премиум» не настроилось: " + SafeMode.describe(t))
              }
-@@ -638,6 +639,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -638,6 +640,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      override fun onResume() {
          super.onResume()
          runCatching { Lang.applyFromPrefs(this) }
 +        runCatching { refreshLanShareEntry() }
++        runCatching { refreshExcludedSitesUi() }
          screenResumed = true
          // Экран достроен: дальше выбор вкладки — действие человека, разделы сворачиваются как обычно.
          suppressAccordionClose = false
-@@ -5209,6 +5211,31 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4153,6 +4157,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         binding.btnTunnel.setText(if (tunnel.isUp) R.string.btn_tunnel_off else R.string.btn_tunnel_on)
+         val found = error == null && result?.best != null
+         val target = result?.best?.endpoint?.render().orEmpty()
++        val excludedOnly = if (error == null && result != null && result.best == null) {
++            result.report.excludedSitesFound
++        } else {
++            emptyMap()
++        }
+         when {
+             // Подбор уже поднял туннель сам (авто-применение). Переключатель на поднятом
+             // туннеле его ВЫКЛЮЧАЕТ — раньше «подобрать и подключиться» так и гасило только что
+@@ -4165,6 +4174,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             // До подбора туннель работал — возвращаем его при любом исходе: ошибка, отмена,
+             // «живых точек нет». Раньше в этих случаях человек оставался без туннеля.
+             tunnelWasUp && !tunnel.isUp -> runCatching { restoreTunnelAfterScan(found, target) }
++            !found && !tunnel.isUp && excludedOnly.isNotEmpty() -> {
++                val exclText = dev.warpscout.core.net.ExitSite.describeExcludedHits(excludedOnly, isEnglishUi())
++                banner(getString(R.string.scan_only_excluded, exclText), error = true) { openExcludedSitesDialog() }
++                showOnlyExcludedDialog(exclText)
++            }
+             connect && error == null && result != null -> banner(getString(R.string.scan_no_point))
+         }
+         // Первый успешный подбор автоматически настраивает безаккаунтный Proton только после
+@@ -5150,7 +5164,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         resetStalePin(result, best)
+         binding.textBest.text = best?.let {
+             getString(R.string.best_endpoint, it.endpoint.render(), it.junk.name, result.report.best?.score ?: 0)
+-        } ?: getString(R.string.report_no_alive)
++        } ?: if (result.report.excludedSitesFound.isNotEmpty()) {
++            val excl = dev.warpscout.core.net.ExitSite.describeExcludedHits(result.report.excludedSitesFound, isEnglishUi())
++            getString(R.string.report_only_excluded, excl)
++        } else {
++            getString(R.string.report_no_alive)
++        }
+         binding.textKeys.text = getString(R.string.keys_source, result.accountSource)
+         setConfigPreview(
+             exportConfig()?.let { runCatching { ConfigComposer.render(it, prefs) }.getOrNull() }
+@@ -5209,6 +5228,139 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       */
      private var operaStatusListener: ((TunnelStatus) -> Unit)? = null
  
@@ -756,14 +900,216 @@ index 06d979c..e576653 100644
 +        }
 +    }
 +
++    private fun isEnglishUi(): Boolean =
++        runCatching { resources.configuration.locales[0]?.language == "en" }.getOrDefault(false)
++
++    private fun setupExcludedSites() {
++        val field = binding.root.findViewById<android.widget.TextView>(R.id.excludedSitesField)
++        val layout = binding.root.findViewById<android.view.View>(R.id.excludedSitesLayout)
++        val btnCustom = binding.root.findViewById<android.view.View>(R.id.btnExcludedSitesCustom)
++        val btnClear = binding.root.findViewById<android.view.View>(R.id.btnExcludedSitesClear)
++        val openPicker: (android.view.View) -> Unit = { openExcludedSitesDialog() }
++        field?.setOnClickListener(openPicker)
++        layout?.setOnClickListener(openPicker)
++        btnCustom?.setOnClickListener { openExcludedSitesManualDialog() }
++        btnClear?.setOnClickListener { saveExcludedSites(emptyList()) }
++        refreshExcludedSitesUi()
++    }
++
++    private fun refreshExcludedSitesUi() {
++        val field = binding.root.findViewById<android.widget.TextView>(R.id.excludedSitesField) ?: return
++        val btnClear = binding.root.findViewById<android.view.View>(R.id.btnExcludedSitesClear)
++        val parsed = dev.warpscout.core.net.ExitSite.parseExcluded(prefs.excludedSites)
++        if (parsed.isEmpty()) {
++            field.setText(R.string.excluded_sites_none)
++            btnClear?.visibility = View.GONE
++        } else {
++            field.text = dev.warpscout.core.net.ExitSite.formatExcluded(parsed)
++            btnClear?.visibility = View.VISIBLE
++        }
++    }
++
++    private fun saveExcludedSites(codes: Collection<String>) {
++        val formatted = dev.warpscout.core.net.ExitSite.formatExcluded(codes)
++        val changed = prefs.excludedSites != formatted
++        prefs.excludedSites = formatted
++        if (changed) {
++            // Чтобы авто-подбор при следующем «Включить» не ждал 10-минутную паузу после смены исключений.
++            prefs.lastTunedAt = 0L
++            val appCtx = applicationContext
++            Thread({ runCatching { ServiceSettingsStore.syncFromPrefs(appCtx) } }, "warpscout-excl-sync")
++                .apply { isDaemon = true; start() }
++        }
++        refreshExcludedSitesUi()
++    }
++
++    private fun openExcludedSitesDialog() {
++        if (isFinishing || isDestroyed) return
++        val current = dev.warpscout.core.net.ExitSite.parseExcluded(prefs.excludedSites)
++        val options = dev.warpscout.core.net.ExitSite.pickerOptions(current)
++        val eng = isEnglishUi()
++        val labels = options.map { if (eng) it.labelEn else it.labelRu }.toTypedArray<CharSequence>()
++        val checked = BooleanArray(options.size) { i -> options[i].code in current }
++        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.excluded_sites_dialog_title)
++            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
++                if (which in checked.indices) checked[which] = isChecked
++            }
++            .setPositiveButton(R.string.excluded_sites_done) { _, _ ->
++                val chosen = ArrayList<String>()
++                for (i in options.indices) {
++                    if (checked[i]) chosen.add(options[i].code)
++                }
++                saveExcludedSites(chosen)
++            }
++            .setNeutralButton(R.string.excluded_sites_custom) { _, _ ->
++                openExcludedSitesManualDialog()
++            }
++            .setNegativeButton(R.string.excluded_sites_cancel, null)
++            .show()
++    }
++
++    private fun openExcludedSitesManualDialog() {
++        if (isFinishing || isDestroyed) return
++        val pad = (16 * resources.displayMetrics.density).toInt()
++        val box = android.widget.FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0) }
++        val input = android.widget.EditText(this).apply {
++            setHint(R.string.excluded_sites_manual_hint)
++            setText(prefs.excludedSites)
++            inputType = android.text.InputType.TYPE_CLASS_TEXT or
++                android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
++                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
++            setSelection(text?.length ?: 0)
++        }
++        box.addView(input)
++        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.excluded_sites_manual_title)
++            .setView(box)
++            .setPositiveButton(R.string.excluded_sites_done) { _, _ ->
++                val parsed = dev.warpscout.core.net.ExitSite.parseExcluded(input.text?.toString())
++                saveExcludedSites(parsed)
++            }
++            .setNeutralButton(R.string.excluded_sites_clear) { _, _ ->
++                saveExcludedSites(emptyList())
++            }
++            .setNegativeButton(R.string.excluded_sites_cancel, null)
++            .show()
++    }
++
++    private fun showOnlyExcludedDialog(exclText: String) {
++        if (isFinishing || isDestroyed) return
++        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.excluded_only_dialog_title)
++            .setMessage(getString(R.string.excluded_only_dialog_msg, exclText))
++            .setPositiveButton(android.R.string.ok, null)
++            .setNeutralButton(R.string.excluded_only_dialog_edit) { _, _ ->
++                openExcludedSitesDialog()
++            }
++            .show()
++    }
++
      private fun setupOpera() {
          val codes = dev.warpscout.core.opera.OperaApi.REGIONS
          val labels = listOf(
+@@ -7136,8 +7288,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             return
+         }
+         animateShield()
+-        val candidates = tunnelCandidates(base, preferred)
+-        if (candidates.isEmpty()) return noConfig()
++        val skippedExcluded = LinkedHashMap<String, String>()
++        val candidates = tunnelCandidates(base, preferred, skippedExcluded)
++        if (candidates.isEmpty()) {
++            if (skippedExcluded.isNotEmpty()) {
++                if (tunnel.supported && !engine.running) {
++                    TunnelDebug.stage("все известные точки попадают в исключённые узлы — запускаю подбор")
++                    banner(getString(R.string.banner_auto_rescan))
++                    runCatching { startScan(autoConnect = true, source = "подбор: все известные точки в исключённых узлах") }
++                    return
++                }
++                val exclText = dev.warpscout.core.net.ExitSite.describeExcludedHits(
++                    dev.warpscout.core.net.ExitSite.countSites(skippedExcluded),
++                    isEnglishUi(),
++                )
++                banner(getString(R.string.scan_only_excluded, exclText), error = true) { openExcludedSitesDialog() }
++                showOnlyExcludedDialog(exclText)
++                return
++            }
++            return noConfig()
++        }
+         // На какой точке туннель работал до переключения: если выбранная не поднимется, итог
+         // называем честно — «работает прежняя», а не просто «туннель поднят».
+         val liveBefore = if (tunnel.isUp) TunnelDebug.endpoint.trim() else ""
+@@ -7367,14 +7537,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                     prefs.endpointCursor = prefs.endpointCursor + 1
+                     // В панель — только последняя причина: полный список из пяти точек в неё не
+                     // влезает и обрезается на полуслове. Всё остальное уже в журнале.
+-                    banner(
+-                        getString(
+-                            R.string.banner_connect_failed,
+-                            candidates.size,
+-                            failures.toString().substringAfterLast("; ").take(160)
+-                        ),
+-                        error = true
+-                    )
++                    if (skippedExcluded.isNotEmpty()) {
++                        val exclText = dev.warpscout.core.net.ExitSite.describeExcludedHits(
++                            dev.warpscout.core.net.ExitSite.countSites(skippedExcluded),
++                            isEnglishUi(),
++                        )
++                        banner(getString(R.string.scan_only_excluded, exclText), error = true) { openExcludedSitesDialog() }
++                        showOnlyExcludedDialog(exclText)
++                    } else {
++                        banner(
++                            getString(
++                                R.string.banner_connect_failed,
++                                candidates.size,
++                                failures.toString().substringAfterLast("; ").take(160)
++                            ),
++                            error = true
++                        )
++                    }
+                     showPage(TAB_START)
+                 }
+             }
+@@ -7681,10 +7860,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+      * было вообще, и проверенные подбором точки в перебор не попадали. Плюс точки, которые только
+      * что не поднялись, уезжают в конец очереди — второй перебор не должен повторять первый.
+      */
+-    private fun tunnelCandidates(base: WarpConfig, preferred: WarpConfig? = null): List<WarpConfig> {
++    private fun tunnelCandidates(
++        base: WarpConfig,
++        preferred: WarpConfig? = null,
++        skippedExcluded: MutableMap<String, String>? = null,
++    ): List<WarpConfig> {
+         val out = mutableListOf<WarpConfig>()
+         val seen = HashSet<String>()
+         val netKey = runCatching { NetIdentity.currentKey(this) }.getOrDefault("")
++        val excludedSites = if (preferred == null) dev.warpscout.core.net.ExitSite.parseExcluded(prefs.excludedSites) else emptySet()
++        val knownSites = if (excludedSites.isEmpty() || netKey.isBlank()) emptyMap() else SiteMemory.sitesFor(this, netKey)
+         val frozenHere = if (netKey.isBlank()) emptySet() else NoiseMemory.frozen(this, netKey)
+         val replacementMask: dev.warpscout.core.model.JunkProfile? = if (frozenHere.isEmpty()) null else runCatching {
+             val available = prefs.availableJunkProfiles
+@@ -7695,6 +7880,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         }.getOrNull()
+         fun add(cfg: WarpConfig?, allowFrozen: Boolean = false) {
+             if (cfg == null || out.size >= MAX_ENDPOINT_TRIES) return
++            if (preferred == null && excludedSites.isNotEmpty()) {
++                val ep = cfg.endpoint.render()
++                val site = knownSites[ep]
++                if (site != null && dev.warpscout.core.net.ExitSite.isExcluded(site, excludedSites)) {
++                    skippedExcluded?.putIfAbsent(ep, site)
++                    return
++                }
++            }
+             // Если сервис всё равно заменит замерзающий шум на рабочий профиль из NoiseMemory,
+             // подменяем его ДО дедупликации (с 1.10.51-beta4-4): иначе один и тот же адрес с
+             // «imported», «chrome:apteka.ru» и «none» занимает три слота из шести.
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-index 199df19..4def3df 100644
+index 199df19..79f764e 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-@@ -973,6 +973,111 @@ class Prefs(private val context: Context) {
+@@ -973,6 +973,121 @@ class Prefs(private val context: Context) {
              pushToService()
          }
  
@@ -856,6 +1202,16 @@ index 199df19..4def3df 100644
 +            sp.edit().putBoolean("lanProxyStrictTun", v).apply()
 +        }
 +
++    /** Исключённые при выборе узлы Cloudflare и страны (напр. «RU, DME, HEL»). */
++    var excludedSites: String
++        get() = sp.getString("excludedSites", "").orEmpty()
++        set(v) {
++            val clean = dev.warpscout.core.net.ExitSite.formatExcluded(
++                dev.warpscout.core.net.ExitSite.parseExcluded(v)
++            )
++            sp.edit().putString("excludedSites", clean).apply()
++        }
++
 +    /** Гарантирует, что для LAN-прокси сгенерирована случайная пара логин/пароль (если оба пусты). */
 +    fun ensureLanCredentials() {
 +        val u = sp.getString("lanProxyUser", "").orEmpty()
@@ -875,7 +1231,7 @@ index 199df19..4def3df 100644
      /**
       * Правила, которые действуют сейчас: второй выход/Opera включены и Android 10+ (раньше система не
       * говорит VPN, чьё соединение).
-@@ -1886,6 +1991,21 @@ class Prefs(private val context: Context) {
+@@ -1886,6 +2001,22 @@ class Prefs(private val context: Context) {
              operaApps = if (primaryProtonNow || !operaEnabled) emptyList() else appExitsOpera.sorted(),
              operaFakeSni = operaFakeSni,
              operaUpstreamProxy = operaUpstreamProxy,
@@ -889,6 +1245,7 @@ index 199df19..4def3df 100644
 +            lanProxyExit = lanProxyExit,
 +            lanProxyLanOnly = lanProxyLanOnly,
 +            lanProxyStrictTun = lanProxyStrictTun,
++            excludedSites = excludedSites,
 +            lanBlockIds = if (lanProxyEnabled) allowBlockIds.sorted() else emptyList(),
 +            lanDirectIds = if (lanProxyEnabled) allowDirectIds.sorted() else emptyList(),
 +            lanSecondIds = if (lanProxyEnabled) secondSources.sorted() else emptyList(),
@@ -897,6 +1254,16 @@ index 199df19..4def3df 100644
          )
      }
  
+@@ -1922,7 +2053,8 @@ class Prefs(private val context: Context) {
+         verifyThroughTunnel = verifyInTunnel,
+         tunnelSettleMs = 8000,
+         seekAbroad = featAbroadSearch,
+-        tunnelPriority = tunnelPriority
++        tunnelPriority = tunnelPriority,
++        excludedSites = dev.warpscout.core.net.ExitSite.parseExcluded(excludedSites)
+     )
+ 
+     companion object {
 diff --git a/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt b/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
 index 727c606..45f2686 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
@@ -973,10 +1340,10 @@ index 0000000..fc8de5b
 +}
 diff --git a/app/src/main/res/layout/activity_lan_share.xml b/app/src/main/res/layout/activity_lan_share.xml
 new file mode 100644
-index 0000000..5c00cbc
+index 0000000..9b429d5
 --- /dev/null
 +++ b/app/src/main/res/layout/activity_lan_share.xml
-@@ -0,0 +1,538 @@
+@@ -0,0 +1,564 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:layout_width="match_parent"
@@ -1072,6 +1439,15 @@ index 0000000..5c00cbc
 +                        android:textAppearance="?attr/textAppearanceBodySmall"
 +                        android:textColor="?attr/colorError"
 +                        android:visibility="gone" />
++
++                    <TextView
++                        android:id="@+id/textLanSetupNote"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="8dp"
++                        android:text="@string/lan_share_setup_note"
++                        android:textAppearance="?attr/textAppearanceBodySmall"
++                        android:textColor="?attr/colorOnSurfaceVariant" />
 +                </LinearLayout>
 +            </com.google.android.material.card.MaterialCardView>
 +
@@ -1125,6 +1501,23 @@ index 0000000..5c00cbc
 +                            android:layout_weight="1"
 +                            android:text="@string/lan_share_hotspot" />
 +                    </LinearLayout>
++
++                    <com.google.android.material.button.MaterialButton
++                        android:id="@+id/btnLanTestProxy"
++                        style="@style/Widget.Material3.Button.TonalButton"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="8dp"
++                        android:text="@string/lan_share_test_proxy" />
++
++                    <TextView
++                        android:id="@+id/textLanTestResult"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="6dp"
++                        android:textAppearance="?attr/textAppearanceBodySmall"
++                        android:textColor="?attr/colorOnSurfaceVariant"
++                        android:visibility="gone" />
 +                </LinearLayout>
 +            </com.google.android.material.card.MaterialCardView>
 +
@@ -1516,7 +1909,7 @@ index 0000000..5c00cbc
 +    </ScrollView>
 +</LinearLayout>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index bf58742..7824f85 100644
+index bf58742..1ea0673 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
 @@ -1478,6 +1478,14 @@
@@ -1534,6 +1927,94 @@ index bf58742..7824f85 100644
                  <TextView
                      android:id="@+id/textRoutesState"
                      android:layout_width="match_parent"
+@@ -1996,6 +2004,12 @@
+                             android:text="@string/tunnel_priority_stability" />
+                     </RadioGroup>
+ 
++                    <!-- Исключение узлов Cloudflare / стран при выборе (без новых ID в activity_main.xml). -->
++                    <include
++                        layout="@layout/layout_excluded_sites"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content" />
++
+ 
+ 
+                     <com.google.android.material.materialswitch.MaterialSwitch
+diff --git a/app/src/main/res/layout/layout_excluded_sites.xml b/app/src/main/res/layout/layout_excluded_sites.xml
+new file mode 100644
+index 0000000..9f1a2df
+--- /dev/null
++++ b/app/src/main/res/layout/layout_excluded_sites.xml
+@@ -0,0 +1,69 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Отдельная разметка для выбора исключённых узлов Cloudflare: без новых ID в activity_main.xml (253/255). -->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:orientation="vertical"
++    android:paddingTop="12dp"
++    android:paddingBottom="8dp">
++
++    <TextView
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:text="@string/excluded_sites_title"
++        android:textAppearance="?attr/textAppearanceTitleSmall" />
++
++    <TextView
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="2dp"
++        android:text="@string/excluded_sites_hint"
++        android:textAppearance="?attr/textAppearanceBodySmall"
++        android:textColor="?attr/colorOnSurfaceVariant" />
++
++    <com.google.android.material.textfield.TextInputLayout
++        android:id="@+id/excludedSitesLayout"
++        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="8dp"
++        android:hint="@string/excluded_sites_field_hint">
++
++        <com.google.android.material.textfield.TextInputEditText
++            android:id="@+id/excludedSitesField"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:clickable="true"
++            android:cursorVisible="false"
++            android:drawableEnd="@drawable/ic_chevron_down"
++            android:drawablePadding="8dp"
++            android:focusable="false"
++            android:focusableInTouchMode="false"
++            android:inputType="none"
++            android:longClickable="false"
++            android:text="@string/excluded_sites_none" />
++    </com.google.android.material.textfield.TextInputLayout>
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="2dp"
++        android:gravity="end"
++        android:orientation="horizontal">
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/btnExcludedSitesClear"
++            style="@style/Widget.Material3.Button.TextButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:text="@string/excluded_sites_clear"
++            android:visibility="gone" />
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/btnExcludedSitesCustom"
++            style="@style/Widget.Material3.Button.TextButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:text="@string/excluded_sites_custom" />
++    </LinearLayout>
++</LinearLayout>
 diff --git a/app/src/main/res/layout/layout_lan_share_entry.xml b/app/src/main/res/layout/layout_lan_share_entry.xml
 new file mode 100644
 index 0000000..cb52608
@@ -1587,10 +2068,10 @@ index 643bb5b..06b71a5 100644
          <View
              android:id="@+id/simpleModeLine"
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index 65df0a9..6c5456a 100644
+index 65df0a9..622119f 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
-@@ -1368,4 +1368,79 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
+@@ -1368,4 +1368,100 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
      <string name="opera_hint">TCP only: QUIC (UDP 443) is rejected, other UDP is dropped, DNS stays on WARP. If Opera is down, assigned apps never fall back to WARP. Pick \"Opera VPN\" next to an app in Tunneling.</string>
      <string name="dirty_opera">Opera VPN exit</string>
      <string name="route_sub_opera">via Opera VPN (%1$s, TCP only)</string>
@@ -1662,7 +2143,28 @@ index 65df0a9..6c5456a 100644
 +    <string name="lan_share_applied">Settings applied</string>
 +    <string name="lan_share_clients_title">Connected devices</string>
 +    <string name="lan_share_reset_stats">Reset</string>
-+    <string name="lan_share_clients_empty">No clients have connected yet. Counters live in memory only.</string>
++    <string name="lan_share_clients_empty">No clients have connected to the proxy yet. Devices connected to your hotspot without proxy/PAC settings bypass the VPN directly and will not appear here. Counters live in memory only.</string>
++    <string name="lan_share_setup_note">Without root, Android does not route hotspot traffic through VPN automatically. Configure the proxy or PAC URL below on the other device (Windows: Settings → Network &amp; internet → Proxy).</string>
++    <string name="lan_share_setup_note_ip">Without root, Android does not route hotspot traffic through VPN automatically. Set proxy %1$s or PAC %2$s on the other device (Windows: Settings → Network &amp; internet → Proxy).</string>
++    <string name="lan_share_test_proxy">Test local proxy</string>
++    <string name="lan_share_test_running">Testing ports on %1$s…</string>
++    <string name="lan_share_test_not_ready">Turn on the tunnel and LAN sharing first, and wait for a local IP.</string>
++    <string name="excluded_sites_title">Do not use nodes</string>
++    <string name="excluded_sites_hint">Cloudflare colos (DME, HEL) and exit countries (RU, DE) skipped during selection. If nothing connects without them, the app will report the excluded nodes it found.</string>
++    <string name="excluded_sites_field_hint">Excluded nodes and countries</string>
++    <string name="excluded_sites_none">None (all nodes)</string>
++    <string name="excluded_sites_clear">Clear</string>
++    <string name="excluded_sites_custom">Enter manually</string>
++    <string name="excluded_sites_dialog_title">Do not use nodes</string>
++    <string name="excluded_sites_manual_title">Node and country codes</string>
++    <string name="excluded_sites_manual_hint">Comma- or space-separated, e.g. RU, DME, LED, HEL</string>
++    <string name="excluded_sites_done">Done</string>
++    <string name="excluded_sites_cancel">Cancel</string>
++    <string name="scan_only_excluded">Could not connect without excluded nodes. Found, but excluded: %1$s</string>
++    <string name="report_only_excluded">Nothing found without excluded nodes. Working endpoints were found, but excluded: %1$s</string>
++    <string name="excluded_only_dialog_title">Only excluded nodes found</string>
++    <string name="excluded_only_dialog_msg">No working endpoints were found without your excluded nodes. The app found working nodes, but skipped them per your rules:\n\n%1$s\n\nYou can adjust the excluded list and try again.</string>
++    <string name="excluded_only_dialog_edit">Edit nodes</string>
 +    <string name="lan_share_client_row_fmt">%1$d active / %2$d total · ↑ %3$s ↓ %4$s · %5$s</string>
 +    <string name="lan_ago_now">just now</string>
 +    <string name="lan_ago_sec">%1$ds ago</string>
@@ -1671,10 +2173,10 @@ index 65df0a9..6c5456a 100644
 +    <string name="lan_share_footer_hint">Both devices must be on the same Wi-Fi network or connected to your hotspot. TCP only (no UDP/QUIC). Standard Wi-Fi QR codes on Android cannot carry proxy settings — configure the proxy manually, via PAC, or scan a QR code above. Client counters live in RAM only and clear when the tunnel stops.</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 9ffa3ba..674feae 100644
+index 9ffa3ba..c25f880 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1416,4 +1416,79 @@ TELEGRAM
+@@ -1416,4 +1416,100 @@ TELEGRAM
      <string name="opera_hint">Только TCP: QUIC (UDP 443) отклоняется, прочий UDP отбрасывается, DNS идёт через WARP. При сбое Opera трафик выбранных приложений не возвращается в WARP. Выберите «Opera VPN» напротив нужного приложения в «Туннелировании».</string>
      <string name="dirty_opera">выход Opera VPN</string>
      <string name="route_sub_opera">через Opera VPN (%1$s, только TCP)</string>
@@ -1746,7 +2248,28 @@ index 9ffa3ba..674feae 100644
 +    <string name="lan_share_applied">Настройки применены</string>
 +    <string name="lan_share_clients_title">Подключённые устройства</string>
 +    <string name="lan_share_reset_stats">Сбросить</string>
-+    <string name="lan_share_clients_empty">Пока никто не подключался. Список хранится только в оперативной памяти.</string>
++    <string name="lan_share_clients_empty">Пока никто не подключался к прокси. Устройства, просто подключённые к точке доступа без настройки прокси/PAC, идут напрямую и здесь не отображаются. Список хранится только в оперативной памяти.</string>
++    <string name="lan_share_setup_note">На Android без root трафик точки доступа не идёт в VPN автоматически. На другом устройстве обязательно укажите прокси или PAC-ссылку ниже (Windows: Параметры → Сеть и интернет → Прокси).</string>
++    <string name="lan_share_setup_note_ip">На Android без root трафик точки доступа не идёт в VPN автоматически. На другом устройстве укажите прокси %1$s или PAC %2$s (Windows: Параметры → Сеть и интернет → Прокси).</string>
++    <string name="lan_share_test_proxy">Проверить локальный прокси</string>
++    <string name="lan_share_test_running">Проверяю порты на %1$s…</string>
++    <string name="lan_share_test_not_ready">Сначала включите туннель, раздачу и дождитесь локального IP.</string>
++    <string name="excluded_sites_title">Не использовать узлы</string>
++    <string name="excluded_sites_hint">Узлы Cloudflare (DME, HEL) и страны выхода (RU, DE), которые пропускаются при подборе. Если без них не удастся подключиться, приложение покажет найденные исключённые узлы.</string>
++    <string name="excluded_sites_field_hint">Исключённые узлы и страны</string>
++    <string name="excluded_sites_none">Не выбрано (все узлы)</string>
++    <string name="excluded_sites_clear">Сбросить</string>
++    <string name="excluded_sites_custom">Ввести вручную</string>
++    <string name="excluded_sites_dialog_title">Не использовать узлы</string>
++    <string name="excluded_sites_manual_title">Коды узлов и стран</string>
++    <string name="excluded_sites_manual_hint">Через запятую или пробел: например RU, DME, LED, HEL</string>
++    <string name="excluded_sites_done">Готово</string>
++    <string name="excluded_sites_cancel">Отмена</string>
++    <string name="scan_only_excluded">Не удалось подключиться без исключённых узлов. Найдены, но исключены: %1$s</string>
++    <string name="report_only_excluded">Без исключённых узлов ничего не нашлось. Найдены рабочие точки, но они исключены: %1$s</string>
++    <string name="excluded_only_dialog_title">Найдены только исключённые узлы</string>
++    <string name="excluded_only_dialog_msg">Подходящих точек без исключённых узлов не нашлось. Приложение нашло рабочие точки, но они пропущены по вашим правилам:\n\n%1$s\n\nВы можете изменить список исключений и повторить попытку.</string>
++    <string name="excluded_only_dialog_edit">Настроить узлы</string>
 +    <string name="lan_share_client_row_fmt">%1$d акт. / %2$d всего · ↑ %3$s ↓ %4$s · %5$s</string>
 +    <string name="lan_ago_now">только что</string>
 +    <string name="lan_ago_sec">%1$d с назад</string>
@@ -1775,7 +2298,7 @@ index 106e51a..2edf064 100644
      // TunnelDebug.lastError почти всегда пуст, и вместо причины показывалось «нет ответа».
      override fun lastError(): String? = TunnelState.error ?: TunnelDebug.lastError
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
-index e1269c9..c41c8d1 100644
+index e1269c9..051cf0c 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 @@ -526,7 +526,12 @@ class WarpVpnService : VpnService() {
@@ -1880,7 +2403,27 @@ index e1269c9..c41c8d1 100644
                  watchTraffic(startId, myEpoch)
              }
          }.apply { isDaemon = true; name = "warpscout-vpn-watch"; start() }
-@@ -8320,6 +8347,7 @@ class WarpVpnService : VpnService() {
+@@ -5765,7 +5792,18 @@ class WarpVpnService : VpnService() {
+         cfg.dns.forEach { if (it.isNotBlank()) runCatching { builder.addDnsServer(it.trim()) } }
+         // Основной Proton — полный захват tun; обычный WARP — маршруты из настроек и DNS/GitHub.
+         val routeText = if (primaryProton) "0.0.0.0/0, ::/0" else tunRouteText(cfg, log = true, v6 = v6 != null)
+-        routeText.split(',').map { it.trim() }.filter { it.contains('/') }.forEach { cidr ->
++        val rawRoutes = routeText.split(',').map { it.trim() }.filter { it.contains('/') }
++        val hasDefault = rawRoutes.any { it == "0.0.0.0/0" || it == "::/0" || it == "0:0:0:0:0:0:0:0/0" }
++        // Исключаем локальные и hotspot-подсети (RFC 1918, link-local, loopback, ULA) из default-маршрута,
++        // сохраняя DNS туннеля (напр. 10.2.0.1 у Proton): иначе ответы LAN-прокси (SYN-ACK на swlan0/ap0/wlan0)
++        // заворачиваются обратно в tun0, так как процесс WilyScout включён в VPN.
++        val routes = if (hasDefault) {
++            TunnelDebug.stage("маршруты: локальные/hotspot подсети исключены из tun (сохранены DNS туннеля)")
++            SplitRoutes.excludeLan(rawRoutes, keepHosts = cfg.dns, allowV6 = v6 != null)
++        } else {
++            rawRoutes
++        }
++        routes.forEach { cidr ->
+             // IPv6-маршрут без IPv6-адреса на интерфейсе — чёрная дыра (пакеты уходят в tun и
+             // пропадают). Проверено на живом запросе: с таким маршрутом Telegram и браузер
+             // «открывались наполовину». Поэтому v6-маршруты добавляем только с адресом.
+@@ -8320,6 +8358,7 @@ class WarpVpnService : VpnService() {
          val registered = synchronized(life) {
              if (alive()) {
                  operaRelay = relay
@@ -1888,7 +2431,7 @@ index e1269c9..c41c8d1 100644
                  true
              } else {
                  false
-@@ -8475,6 +8503,7 @@ class WarpVpnService : VpnService() {
+@@ -8475,6 +8514,7 @@ class WarpVpnService : VpnService() {
                      operaLivePeerLabel = peerLabel
                      operaLiveReady.set(true)
                      TunnelState.setOpera(TunnelStatus.OPERA_UP, peerLabel, "")
@@ -1896,7 +2439,7 @@ index e1269c9..c41c8d1 100644
                      val poolNote = if (!viaWarp) ", пул ${poolSession.proxies.size}" else ""
                      TunnelDebug.ok("Opera VPN: работает ($peerLabel$modeTag, ${probe.proxy.tlsServerName} / ${probe.proxy.ip}$poolNote)")
  
-@@ -8669,7 +8698,204 @@ class WarpVpnService : VpnService() {
+@@ -8669,7 +8709,205 @@ class WarpVpnService : VpnService() {
              runCatching { laneView.close() }
              runCatching { relay.stop() }
              runCatching { rxThread.interrupt() }
@@ -1995,13 +2538,14 @@ index e1269c9..c41c8d1 100644
 +                env = {
 +                    val d = dispatcher
 +                    dev.warpscout.core.lan.LanProxyServer.EnvSnapshot(
-+                        fullTunnel = operaFullTunnel,
++                        fullTunnel = operaFullTunnel || serviceSettings().primaryProton,
 +                        operaReady = operaLiveReady.get() && operaPool != null,
 +                        secondReady = d?.multiLane == true && TunnelState.second == TunnelStatus.SECOND_UP,
 +                    )
 +                },
 +                onStatus = { st -> dev.warpscout.app.status.LanProxyStatusStore.write(this, st) },
 +                log = { msg -> runCatching { TunnelDebug.stage(msg) } },
++                protectClient = { s -> runCatching { protect(s) }.getOrDefault(false) },
 +            )
 +            if (srv.start()) {
 +                lanProxyServer = srv
@@ -2102,7 +2646,7 @@ index e1269c9..c41c8d1 100644
          }
      }
  
-@@ -9189,6 +9415,7 @@ class WarpVpnService : VpnService() {
+@@ -9189,6 +9427,7 @@ class WarpVpnService : VpnService() {
              customInnerRef.set(emptyMap())
              opRelay = operaRelay
              operaRelay = null
@@ -2110,7 +2654,7 @@ index e1269c9..c41c8d1 100644
              opWorker = operaWorker
              operaWorker = null
              p = plane
-@@ -9200,6 +9427,7 @@ class WarpVpnService : VpnService() {
+@@ -9200,6 +9439,7 @@ class WarpVpnService : VpnService() {
              t = tun
              tun = null
          }
@@ -2118,7 +2662,70 @@ index e1269c9..c41c8d1 100644
          runCatching { d?.stop() }
          // Обход DPI в туннеле (с 1.10.49-beta3): итог сессии — сколько напрямую, сколько через туннель.
          (d?.tap as? DpiRelay)?.let { relay ->
-@@ -11299,6 +11527,8 @@ class WarpVpnService : VpnService() {
+@@ -9982,7 +10222,13 @@ class WarpVpnService : VpnService() {
+                     return@Thread
+                 }
+                 if (found.isEmpty()) {
+-                    retryLaterAfterFailure("подбор не нашёл точек, через которые идут данные")
++                    val excl = lastRescueExcluded
++                    val failMsg = if (excl.isNotEmpty()) {
++                        "подбор не нашёл точек без исключённых узлов (найдены, но исключены: ${ExitSite.describeExcludedHits(excl)})"
++                    } else {
++                        "подбор не нашёл точек, через которые идут данные"
++                    }
++                    retryLaterAfterFailure(failMsg)
+                 } else {
+                     applyRescue(found, cfg, text, keepOld = true, quick = true)
+                 }
+@@ -10022,7 +10268,11 @@ class WarpVpnService : VpnService() {
+      * с профилями шума и проверкой данных. Туннеля в это время нет, поэтому проба данных никому не
+      * мешает. Итог — до трёх точек с данными, быстрые первыми.
+      */
++    @Volatile
++    private var lastRescueExcluded: Map<String, Int> = emptyMap()
++
+     private fun runRescue(cfg: WarpConfig, peer: ByteArray, gen: Int, seekAbroad: Boolean = false, firstWins: Boolean = false): List<RescuePoint> {
++        lastRescueExcluded = emptyMap()
+         fun live() = gen == waitGen.get() && wanted && !destroyed
+         val prober = WgProber(
+             NetSettings(
+@@ -10087,6 +10337,8 @@ class WarpVpnService : VpnService() {
+         // Подсети, о которых уже известно «выход в России», — поиск выхода за рубежом их пропускает.
+         val russianNets = HashSet<String>()
+         val sites = HashMap<String, String>()
++        val excludedSites = if (warp) ExitSite.parseExcluded(serviceSettings().excludedSites) else emptySet()
++        val excludedFound = LinkedHashMap<String, String>()
+         fun enough(): Boolean = if (seekAbroad) {
+             found.count { ExitSite.isAbroad(it.site) } >= dev.warpscout.core.tune.Shortlist.LIMIT
+         } else {
+@@ -10110,6 +10362,14 @@ class WarpVpnService : VpnService() {
+                 // Ищем выход за рубежом, а эта точка выходит через Россию: площадка от шума не
+                 // зависит — другие профили не пробуем, долгую пробу не тратим.
+                 if (seekAbroad && ExitSite.isRussian(r.stats.site)) break
++                val siteNow = ExitSite.normalize(r.stats.site)
++                if (siteNow.isNotEmpty() && ExitSite.isExcluded(siteNow, excludedSites)) {
++                    if (r.stats.replies > 0 && (r.stats.dataTried == 0 || r.stats.dataReplies > 0)) {
++                        excludedFound[ep.render()] = siteNow
++                        break
++                    }
++                    continue
++                }
+                 val ms = r.stats.dataMs ?: continue
+                 // Один ответ ещё ничего не обещает (журнал 22.11: подбор сервиса нашёл три точки без
+                 // шума «с данными», и все замерзали через секунду). Долгая проба: данные должны идти
+@@ -10129,6 +10389,11 @@ class WarpVpnService : VpnService() {
+         }
+         // Где выходят проверенные точки — в память площадок этой сети.
+         if (sites.isNotEmpty()) runCatching { SiteMemory.noteAll(this, net, sites) }
++        lastRescueExcluded = if (found.isEmpty() && excludedFound.isNotEmpty()) {
++            ExitSite.countSites(excludedFound)
++        } else {
++            emptyMap()
++        }
+         val siteLine = if (sites.isEmpty()) "" else {
+             ", выход: " + sites.values.groupingBy { it }.eachCount().entries
+                 .sortedByDescending { ExitSite.rank(it.key) }
+@@ -11299,6 +11564,8 @@ class WarpVpnService : VpnService() {
          /** План обхода DPI или его переключатель поменялись (с 1.10.49-beta3, см. handleDpiReload). */
          const val ACTION_DPI_RELOAD = "dev.warpscout.app.tunnel.DPI_RELOAD"
          const val ACTION_OPERA_CHECK = "dev.warpscout.app.tunnel.OPERA_CHECK"
@@ -2127,7 +2734,7 @@ index e1269c9..c41c8d1 100644
  
          /** Ответ на вопрос про Telegram (с 1.10.36, см. handleTelegramAnswer): «Переключить» / «Оставить». */
          const val ACTION_TG_SWITCH = "dev.warpscout.app.tunnel.TG_SWITCH"
-@@ -11495,6 +11725,20 @@ class WarpVpnService : VpnService() {
+@@ -11495,6 +11762,20 @@ class WarpVpnService : VpnService() {
              }
          }
  
@@ -2173,6 +2780,91 @@ index 007af49..461ce4a 100644
 +    File(outPath).writeText(matrix.toPbm(quietZone = 4, scale = scale), Charsets.US_ASCII)
 +    println("[qr] ver=${matrix.version} size=${matrix.size} mask=${matrix.mask} -> $outPath")
 +}
+diff --git a/core/src/main/kotlin/dev/warpscout/core/config/ConfTarget.kt b/core/src/main/kotlin/dev/warpscout/core/config/ConfTarget.kt
+index 085bbd4..e1a8d1d 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/config/ConfTarget.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/config/ConfTarget.kt
+@@ -250,6 +250,80 @@ object SplitRoutes {
+         return out
+     }
+ 
++    /**
++     * Каноническое разбиение `0.0.0.0/0` без локальных/служебных диапазонов IPv4
++     * (`0/8`, `10/8`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, `224/4`, `240/4`).
++     * Нужно `VpnService.Builder` в полном туннеле, чтобы ответы локального LAN-прокси (`SYN-ACK` и
++     * трафик на `swlan0`/`ap0`/`wlan0`) не улетали обратно в `tun0`. `100.64.0.0/10` (CGNAT) не
++     * трогаем.
++     */
++    val PUBLIC_V4_CIDRS: List<String> = listOf(
++        "1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/7",
++        "11.0.0.0/8", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3",
++        "64.0.0.0/3", "96.0.0.0/4", "112.0.0.0/5", "120.0.0.0/6",
++        "124.0.0.0/7", "126.0.0.0/8", "128.0.0.0/3", "160.0.0.0/5",
++        "168.0.0.0/8", "169.0.0.0/9", "169.128.0.0/10", "169.192.0.0/11",
++        "169.224.0.0/12", "169.240.0.0/13", "169.248.0.0/14", "169.252.0.0/15",
++        "169.255.0.0/16", "170.0.0.0/7", "172.0.0.0/12", "172.32.0.0/11",
++        "172.64.0.0/10", "172.128.0.0/9", "173.0.0.0/8", "174.0.0.0/7",
++        "176.0.0.0/4", "192.0.0.0/9", "192.128.0.0/11", "192.160.0.0/13",
++        "192.169.0.0/16", "192.170.0.0/15", "192.172.0.0/14", "192.176.0.0/12",
++        "192.192.0.0/10", "193.0.0.0/8", "194.0.0.0/7", "196.0.0.0/6",
++        "200.0.0.0/5", "208.0.0.0/4",
++    )
++
++    /**
++     * Заменяет `0.0.0.0/0` на [PUBLIC_V4_CIDRS] и `::/0` на `2000::/3`, чтобы локальные и hotspot-сети
++     * оставались доступны напрямую. Адреса из [keepHosts] (например DNS туннеля вроде `10.2.0.1` у
++     * Proton), которые иначе выпали бы из маршрутов, возвращаются точечными `/32` или `/128`.
++     * Если среди [cidrs] нет default-маршрута, список возвращается без изменений.
++     */
++    fun excludeLan(cidrs: List<String>, keepHosts: Collection<String> = emptyList(), allowV6: Boolean = true): List<String> {
++        var expandedV4 = false
++        var expandedV6 = false
++        val out = LinkedHashSet<String>(cidrs.size + PUBLIC_V4_CIDRS.size)
++        for (raw in cidrs) {
++            val item = raw.trim()
++            if (item.isEmpty()) continue
++            when (item) {
++                "0.0.0.0/0" -> {
++                    out.addAll(PUBLIC_V4_CIDRS)
++                    expandedV4 = true
++                }
++                "::/0", "0:0:0:0:0:0:0:0/0" -> {
++                    if (allowV6) {
++                        out.add("2000::/3")
++                        expandedV6 = true
++                    }
++                }
++                else -> out.add(item)
++            }
++        }
++        if (expandedV4 || expandedV6) {
++            val currentV4 = if (expandedV4) out.filter { !it.contains(':') } else emptyList()
++            for (rawHost in keepHosts) {
++                val host = rawHost.trim().substringBefore('/').removePrefix("[").removeSuffix("]")
++                if (host.isEmpty()) continue
++                if (host.contains(':')) {
++                    if (allowV6 && expandedV6 && host != "::1" && !host.startsWith("fe80:", ignoreCase = true)) {
++                        val firstHextet = host.substringBefore(':').toIntOrNull(16)
++                        if (firstHextet == null || (firstHextet and 0xE000) != 0x2000) {
++                            out.add("$host/128")
++                        }
++                    }
++                } else if (expandedV4) {
++                    val addr = v4ToInt(host) ?: continue
++                    val b0 = (addr ushr 24) and 0xFF
++                    if (b0 == 0 || b0 == 127) continue
++                    if (currentV4.none { coversV4(it, addr) }) {
++                        out.add("$host/32")
++                    }
++                }
++            }
++        }
++        return out.toList()
++    }
++
+     /** Число → «a.b.c.d». */
+     private fun v4ToText(v: Int): String =
+         "${(v ushr 24) and 0xFF}.${(v ushr 16) and 0xFF}.${(v ushr 8) and 0xFF}.${v and 0xFF}"
 diff --git a/core/src/main/kotlin/dev/warpscout/core/lan/LanDomainRouter.kt b/core/src/main/kotlin/dev/warpscout/core/lan/LanDomainRouter.kt
 new file mode 100644
 index 0000000..d96fa08
@@ -2913,10 +3605,10 @@ index 0000000..c13b512
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/lan/LanProxyServer.kt b/core/src/main/kotlin/dev/warpscout/core/lan/LanProxyServer.kt
 new file mode 100644
-index 0000000..d0a826d
+index 0000000..eacae8d
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/lan/LanProxyServer.kt
-@@ -0,0 +1,1016 @@
+@@ -0,0 +1,1018 @@
 +package dev.warpscout.core.lan
 +
 +import java.io.Closeable
@@ -2961,6 +3653,7 @@ index 0000000..d0a826d
 +    private val env: () -> EnvSnapshot = { EnvSnapshot() },
 +    private val onStatus: (LanProxyStatus) -> Unit = {},
 +    private val log: (String) -> Unit = {},
++    private val protectClient: (Socket) -> Boolean = { true },
 +    private val maxConnections: Int = DEFAULT_MAX_CONNECTIONS,
 +    private val dialTimeoutMs: Int = DEFAULT_DIAL_TIMEOUT_MS,
 +    private val headTimeoutMs: Int = DEFAULT_HEAD_TIMEOUT_MS,
@@ -3219,6 +3912,7 @@ index 0000000..d0a826d
 +                runCatching { client.close() }
 +                continue
 +            }
++            runCatching { protectClient(client) }
 +            val exec = pool
 +            if (exec == null || !running.get()) {
 +                permits.release()
@@ -4411,11 +5105,221 @@ index 0000000..8dfcacb
 +        fun toByteArray(): ByteArray = bytes
 +    }
 +}
+diff --git a/core/src/main/kotlin/dev/warpscout/core/model/Model.kt b/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
+index 8a61c75..6a23ebd 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
+@@ -379,7 +379,13 @@ data class TuningReport(
+      * Профили шума, на которых данные пошли и встали (по одной записи на каждую такую точку). По
+      * ним приложение запоминает, что на этой сети такой шум не годится (см. NoiseMemory).
+      */
+-    val frozenProfiles: List<String> = emptyList()
++    val frozenProfiles: List<String> = emptyList(),
++    /**
++     * Рабочие узлы Cloudflare, которые нашлись в этом подборе, но были исключены настройкой
++     * «Не использовать узлы» (код площадки → число уникальных endpoint'ов). Заполняется **только**
++     * когда без исключённых узлов не нашлось ни одной подходящей точки.
++     */
++    val excludedSitesFound: Map<String, Int> = emptyMap()
+ ) {
+     /**
+      * Лучший из годных (см. [Candidate.usable]). Раньше — просто максимум балла, и при «живых 0»
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/ExitSite.kt b/core/src/main/kotlin/dev/warpscout/core/net/ExitSite.kt
+index c090b59..1b6108b 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/net/ExitSite.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/net/ExitSite.kt
+@@ -114,6 +114,186 @@ object ExitSite {
+             .sortedWith(compareByDescending<IndexedValue<T>> { rank(siteOf(it.value)) }.thenBy { it.index })
+             .map { it.value }
+ 
++    // ── исключение узлов и стран при выборе ───────────────────────────────────────
++
++    /** Страна выхода (ISO-3166-1 alpha-2) для зарубежных площадок из [CITY]; для [RUSSIAN] — «RU». */
++    private val COUNTRY_OF: Map<String, String> = mapOf(
++        "HEL" to "FI", "ARN" to "SE", "TLL" to "EE", "RIX" to "LV", "VNO" to "LT",
++        "WAW" to "PL", "FRA" to "DE", "DUS" to "DE", "HAM" to "DE", "MUC" to "DE",
++        "BER" to "DE", "TXL" to "DE", "AMS" to "NL", "CPH" to "DK", "OSL" to "NO",
++        "PRG" to "CZ", "VIE" to "AT", "BUD" to "HU", "OTP" to "RO", "SOF" to "BG",
++        "KIV" to "MD", "MSQ" to "BY", "KBP" to "UA", "IST" to "TR", "TBS" to "GE",
++        "EVN" to "AM", "GYD" to "AZ", "ALA" to "KZ", "NQZ" to "KZ", "TAS" to "UZ",
++        "FRU" to "KG", "LHR" to "GB", "CDG" to "FR", "MAD" to "ES", "MXP" to "IT",
++        "ZRH" to "CH", "BRU" to "BE", "DUB" to "IE", "LIS" to "PT", "ATH" to "GR",
++        "BEG" to "RS", "ZAG" to "HR", "LJU" to "SI", "BTS" to "SK", "DXB" to "AE",
++        "SIN" to "SG", "NRT" to "JP", "HKG" to "HK",
++    )
++
++    private val COUNTRY_NAME_RU: Map<String, String> = linkedMapOf(
++        "RU" to "Россия (все узлы)",
++        "BY" to "Беларусь",
++        "KZ" to "Казахстан",
++        "FI" to "Финляндия",
++        "SE" to "Швеция",
++        "DE" to "Германия",
++        "NL" to "Нидерланды",
++        "PL" to "Польша",
++        "EE" to "Эстония",
++        "LV" to "Латвия",
++        "LT" to "Литва",
++        "TR" to "Турция",
++        "GB" to "Великобритания",
++        "FR" to "Франция",
++        "AT" to "Австрия",
++        "CZ" to "Чехия",
++        "CH" to "Швейцария",
++        "NO" to "Норвегия",
++        "DK" to "Дания",
++        "GE" to "Грузия",
++        "AM" to "Армения",
++        "AZ" to "Азербайджан",
++        "UZ" to "Узбекистан",
++        "KG" to "Киргизия",
++        "IT" to "Италия",
++        "ES" to "Испания",
++        "IE" to "Ирландия",
++        "BE" to "Бельгия",
++        "UA" to "Украина",
++        "MD" to "Молдова",
++        "RO" to "Румыния",
++        "BG" to "Болгария",
++        "HU" to "Венгрия",
++        "RS" to "Сербия",
++        "GR" to "Греция",
++        "PT" to "Португалия",
++        "HR" to "Хорватия",
++        "SI" to "Словения",
++        "SK" to "Словакия",
++        "AE" to "ОАЭ",
++        "SG" to "Сингапур",
++        "JP" to "Япония",
++        "HK" to "Гонконг",
++    )
++
++    private val COUNTRY_NAME_EN: Map<String, String> = mapOf(
++        "RU" to "Russia (all nodes)", "BY" to "Belarus", "KZ" to "Kazakhstan",
++        "FI" to "Finland", "SE" to "Sweden", "DE" to "Germany", "NL" to "Netherlands",
++        "PL" to "Poland", "EE" to "Estonia", "LV" to "Latvia", "LT" to "Lithuania",
++        "TR" to "Turkey", "GB" to "United Kingdom", "FR" to "France", "AT" to "Austria",
++        "CZ" to "Czechia", "CH" to "Switzerland", "NO" to "Norway", "DK" to "Denmark",
++        "GE" to "Georgia", "AM" to "Armenia", "AZ" to "Azerbaijan", "UZ" to "Uzbekistan",
++        "KG" to "Kyrgyzstan", "IT" to "Italy", "ES" to "Spain", "IE" to "Ireland",
++        "BE" to "Belgium", "UA" to "Ukraine", "MD" to "Moldova", "RO" to "Romania",
++        "BG" to "Bulgaria", "HU" to "Hungary", "RS" to "Serbia", "GR" to "Greece",
++        "PT" to "Portugal", "HR" to "Croatia", "SI" to "Slovenia", "SK" to "Slovakia",
++        "AE" to "UAE", "SG" to "Singapore", "JP" to "Japan", "HK" to "Hong Kong",
++    )
++
++    data class PickerOption(
++        val code: String,
++        val labelRu: String,
++        val labelEn: String,
++        val isCountry: Boolean,
++    )
++
++    /** Код страны (ISO-2) для площадки [site]; пусто, если страна неизвестна. */
++    fun countryOf(site: String?): String {
++        val s = normalize(site)
++        if (s.isEmpty()) return ""
++        if (s in RUSSIAN) return "RU"
++        return COUNTRY_OF[s].orEmpty()
++    }
++
++    /**
++     * Разбор списка исключённых узлов и стран: «DME, led; ru HEL» → `["DME", "LED", "RU", "HEL"]`.
++     * Принимаются 2-буквенные коды стран (ISO-2) и 3-буквенные коды площадок Cloudflare (IATA).
++     */
++    fun parseExcluded(raw: String?): Set<String> {
++        if (raw.isNullOrBlank()) return emptySet()
++        val out = LinkedHashSet<String>()
++        for (token in raw.split(',', ';', '/', '|', '\n', '\r', '\t', ' ')) {
++            val clean = token.trim().trim('"', '\'', '(', ')', '[', ']').uppercase()
++            if (clean.length == 2 && clean.all { it in 'A'..'Z' }) {
++                out.add(clean)
++            } else if (clean.length >= 3) {
++                val code = normalize(clean)
++                if (code.isNotEmpty()) out.add(code)
++            }
++        }
++        return out
++    }
++
++    /** Каноническая запись списка исключённых узлов для хранения и отображения. */
++    fun formatExcluded(codes: Collection<String>): String =
++        codes.mapNotNull { c ->
++            val clean = c.trim().uppercase()
++            when {
++                clean.length == 2 && clean.all { it in 'A'..'Z' } -> clean
++                clean.length >= 3 -> normalize(clean).takeIf { it.isNotEmpty() }
++                else -> null
++            }
++        }.distinct().joinToString(", ")
++
++    /** Совпадает ли площадка [site] (или явная страна [country]) со списком исключений [excluded]. */
++    fun isExcluded(site: String?, excluded: Set<String>, country: String? = null): Boolean {
++        if (excluded.isEmpty()) return false
++        val s = normalize(site)
++        if (s.isNotEmpty() && s in excluded) return true
++        val explicit = country?.trim()?.uppercase()?.takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } }
++        val c = explicit ?: countryOf(s)
++        return c.isNotEmpty() && c in excluded
++    }
++
++    /**
++     * Список пунктов для выпадающего меню «Не использовать узлы»: сначала страны (RU первой),
++     * затем отдельные площадки Cloudflare из [CITY] (российские первыми), плюс произвольные
++     * уже добавленные пользователем коды [extraSelected].
++     */
++    fun pickerOptions(extraSelected: Collection<String> = emptyList()): List<PickerOption> {
++        val out = ArrayList<PickerOption>(COUNTRY_NAME_RU.size + CITY.size + 4)
++        val seen = HashSet<String>()
++        for ((code, ru) in COUNTRY_NAME_RU) {
++            if (!seen.add(code)) continue
++            val en = COUNTRY_NAME_EN[code] ?: code
++            out.add(PickerOption(code, "$code — $ru", "$code — $en", isCountry = true))
++        }
++        val ruSites = CITY.entries.filter { it.key in RUSSIAN }
++        val abroadSites = CITY.entries.filter { it.key !in RUSSIAN }.sortedBy { it.key }
++        for ((code, cityRu) in ruSites + abroadSites) {
++            if (!seen.add(code)) continue
++            val cc = countryOf(code)
++            val suffix = if (cc.isNotEmpty()) " ($cc)" else ""
++            out.add(PickerOption(code, "$code — $cityRu$suffix", "$code$suffix", isCountry = false))
++        }
++        for (raw in extraSelected) {
++            val clean = raw.trim().uppercase()
++            if (clean.length !in 2..3 || !clean.all { it in 'A'..'Z' }) continue
++            if (!seen.add(clean)) continue
++            out.add(PickerOption(clean, clean, clean, isCountry = clean.length == 2))
++        }
++        return out
++    }
++
++    /** Краткая сводка найденных, но исключённых узлов: «DME · Москва (2), LED · Санкт-Петербург (1)». */
++    fun describeExcludedHits(counts: Map<String, Int>, english: Boolean = false): String =
++        counts.entries
++            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
++            .joinToString(", ") { (site, n) ->
++                val label = if (english) normalize(site).ifEmpty { site } else describe(site)
++                if (n > 1) "$label ($n)" else label
++            }
++
++    /** Подсчёт уникальных endpoint'ов по нормализованной площадке (для сводки исключённых узлов). */
++    fun countSites(endpointToSite: Map<String, String>): Map<String, Int> {
++        val out = LinkedHashMap<String, Int>()
++        for (raw in endpointToSite.values) {
++            val code = normalize(raw)
++            if (code.isNotEmpty()) out[code] = (out[code] ?: 0) + 1
++        }
++        return out
++    }
++
+     // ── память: какая площадка у точки на этой сети ────────────────────────────────
+ 
+     /**
 diff --git a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
-index 2bbbaa2..880e77b 100644
+index 2bbbaa2..f1c2fd0 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
-@@ -517,8 +517,58 @@ data class ServiceSettings(
+@@ -517,8 +517,60 @@ data class ServiceSettings(
      val operaFakeSni: String = "",
      /** Необязательный внешний прокси (`socks5://...` или `http://...`) для прямого подключения к Opera. */
      val operaUpstreamProxy: String = "",
@@ -4439,6 +5343,8 @@ index 2bbbaa2..880e77b 100644
 +    val lanProxyLanOnly: Boolean = true,
 +    /** Строго не выпускать трафик WARP/второго выхода мимо маршрутов `tun` при частичной маршрутизации. */
 +    val lanProxyStrictTun: Boolean = false,
++    /** Исключённые при выборе узлы Cloudflare и страны выхода (через запятую, напр. «RU, DME, HEL»). */
++    val excludedSites: String = "",
 +    /** Выбранные списки блокировок для доменного роутера LAN-прокси. */
 +    val lanBlockIds: List<String> = emptyList(),
 +    /** Выбранные прямые списки для доменного роутера LAN-прокси. */
@@ -4474,7 +5380,7 @@ index 2bbbaa2..880e77b 100644
      /** Решение для автозапуска после загрузки/обновления с учётом явного разрешения после ручной остановки. */
      fun shouldAutoStart(wasOn: Boolean, stoppedByUser: Boolean): Boolean =
          autoStart && if (stoppedByUser) autoStartAfterManualStop else wasOn
-@@ -571,6 +621,21 @@ data class ServiceSettings(
+@@ -571,6 +623,22 @@ data class ServiceSettings(
          "operaApps" to JsonVal.arr(operaApps.map { JsonVal.str(it) }),
          "operaFakeSni" to JsonVal.str(operaFakeSni),
          "operaUpstreamProxy" to JsonVal.str(operaUpstreamProxy),
@@ -4493,10 +5399,11 @@ index 2bbbaa2..880e77b 100644
 +        "lanSecondIds" to JsonVal.arr(lanSecondIds.map { JsonVal.str(it) }),
 +        "lanTunnelSites" to JsonVal.str(lanTunnelSites),
 +        "lanSecondDomains" to JsonVal.str(lanSecondDomains),
++        "excludedSites" to JsonVal.str(excludedSites),
      ).render()
  
      companion object {
-@@ -646,6 +711,29 @@ data class ServiceSettings(
+@@ -646,6 +714,30 @@ data class ServiceSettings(
                  operaApps = strings(obj, "operaApps"),
                  operaFakeSni = obj.str("operaFakeSni")?.trim().orEmpty(),
                  operaUpstreamProxy = obj.str("operaUpstreamProxy")?.trim().orEmpty(),
@@ -4523,17 +5430,19 @@ index 2bbbaa2..880e77b 100644
 +                lanSecondIds = strings(obj, "lanSecondIds"),
 +                lanTunnelSites = obj.str("lanTunnelSites").orEmpty(),
 +                lanSecondDomains = obj.str("lanSecondDomains").orEmpty(),
++                excludedSites = obj.str("excludedSites").orEmpty(),
              )
          }
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt
 new file mode 100644
-index 0000000..2249906
+index 0000000..9ad27d2
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt
-@@ -0,0 +1,574 @@
+@@ -0,0 +1,649 @@
 +package dev.warpscout.core.test
 +
++import dev.warpscout.core.config.SplitRoutes
 +import dev.warpscout.core.lan.LanClientStat
 +import dev.warpscout.core.lan.LanDomainRouter
 +import dev.warpscout.core.lan.LanDomainRouter.Decision
@@ -4542,6 +5451,7 @@ index 0000000..2249906
 +import dev.warpscout.core.lan.LanProxyStatus
 +import dev.warpscout.core.lan.QrCode
 +import dev.warpscout.core.lists.ListStore
++import dev.warpscout.core.net.ExitSite
 +import dev.warpscout.core.state.ServiceSettings
 +import java.io.ByteArrayOutputStream
 +import java.io.InputStream
@@ -4564,6 +5474,8 @@ index 0000000..2249906
 +        checkServiceSettingsRoundtrip()
 +        checkServerProtocols()
 +        checkQrEncoder()
++        checkSplitRoutesExcludeLan()
++        checkExcludedSites()
 +    }
 +
 +    private fun checkConfigAndUrls() {
@@ -4896,6 +5808,77 @@ index 0000000..2249906
 +        }
 +    }
 +
++    private fun checkSplitRoutesExcludeLan() {
++        val routes = SplitRoutes.excludeLan(
++            listOf("0.0.0.0/0", "::/0"),
++            keepHosts = listOf("1.1.1.1", "10.2.0.1", "127.0.0.1", "0.0.0.0", "fd00::53", "2606:4700::1111", "fe80::1", "::1"),
++            allowV6 = true,
++        )
++        fun ipv4Covers(ip: String): Boolean {
++            val bytes = InetAddress.getByName(ip).address
++            val addr = ((bytes[0].toInt() and 0xFF) shl 24) or
++                ((bytes[1].toInt() and 0xFF) shl 16) or
++                ((bytes[2].toInt() and 0xFF) shl 8) or
++                (bytes[3].toInt() and 0xFF)
++            return routes.any { cidr ->
++                if (cidr.contains(':')) return@any false
++                val p = cidr.split('/')
++                val bits = p[1].toInt()
++                val nb = InetAddress.getByName(p[0]).address
++                val net = ((nb[0].toInt() and 0xFF) shl 24) or
++                    ((nb[1].toInt() and 0xFF) shl 16) or
++                    ((nb[2].toInt() and 0xFF) shl 8) or
++                    (nb[3].toInt() and 0xFF)
++                val mask = if (bits == 0) 0 else -1 shl (32 - bits)
++                (addr and mask) == (net and mask)
++            }
++        }
++        val excludedIps = listOf("0.0.0.1", "10.0.0.1", "10.255.255.254", "127.0.0.1", "169.254.1.1", "172.16.0.2", "172.31.255.254", "192.168.0.1", "192.168.43.1", "192.168.43.120", "224.0.0.1", "240.0.0.1")
++        val keptIps = listOf("1.1.1.1", "8.8.8.8", "10.2.0.1", "100.64.0.1", "162.159.192.1", "172.15.255.255", "172.32.0.1", "172.64.36.1", "192.167.255.255", "192.169.0.1")
++        check("LAN: excludeLan убирает приватные/hotspot IPv4", excludedIps.none { ipv4Covers(it) }, excludedIps.filter { ipv4Covers(it) }.toString())
++        check("LAN: excludeLan сохраняет публичные IPv4, CGNAT и DNS 10.2.0.1", keptIps.all { ipv4Covers(it) }, keptIps.filterNot { ipv4Covers(it) }.toString())
++        check("LAN: excludeLan не дублирует 1.1.1.1/32 и 127.0.0.1/32", "1.1.1.1/32" !in routes && "127.0.0.1/32" !in routes, "size=${routes.size}")
++        check("LAN: excludeLan заменяет ::/0 на 2000::/3 и хранит fd00::53/128", "::/0" !in routes && "2000::/3" in routes && "fd00::53/128" in routes && "fe80::1/128" !in routes && "2606:4700::1111/128" !in routes, routes.filter { it.contains(':') }.toString())
++        val split = SplitRoutes.excludeLan(listOf("162.159.192.0/24", "1.1.1.1/32"))
++        check("LAN: excludeLan не трогает частичные маршруты", split == listOf("162.159.192.0/24", "1.1.1.1/32"), split.toString())
++
++        val protectedCalls = java.util.concurrent.atomic.AtomicInteger(0)
++        val srv = LanProxyServer(
++            initialConfig = LanProxyConfig(socksPort = 0, httpPort = 10809, noAuth = true, lanOnly = true),
++            initialRouter = LanDomainRouter(),
++            dialer = { _, _, _, _, _, _ -> throw java.io.IOException("unused") },
++            protectClient = {
++                protectedCalls.incrementAndGet()
++                true
++            },
++        )
++        check("LAN: старт сервера с protectClient", srv.start(ephemeralSocksForTest = false, ephemeralHttpForTest = true), srv.lastError)
++        try {
++            val resp = httpExchange(srv.boundHttpPort, "GET /proxy.pac HTTP/1.0\r\nHost: 127.0.0.1:${srv.boundHttpPort}\r\n\r\n")
++            check("LAN: protectClient вызывается для принятого клиента", protectedCalls.get() >= 1 && resp.contains("200"), "calls=${protectedCalls.get()}")
++        } finally {
++            srv.stop()
++        }
++    }
++
++    private fun checkExcludedSites() {
++        val parsed = ExitSite.parseExcluded("dme, led; ru / HEL \"fra1\" badword x 12")
++        check("LAN: ExitSite.parseExcluded нормализует коды узлов и стран", parsed == linkedSetOf("DME", "LED", "RU", "HEL", "FRA"), parsed.toString())
++        check("LAN: ExitSite.formatExcluded каноничен", ExitSite.formatExcluded(listOf("dme", "DME", "ru")) == "DME, RU", ExitSite.formatExcluded(listOf("dme", "DME", "ru")))
++        check("LAN: ExitSite.countryOf для RU и зарубежных", ExitSite.countryOf("KJA") == "RU" && ExitSite.countryOf("HEL") == "FI" && ExitSite.countryOf("FRA") == "DE", "${ExitSite.countryOf("KJA")}/${ExitSite.countryOf("HEL")}/${ExitSite.countryOf("FRA")}")
++        check("LAN: ExitSite.isExcluded по коду площадки и по стране", ExitSite.isExcluded("DME", setOf("DME")) && ExitSite.isExcluded("KJA", setOf("RU")) && ExitSite.isExcluded("FRA", setOf("DE")) && !ExitSite.isExcluded("HEL", setOf("RU", "DME")), "ok")
++        check("LAN: ExitSite.isExcluded с явной страной для неизвестного кода", ExitSite.isExcluded("ZZZ", setOf("DE"), country = "de") && !ExitSite.isExcluded(null, setOf("RU")), "ok")
++        val opts = ExitSite.pickerOptions(listOf("ZZZ", "US"))
++        check("LAN: ExitSite.pickerOptions начинается с RU, без дублей, с extra", opts.first().code == "RU" && opts.map { it.code }.distinct().size == opts.size && opts.any { it.code == "ZZZ" } && opts.any { it.code == "DME" }, "n=${opts.size}")
++        val summary = ExitSite.describeExcludedHits(mapOf("LED" to 1, "DME" to 3))
++        check("LAN: ExitSite.describeExcludedHits сортирует по убыванию", summary == "DME · Москва (3), LED · Санкт-Петербург", summary)
++        val counts = ExitSite.countSites(mapOf("1.1.1.1:2408" to "dme", "2.2.2.2:500" to "DME", "3.3.3.3:2408" to "LED"))
++        check("LAN: ExitSite.countSites считает уникальные точки", counts == mapOf("DME" to 2, "LED" to 1), counts.toString())
++        val rawJson = ServiceSettings(excludedSites = "RU, DME, HEL").toJson()
++        val rt = ServiceSettings.fromJson(rawJson)
++        check("LAN: ServiceSettings.excludedSites JSON roundtrip", rt.excludedSites == "RU, DME, HEL", rt.excludedSites)
++    }
++
 +    private fun checkQrEncoder() {
 +        val samples = listOf(
 +            "Hi" to 1, // v1
@@ -5107,7 +6090,7 @@ index 0000000..2249906
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index eacf888..24d00b3 100644
+index eacf888..ecc85b8 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -433,6 +433,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
@@ -5120,3 +6103,256 @@ index eacf888..24d00b3 100644
          section("бета: стратегии DPI как у ByeDPI — свои, фейк, Discord, план по группам сайтов (1.10.49-beta4)") {
              DpiStrategyChecks { name, ok, detail -> check(name, ok, detail) }.run()
          }
+@@ -581,6 +584,18 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         )
+         val verified = listOf(cand("8.39.214.6", 5, "DME"), cand("8.34.70.3", 5, "HEL")).sortedWith(Shortlist.verifiedOrder(TuningPriority.ABROAD))
+         expect("подбор: победитель — тот же, что первая строка тройки", verified.first().config.endpoint.host, "8.34.70.3")
++        expect(
++            "очередь: исключённый узел не попадает в топ-3",
++            Shortlist.pick(listOf(cand("8.39.214.6", 6, "DME"), cand("8.34.70.3", 4, "HEL")), excludedSites = setOf("DME"))
++                .joinToString(",") { it.config.endpoint.host },
++            "8.34.70.3"
++        )
++        expect(
++            "очередь: исключённая страна (RU) убирает все российские площадки",
++            Shortlist.pick(listOf(cand("8.39.214.6", 6, "DME"), cand("8.39.214.7", 6, "KJA")), excludedSites = setOf("RU"))
++                .size,
++            0
++        )
+         val fastRussia = cand("8.39.214.6", 5, "DME", speed = 90_000)
+         val slowAbroad = cand("8.34.70.3", 5, "HEL", speed = 5_000)
+         expect("приоритет SPEED ставит выше быструю точку", Shortlist.pick(listOf(slowAbroad, fastRussia), limit = 1, priority = TuningPriority.SPEED).single().config.endpoint.host, "8.39.214.6")
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
+index 5b3b94a..6260929 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
+@@ -148,6 +148,12 @@ data class TuningSpec(
+      * открыли не меньше 80% сайтов.
+      */
+     val verifyTop: Int = 2,
++    /**
++     * Узлы Cloudflare (IATA, напр. `DME`) и страны выхода (ISO-2, напр. `RU`), которые запрещено
++     * выбирать при подборе. Если без них не нашлось ни одной рабочей точки, итоговый
++     * [TuningReport.excludedSitesFound] перечислит найденные, но отброшенные узлы.
++     */
++    val excludedSites: Set<String> = emptySet(),
+ )
+ 
+ /**
+@@ -269,22 +275,28 @@ class AutoTuner(
+                 // должен рассказывать пользователю про точки, которые он даже не проверял.
+                 val quickNotes = notes.toMutableList()
+                 quickNotes += "Быстрый старт: сохранённые точки проверены заново, полный скан не понадобился."
+-                val quick = tuneWith(narrow, progress, started, quickNotes, account, peerPublic, whitelistMode, whitelist)
+-                val usable = quick.report.candidates.filter { it.usable }
++                val quick = tuneWith(narrow, progress, started, quickNotes, account, peerPublic, whitelistMode, whitelist, reportExcludedOnFail = false)
++                val usable = quick.report.candidates
++                    .filter { it.usable && !dev.warpscout.core.net.ExitSite.isExcluded(it.site, spec.excludedSites) }
+                     .map { it.config.endpoint.render() }
+                     .distinct()
++                val quickOnlyExcluded = spec.excludedSites.isNotEmpty() && quick.best == null &&
++                    quick.report.excludedSitesFound.isNotEmpty()
+                 val confirmed = quick.best != null && cachedConfirmed(quick, cached)
+                 // Выход лучшей из сохранённых — в России, а искать заграницу пора (см. seekAbroad):
+                 // быстрый старт не принимаем, смотрим весь пул.
+                 val quickSite = quick.report.candidates.firstOrNull { it.config.endpoint == quick.best?.endpoint }?.site
++                val quickExcluded = dev.warpscout.core.net.ExitSite.isExcluded(quickSite, spec.excludedSites)
+                 val wantAbroad = spec.seekAbroad && dev.warpscout.core.net.ExitSite.isRussian(quickSite)
+-                if (confirmed && usable.size >= QUICK_MIN_POINTS && !wantAbroad) return quick
++                if (confirmed && usable.size >= QUICK_MIN_POINTS && !wantAbroad && !quickExcluded) return quick
+                 // Остановили во время быстрого старта — полный подбор не начинаем. Раньше он
+                 // начинался именно здесь: быстрая проверка «не подтвердилась» (её прервали), и
+                 // «Остановить подбор» запускало полный скан пула вместо остановки.
+                 if (progress.isCancelled()) return quick
+                 progress.log(
+                     when {
++                        quickOnlyExcluded || (confirmed && quickExcluded) ->
++                            "сохранённые точки выходят через исключённый узел — ищу другие полным подбором"
+                         confirmed && wantAbroad ->
+                             "сохранённые точки работают, но выходят через ${dev.warpscout.core.net.ExitSite.describe(quickSite)} — " +
+                                 "ищу выход за рубежом полным подбором"
+@@ -293,8 +305,13 @@ class AutoTuner(
+                     }
+                 )
+                 // Если быстрый старт не подтвердился, не гоним те же мёртвые точки первыми в полном подборе.
+-                val nextSpec = if (confirmed) {
+-                    val prior = (listOf(cached.endpoint) + cached.queue).distinct()
++                val nextSpec = if (confirmed && !quickExcluded) {
++                    val excludedEps = quick.report.candidates
++                        .filter { dev.warpscout.core.net.ExitSite.isExcluded(it.site, spec.excludedSites) }
++                        .mapTo(HashSet()) { it.config.endpoint.render() }
++                    val prior = (listOf(cached.endpoint) + cached.queue)
++                        .filter { it.render() !in excludedEps }
++                        .distinct()
+                     spec.copy(priority = spec.priority + prior)
+                 } else {
+                     spec
+@@ -389,7 +406,8 @@ class AutoTuner(
+         account: dev.warpscout.core.model.WarpAccount,
+         peerPublic: ByteArray,
+         whitelistMode: Boolean = false,
+-        whitelistResult: WhitelistResult? = null
++        whitelistResult: WhitelistResult? = null,
++        reportExcludedOnFail: Boolean = true,
+     ): TuningResult {
+     val peerPublic = Crypto.unBase64(account.peerPublicB64)
+     val scoringWeights = weights.forPriority(spec.tunnelPriority)
+@@ -572,6 +590,16 @@ class AutoTuner(
+                     else -> " · данных нет"
+                 }
+                 progress.progress(done, totalWork, "${stats.endpoint.render()} · ${profile.name} · ${refined.bestVerdict}$dataMark")
++                // Площадка зависит от адреса, а не от профиля шума: если узел уже точно исключён и
++                // данные через него идут, остальные профили для этой точки не тратим (факт рабочей
++                // исключённой точки уже записан на случай, если без неё ничего не найдётся).
++                val knownSite = siteByHost[host]
++                if (knownSite != null &&
++                    dev.warpscout.core.net.ExitSite.isExcluded(knownSite, spec.excludedSites) &&
++                    refined.replies > 0 && (refined.dataTried == 0 || refined.dataReplies > 0)
++                ) {
++                    break
++                }
+             }
+         }
+         if (spec.dataProbe) {
+@@ -664,14 +692,17 @@ class AutoTuner(
+     } else emptyList()
+ 
+     var finalList = ordered
+-    if (!progress.isCancelled() && spec.verifyThroughTunnel && tunnel != null && !whitelistMode && ordered.isNotEmpty() && spec.resources.isNotEmpty()) {
++    val verifyPool = if (spec.excludedSites.isEmpty()) ordered else {
++        ordered.filterNot { dev.warpscout.core.net.ExitSite.isExcluded(it.site, spec.excludedSites) }
++    }
++    if (!progress.isCancelled() && spec.verifyThroughTunnel && tunnel != null && !whitelistMode && verifyPool.isNotEmpty() && spec.resources.isNotEmpty()) {
+         // С 1.10.49-beta2 — не «три лучших по баллу» (это часто три московские точки одного
+         // семейства), а лучший от каждого семейства адресов, затем новые подсети (см. [PointMix]).
+         // Сильнейшего по баллу проверяем ПОСЛЕДНИМ (с 1.10.52.10): он чаще всего и побеждает, и
+         // тогда финальное применение — перезапуск на той же точке, что только что поднята
+         // проверкой: tun не рвётся (parkTun), рукопожатие доли секунды, а в журнале нет зигзага
+         // «A → B → снова A» с двумя лишними переподключениями (журнал 10.12, 10:50:39–45).
+-        val toVerify = PointMix.forVerification(ordered, spec.verifyTop.coerceAtLeast(1))
++        val toVerify = PointMix.forVerification(verifyPool, spec.verifyTop.coerceAtLeast(1))
+             .let { list -> if (list.size > 1) list.drop(1) + list.first() else list }
+         progress.log(
+             "Проверяю внутри туннеля до ${toVerify.size} кандидатов: " +
+@@ -728,7 +759,10 @@ class AutoTuner(
+         notes += "Сборка без встроенного туннеля: проверка «изнутри» пропущена, отранжировано по сетевым пробам."
+     }
+ 
+-    return finish(spec, started, notes, finalList, resourceResults, account, progress, endpoints.size, frozen = frozenNames)
++    return finish(
++        spec, started, notes, finalList, resourceResults, account, progress, endpoints.size,
++        frozen = frozenNames, reportExcludedOnFail = reportExcludedOnFail
++    )
+     }
+ 
+     /** SNI для MASQUE-эндпоинта: берём из загруженного пула, циклически. */
+@@ -760,7 +794,7 @@ class AutoTuner(
+         notes: MutableList<String>,
+         frozenNames: MutableList<String>
+     ) {
+-        val targets = sustainTargets(candidates, spec.sustainTop)
++        val targets = sustainTargets(candidates, spec.sustainTop, spec.excludedSites)
+         if (targets.isEmpty()) return
+         progress.log("Проверяю, не встают ли данные через секунду: вариантов ${targets.size}…")
+         val before = candidates.toList()
+@@ -831,8 +865,10 @@ class AutoTuner(
+      * Кого проверять долгой пробой: лучший вариант каждой из [top] лучших точек, плюс лучший
+      * вариант без шума и лучший с шумом — чтобы узнать, как сеть обходится с каждым из них.
+      */
+-    private fun sustainTargets(candidates: List<Candidate>, top: Int): List<Candidate> {
+-        val usable = candidates.filter { it.usable }.sortedByDescending { it.score }
++    private fun sustainTargets(candidates: List<Candidate>, top: Int, excludedSites: Set<String> = emptySet()): List<Candidate> {
++        val usable = candidates
++            .filter { it.usable && !dev.warpscout.core.net.ExitSite.isExcluded(it.site, excludedSites) }
++            .sortedByDescending { it.score }
+         val perPoint = usable.distinctBy { it.config.endpoint.render() }.take(top)
+         val plain = usable.firstOrNull { it.junk.isEmpty }
+         val masked = usable.firstOrNull { !it.junk.isEmpty }
+@@ -918,8 +954,41 @@ class AutoTuner(
+          * победителем становилась молчащая точка с 60 баллами: её конфиг записывался, тройка из
+          * молчащих точек затирала рабочую, а подключение перебирало мёртвое (журнал 22.11 16:32).
+          */
+-        requireUsable: Boolean = true
++        requireUsable: Boolean = true,
++        /** Показывать ли в журнале/заметках список исключённых узлов, если без них ничего не нашлось. */
++        reportExcludedOnFail: Boolean = true,
+     ): TuningResult {
++        // Победитель: сначала «сколько реально открылось», потом балл. Если изнутри ничего не
++        // проверяли — обычный максимум балла. Исключённые узлы (spec.excludedSites) никогда не
++        // выбираются; если без них ничего не нашлось, сообщаем какие рабочие узлы были исключены.
++        val rawPool = if (requireUsable) candidates.filter { it.usable } else candidates
++        val (excludedPool, pool) = if (spec.excludedSites.isEmpty()) {
++            emptyList<Candidate>() to rawPool
++        } else {
++            rawPool.partition { dev.warpscout.core.net.ExitSite.isExcluded(it.site, spec.excludedSites) }
++        }
++        val verifiedAny = pool.filter { it.resourcesTotal > 0 }
++        val best = if (verifiedAny.any { it.resourcesOk > 0 }) {
++            verifiedAny.sortedWith(verifiedOrder(spec.tunnelPriority)).firstOrNull()
++        } else {
++            pool.maxByOrNull { it.score }
++        }
++        val excludedHits: Map<String, Int> = if (best == null && excludedPool.isNotEmpty()) {
++            val byEndpoint = LinkedHashMap<String, String>()
++            for (c in excludedPool) {
++                val site = dev.warpscout.core.net.ExitSite.normalize(c.site)
++                if (site.isNotEmpty()) byEndpoint[c.config.endpoint.render()] = site
++            }
++            dev.warpscout.core.net.ExitSite.countSites(byEndpoint)
++        } else {
++            emptyMap()
++        }
++        val excludedLine = if (best == null && excludedHits.isNotEmpty() && reportExcludedOnFail) {
++            "Подходящих точек без исключённых узлов не нашлось. Найдены рабочие точки, но они " +
++                "исключены настройками: ${dev.warpscout.core.net.ExitSite.describeExcludedHits(excludedHits)} — " +
++                "прежние конфиг и очередь не трогаю."
++        } else null
++        if (excludedLine != null) notes += excludedLine
+         val report = TuningReport(
+             startedAt = started.format(tsFmt),
+             finishedAt = LocalDateTime.now().format(tsFmt),
+@@ -928,20 +997,14 @@ class AutoTuner(
+             resources = resources,
+             endpointsTested = endpointsTested,
+             notes = notes,
+-            frozenProfiles = frozen
++            frozenProfiles = frozen,
++            excludedSitesFound = excludedHits
+         )
+-        // Победитель: сначала «сколько реально открылось», потом балл. Если изнутри ничего не
+-        // проверяли — обычный максимум балла.
+-        val pool = if (requireUsable) candidates.filter { it.usable } else candidates
+-        val verifiedAny = pool.filter { it.resourcesTotal > 0 }
+-        val best = if (verifiedAny.any { it.resourcesOk > 0 }) {
+-            verifiedAny.sortedWith(verifiedOrder(spec.tunnelPriority)).firstOrNull()
+-        } else {
+-            pool.maxByOrNull { it.score }
+-        }
+         val text = best?.let { WgConf.render(it.config) }
+         progress.log(
+             if (best == null) when {
++                excludedLine != null -> "Готово: ${excludedLine.replaceFirstChar { it.lowercase() }}"
++                excludedHits.isNotEmpty() -> "Быстрая проверка: подходящих точек без исключённых узлов не нашлось."
+                 candidates.isEmpty() -> "Готово: ни один кандидат не набрал баллов."
+                 candidates.any { it.stats.replies > 0 } ->
+                     "Готово: рукопожатие у части точек есть, но данные не пошли ни через одну — прежние конфиг и очередь не трогаю."
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/Shortlist.kt b/core/src/main/kotlin/dev/warpscout/core/tune/Shortlist.kt
+index 1130a53..c8f86eb 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tune/Shortlist.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/Shortlist.kt
+@@ -18,10 +18,13 @@ object Shortlist {
+     fun pick(
+         candidates: List<Candidate>,
+         limit: Int = LIMIT,
+-        priority: TuningPriority = TuningPriority.LEGACY
++        priority: TuningPriority = TuningPriority.LEGACY,
++        excludedSites: Set<String> = emptySet(),
+     ): List<Candidate> {
+         if (limit <= 0 || candidates.isEmpty()) return emptyList()
+-        val pool = candidates.filter { usable(it) }.sortedWith(rank(priority))
++        val pool = candidates
++            .filter { usable(it) && !dev.warpscout.core.net.ExitSite.isExcluded(it.site, excludedSites) }
++            .sortedWith(rank(priority))
+         val result = ArrayList<Candidate>(limit)
+         val endpoints = HashSet<String>()
+         for (candidate in pool) {
