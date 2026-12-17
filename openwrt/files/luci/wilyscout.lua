@@ -17,6 +17,18 @@ function index()
 	      _("WilyScout"), 60).leaf = true
 end
 
+-- panel_token из /etc/config/wilyscout (формат демона: option key 'value')
+local function cfg_token()
+	local f = io.open("/etc/config/wilyscout", "r")
+	if not f then return "" end
+	local s = f:read("*a")
+	f:close()
+	if not s then return "" end
+	return s:match("option%s+panel_token%s+'([^']*)'")
+		or s:match("option%s+panel_token%s+(%S+)")
+		or ""
+end
+
 local function error_out(code, msg)
 	http.status(code, "Error")
 	if type(http.prepare_content) == "function" then
@@ -34,7 +46,6 @@ function action_proxy(...)
 
 	local method = os.getenv("REQUEST_METHOD") or "GET"
 	local qs = os.getenv("QUERY_STRING")
-	local tok = os.getenv("HTTP_X_TOKEN")
 	local ct = os.getenv("CONTENT_TYPE")
 
 	local body = nil
@@ -69,8 +80,12 @@ function action_proxy(...)
 		.. (qs and qs ~= "" and ("?" .. qs) or "")
 		.. " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
 
-	if tok and tok ~= "" then
-		req = req .. "X-Token: " .. tok .. "\r\n"
+	-- Токен панели берём из конфига и подставляем сами: внутри LuCI
+	-- пользователь уже аутентифицирован, второй пароль не нужен.
+	-- Это же гарантирует, что браузеру никогда не придётся отвечать на prompt.
+	local ptok = cfg_token()
+	if ptok ~= "" then
+		req = req .. "X-Token: " .. ptok .. "\r\n"
 	end
 	if body then
 		req = req .. "Content-Length: " .. #body .. "\r\n"

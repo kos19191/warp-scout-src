@@ -161,7 +161,7 @@ function fmtAgo(ts){
 async function status(){
   let s;
   try{s=await api('/api/status')}
-  catch(e){if(e===401){const t=prompt('Токен панели:');if(t){tk=t;localStorage.setItem('ws_token',t);}else return;}else{$('detail').textContent='нет связи с демоном';}return}
+  catch(e){if(e===401){$('detail').textContent='нет доступа (401): проверьте panel_token';}else{$('detail').textContent='нет связи с демоном';}return}
   $('state').textContent=s.state;
   const pills={'подключено':'on','выключен':'off','пауза':'run','подключение':'run','подбор':'run'};
   const p=$('mode');p.textContent=s.dry_run?'dry-run':'';
