@@ -239,7 +239,7 @@ jobs:
           lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
           echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
           echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
-          echo "$pkg_line" | grep -q "versionCode='260'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='261'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
           echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
           echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
           unzip -l "$APK" > /tmp/apk-contents.log
@@ -295,7 +295,8 @@ jobs:
             echo "- Отдельный выход **Opera VPN** для выбранных приложений (Android 10+ через \`getConnectionOwnerUid\`), без изменения основного выхода WARP и второго выхода Proton/WG."
             echo "- Реализация на чистом Kotlin в \`:core\` (без Go-бинарника \`opera-proxy\`, без локального слушателя \`127.0.0.1\`, со строгой проверкой TLS-сертификатов)."
             echo "- Для Android 8–13 (где нет новых корневых CA вроде \`ISRG Root X2\`) добавлен резервный набор из 113 корневых сертификатов Mozilla NSS (\`certifi 2026.11.20\`, MPL-2.0) — проверяется только после системного хранилища, строгая проверка цепочки и имени хоста сохранена."
-            echo "- Транспорт по умолчанию — **через WARP** (есть переключатель «напрямую» в «Маршруты → Opera VPN»). Регионы: \`EU\` (по умолчанию), \`AM\`, \`AS\`."
+            echo "- Транспорт по умолчанию — **через WARP** (есть переключатель «напрямую» в «Маршруты → Opera VPN»). Регионы: \`EU\` (по умолчанию), \`AM\`, \`AS\`. При выходе WARP в РФ (\`DME\` и др.) автоматически пробуется обход SNI/DPI внутри WARP и запасной путь через второй выход (если он поднят)."
+            echo "- В прямом режиме: единый параллельный TCP-залп по всем кэшированным регионам (пул до 12 IP на регион), повторное использование открытого TCP-сокета, щадящий залп по 2–3 сокета с \`connect\` 4,5 с, комбинированные профили \`fakeSNI + chop/tlsrec/disorder/fake5\`, сохранение рабочих профилей на диск и полный компактный вывод всех профилей в журнал."
             echo "- Строгий режим (**fail-closed**): при запуске/сбое Opera пакеты назначенных приложений придерживаются и **не** возвращаются в WARP. Только TCP (IPv4/IPv6): QUIC (UDP 443) отклоняется (\`ICMP Port Unreachable\`), прочий UDP отбрасывается, DNS (порт 53) остаётся на WARP."
             echo
             echo "### Установка (рядом с обычным WilyScout)"
@@ -304,7 +305,7 @@ jobs:
             echo "| Файл | \`$APK_NAME\` |"
             echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
             echo "| Название | \`WilyScout Opera\` |"
-            echo "| Версия | \`1.10.51.2-opera-draft\` (\`versionCode 260\`) |"
+            echo "| Версия | \`1.10.51.2-opera-draft\` (\`versionCode 261\`) |"
             echo "| minSdk / targetSdk | Android 8.0 (26) / 35 (выбор выхода по приложениям — Android 10+) |"
             echo "| Размер | \`$SIZE\` байт |"
             echo "| SHA-256 | \`$SHA256\` |"

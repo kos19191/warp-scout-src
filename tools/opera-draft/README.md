@@ -4,7 +4,7 @@
 
 ## Основные параметры
 
-- **Пакет (ставится рядом с обычным WilyScout):** `dev.warpscout.app.tunnel.opera`, название `WilyScout Opera`, `versionCode = 260`, `versionName = 1.10.51.2-opera-draft`, `minSdk = 26`, `targetSdk = 35`.
+- **Пакет (ставится рядом с обычным WilyScout):** `dev.warpscout.app.tunnel.opera`, название `WilyScout Opera`, `versionCode = 261`, `versionName = 1.10.51.2-opera-draft`, `minSdk = 26`, `targetSdk = 35`.
 - **Движок:** чистый Kotlin внутри `:core` (без внешнего Go-бинарника `opera-proxy`, без локального слушающего порта `127.0.0.1`, со строгой проверкой TLS-сертификатов и имени хоста). Протокол SurfEasy v4 (`api2.sec-tunnel.com`) и HTTP/1.1 `CONNECT` соответствуют `Alexey71/opera-proxy` `v1.30.0` (MIT).
 - **Корневые сертификаты (TLS):** сначала используется системное хранилище Android/JVM, а при `CertificateException` — встроенный набор из 113 корневых сертификатов Mozilla NSS (`core/src/main/resources/dev/warpscout/core/opera/mozilla-roots.pem`, из `certifi/python-certifi` `2026.11.20`, коммит `bf6a4859116b0cba96673893e394298bbe529b1f`, лицензия `MPL-2.0`, SHA-256 `6a0af4e5c9aeccc396500856e5cd1dcfa23f098c6cf8c76985b9d61ece61c337`). Это нужно для Android 8–13, где отсутствуют новые корни (например, `ISRG Root X2`); проверка цепочки X.509 и имени хоста остаётся строгой (никакого обхода доверия).
 - **Роль:** отдельный выход по приложениям (Android 10+ через `ConnectivityManager.getConnectionOwnerUid`), рядом с «Само» / «WARP» / «Второй выход» / своими профилями WG.
