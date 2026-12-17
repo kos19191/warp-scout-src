@@ -7356,10 +7356,10 @@ index 0cf3393..2bbbaa2 100644
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 new file mode 100644
-index 0000000..6bc8f62
+index 0000000..fc2b88c
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
-@@ -0,0 +1,1082 @@
+@@ -0,0 +1,1092 @@
 +package dev.warpscout.core.test
 +
 +import dev.warpscout.core.dpi.TcpPacket
@@ -8326,10 +8326,19 @@ index 0000000..6bc8f62
 +        val cSeq = 1000
 +        val syn = TcpPacket.build(v6, cIp, sIp, sport, dport, cSeq, 0, TcpPacket.SYN, 65535)
 +        relay.onPacket(syn, syn.size)
-+        val synAckBytes = outQueue.poll(2, TimeUnit.SECONDS) ?: return ByteArray(0)
-+        val synAck = TcpPacket.parse(synAckBytes) ?: return ByteArray(0)
-+        if (!synAck.has(TcpPacket.SYN) || !synAck.has(TcpPacket.ACK)) return ByteArray(0)
-+        val sSeq = synAck.seq + 1
++        var synAck: TcpPacket.Seg? = null
++        val synDeadline = System.currentTimeMillis() + 2_000L
++        while (System.currentTimeMillis() < synDeadline) {
++            val pkt = outQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
++            val seg = TcpPacket.parse(pkt) ?: continue
++            if (seg.sport != dport || seg.dport != sport) continue
++            if (seg.has(TcpPacket.SYN) && seg.has(TcpPacket.ACK)) {
++                synAck = seg
++                break
++            }
++        }
++        val gotSynAck = synAck ?: return ByteArray(0)
++        val sSeq = gotSynAck.seq + 1
 +        val ack = TcpPacket.build(v6, cIp, sIp, sport, dport, cSeq + 1, sSeq, TcpPacket.ACK, 65535)
 +        relay.onPacket(ack, ack.size)
 +        val data = TcpPacket.build(v6, cIp, sIp, sport, dport, cSeq + 1, sSeq, TcpPacket.ACK or TcpPacket.PSH, 65535, dataLen = payload.size) { b, o ->
@@ -8343,6 +8352,7 @@ index 0000000..6bc8f62
 +        while (collected.size() < payload.size && System.currentTimeMillis() < deadline) {
 +            val pkt = outQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue
 +            val seg = TcpPacket.parse(pkt) ?: continue
++            if (seg.sport != dport || seg.dport != sport) continue
 +            if (seg.dataLen > 0 && seg.seq == nextExpectedS) {
 +                collected.write(seg.data, seg.dataOff, seg.dataLen)
 +                nextExpectedS += seg.dataLen
