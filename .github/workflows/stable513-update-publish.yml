@@ -1,0 +1,21 @@
+name: Copy 1.10.51.3 to prepared update release
+on:
+  workflow_call:
+permissions:
+  contents: write
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Copy existing signed APK and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir files
+          gh release download v1.10.51.2 -p WilyScout-1.10.51.3.apk -p SHA256SUMS-1.10.51.3.txt -D files
+          cd files
+          sha256sum -c SHA256SUMS-1.10.51.3.txt
+          cp SHA256SUMS-1.10.51.3.txt SHA256SUMS.txt
+          gh release upload v1.10.51.3 WilyScout-1.10.51.3.apk SHA256SUMS.txt
