@@ -148,6 +148,10 @@ jobs:
           df -h / | tail -1
           cd "$GITHUB_WORKSPACE/sdk"
           cp -r "$GITHUB_WORKSPACE/openwrt" package/wilyscout || fail "cp openwrt"
+          # Каждая сборка — новый релевиз: при той же версии apk/opkg
+          # повторную установку пропускают и роутер остаётся со старым пакетом.
+          sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=${{ github.run_number }}/" \
+            package/wilyscout/Makefile || fail "PKG_RELEASE bump"
           ./scripts/feeds update -a > /tmp/b.log 2>&1 || fail "feeds update"
           ./scripts/feeds install -a >> /tmp/b.log 2>&1 || fail "feeds install"
           # без .config make уходит в интерактивный menuconfig — генерируем молча

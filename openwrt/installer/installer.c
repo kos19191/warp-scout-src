@@ -1,9 +1,12 @@
 /* wilyscout-installer — интерактивный установщик WilyScout на роутер OpenWrt.
  *
- * Что делает: спрашивает папку с файлами wilyscout (apk/ipk) и IP роутера,
- * подключается по SSH (встроенный клиент Windows), определяет версию/таргет
- * OpenWrt, подбирает нужный пакет, заливает его (base64 по stdin, без scp)
- * и ставит через apk/opkg, включает службу. Все подсказки — по-русски.
+ * Что делает: спрашивает IP роутера, подключается по SSH (встроенный
+ * клиент Windows), определяет версию/таргет OpenWrt, САМ скачивает нужный
+ * пакет из релиза GitHub (curl.exe в Windows 10/11), заливает его
+ * (base64 по stdin, без scp) и ставит через apk/opkg, ставит
+ * luci-lua-runtime, сбрасывает кеш LuCI, включает службу.
+ * Папка с файлами — только запасной путь, если качать не удалось.
+ * Все подсказки — по-русски.
  *
  * Пароль root вводится дважды (проба и установка) — прямо в консоли.
  * Сборка (Linux/CI): python3 -m ziglang cc -target x86_64-windows-gnu \
@@ -339,6 +342,76 @@ static int run_ssh(const char *stdin_data, size_t stdin_len,
     return rc;
 }
 
+/* Запуск сторонней команды (curl) с наследуемой консолью. */
+static int run_cmd(const char *cmd, DWORD timeout_ms, DWORD *exit_code)
+{
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    memset(&pi, 0, sizeof pi);
+    si.cb = sizeof si;
+    char buf[2048];
+    snprintf(buf, sizeof buf, "%s", cmd);
+    if (!CreateProcessA(NULL, buf, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+        return -2;
+    int rc = 0;
+    if (WaitForSingleObject(pi.hProcess, timeout_ms) != WAIT_OBJECT_0) {
+        TerminateProcess(pi.hProcess, 99);
+        WaitForSingleObject(pi.hProcess, 5000);
+        rc = -1;
+    }
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    if (exit_code) *exit_code = code;
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return rc;
+}
+
+/* Скачивает пакет из релиза openwrt-preview в %TEMP% (curl.exe есть
+ * в Windows 10/11). ext — с точкой: ".apk" / ".ipk". 0 = успех. */
+static int download_pkg(const char *series, const char *tgt_dash,
+                        const char *ext, char *out_path, size_t pathcap,
+                        char *out_name, size_t namecap)
+{
+    char curl[MAX_PATH];
+    if (!SearchPathA(NULL, "curl.exe", NULL, MAX_PATH, curl, NULL))
+        return -1;
+    char tmp[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, tmp)) return -1;
+
+    snprintf(out_name, namecap, "wilyscout-%s-%s%s", series, tgt_dash, ext);
+    snprintf(out_path, pathcap, "%s%s", tmp, out_name);
+
+    char url[600];
+    snprintf(url, sizeof url,
+             "https://github.com/kos19191/warp-scout-src/releases/"
+             "download/openwrt-preview/%s", out_name);
+
+    char cmd[MAX_PATH + 900];
+    snprintf(cmd, sizeof cmd,
+             "\"%s\" -fsSL --connect-timeout 15 -m 600 -o \"%s\" \"%s\"",
+             curl, out_path, url);
+
+    printf("Качаю %s с GitHub ...\n", out_name);
+    DWORD code = 1;
+    if (run_cmd(cmd, 660000, &code) != 0 || code != 0) {
+        DeleteFileA(out_path);
+        return -1;
+    }
+    HANDLE h = CreateFileA(out_path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                           OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    LARGE_INTEGER sz;
+    BOOL ok = GetFileSizeEx(h, &sz);
+    CloseHandle(h);
+    if (!ok || sz.QuadPart <= 0) {
+        DeleteFileA(out_path);
+        return -1;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------ логика */
 
 static const char PROBE_SCRIPT[] =
@@ -379,57 +452,16 @@ int main(void)
     green();
     printf("=== Установщик WilyScout для OpenWrt ===\n");
     reset();
-    printf("Подключусь к роутеру по SSH, определю версию, подберу пакет\n");
-    printf("и установ его. Пароль root понадобится дважды.\n\n");
+    printf("Подключусь к роутеру, определю версию, сам скачаю пакет\n");
+    printf("из релиза GitHub и установлю. Пароль root понадобится дважды.\n\n");
 
     /* --- ssh --- */
     if (!find_ssh())
         die("OpenSSH-клиент не найден. Установите: Параметры → Приложения → "
             "Дополнительные компоненты → «Клиент OpenSSH».");
 
-    /* --- шаг 1: папка --- */
-    char defdir[MAX_PATH] = "";
-    char up[MAX_PATH];
-    if (GetEnvironmentVariableA("USERPROFILE", up, MAX_PATH) > 0) {
-        snprintf(defdir, sizeof defdir, "%s\\Downloads", up);
-        if (GetFileAttributesA(defdir) == INVALID_FILE_ATTRIBUTES)
-            defdir[0] = 0;
-    }
-    printf("Шаг 1/4. Папка с файлами wilyscout (Enter — %s):\n> ",
-           defdir[0] ? defdir : "текущая");
-    char dir[1024] = "";
-    if (!fgets(dir, sizeof dir, stdin)) die("нет ввода");
-    trim(dir);
-    if (!dir[0]) {
-        if (defdir[0]) snprintf(dir, sizeof dir, "%s", defdir);
-        else {
-            GetCurrentDirectoryA(sizeof dir, dir);
-        }
-    }
-    to_wide(dir, g_wdir, MAX_PATH);
-    if (GetFileAttributesW(g_wdir) == INVALID_FILE_ATTRIBUTES ||
-        !(GetFileAttributesW(g_wdir) & FILE_ATTRIBUTE_DIRECTORY))
-        die("папка не найдена");
-
-    scan_files();
-    if (!g_nfiles) {
-        red();
-        printf("В папке нет файлов wilyscout-*.apk / wilyscout-*.ipk.\n");
-        printf("Скачайте их с GitHub: ");
-        reset();
-        printf("https://github.com/kos19191/warp-scout-src/releases/tag/openwrt-preview\n");
-        wait_key();
-        return 1;
-    }
-    printf("Найдено файлов: %d\n", g_nfiles);
-    for (int i = 0; i < g_nfiles && i < 12; i++) {
-        char n[260];
-        to_utf8(g_files[i], n, sizeof n);
-        printf("  - %s\n", n);
-    }
-
-    /* --- шаг 2: IP --- */
-    printf("\nШаг 2/4. IP роутера [Enter — %s]:\n> ", g_ip);
+    /* --- шаг 1: IP --- */
+    printf("\nШаг 1/4. IP роутера [Enter — %s]:\n> ", g_ip);
     char ip[80] = "";
     if (fgets(ip, sizeof ip, stdin)) {
         trim(ip);
@@ -439,8 +471,8 @@ int main(void)
         }
     }
 
-    /* --- шаг 3: проба --- */
-    printf("\nШаг 3/4. Проверяю роутер %s ...\n", g_ip);
+    /* --- шаг 2: проба --- */
+    printf("\nШаг 2/4. Проверяю роутер %s ...\n", g_ip);
     printf("(сейчас консоль спросит пароль root — введите его)\n");
     yellow();
     printf("-> ");
@@ -491,27 +523,91 @@ int main(void)
 
     const char *ext = (strcmp(pm, "apk") == 0) ? ".apk" : ".ipk";
     const char *series = (strcmp(pm, "apk") == 0) ? "25.12" : "24.10";
-    int idx = pick_file(tgt_dash, ext, series);
-    if (idx < 0) idx = pick_file(tgt_dash, ext, NULL);
-    if (idx < 0) {
-        red();
-        printf("Не нашёл файл для таргета %s (%s).\n", tgt_dash, ext);
+
+    /* --- шаг 3: пакет — сам из релиза, папка только запасной путь --- */
+    printf("\nШаг 3/4. Добываю пакет wilyscout-%s-%s%s ...\n",
+           series, tgt_dash, ext);
+    wchar_t full[MAX_PATH];
+    char name[260] = "";
+    char dl_path[MAX_PATH] = "";
+    char dl_name[260] = "";
+
+    if (download_pkg(series, tgt_dash, ext, dl_path, sizeof dl_path,
+                     dl_name, sizeof dl_name) == 0) {
+        green();
+        printf("Скачано из релиза: %s\n", dl_name);
         reset();
-        printf("Ожидалось имя вида: wilyscout-%s-%s%s\n", series, tgt_dash, ext);
-        printf("Напишите мне таргет «%s» — я соберу его в CI и файл появится\n", tgt);
-        printf("на странице релиза (та же папка, откуда вы скачивали).\n");
-        wait_key();
-        return 1;
-    }
-    {
-        char n[260];
-        to_utf8(g_files[idx], n, sizeof n);
-        printf("Подходит файл: %s\n", n);
+        to_wide(dl_path, full, MAX_PATH);
+        snprintf(name, sizeof name, "%s", dl_name);
+    } else {
+        yellow();
+        printf("Сам не скачал (нужны curl.exe и доступ к github.com).\n");
+        reset();
+        printf("Укажите папку с файлами с релиза:\n");
+        char defdir[MAX_PATH] = "";
+        char up[MAX_PATH];
+        if (GetEnvironmentVariableA("USERPROFILE", up, MAX_PATH) > 0) {
+            snprintf(defdir, sizeof defdir, "%s\\Downloads", up);
+            if (GetFileAttributesA(defdir) == INVALID_FILE_ATTRIBUTES)
+                defdir[0] = 0;
+        }
+        printf("Папка с файлами wilyscout (Enter — %s):\n> ",
+               defdir[0] ? defdir : "текущая");
+        char dir[1024] = "";
+        if (!fgets(dir, sizeof dir, stdin)) die("нет ввода");
+        trim(dir);
+        if (!dir[0]) {
+            if (defdir[0]) snprintf(dir, sizeof dir, "%s", defdir);
+            else {
+                GetCurrentDirectoryA(sizeof dir, dir);
+            }
+        }
+        to_wide(dir, g_wdir, MAX_PATH);
+        if (GetFileAttributesW(g_wdir) == INVALID_FILE_ATTRIBUTES ||
+            !(GetFileAttributesW(g_wdir) & FILE_ATTRIBUTE_DIRECTORY))
+            die("папка не найдена");
+
+        scan_files();
+        if (!g_nfiles) {
+            red();
+            printf("В папке нет файлов wilyscout-*.apk / wilyscout-*.ipk.\n");
+            printf("Скачайте их с GitHub: ");
+            reset();
+            printf("https://github.com/kos19191/warp-scout-src/releases/tag/openwrt-preview\n");
+            printf("и укажите эту папку — либо дайте установщику доступ к интернет,\n");
+            printf("чтобы он скачал пакет сам.\n");
+            wait_key();
+            return 1;
+        }
+        printf("Найдено файлов: %d\n", g_nfiles);
+        for (int i = 0; i < g_nfiles && i < 12; i++) {
+            char n[260];
+            to_utf8(g_files[i], n, sizeof n);
+            printf("  - %s\n", n);
+        }
+
+        int idx = pick_file(tgt_dash, ext, series);
+        if (idx < 0) idx = pick_file(tgt_dash, ext, NULL);
+        if (idx < 0) {
+            red();
+            printf("Не нашёл файл для таргета %s (%s).\n", tgt_dash, ext);
+            reset();
+            printf("Ожидалось имя вида: wilyscout-%s-%s%s\n",
+                   series, tgt_dash, ext);
+            printf("Напишите мне таргет «%s» — я соберу его в CI.\n", tgt);
+            wait_key();
+            return 1;
+        }
+        {
+            char n[260];
+            to_utf8(g_files[idx], n, sizeof n);
+            printf("Подходит файл: %s\n", n);
+        }
+        swprintf(full, MAX_PATH, L"%s\\%s", g_wdir, g_files[idx]);
+        to_utf8(g_files[idx], name, sizeof name);
     }
 
     /* --- шаг 4: установка --- */
-    wchar_t full[MAX_PATH];
-    swprintf(full, MAX_PATH, L"%s\\%s", g_wdir, g_files[idx]);
     size_t flen = 0;
     unsigned char *fdata = read_file_w(full, &flen);
     if (!fdata) die("не удалось прочитать файл пакета");
@@ -519,9 +615,6 @@ int main(void)
     char *b64 = b64_encode(fdata, flen, &b64len);
     free(fdata);
     if (!b64) die("не хватило памяти");
-
-    char name[260];
-    to_utf8(g_files[idx], name, sizeof name);
 
     size_t script_cap = b64len + 4096;
     char *script = malloc(script_cap);
@@ -536,7 +629,7 @@ int main(void)
              "  apk add --allow-untrusted \"/tmp/$N\"\n"
              "else\n"
              "  opkg update\n"
-             "  opkg install \"/tmp/$N\"\n"
+             "  opkg install --force-reinstall \"/tmp/$N\"\n"
              "fi\n"
              /* пункт меню LuCI требует luci-lua-runtime (ошибка не фатальна) */
              "if command -v apk >/dev/null 2>&1; then\n"
@@ -560,11 +653,16 @@ int main(void)
              "/etc/init.d/wilyscout stop >/dev/null 2>&1 || true\n"
              "/etc/init.d/wilyscout start\n"
              "sleep 1\n"
-             "if command -v wilyscoutd >/dev/null 2>&1; then\n"
-             "  echo WS_OK=1\n"
-             "else\n"
+             "if ! command -v wilyscoutd >/dev/null 2>&1; then\n"
              "  echo WS_FAIL=1\n"
              "  exit 4\n"
+             "fi\n"
+             /* маркер свежего контроллера: если его нет — пакет не заменился */
+             "if grep -q os.getenv /usr/lib/lua/luci/controller/wilyscout.lua 2>/dev/null; then\n"
+             "  echo WS_OK=1\n"
+             "else\n"
+             "  echo WS_STALE=1\n"
+             "  exit 5\n"
              "fi\n",
              name, b64, pm);
     free(b64);
@@ -584,6 +682,18 @@ int main(void)
         red();
         printf("SSH-сессия оборвалась (код 255) — пароль или сеть.\n");
         reset();
+        wait_key();
+        return 1;
+    }
+    if (icode == 5) {
+        red();
+        printf("На роутере осталась старая копия пакета — обновление не применилось.\n");
+        reset();
+        printf("Удалите её и запустите установщик ещё раз (он скачает свежий файл):\n");
+        if (strcmp(pm, "apk") == 0)
+            printf("  ssh root@%s \"apk del wilyscout\"\n", g_ip);
+        else
+            printf("  ssh root@%s \"opkg remove wilyscout\"\n", g_ip);
         wait_key();
         return 1;
     }
