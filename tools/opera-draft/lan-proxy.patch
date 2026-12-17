@@ -2175,10 +2175,10 @@ index 007af49..461ce4a 100644
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/lan/LanDomainRouter.kt b/core/src/main/kotlin/dev/warpscout/core/lan/LanDomainRouter.kt
 new file mode 100644
-index 0000000..b898141
+index 0000000..d96fa08
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/lan/LanDomainRouter.kt
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,403 @@
 +package dev.warpscout.core.lan
 +
 +import dev.warpscout.core.lists.AllowLists
@@ -2350,7 +2350,9 @@ index 0000000..b898141
 +        private val SAFE_HOSTPORT_CHARS = Regex("""[^A-Za-z0-9.\-:\[\]]""")
 +
 +        fun sanitizeHostPort(raw: String): String {
-+            val clean = SAFE_HOSTPORT_CHARS.replace(raw.trim(), "").take(128)
++            val trimmed = raw.trim()
++            val bad = SAFE_HOSTPORT_CHARS.find(trimmed)?.range?.first
++            val clean = (if (bad != null) trimmed.substring(0, bad) else trimmed).take(128)
 +            return clean.ifEmpty { "127.0.0.1:${LanProxyConfig.DEFAULT_HTTP_PORT}" }
 +        }
 +
@@ -4526,7 +4528,7 @@ index 2bbbaa2..880e77b 100644
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt
 new file mode 100644
-index 0000000..b61b534
+index 0000000..2249906
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/LanProxyChecks.kt
 @@ -0,0 +1,574 @@
@@ -4674,7 +4676,7 @@ index 0000000..b61b534
 +        check("LAN: PAC fallback при превышении лимита доменов", !pacBig.contains("'d1.example'") && pacBig.contains("PROXY 192.168.43.1:10809"), "fallback ok")
 +
 +        val sanitized = LanDomainRouter.sanitizeHostPort("192.168.1.1:10809';alert(1)//")
-+        check("LAN: санитизация Host в PAC", sanitized == "192.168.1.1:10809alert1", sanitized)
++        check("LAN: санитизация Host в PAC", sanitized == "192.168.1.1:10809", sanitized)
 +    }
 +
 +    private fun checkServiceSettingsRoundtrip() {
@@ -4860,8 +4862,8 @@ index 0000000..b61b534
 +            val homeOk = home.startsWith("HTTP/1.1 200") && home.contains("$sPort") && home.contains("$hPort") && !home.contains(secretPass) && !home.contains("ws_user")
 +            check("LAN: страница / без авторизации и без утечки пароля", homeOk, "len=${home.length}")
 +
-+            val pac = httpExchange(hPort, "GET /proxy.pac HTTP/1.1\r\nHost: 192.168.43.1:$hPort';bad\r\n\r\n")
-+            val pacOk = pac.startsWith("HTTP/1.1 200") && pac.contains("x-ns-proxy-autoconfig") && pac.contains("PROXY 192.168.43.1:${hPort}bad") && !pac.contains("';") && !pac.contains(secretPass)
++            val pac = httpExchange(hPort, "GET /proxy.pac HTTP/1.1\r\nHost: 192.168.43.1:$hPort';alert(1)//\r\n\r\n")
++            val pacOk = pac.startsWith("HTTP/1.1 200") && pac.contains("x-ns-proxy-autoconfig") && pac.contains("'PROXY 192.168.43.1:$hPort'") && !pac.contains("alert") && !pac.contains(secretPass)
 +            check("LAN: /proxy.pac без авторизации и с санитизацией Host", pacOk, "len=${pac.length}")
 +
 +            val notFound = httpExchange(hPort, "GET /unknown HTTP/1.1\r\nHost: 192.168.43.1:$hPort\r\n\r\n")
