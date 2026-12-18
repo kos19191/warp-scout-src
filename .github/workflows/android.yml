@@ -577,6 +577,13 @@ jobs:
       contents: write
     uses: ./.github/workflows/stable513-update-publish.yml
 
+  stable514_proton:
+    name: "Build stable 1.10.51.4"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable514-proton'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/stable514-proton.yml
+
   stable513_nodes:
     name: "Build stable 1.10.51.3"
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable513-nodes'
@@ -834,7 +841,7 @@ jobs:
   # а беты/вспомогательные сборки публикует как prerelease. Автоудаление релизов отключено выше.
   restore:
     name: "Восстановление релизов из исходных CI-артефактов"
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft' && github.event.inputs.restore_releases != 'android7-test' && github.event.inputs.restore_releases != 'stable-release-test' && github.event.inputs.restore_releases != 'android7-upload' && github.event.inputs.restore_releases != 'stable512-system-language' && github.event.inputs.restore_releases != 'opera-connectivity' && github.event.inputs.restore_releases != 'stable513-nodes' && github.event.inputs.restore_releases != 'stable513-update'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft' && github.event.inputs.restore_releases != 'android7-test' && github.event.inputs.restore_releases != 'stable-release-test' && github.event.inputs.restore_releases != 'android7-upload' && github.event.inputs.restore_releases != 'stable512-system-language' && github.event.inputs.restore_releases != 'opera-connectivity' && github.event.inputs.restore_releases != 'stable513-nodes' && github.event.inputs.restore_releases != 'stable513-update' && github.event.inputs.restore_releases != 'stable514-proton'
     runs-on: ubuntu-latest
     permissions:
       contents: write
