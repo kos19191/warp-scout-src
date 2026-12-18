@@ -62,7 +62,7 @@ jobs:
           for path in glob.glob('stable/app/build/outputs/androidTest-results/**/*.xml', recursive=True):
               cases.extend(ET.parse(path).iter('testcase'))
           names = {case.get('name') for case in cases}
-          expected = {'selectAndSaveFromRemote', 'tvOwnServerOpensEditor'}
+          expected = {'selectAndSaveFromRemote', 'tvOwnServerOpensEditor', 'tvBackupServerCanBeAdded'}
           assert expected <= names, f'Expected tests missing: {expected - names}; got {names}'
           assert not any(case.find('failure') is not None or case.find('error') is not None or case.find('skipped') is not None for case in cases)
           print('Android TV app selection and save test ran successfully')

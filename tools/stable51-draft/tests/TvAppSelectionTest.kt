@@ -134,4 +134,40 @@ class TvAppSelectionTest {
         inst.runOnMainSync { activity.finish() }
     }
 
+    @Test fun tvBackupServerCanBeAdded() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        val prefs = Prefs(ctx)
+        prefs.welcomePending = false
+        prefs.uiMode = Prefs.UI_ADVANCED
+        val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        inst.waitForIdleSync()
+        val previous = prefs.secondConf
+        inst.runOnMainSync {
+            activity.javaClass.getDeclaredMethod("addCustomExitFromSheet").apply { isAccessible = true }.invoke(activity)
+        }
+        inst.waitForIdleSync()
+        val dialog = activity.javaClass.getDeclaredField("tvConfigDialog").apply { isAccessible = true }.get(activity)
+            as? androidx.appcompat.app.AlertDialog ?: throw AssertionError("TV backup server editor did not open")
+        val config = """
+            [Interface]
+            PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            Address = 10.2.0.2/32
+            [Peer]
+            PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            AllowedIPs = 0.0.0.0/0
+            Endpoint = 192.0.2.124:51820
+        """.trimIndent()
+        inst.runOnMainSync {
+            dialog.window!!.decorView.findViewWithTag<android.widget.EditText>("tvServerConfigInput").setText(config)
+            assertTrue(dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).requestFocus())
+        }
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+        inst.waitForIdleSync()
+        assertTrue("backup server must be stored", CustomExitConfigs.load(ctx).any { it.config.contains("192.0.2.124:51820") })
+        assertEquals("adding backup must not switch active config", previous, prefs.secondConf)
+        inst.runOnMainSync { activity.finish() }
+    }
+
 }
