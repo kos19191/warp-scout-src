@@ -15,7 +15,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p apk
-          gh run download 50267004555 -n stable514-candidate -D apk
+          gh run download 50272763496 -n stable514-candidate -D apk
           (cd apk && sha256sum -c SHA256SUMS.txt)
           gh release download v1.10.51.3 -p WilyScout-1.10.51.3.apk -D apk
       - name: Enable KVM
