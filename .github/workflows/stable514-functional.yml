@@ -17,7 +17,7 @@ jobs:
       - name: Prepare exact stable sources and instrumentation tests
         run: |
           set -euo pipefail
-          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch; do
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch; do
             git -C stable apply "../branch/tools/stable51-draft/$patch"
           done
           mkdir -p stable/app/src/androidTest/java/dev/warpscout/app
