@@ -19,7 +19,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          text=$(gh run view 50312016821 --log-failed | grep -Ei 'error|fail|not found|package|system.images|test' | tail -20 | cut -c1-300 | base64 -w0); echo "::notice title=TV diagnostic::$text"
+          text=$(gh run view 50312016821 --log-failed | cut -f3- | grep -Ei 'error|failed|failure|exception|not found|sdkmanager|unable|test.+failed' | tail -15 | cut -c1-240 | base64 -w0); echo "::notice title=TV diagnostic::$text"
       - name: Prepare exact stable sources and instrumentation tests
         run: |
           set -euo pipefail
