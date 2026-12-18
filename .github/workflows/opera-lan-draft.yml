@@ -170,7 +170,7 @@ jobs:
           lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
           echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
           echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
-          echo "$pkg_line" | grep -q "versionCode='269'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='270'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
           echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-lan-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
           echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
           unzip -l "$APK" > /tmp/apk-contents.log
@@ -219,6 +219,20 @@ jobs:
             echo
             echo "_Предыдущий черновик \`v265\` (\`v1.10.51.2-opera-draft\`, ID \`485041217\`) не затронут._"
             echo
+            echo "### Что добавлено в \`v270\` (\`opera512lan5\`)"
+            echo "- **Стабильность Opera VPN (по реальному журналу устройства):**"
+            echo "  - **Глобальное запоминание мёртвых \`HTTP 502\`-адресов с TTL на диске:** \`bad502\` перенесён из оперативной памяти (по логину) в общий список \`opera-cache.json\` (TTL 6 ч для \`Via: 1.0 opera-vpn\`, 2 ч для прочих 502, до 64 записей, снимается при успешном \`200 OK\`). \`putCachedOperaSession\` больше не воскрешает мёртвые 502-IP и записи старше 24 ч (лимит кэша снижен с 12 до 8, при свежем ответе API переносится не более 4 старых не-502 IP). При старте и обновлении пул фильтрует 502-IP (и \`tlsDead\` в прямом режиме)."
+            echo "  - **Защита от ложных fail-closed пауз при \`HTTP 500\`:** \`OperaUpstreamPool\` запоминает \`soft500Indices\` (живые прокси, с которых ушли только из-за целевых \`HTTP 500\`, например Google/AS15169) и при попадании в мёртвые 502-IP возвращается к живому узлу вместо паузы всего туннеля. Добавлен короткий отрицательный кэш \`HTTP 500\` на пару \`(прокси, хост:порт)\` (45 с, до 256 записей) — повторные фоновые запросы к тому же недоступному хосту завершаются мгновенно, не подвешивая поток на ~10 с."
+            echo "  - **Ограничение всплесков потоков и \`CONNECT\`:** в \`OperaTcpRelay\` безлимитный \`newCachedThreadPool\` заменён на ограниченный \`ThreadPoolExecutor\` (\`max = maxFlows * 2\`, простой 30 с), добавлен лимит одновременных \`CONNECT\` на один \`хост:порт\` (\`4\`, без ограничения уже открытых соединений), а в режиме «через WARP» задан лимит конкурентных наборов (\`12\`)."
+            echo "  - **Мгновенный выход по \`HTTP 502\`:** \`OperaProxyClient.probe()\` больше не делает 2 лишних подключения к \`gstatic\`/\`google\` после \`502\`; цикл обхода SNI/DPI внутри WARP также останавливается сразу на первом \`502\` (включая пропуск 502-IP из \`plain\`-проверки), убирая лишний прогон 14 профилей при блокировке через РФ-выход WARP."
+            echo "  - **\`API-801\` cooldown без повторов вхолостую:** фоновый \`prewarm\` снижен с \`repeat=3\` до \`repeat=1\`, немедленно останавливается при \`API-801\` и ставит 10-минутную паузу на все необработанные регионы (даже если их кэш пуст)."
+            echo "  - **Исправления журнала:** убраны дублирующиеся потоки \`сервис: жив:\` в \`LifeBeat\` (поколение \`AtomicLong\` + \`interrupt()\` при остановке); исправлена строка \`сервер null\` при Opera как втором выходе; уточнена подсказка о медиа Telegram, когда вторым выходом выбрана Opera VPN."
+            echo "- **Улучшения прямого подключения Opera (без WARP):**"
+            echo "  - **HTTP/1.1 keep-alive в \`OperaApi\`:** цепочка \`401 → register_subscriber → register_device → discover\` (и \`discoverRegion\`) переиспользует одно TLS-соединение вместо 6–10 отдельных рукопожатий (быстрее, меньше нагрузка на DPI/TTL-приёмы, прозрачный одноразовый повтор при обрыве idle-сокета); добавлен опциональный \`sniOverride\` (со строгой проверкой сертификата \`apiVerifyHost\`) и опрос \`api.sec-tunnel.com\` при нехватке IP от \`api2.sec-tunnel.com\`."
+            echo "  - **Запоминание \`tlsDead\`-адресов по сети (TTL 2 ч):** IP, на которых обрезаются все профили TLS/SNI/DPI, сохраняются в \`opera-cache.json\` отдельно для каждой сети (LTE/Wi-Fi), уходят в конец очереди и при вынужденной повторной проверке тестируются компактным срезом из 6 профилей. При любом успешном TLS пометка сразу снимается."
+            echo "  - **Быстрее поиск живых регионов (\`EU\`/\`AM\`/\`AS\`):** лимит проверяемых IP увеличен с \`6\` до \`10\` с резервированием слотов под запасные регионы (до 3 из основного, затем до 2 из каждого другого), чтобы 6 мёртвых IP в \`EU\` не вытесняли живой \`AM\`/\`AS\`. Первые 12 профилей DPI переупорядочены для максимального охвата техник (\`fakeSNI\`, \`nosni\`, \`tlsrec\`, \`chop\`, \`disorder\`, \`fake5\`), ранний выход снижен с 16/26 с до 12/18 с."
+            echo "  - **Больше независимых IP-литеральных DoH для автономного старта:** к \`1.1.1.1\`, \`1.0.0.1\`, \`8.8.8.8\` добавлены \`1.1.1.3\`, \`8.8.4.4\`, \`94.140.14.14\` (AdGuard) и \`9.9.9.9:5053\` (Quad9) поверх \`protectedTcp()\` (без петли в \`tun0\`)."
+            echo
             echo "### Что добавлено в \`v269\` (\`opera512lan4\`)"
             echo "- **Автономный TCP-only режим Opera VPN (без ожидания рукопожатия WARP UDP):**"
             echo "  - запускается напрямую без \`DataPlane\` / WireGuard и без обязательного конфига WARP: весь TCP-трафик идёт напрямую через защищённые (\`VpnService.protect()\`) сокеты к прокси Opera (с поддержкой выбранного региона, \`fakeSNI\` и внешнего прокси);"
@@ -256,7 +270,7 @@ jobs:
             echo
             echo "### Ограничения"
             echo "- Поддерживается **только TCP** (без UDP/QUIC)."
-            echo "- \`applicationId\` остаётся \`dev.warpscout.app.tunnel.opera\` — установка обновит существующий \`WilyScout Opera\` (\`v265\`–\`v268\`) на устройстве (рядом с обычным \`WilyScout\`). Чтобы вернуться к \`v265\`, установите APK из черновика \`485041217\` (после удаления \`v269\`)."
+            echo "- \`applicationId\` остаётся \`dev.warpscout.app.tunnel.opera\` — установка обновит существующий \`WilyScout Opera\` (\`v265\`–\`v269\`) на устройстве (рядом с обычным \`WilyScout\`). Чтобы вернуться к \`v265\`, установите APK из черновика \`485041217\` (после удаления \`v270\`)."
             echo
             echo "### Установка (рядом с обычным WilyScout)"
             echo "| Поле | Значение |"
@@ -264,7 +278,7 @@ jobs:
             echo "| Файл | \`$APK_NAME\` |"
             echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
             echo "| Название | \`WilyScout Opera\` |"
-            echo "| Версия | \`1.10.51.2-opera-lan-draft\` (\`versionCode 269\`) |"
+            echo "| Версия | \`1.10.51.2-opera-lan-draft\` (\`versionCode 270\`) |"
             echo "| minSdk / targetSdk | Android 8.0 (26) / 35 |"
             echo "| Размер | \`$SIZE\` байт |"
             echo "| SHA-256 | \`$SHA256\` |"
@@ -291,7 +305,7 @@ jobs:
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/$EXISTING_ID" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v269)" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v270)" \
               -F draft=true \
               -F body=@notes.md > /tmp/release.json
             for asset_name in "$APK_NAME" "SHA256SUMS.txt"; do
@@ -304,7 +318,7 @@ jobs:
             gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v269)" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v270)" \
               -F draft=true \
               -F body=@notes.md > /tmp/release.json
           fi
