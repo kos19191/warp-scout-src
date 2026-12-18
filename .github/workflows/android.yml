@@ -608,6 +608,14 @@ jobs:
       contents: read
     uses: ./.github/workflows/stable514-tv-build.yml
 
+  stable514_retry_publish:
+    name: "Replace verified 1.10.51.4 APK"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable514-retry-publish'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/stable514-retry-publish.yml
+
   stable514_retry_upgrade:
     name: "Check verified revision upgrade"
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable514-retry-upgrade'

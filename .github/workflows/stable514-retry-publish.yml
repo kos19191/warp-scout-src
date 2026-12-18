@@ -1,0 +1,37 @@
+name: Replace 1.10.51.4 APK with verified noise and TV fixes
+on:
+  workflow_call:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  replace:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Replace release files after verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for run in 50346611555 50352017664 50348711328 50353408045; do
+            test "$(gh run view "$run" --json conclusion --jq .conclusion)" = success
+          done
+          mkdir -p previous next
+          gh release download v1.10.51.4 -p WilyScout-1.10.51.4.apk -p SHA256SUMS.txt -D previous
+          (cd previous && sha256sum -c SHA256SUMS.txt)
+          echo 'd7520996fa388db7b7afa19ea53beebb89623591e9ec0462c7920c8f2c7212a5  previous/WilyScout-1.10.51.4.apk' | sha256sum -c -
+          gh run download 50346611555 -n stable514-retry-candidate -D next
+          (cd next && sha256sum -c SHA256SUMS.txt)
+          restore() {
+            echo 'Replacement failed; attempting to restore previous release assets' >&2
+            gh release upload v1.10.51.4 previous/WilyScout-1.10.51.4.apk previous/SHA256SUMS.txt --clobber || true
+          }
+          trap restore ERR
+          gh release upload v1.10.51.4 next/WilyScout-1.10.51.4.apk next/SHA256SUMS.txt --clobber
+          mkdir verify
+          gh release download v1.10.51.4 -p WilyScout-1.10.51.4.apk -p SHA256SUMS.txt -D verify
+          (cd verify && sha256sum -c SHA256SUMS.txt)
+          cmp next/WilyScout-1.10.51.4.apk verify/WilyScout-1.10.51.4.apk
+          trap - ERR
+          echo "::notice title=Published APK SHA256::$(sha256sum next/WilyScout-1.10.51.4.apk | cut -d' ' -f1)"
