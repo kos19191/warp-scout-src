@@ -57,6 +57,8 @@ define Package/wilyscout/install
 	$(INSTALL_CONF) ./files/wilyscout.config $(1)/etc/config/wilyscout
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/controller
 	$(INSTALL_DATA) ./files/luci/wilyscout.lua $(1)/usr/lib/lua/luci/controller/wilyscout.lua
+	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/wilyscout
+	$(INSTALL_DATA) ./files/luci/view/wilyscout/index.htm $(1)/usr/lib/lua/luci/view/wilyscout/index.htm
 endef
 
 $(eval $(call BuildPackage,wilyscout))

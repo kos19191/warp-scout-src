@@ -4,7 +4,9 @@
  * = очередь задач (скан/подключение/проверки/отключение). Скан poll-driven —
  * блокирует только worker. */
 #include <errno.h>
+#include <netdb.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -143,8 +145,48 @@ static void build_pool(ws_endpoint_t **eps_out, int *n_out)
     *n_out = n;
 }
 
+/* Быстрая TCP-проба: есть ли вообще интернет (engage:443 = MASQUE-порт).
+ * Пишется в журнал перед сканом, чтобы отличить «сеть не работает»
+ * от «UDP блокируется провайдером». */
+static void probe_network(void)
+{
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo("engage.cloudflareclient.com", "443", &hints, &res) != 0 || !res) {
+        wlog("сеть: DNS engage.cloudflareclient.com не разрешился");
+        return;
+    }
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) { freeaddrinfo(res); return; }
+    int rc = connect(fd, res->ai_addr, res->ai_addrlen);
+    freeaddrinfo(res);
+    if (rc == 0) { wlog("сеть: TCP engage:443 — ок"); close(fd); return; }
+    if (errno != EINPROGRESS) {
+        wlog("сеть: TCP engage:443 — %s", strerror(errno));
+        close(fd);
+        return;
+    }
+    struct pollfd p;
+    p.fd = fd; p.events = POLLOUT; p.revents = 0;
+    if (poll(&p, 1, 700) <= 0) {
+        wlog("сеть: TCP engage:443 — таймаут (нет интернета?)");
+        close(fd);
+        return;
+    }
+    int err = 0;
+    socklen_t l = sizeof err;
+    getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &l);
+    close(fd);
+    if (err == 0) wlog("сеть: TCP engage:443 — ок");
+    else wlog("сеть: TCP engage:443 — недоступен: %s", strerror(err));
+}
+
 static void do_scan(void)
 {
+    probe_network();
+
     /* для инициаций нужны свои приватный ключ и публичный ключ сервера */
     ws_account_t acc;
     char err[256];
@@ -155,6 +197,21 @@ static void do_scan(void)
         if (g_st.st == WS_ST_SCANNING) g_st.st = WS_ST_IDLE;
         pthread_mutex_unlock(&g_st.mu);
         return;
+    }
+
+    /* Диагностика «все точки молчат»: откуда ключ и совпадает ли публичный
+     * ключ пира с Cloudflare — иначе сервер молча отбросит инициацию. */
+    wlog("ключи для скана: %s", err);
+    {
+        char hex[65];
+        for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", acc.peer[i]);
+        hex[64] = 0;
+        wlog("peer: %s", hex);
+        uint8_t cf[32];
+        if (ws_b64decode(WS_WARP_PEER_PUBLIC, cf, 32) == 32 &&
+            memcmp(acc.peer, cf, 32) != 0)
+            wlog("ВНИМАНИЕ: ключ пира не из Cloudflare — инициации в пул "
+                 "Cloudflare будут отброшены молча");
     }
 
     pthread_mutex_lock(&g_st.mu);

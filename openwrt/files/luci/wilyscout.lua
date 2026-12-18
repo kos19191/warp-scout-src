@@ -13,8 +13,29 @@ local http = require "luci.http"
 local nixio = require "nixio"
 
 function index()
-	entry({"admin", "services", "wilyscout"}, call("action_proxy"),
+	entry({"admin", "services", "wilyscout"}, call("action_root"),
 	      _("WilyScout"), 60).leaf = true
+end
+
+-- Корневой URL — это СТРАНИЦА внутри layout LuCI (шапка, меню слева,
+-- как у подкопа): view подключает header/footer сам. Всё, что идёт дальше
+-- (/p/… внутри iframe и /api/…), — сырой прокси к демону.
+function action_root(...)
+	local args = {...}
+	if #args == 0 or (#args == 1 and (args[1] == "" or args[1] == "p")) then
+		if #args == 1 and args[1] == "p" then
+			-- /p — сама панель (для iframe)
+			action_proxy()
+			return
+		end
+		local template = require "luci.template"
+		template.render("wilyscout/index", {})
+		return
+	end
+	if args[1] == "p" then
+		table.remove(args, 1)
+	end
+	action_proxy(unpack(args))
 end
 
 -- panel_token из /etc/config/wilyscout (формат демона: option key 'value')

@@ -127,7 +127,10 @@ details summary{cursor:pointer;color:var(--acc);font-size:14px}
 
 <div class="card">
   <div class="spread"><b>Журнал</b>
-    <button class="alt" id="bLog" style="padding:3px 10px;font-size:12px">Обновить</button></div>
+    <span class="row">
+    <button class="alt" id="bLog" style="padding:3px 10px;font-size:12px">Обновить</button>
+    <button class="alt" id="bExport" style="padding:3px 10px;font-size:12px">Выгрузить</button>
+    </span></div>
   <div class="log" id="log" style="margin-top:8px">…</div>
 </div>
 </div>
@@ -251,6 +254,18 @@ $('bScan').onclick=()=>doAction('/api/scan',$('bScan'));
 $('bCheck').onclick=()=>doAction('/api/check',$('bCheck'));
 $('bSave').onclick=saveCfg;
 $('bLog').onclick=loadLog;
+$('bExport').onclick=async()=>{
+  try{
+    const j=await api('/api/log?n=10000');
+    const txt=(Array.isArray(j)?j.join('\n'):String(j))+'\n';
+    const blob=new Blob([txt],{type:'text/plain;charset=utf-8'});
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download='wilyscout-log-'+new Date().toISOString().slice(0,19).replace(/[T:]/g,'-')+'.txt';
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  }catch(e){}
+};
 status();loadLog();loadCfg();
 setInterval(status,2000);
 setInterval(loadLog,15000);
