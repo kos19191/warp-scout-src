@@ -170,7 +170,7 @@ jobs:
           lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
           echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
           echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
-          echo "$pkg_line" | grep -q "versionCode='268'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='269'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
           echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-lan-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
           echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
           unzip -l "$APK" > /tmp/apk-contents.log
@@ -219,6 +219,17 @@ jobs:
             echo
             echo "_Предыдущий черновик \`v265\` (\`v1.10.51.2-opera-draft\`, ID \`485041217\`) не затронут._"
             echo
+            echo "### Что добавлено в \`v269\` (\`opera512lan4\`)"
+            echo "- **Автономный TCP-only режим Opera VPN (без ожидания рукопожатия WARP UDP):**"
+            echo "  - запускается напрямую без \`DataPlane\` / WireGuard и без обязательного конфига WARP: весь TCP-трафик идёт напрямую через защищённые (\`VpnService.protect()\`) сокеты к прокси Opera (с поддержкой выбранного региона, \`fakeSNI\` и внешнего прокси);"
+            echo "  - **DNS поверх Opera (RFC 8484 DoH через порт 443):** новый \`OperaDnsRelay\` перехватывает UDP/53 внутри \`OperaTcpRelay\` и отправляет wire-запросы \`POST /dns-query\` (\`application/dns-message\`) через \`CONNECT\` на 443 (\`cloudflare-dns.com\` / \`dns.google\` / \`1.1.1.1\` / \`8.8.8.8\`) с TTL-кэшем, пулом keep-alive соединений, усечением \`TC=1\` сверх MTU и быстрым \`SERVFAIL\` при отказе всех DoH-серверов;"
+            echo "  - **Защита от DNS-петли при старте:** в автономном режиме начальный резолв хостов Opera (\`resolveOperaHosts\` / \`resolveOperaDohAll\`) идёт через защищённые TCP-сокеты (\`protectedTcp()\` + \`OperaTls.wrap\`) и сеть вне VPN, не заворачиваясь в \`tun0\`;"
+            echo "  - QUIC (UDP 443) отклоняется \`ICMP Port Unreachable\` (переход браузера на TCP), прочий не-DNS UDP (звонки, игры) отбрасывается; LAN-прокси продолжает работать поверх \`operaPool\`."
+            echo "- **Переключатели в «Автоматике» + ручной и автоматический fallback при полном отказе UDP:**"
+            echo "  - в разделе «Автоматика» (строго через \`android:tag\`, без новых \`@+id\` в \`activity_main.xml\`, остаётся \`253/255\`) добавлены переключатели **«Автономный Opera TCP вместо WARP»** и **«Автопереход на Opera TCP при отказе UDP»**, а также кнопка **«Запустить Opera TCP сейчас»** (дублируется в секции Opera VPN);"
+            echo "  - при активном временном резерве кнопка меняется на **«Вернуться на WARP»**, а при смене сети сервис сам пробует вернуться на WARP, не перезаписывая постоянную настройку \`operaStandalone\`;"
+            echo "  - автопереход срабатывает только после полного отказа всех точек WARP/UDP (с паузой-защитой от циклов), пропускает тихие проверочные запуски, исключённые узлы и **не** перекрывает явно выбранный основной Proton/Свой выход; при выключенном автопереходе на экране ошибки предлагается одноразовый ручной переход на Opera TCP."
+            echo
             echo "### Что добавлено в \`v268\` (\`opera512lan3\`)"
             echo "- **Настройки Opera VPN перенесены в раздел «Второй выход» + выбор Opera основным и/или вторым выходом по умолчанию:**"
             echo "  - секция настроек Opera VPN (включение, регион \`EU\`/\`AM\`/\`AS\`, транспорт «через WARP / напрямую», \`fakeSNI\`, внешний прокси, проверка и статус) теперь находится внутри «Второй выход» и автоматически раскрывается при выборе Opera;"
@@ -245,7 +256,7 @@ jobs:
             echo
             echo "### Ограничения"
             echo "- Поддерживается **только TCP** (без UDP/QUIC)."
-            echo "- \`applicationId\` остаётся \`dev.warpscout.app.tunnel.opera\` — установка обновит существующий \`WilyScout Opera\` (\`v265\`–\`v267\`) на устройстве (рядом с обычным \`WilyScout\`). Чтобы вернуться к \`v265\`, установите APK из черновика \`485041217\` (после удаления \`v268\`)."
+            echo "- \`applicationId\` остаётся \`dev.warpscout.app.tunnel.opera\` — установка обновит существующий \`WilyScout Opera\` (\`v265\`–\`v268\`) на устройстве (рядом с обычным \`WilyScout\`). Чтобы вернуться к \`v265\`, установите APK из черновика \`485041217\` (после удаления \`v269\`)."
             echo
             echo "### Установка (рядом с обычным WilyScout)"
             echo "| Поле | Значение |"
@@ -253,7 +264,7 @@ jobs:
             echo "| Файл | \`$APK_NAME\` |"
             echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
             echo "| Название | \`WilyScout Opera\` |"
-            echo "| Версия | \`1.10.51.2-opera-lan-draft\` (\`versionCode 268\`) |"
+            echo "| Версия | \`1.10.51.2-opera-lan-draft\` (\`versionCode 269\`) |"
             echo "| minSdk / targetSdk | Android 8.0 (26) / 35 |"
             echo "| Размер | \`$SIZE\` байт |"
             echo "| SHA-256 | \`$SHA256\` |"
@@ -280,7 +291,7 @@ jobs:
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/$EXISTING_ID" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v268)" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v269)" \
               -F draft=true \
               -F body=@notes.md > /tmp/release.json
             for asset_name in "$APK_NAME" "SHA256SUMS.txt"; do
@@ -293,7 +304,7 @@ jobs:
             gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v268)" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v269)" \
               -F draft=true \
               -F body=@notes.md > /tmp/release.json
           fi
