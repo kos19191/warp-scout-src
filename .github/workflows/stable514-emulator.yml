@@ -13,7 +13,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          text=$(gh run view 50268059311 --log-failed | grep -Ei "Performing|Success|Failure|versionName|No such|FATAL|adb install|command.*/sh|Error:|failed with exit|syntax|Running script" | tail -30 | base64 -w0); echo "::notice title=Earlier emulator log::$text"
+          text=$(gh run view 50268059311 --log-failed | grep -Ei "Performing Streamed Install|^.*Z Success$|Failure|versionName|No such|FATAL|adb install|pidof|dumpsys package|am start|exit code 2|syntax|Error:" | tail -12 | base64 -w0); echo "::notice title=Earlier emulator log::$text"
       - name: Download exact candidate and current release
         env:
           GH_TOKEN: ${{ github.token }}
