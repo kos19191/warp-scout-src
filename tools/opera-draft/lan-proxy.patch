@@ -4182,7 +4182,7 @@ index 424bc10..71ca3ec 100644
      }
  
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
-index e1269c9..a1cf170 100644
+index e1269c9..8353692 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 @@ -526,7 +526,16 @@ class WarpVpnService : VpnService() {
@@ -5900,7 +5900,7 @@ index e1269c9..a1cf170 100644
                          ) { trick, bkt ->
                              val d = operaDialer(
                                  viaWarp = false,
-@@ -7601,69 +8282,148 @@ class WarpVpnService : VpnService() {
+@@ -7601,69 +8282,149 @@ class WarpVpnService : VpnService() {
                                  preOpened = { apiTcp.claim(apiIp to 443) },
                                  isAlive = alive,
                              )
@@ -5963,6 +5963,7 @@ index e1269c9..a1cf170 100644
 -                            val stored = putCachedOperaSession(win.second)
 -                            val ipSample = win.second.proxies.take(6).joinToString(", ") { it.ip }
 +                            addRaw(winSession.proxies)
++                            if (winSession.proxies.isNotEmpty()) operaPrewarmCooldownUntil.remove(targetRegion)
 +                            val stored = putCachedOperaSession(winSession, fromApi = true)
 +                            val ipSample = winSession.proxies.take(6).joinToString(", ") { it.ip }
                              val ipPart = if (ipSample.isNotEmpty()) " [$ipSample]" else ""
@@ -6083,7 +6084,7 @@ index e1269c9..a1cf170 100644
                              errNotes.add("api" to "API-801")
                              break
                          }
-@@ -7672,6 +8432,50 @@ class WarpVpnService : VpnService() {
+@@ -7672,6 +8433,50 @@ class WarpVpnService : VpnService() {
                              else errNotes.add(t.id to compactDirectErr(e))
                          }
                      }
@@ -6134,7 +6135,7 @@ index e1269c9..a1cf170 100644
                      if (errNotes.isNotEmpty() || unsupNotes.isNotEmpty()) {
                          lastApiSummary = "$apiIp: ${formatOperaProfileBreakdown(errNotes, unsupNotes)}"
                      }
-@@ -7701,7 +8505,12 @@ class WarpVpnService : VpnService() {
+@@ -7701,7 +8506,12 @@ class WarpVpnService : VpnService() {
              } else {
                  "DPI режет TLS к API"
              }
@@ -6148,7 +6149,7 @@ index e1269c9..a1cf170 100644
          }
  
          var fetchedFreshThisRun = false
-@@ -7736,25 +8545,89 @@ class WarpVpnService : VpnService() {
+@@ -7736,25 +8546,89 @@ class WarpVpnService : VpnService() {
          var foreignTriedAndFailed = false
          var bestTlsErr: java.io.IOException? = null
          var bestConnectErr: java.io.IOException? = null
@@ -6240,7 +6241,7 @@ index e1269c9..a1cf170 100644
          fun tryPlainProfile(
              proxy: dev.warpscout.core.opera.OperaProxy,
              sess: dev.warpscout.core.opera.OperaSession,
-@@ -7803,9 +8676,12 @@ class WarpVpnService : VpnService() {
+@@ -7803,9 +8677,12 @@ class WarpVpnService : VpnService() {
              tcpRtts: Map<Pair<String, Int>, Int>,
          ): List<dev.warpscout.core.opera.OperaProxy> {
              val bad502 = recentOpera502Set(finalSession.login)
@@ -6254,7 +6255,7 @@ index e1269c9..a1cf170 100644
                      (p.ip to p.port) !in tlsDeadEndpoints
              }
              val reach = others.filter { (it.ip to it.port) in tcpRtts }
-@@ -7823,46 +8699,74 @@ class WarpVpnService : VpnService() {
+@@ -7823,46 +8700,74 @@ class WarpVpnService : VpnService() {
                  if (reg != primaryReg) add(reg)
                  for (r in dev.warpscout.core.opera.OperaApi.REGIONS) if (r != primaryReg && r != reg) add(r)
              }
@@ -6341,7 +6342,7 @@ index e1269c9..a1cf170 100644
              }
  
              val tcpRes = probeOperaTcpWithSockets(
-@@ -7901,7 +8805,8 @@ class WarpVpnService : VpnService() {
+@@ -7901,7 +8806,8 @@ class WarpVpnService : VpnService() {
                          runCatching { Thread.sleep(600L) }
                          if (alive()) continue
                      }
@@ -6351,7 +6352,7 @@ index e1269c9..a1cf170 100644
                      if (!fetchedFreshThisRun && alive()) {
                          fetchedFreshThisRun = true
                          TunnelDebug.stage("Opera VPN (напрямую): кэшированные IP молчат — пробую получить свежие через API")
-@@ -7915,10 +8820,17 @@ class WarpVpnService : VpnService() {
+@@ -7915,10 +8821,17 @@ class WarpVpnService : VpnService() {
                              continue
                          }
                      }
@@ -6371,7 +6372,7 @@ index e1269c9..a1cf170 100644
                  val reachableRaw = if (primaryReachable.isNotEmpty()) {
                      effectiveRegion = primaryReg
                      val okStr = primaryReachable.joinToString(", ") { "${it.second.endpointLabel()} ${it.third} мс" }
-@@ -7927,47 +8839,75 @@ class WarpVpnService : VpnService() {
+@@ -7927,47 +8840,75 @@ class WarpVpnService : VpnService() {
                          "; запасные (${fallbackReachable.size}): $fbList"
                      } else ""
                      val deadStr = if (deadSample.isNotEmpty()) "; молчат: $deadSample" else ""
@@ -6464,7 +6465,7 @@ index e1269c9..a1cf170 100644
                      }
                      val profilesForIp = lastWorkingTlsProfileId?.let { wid ->
                          val hit = profiles.firstOrNull { it.id == wid }
-@@ -8001,7 +8941,12 @@ class WarpVpnService : VpnService() {
+@@ -8001,7 +8942,12 @@ class WarpVpnService : VpnService() {
                      var usedSingleFirst = false
                      while (cursor < profilesForIp.size) {
                          if (!alive()) throw java.io.IOException("отменено")
@@ -6478,7 +6479,7 @@ index e1269c9..a1cf170 100644
                              usedSingleFirst = true
                              1
                          } else {
-@@ -8009,15 +8954,17 @@ class WarpVpnService : VpnService() {
+@@ -8009,15 +8955,17 @@ class WarpVpnService : VpnService() {
                          }
                          val batch = profilesForIp.subList(cursor, minOf(cursor + take, profilesForIp.size))
                          cursor += batch.size
@@ -6498,7 +6499,7 @@ index e1269c9..a1cf170 100644
                          ) { profile, bkt ->
                              val d = operaDialer(
                                  viaWarp = false,
-@@ -8034,7 +8981,7 @@ class WarpVpnService : VpnService() {
+@@ -8034,7 +8982,7 @@ class WarpVpnService : VpnService() {
                                  proxy = proxy,
                                  session = workingSession,
                                  dialer = d,
@@ -6507,7 +6508,7 @@ index e1269c9..a1cf170 100644
                                  sniOverride = profile.sniOverride,
                                  isAlive = alive,
                              )
-@@ -8044,6 +8991,7 @@ class WarpVpnService : VpnService() {
+@@ -8044,6 +8992,7 @@ class WarpVpnService : VpnService() {
                              val (finalProf, finalProbe) = tryPlainProfile(proxy, workingSession, win.first, win.second)
                              rememberDirectProxyProfile(finalProf.id)
                              clearOpera502(workingSession.login, proxy.ip, proxy.port)
@@ -6515,7 +6516,7 @@ index e1269c9..a1cf170 100644
                              val ordered = listOf(proxy) + workingSession.proxies.filter { it.ip != proxy.ip || it.port != proxy.port }
                              val finalSession = putCachedOperaSession(workingSession.copy(region = proxyReg, proxies = ordered))
                              val live = buildLiveProxies(proxy, finalSession, tcpRes.rtts)
-@@ -8076,7 +9024,10 @@ class WarpVpnService : VpnService() {
+@@ -8076,7 +9025,10 @@ class WarpVpnService : VpnService() {
                          }
                          if (batchConnect != null) {
                              val (cProf, ce) = batchConnect
@@ -6527,7 +6528,7 @@ index e1269c9..a1cf170 100644
                              if (ipConnectErr == null) {
                                  ipConnectErr = ce
                                  ipConnectProf = cProf
-@@ -8084,11 +9035,12 @@ class WarpVpnService : VpnService() {
+@@ -8084,11 +9036,12 @@ class WarpVpnService : VpnService() {
                              // TLS и обход DPI уже сработали — не тратим десятки секунд на остальные профили этого же IP.
                              if (ce.statusCode != 421) break
                          }
@@ -6545,7 +6546,7 @@ index e1269c9..a1cf170 100644
                          ) {
                              earlyAborted = true
                              break
-@@ -8100,13 +9052,17 @@ class WarpVpnService : VpnService() {
+@@ -8100,13 +9053,17 @@ class WarpVpnService : VpnService() {
                      }
                      if (!alive()) throw java.io.IOException("отменено")
                      if (sawAuth407) {
@@ -6564,7 +6565,7 @@ index e1269c9..a1cf170 100644
                          if (sawConnectErr == null) sawConnectErr = ce
                          val cProf = ipConnectProf
                          var foreignNote = ""
-@@ -8150,6 +9106,7 @@ class WarpVpnService : VpnService() {
+@@ -8150,6 +9107,7 @@ class WarpVpnService : VpnService() {
                                      val (finalProf, finalProbe) = tryPlainProfile(proxy, fSess, cProf, fProbe)
                                      rememberDirectProxyProfile(finalProf.id)
                                      clearOpera502(fSess.login, proxy.ip, proxy.port)
@@ -6572,7 +6573,7 @@ index e1269c9..a1cf170 100644
                                      TunnelDebug.stage("Opera VPN (напрямую): ${proxy.endpointLabel()} прошёл с зарубежной сессией ($fGeoPrefix${finalProf.id})")
                                      val ordered = listOf(proxy) + fSess.proxies.filter { it.ip != proxy.ip || it.port != proxy.port }
                                      val finalSession = putCachedOperaSession(fSess.copy(region = proxyReg, proxies = ordered))
-@@ -8157,7 +9114,7 @@ class WarpVpnService : VpnService() {
+@@ -8157,7 +9115,7 @@ class WarpVpnService : VpnService() {
                                      return OperaDirectChoice(finalSession, finalProbe, finalProf, proxyReg, liveProxies = live)
                                  } catch (fe: dev.warpscout.core.opera.OperaConnectException) {
                                      if (!alive()) throw java.io.IOException("отменено")
@@ -6581,7 +6582,7 @@ index e1269c9..a1cf170 100644
                                      foreignTriedAndFailed = true
                                      val fGeoParen = if (fGeo.isNotEmpty()) " (geo=$fGeo)" else ""
                                      foreignNote = "; с зарубежной сессией$fGeoParen тоже HTTP ${fe.statusCode}"
-@@ -8172,16 +9129,35 @@ class WarpVpnService : VpnService() {
+@@ -8172,16 +9130,35 @@ class WarpVpnService : VpnService() {
                          val geoTag = if (geo.isNotEmpty()) ", geo=$geo" else ""
                          val nextHint = if (ipIdx + 1 < cappedReachable.size) " — перехожу к следующему IP" else ""
                          TunnelDebug.stage("Opera VPN (напрямую): ${proxy.endpointLabel()} прошёл TLS ($profLbl$geoTag), но прокси отклонил CONNECT: $msg$foreignNote$nextHint")
@@ -6621,7 +6622,7 @@ index e1269c9..a1cf170 100644
                          }
                      }
                  }
-@@ -8193,7 +9169,9 @@ class WarpVpnService : VpnService() {
+@@ -8193,7 +9170,9 @@ class WarpVpnService : VpnService() {
                      testedEndpoints.addAll(tlsDeadEndpoints)
                      bestTlsErr = null
                      prevConnectErr = bestConnectErr
@@ -6631,7 +6632,7 @@ index e1269c9..a1cf170 100644
                      sawConnectErr = null
                      sweepStartMs = System.currentTimeMillis()
                      TunnelDebug.stage("Opera VPN (напрямую): учётные данные устарели (407) — обновляю")
-@@ -8208,14 +9186,17 @@ class WarpVpnService : VpnService() {
+@@ -8208,14 +9187,17 @@ class WarpVpnService : VpnService() {
              if (!fetchedFreshThisRun && alive()) {
                  fetchedFreshThisRun = true
                  val ce = sawConnectErr
@@ -6650,7 +6651,7 @@ index e1269c9..a1cf170 100644
                          bestTlsErr = null
                          sawConnectErr = null
                          freshRetestAfterConnectErr = true
-@@ -8226,7 +9207,8 @@ class WarpVpnService : VpnService() {
+@@ -8226,7 +9208,8 @@ class WarpVpnService : VpnService() {
                          continue
                      }
                  } else {
@@ -6660,7 +6661,7 @@ index e1269c9..a1cf170 100644
                      val fresh = runCatching {
                          fetchSession(allowCachedRefresh = true, targetRegion = primaryReg, allowStaleFallback = false, discoverOtherRegions = true)
                      }.getOrNull()
-@@ -8239,7 +9221,14 @@ class WarpVpnService : VpnService() {
+@@ -8239,7 +9222,14 @@ class WarpVpnService : VpnService() {
                  }
              }
  
@@ -6676,7 +6677,7 @@ index e1269c9..a1cf170 100644
          }
      }
  
-@@ -8254,6 +9243,9 @@ class WarpVpnService : VpnService() {
+@@ -8254,6 +9244,9 @@ class WarpVpnService : VpnService() {
          handshake: CountDownLatch,
          tunMtu: Int = 1280,
          alive: () -> Boolean,
@@ -6686,7 +6687,7 @@ index e1269c9..a1cf170 100644
      ) {
          cancelOperaControl()
          ensureOperaCacheLoaded()
-@@ -8281,11 +9273,20 @@ class WarpVpnService : VpnService() {
+@@ -8281,11 +9274,20 @@ class WarpVpnService : VpnService() {
                  lane.paused = true
                  runCatching { relay.resetFlows() }
                  TunnelState.setOpera(TunnelStatus.OPERA_FAILED, "", "серверы не отвечают")
@@ -6707,7 +6708,7 @@ index e1269c9..a1cf170 100644
          relay = dev.warpscout.core.opera.OperaTcpRelay(
              tunOut = tunOut,
              isReady = { !lane.paused && pool.isReady() },
-@@ -8296,6 +9297,7 @@ class WarpVpnService : VpnService() {
+@@ -8296,6 +9298,7 @@ class WarpVpnService : VpnService() {
              log = { if (alive()) TunnelDebug.stage(it) },
              mtu = tunMtu,
              openTunnelEx = { host, port, timeoutMs, flowAlive -> pool.openTunnel(host, port, timeoutMs, isAlive = flowAlive) },
@@ -6715,7 +6716,7 @@ index e1269c9..a1cf170 100644
          )
          fun applyDialPolicy(directPacing: Boolean) {
              if (directPacing) {
-@@ -8312,7 +9314,12 @@ class WarpVpnService : VpnService() {
+@@ -8312,7 +9315,12 @@ class WarpVpnService : VpnService() {
                      onRetry = { relay.dialRetries.incrementAndGet() },
                  )
              } else {
@@ -6729,7 +6730,7 @@ index e1269c9..a1cf170 100644
              }
          }
          val laneView = lane.view()
-@@ -8320,6 +9327,7 @@ class WarpVpnService : VpnService() {
+@@ -8320,6 +9328,7 @@ class WarpVpnService : VpnService() {
          val registered = synchronized(life) {
              if (alive()) {
                  operaRelay = relay
@@ -6737,7 +6738,7 @@ index e1269c9..a1cf170 100644
                  true
              } else {
                  false
-@@ -8363,8 +9371,10 @@ class WarpVpnService : VpnService() {
+@@ -8363,8 +9372,10 @@ class WarpVpnService : VpnService() {
                      var activeWarpProfile = OperaDirectProfile("plain", null, DpiTrick.PLAIN)
                      var prewarmDialer: dev.warpscout.core.opera.OperaDialer? = null
                      var liveProxies: List<dev.warpscout.core.opera.OperaProxy> = emptyList()
@@ -6750,7 +6751,7 @@ index e1269c9..a1cf170 100644
                      }
                      if (viaWarp) {
                          val choice = obtainWarpOperaSessionAndProxy(
-@@ -8456,17 +9466,23 @@ class WarpVpnService : VpnService() {
+@@ -8456,17 +9467,23 @@ class WarpVpnService : VpnService() {
                          }
                      }
  
@@ -6775,7 +6776,7 @@ index e1269c9..a1cf170 100644
                      val idx = poolSession.proxies.indexOfFirst { it.ip == probe.proxy.ip && it.port == probe.proxy.port }.coerceAtLeast(0)
                      pool.setSession(poolSession, idx)
                      lane.paused = false
-@@ -8475,6 +9491,11 @@ class WarpVpnService : VpnService() {
+@@ -8475,6 +9492,11 @@ class WarpVpnService : VpnService() {
                      operaLivePeerLabel = peerLabel
                      operaLiveReady.set(true)
                      TunnelState.setOpera(TunnelStatus.OPERA_UP, peerLabel, "")
@@ -6787,7 +6788,7 @@ index e1269c9..a1cf170 100644
                      val poolNote = if (!viaWarp) ", пул ${poolSession.proxies.size}" else ""
                      TunnelDebug.ok("Opera VPN: работает ($peerLabel$modeTag, ${probe.proxy.tlsServerName} / ${probe.proxy.ip}$poolNote)")
  
-@@ -8540,18 +9561,23 @@ class WarpVpnService : VpnService() {
+@@ -8540,18 +9562,23 @@ class WarpVpnService : VpnService() {
                                      applyDialPolicy(directPacing = c.upstreamProxy == null)
                                      if (c.liveProxies.isNotEmpty()) c.session.copy(proxies = c.liveProxies) else c.session
                                  }
@@ -6815,7 +6816,7 @@ index e1269c9..a1cf170 100644
                          synchronized(operaWake) {
                              if (alive() && pool.isReady() && !authRefreshNeeded.get()) {
                                  try {
-@@ -8562,6 +9588,10 @@ class WarpVpnService : VpnService() {
+@@ -8562,6 +9589,10 @@ class WarpVpnService : VpnService() {
                                  }
                              }
                          }
@@ -6826,7 +6827,7 @@ index e1269c9..a1cf170 100644
                      }
  
                      if (!alive()) break
-@@ -8624,9 +9654,15 @@ class WarpVpnService : VpnService() {
+@@ -8624,9 +9655,15 @@ class WarpVpnService : VpnService() {
                                  applyDialPolicy(directPacing = c.upstreamProxy == null)
                                  if (c.liveProxies.isNotEmpty()) c.session.copy(proxies = c.liveProxies) else c.session
                              }
@@ -6844,7 +6845,7 @@ index e1269c9..a1cf170 100644
                              authRefreshNeeded.set(false)
                              TunnelDebug.ok("Opera VPN: пароль обновлён после 407")
                              continue
-@@ -8638,6 +9674,7 @@ class WarpVpnService : VpnService() {
+@@ -8638,6 +9675,7 @@ class WarpVpnService : VpnService() {
                              pool.setSession(null)
                              relay.resetFlows()
                              TunnelState.setOpera(TunnelStatus.OPERA_FAILED, "", shortOperaError(e))
@@ -6852,7 +6853,7 @@ index e1269c9..a1cf170 100644
                          }
                      }
                      if (!pool.isReady()) {
-@@ -8655,7 +9692,12 @@ class WarpVpnService : VpnService() {
+@@ -8655,7 +9693,12 @@ class WarpVpnService : VpnService() {
                      val reasonUi = shortOperaError(e, maxLen = 140)
                      val reasonLog = shortOperaError(e, maxLen = 700)
                      TunnelState.setOpera(TunnelStatus.OPERA_FAILED, "", reasonUi)
@@ -6866,7 +6867,7 @@ index e1269c9..a1cf170 100644
                      failCount++
                      val delay = backoffs[(failCount - 1).coerceIn(0, backoffs.lastIndex)]
                      waitOpera(delay, alive)
-@@ -8669,15 +9711,230 @@ class WarpVpnService : VpnService() {
+@@ -8669,15 +9712,230 @@ class WarpVpnService : VpnService() {
              runCatching { laneView.close() }
              runCatching { relay.stop() }
              runCatching { rxThread.interrupt() }
@@ -7100,7 +7101,7 @@ index e1269c9..a1cf170 100644
          val hasWorker = synchronized(life) { operaWorker?.isAlive == true }
          val liveReady = hasWorker && operaLiveReady.get()
          val sameAsLive = region == operaLiveRegion && viaWarp == operaLiveViaWarp
-@@ -8808,7 +10065,7 @@ class WarpVpnService : VpnService() {
+@@ -8808,7 +10066,7 @@ class WarpVpnService : VpnService() {
                  TunnelState.setOpera(TunnelStatus.OPERA_FAILED, livePeer, reasonUi)
                  TunnelDebug.problem("проверка Opera VPN: $reasonLog$liveNote")
              } finally {
@@ -7109,7 +7110,7 @@ index e1269c9..a1cf170 100644
                  if (!stillRunning && isCurrent()) idleStop(startId)
              }
          }, "warpscout-opera-check").apply { isDaemon = true; start() }
-@@ -8959,9 +10216,10 @@ class WarpVpnService : VpnService() {
+@@ -8959,9 +10217,10 @@ class WarpVpnService : VpnService() {
          }
          val many = resolveOperaHosts(clean, direct = direct, vpnActive = vpnActive)
          if (many.isNotEmpty()) return many.first()
@@ -7122,7 +7123,7 @@ index e1269c9..a1cf170 100644
          } else {
              runCatching { InetAddress.getAllByName(clean) }.getOrNull()
          }
-@@ -8989,15 +10247,16 @@ class WarpVpnService : VpnService() {
+@@ -8989,15 +10248,16 @@ class WarpVpnService : VpnService() {
              runCatching { InetAddress.getByName(clean) }.getOrNull()?.let { addAll(listOf(it)) }
              return ArrayList(out.values)
          }
@@ -7143,7 +7144,7 @@ index e1269c9..a1cf170 100644
                  addAll(runCatching { InetAddress.getAllByName(clean) }.getOrNull()?.asIterable())
              }
          } else {
-@@ -9018,23 +10277,122 @@ class WarpVpnService : VpnService() {
+@@ -9018,23 +10278,122 @@ class WarpVpnService : VpnService() {
          return ArrayList(out.values)
      }
  
@@ -7276,7 +7277,7 @@ index e1269c9..a1cf170 100644
              for (u in urls) {
                  exec.execute {
                      var c: java.net.HttpURLConnection? = null
-@@ -9050,18 +10408,7 @@ class WarpVpnService : VpnService() {
+@@ -9050,18 +10409,7 @@ class WarpVpnService : VpnService() {
                          hc.setRequestProperty("Accept", "application/dns-json")
                          if (hc.responseCode != 200) return@execute
                          val body = hc.inputStream.bufferedReader().use { it.readText() }
@@ -7296,7 +7297,7 @@ index e1269c9..a1cf170 100644
                          if (list.isNotEmpty() && winner.compareAndSet(null, list)) {
                              done.countDown()
                          }
-@@ -9076,7 +10423,7 @@ class WarpVpnService : VpnService() {
+@@ -9076,7 +10424,7 @@ class WarpVpnService : VpnService() {
                      }
                  }
              }
@@ -7305,7 +7306,7 @@ index e1269c9..a1cf170 100644
              while (done.count > 0L && !Thread.currentThread().isInterrupted && System.currentTimeMillis() < deadline) {
                  try {
                      done.await(100L, TimeUnit.MILLISECONDS)
-@@ -9090,6 +10437,10 @@ class WarpVpnService : VpnService() {
+@@ -9090,6 +10438,10 @@ class WarpVpnService : VpnService() {
                  conns.remove(hc)
                  runCatching { hc.disconnect() }
              }
@@ -7316,7 +7317,7 @@ index e1269c9..a1cf170 100644
              exec.shutdownNow()
          }
          return winner.get().orEmpty()
-@@ -9189,6 +10540,7 @@ class WarpVpnService : VpnService() {
+@@ -9189,6 +10541,7 @@ class WarpVpnService : VpnService() {
              customInnerRef.set(emptyMap())
              opRelay = operaRelay
              operaRelay = null
@@ -7324,7 +7325,7 @@ index e1269c9..a1cf170 100644
              opWorker = operaWorker
              operaWorker = null
              p = plane
-@@ -9200,6 +10552,7 @@ class WarpVpnService : VpnService() {
+@@ -9200,6 +10553,7 @@ class WarpVpnService : VpnService() {
              t = tun
              tun = null
          }
@@ -7332,7 +7333,7 @@ index e1269c9..a1cf170 100644
          runCatching { d?.stop() }
          // Обход DPI в туннеле (с 1.10.49-beta3): итог сессии — сколько напрямую, сколько через туннель.
          (d?.tap as? DpiRelay)?.let { relay ->
-@@ -9235,7 +10588,7 @@ class WarpVpnService : VpnService() {
+@@ -9235,7 +10589,7 @@ class WarpVpnService : VpnService() {
          cw.forEach { t2 -> if (t2 !== Thread.currentThread()) runCatching { t2.interrupt(); t2.join(500) } }
          // Выход Opera VPN: останавливаем релей и поток вместе с сессией, логируем итог.
          opRelay?.let { r ->
@@ -7341,7 +7342,7 @@ index e1269c9..a1cf170 100644
                  runCatching { TunnelDebug.stage(r.summary()) }
              }
              runCatching { r.stop() }
-@@ -9246,6 +10599,8 @@ class WarpVpnService : VpnService() {
+@@ -9246,6 +10600,8 @@ class WarpVpnService : VpnService() {
          if (TunnelState.opera != TunnelStatus.OPERA_OFF) {
              TunnelState.setOpera(TunnelStatus.OPERA_OFF, "", "")
          }
@@ -7350,7 +7351,7 @@ index e1269c9..a1cf170 100644
          runCatching { p?.stop() }
          // Поток закрыт → читающий его цикл выйдет сам; join только из чужого потока.
          w?.let { if (it !== Thread.currentThread()) runCatching { it.join(1000) } }
-@@ -9660,13 +11015,24 @@ class WarpVpnService : VpnService() {
+@@ -9660,13 +11016,24 @@ class WarpVpnService : VpnService() {
              Thread({ closeAll() }, "warpscout-release").apply { isDaemon = true }.start()
              return
          }
@@ -7376,7 +7377,7 @@ index e1269c9..a1cf170 100644
              TunnelDebug.stage("$why — переподключаю туннель")
              TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_RECONNECTING
              TunnelState.status = getString(statusRes)
-@@ -9702,7 +11068,9 @@ class WarpVpnService : VpnService() {
+@@ -9702,7 +11069,9 @@ class WarpVpnService : VpnService() {
              // смена точки здесь откатывалась назад — «перехожу на B», а поднимался снова мёртвый A.
              // А если переподнимаем на той же сети из-за смерти сессии (rekey не прошёл), не тратим
              // первую попытку на только что умершую точку — сразу переходим на следующую.
@@ -7387,7 +7388,7 @@ index e1269c9..a1cf170 100644
                  val skipped = moveToNextPoint(why)
                  if (skipped != null) lastConfigText ?: text else preferredStartText(text)
              } else if (rotationsSinceUp == 0 || netMoved) {
-@@ -9710,12 +11078,16 @@ class WarpVpnService : VpnService() {
+@@ -9710,12 +11079,16 @@ class WarpVpnService : VpnService() {
              } else {
                  text
              }
@@ -7406,7 +7407,7 @@ index e1269c9..a1cf170 100644
              // Номер попытки, которую только что запустили. Если он не «наш следующий», подъём
              // перехватили, и решать за чужую попытку этот поток не должен.
              val attemptEpoch = epoch.get()
-@@ -9724,7 +11096,7 @@ class WarpVpnService : VpnService() {
+@@ -9724,7 +11097,7 @@ class WarpVpnService : VpnService() {
              // Проверяем, что переподъём действительно состоялся: «сервис запущен» и «туннель
              // работает» — разные вещи. Если handshake не прошёл, пробуем ещё раз (до трёх),
              // а не оставляем пользователя с молчащим туннелем.
@@ -7415,7 +7416,7 @@ index e1269c9..a1cf170 100644
              if (epoch.get() != attemptEpoch || destroyed || !wanted) return@Thread
              if (outcome == ATTEMPT_UP) {
                  netRestartAttempts = 0
-@@ -9741,6 +11113,16 @@ class WarpVpnService : VpnService() {
+@@ -9741,6 +11114,16 @@ class WarpVpnService : VpnService() {
              // подряд, ни одного ответа. Повторять её ещё два раза бессмысленно (минута тишины и
              // лишние пробуждения модема), поэтому такую точку меняем сразу.
              val reason = TunnelState.error
@@ -7432,7 +7433,7 @@ index e1269c9..a1cf170 100644
              val deadPoint = isSilentPoint(reason)
              netRestartAttempts += 1
              if (netRestartAttempts < 3 && !stopped.get() && !deadPoint) {
-@@ -9807,12 +11189,22 @@ class WarpVpnService : VpnService() {
+@@ -9807,12 +11190,22 @@ class WarpVpnService : VpnService() {
       */
      private fun superviseStart() {
          val attemptEpoch = epoch.get()
@@ -7456,7 +7457,7 @@ index e1269c9..a1cf170 100644
          // Не «точка не ответила», а поломка (конфиг, tun, protect): fail() уже снял сервис, как раньше.
          if (!isSilentPoint(reason)) return
          val next = moveToNextPoint(reason)
-@@ -9871,7 +11263,40 @@ class WarpVpnService : VpnService() {
+@@ -9871,7 +11264,40 @@ class WarpVpnService : VpnService() {
       * Медленный повтор после неудачного цикла перебора (или неудачного подбора сервиса): растущая
       * пауза; новая сеть или включённый экран — сразу.
       */
@@ -7497,7 +7498,7 @@ index e1269c9..a1cf170 100644
          TunnelState.phase = dev.warpscout.core.state.TunnelStatus.PHASE_FAILED
          TunnelState.up = false
          slowRetries += 1
-@@ -9982,7 +11407,13 @@ class WarpVpnService : VpnService() {
+@@ -9982,7 +11408,13 @@ class WarpVpnService : VpnService() {
                      return@Thread
                  }
                  if (found.isEmpty()) {
@@ -7512,7 +7513,7 @@ index e1269c9..a1cf170 100644
                  } else {
                      applyRescue(found, cfg, text, keepOld = true, quick = true)
                  }
-@@ -10022,7 +11453,11 @@ class WarpVpnService : VpnService() {
+@@ -10022,7 +11454,11 @@ class WarpVpnService : VpnService() {
       * с профилями шума и проверкой данных. Туннеля в это время нет, поэтому проба данных никому не
       * мешает. Итог — до трёх точек с данными, быстрые первыми.
       */
@@ -7524,7 +7525,7 @@ index e1269c9..a1cf170 100644
          fun live() = gen == waitGen.get() && wanted && !destroyed
          val prober = WgProber(
              NetSettings(
-@@ -10087,6 +11522,8 @@ class WarpVpnService : VpnService() {
+@@ -10087,6 +11523,8 @@ class WarpVpnService : VpnService() {
          // Подсети, о которых уже известно «выход в России», — поиск выхода за рубежом их пропускает.
          val russianNets = HashSet<String>()
          val sites = HashMap<String, String>()
@@ -7533,7 +7534,7 @@ index e1269c9..a1cf170 100644
          fun enough(): Boolean = if (seekAbroad) {
              found.count { ExitSite.isAbroad(it.site) } >= dev.warpscout.core.tune.Shortlist.LIMIT
          } else {
-@@ -10110,6 +11547,14 @@ class WarpVpnService : VpnService() {
+@@ -10110,6 +11548,14 @@ class WarpVpnService : VpnService() {
                  // Ищем выход за рубежом, а эта точка выходит через Россию: площадка от шума не
                  // зависит — другие профили не пробуем, долгую пробу не тратим.
                  if (seekAbroad && ExitSite.isRussian(r.stats.site)) break
@@ -7548,7 +7549,7 @@ index e1269c9..a1cf170 100644
                  val ms = r.stats.dataMs ?: continue
                  // Один ответ ещё ничего не обещает (журнал 22.11: подбор сервиса нашёл три точки без
                  // шума «с данными», и все замерзали через секунду). Долгая проба: данные должны идти
-@@ -10129,6 +11574,11 @@ class WarpVpnService : VpnService() {
+@@ -10129,6 +11575,11 @@ class WarpVpnService : VpnService() {
          }
          // Где выходят проверенные точки — в память площадок этой сети.
          if (sites.isNotEmpty()) runCatching { SiteMemory.noteAll(this, net, sites) }
@@ -7560,7 +7561,7 @@ index e1269c9..a1cf170 100644
          val siteLine = if (sites.isEmpty()) "" else {
              ", выход: " + sites.values.groupingBy { it }.eachCount().entries
                  .sortedByDescending { ExitSite.rank(it.key) }
-@@ -10570,7 +12020,7 @@ class WarpVpnService : VpnService() {
+@@ -10570,7 +12021,7 @@ class WarpVpnService : VpnService() {
          Thread({
              runCatching { Thread.sleep(delayMs) }
              if (gen != waitGen.get() || destroyed || !wanted) return@Thread
@@ -7569,7 +7570,7 @@ index e1269c9..a1cf170 100644
              TunnelDebug.stage("медленный повтор $attempt из $SLOW_RETRY_LIMIT")
              restartAfterNetworkChange("медленный повтор", R.string.status_reconnect_net, slowAttempt = true)
          }, "warpscout-slow-retry").apply { isDaemon = true }.start()
-@@ -11299,6 +12749,12 @@ class WarpVpnService : VpnService() {
+@@ -11299,6 +12750,12 @@ class WarpVpnService : VpnService() {
          /** План обхода DPI или его переключатель поменялись (с 1.10.49-beta3, см. handleDpiReload). */
          const val ACTION_DPI_RELOAD = "dev.warpscout.app.tunnel.DPI_RELOAD"
          const val ACTION_OPERA_CHECK = "dev.warpscout.app.tunnel.OPERA_CHECK"
@@ -7582,7 +7583,7 @@ index e1269c9..a1cf170 100644
  
          /** Ответ на вопрос про Telegram (с 1.10.36, см. handleTelegramAnswer): «Переключить» / «Оставить». */
          const val ACTION_TG_SWITCH = "dev.warpscout.app.tunnel.TG_SWITCH"
-@@ -11495,6 +12951,38 @@ class WarpVpnService : VpnService() {
+@@ -11495,6 +12952,38 @@ class WarpVpnService : VpnService() {
              }
          }
  
@@ -12822,10 +12823,19 @@ index 0000000..e8330e8
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
-index 512f67a..5eaec38 100644
+index 512f67a..63eb8c2 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
-@@ -56,6 +56,8 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
+@@ -1,5 +1,8 @@
+ package dev.warpscout.core.test
+ 
++import dev.warpscout.core.dpi.DpiDesync
++import dev.warpscout.core.dpi.DpiStrategy
++import dev.warpscout.core.dpi.DpiTrick
+ import dev.warpscout.core.dpi.TcpPacket
+ import dev.warpscout.core.json.JsonVal
+ import dev.warpscout.core.json.parseJson
+@@ -56,6 +59,8 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
          upstreamProxyAndSessionCacheChecks()
          relayChecks()
          routingAndStateChecks()
@@ -12834,7 +12844,7 @@ index 512f67a..5eaec38 100644
      }
  
      private fun digestChecks() {
-@@ -500,11 +502,11 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
+@@ -500,11 +505,11 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
                  "dials=${dials1.get()} err=$err1",
              )
  
@@ -12848,7 +12858,7 @@ index 512f67a..5eaec38 100644
              val dials2 = AtomicInteger(0)
              val err2 = try {
                  OperaProxyClient.probe(
-@@ -523,11 +525,38 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
+@@ -523,11 +528,38 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
              val ce2 = err2 as? OperaConnectException
              ok(
                  "opera probe: 5xx falls through to 3rd target and notes initial code",
@@ -12888,7 +12898,7 @@ index 512f67a..5eaec38 100644
              // 3. 403 on first two targets does not probe 3rd target.
              nextResp.clear()
              nextResp.add("HTTP/1.1 403 Forbidden\r\n\r\n")
-@@ -1224,6 +1253,462 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
+@@ -1224,6 +1256,462 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
          return p
      }
  
