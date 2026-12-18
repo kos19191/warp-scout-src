@@ -12823,7 +12823,7 @@ index 0000000..e8330e8
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
-index 512f67a..63eb8c2 100644
+index 512f67a..8649703 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 @@ -1,5 +1,8 @@
@@ -12898,7 +12898,7 @@ index 512f67a..63eb8c2 100644
              // 3. 403 on first two targets does not probe 3rd target.
              nextResp.clear()
              nextResp.add("HTTP/1.1 403 Forbidden\r\n\r\n")
-@@ -1224,6 +1256,462 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
+@@ -1224,6 +1256,466 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
          return p
      }
  
@@ -13195,6 +13195,10 @@ index 512f67a..63eb8c2 100644
 +                                    """{"return_code":{"0":"OK"},"data":{}}"""
 +                                }
 +                                path == "/v4/register_device" -> """{"return_code":{"0":"OK"},"data":{"device_id":"D271","device_password":"P271"}}"""
++                                path == "/v4/device_generate_password" -> {
++                                    if (return801.get()) """{"return_code":{"801":"Rate limited"}}"""
++                                    else """{"return_code":{"0":"OK"},"data":{"device_password":"P272"}}"""
++                                }
 +                                path == "/v4/discover" -> {
 +                                    if (return801.get()) """{"return_code":{"801":"Rate limited"}}"""
 +                                    else """{"return_code":{"0":"OK"},"data":{"ips":[{"ip":"198.51.100.71","host":"am0.sec-tunnel.com","ports":[443]}]}}"""
