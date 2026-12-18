@@ -1,0 +1,76 @@
+name: Verify app selection on Android TV
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: branch
+      - uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Prepare exact stable sources and instrumentation tests
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+          mkdir -p stable/app/src/androidTest/java/dev/warpscout/app
+          cp branch/tools/stable51-draft/tests/TvAppSelectionTest.kt stable/app/src/androidTest/java/dev/warpscout/app/
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('stable/app/build.gradle.kts')
+          s = p.read_text().replace('        applicationId = "dev.warpscout.app"', '        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"\n        applicationId = "dev.warpscout.app"')
+          s = s.replace('dependencies {', 'dependencies {\n    androidTestImplementation("androidx.test:runner:1.6.2")\n    androidTestImplementation("androidx.test.ext:junit:1.2.1")', 1)
+          p.write_text(s)
+          PY
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compile Android tests
+        working-directory: stable
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelDebug :app:assembleTunnelDebugAndroidTest
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run functional tests
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 15
+        with:
+          api-level: 30
+          target: android-tv
+          arch: x86_64
+          disable-animations: true
+          script: cd stable && ./gradlew --no-daemon --max-workers=2 :app:connectedTunnelDebugAndroidTest
+      - name: Require large-font test
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          cases = []
+          for path in glob.glob('stable/app/build/outputs/androidTest-results/**/*.xml', recursive=True):
+              cases.extend(ET.parse(path).iter('testcase'))
+          names = {case.get('name') for case in cases}
+          expected = {'selectAndSaveFromRemote'}
+          assert expected <= names, f'Expected tests missing: {expected - names}; got {names}'
+          assert not any(case.find('failure') is not None or case.find('error') is not None or case.find('skipped') is not None for case in cases)
+          print('Android TV app selection and save test ran successfully')
+          PY
+      - name: Annotate failures
+        if: failure()
+        run: |
+          find stable/app/build/outputs/androidTest-results -name '*.xml' -print0 2>/dev/null | xargs -0 -r cat | tail -c 12000 | base64 -w0 | xargs -r -I@ echo '::error title=Android functional test::@'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable514-tv-reports
+          path: stable/app/build/reports/androidTests/
+          if-no-files-found: ignore

@@ -1,0 +1,78 @@
+package dev.warpscout.app
+
+import android.content.Intent
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ListView
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class TvAppSelectionTest {
+    @Test fun selectAndSaveFromRemote() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        val prefs = Prefs(ctx)
+        prefs.welcomePending = false
+        prefs.uiMode = Prefs.UI_ADVANCED
+        prefs.appsMode = Prefs.APPS_ONLY
+        prefs.appsSelected = emptySet()
+        prefs.tunnelPanelChosen = true
+        val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        inst.waitForIdleSync()
+        inst.runOnMainSync {
+            val show = activity.javaClass.getDeclaredMethod("showPage", Int::class.javaPrimitiveType)
+            show.isAccessible = true
+            show.invoke(activity, 2)
+        }
+        var list: ListView? = null
+        repeat(40) {
+            inst.runOnMainSync {
+                val host = activity.findViewById<View>(R.id.root).findViewWithTag<FrameLayout>("embeddedTunnelingHost")
+                val candidate = host?.findViewById<ListView>(R.id.appsList)
+                if (candidate != null && candidate.adapter != null && candidate.adapter.count > 0) list = candidate
+            }
+            if (list != null) return@repeat
+            SystemClock.sleep(250)
+        }
+        val apps = list ?: throw AssertionError("TV application list did not load")
+        var pkg = ""
+        inst.runOnMainSync {
+            val item = apps.adapter.getItem(0)
+            val getter = item.javaClass.getDeclaredMethod("getPkg")
+            getter.isAccessible = true
+            pkg = getter.invoke(item) as String
+            apps.requestFocus()
+            apps.setSelection(0)
+        }
+        inst.waitForIdleSync()
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+        inst.waitForIdleSync()
+        inst.runOnMainSync {
+            val row = apps.getChildAt(0) ?: throw AssertionError("Selected row is not visible")
+            assertTrue("D-pad center should toggle the row", row.findViewById<android.widget.CheckBox>(R.id.appCheck).isChecked)
+            val dirty = activity.javaClass.getDeclaredField("embeddedPanelDirty")
+            dirty.isAccessible = true
+            dirty.setBoolean(activity, true)
+            val refresh = activity.javaClass.getDeclaredMethod("refreshEmbeddedTunnelingPanel")
+            refresh.isAccessible = true
+            refresh.invoke(activity)
+            val host = activity.findViewById<View>(R.id.root).findViewWithTag<FrameLayout>("embeddedTunnelingHost")
+            assertSame("refresh must not discard an unsaved draft", apps, host.findViewById<ListView>(R.id.appsList))
+        }
+        // Save is reachable by remote; verify the click changes persisted selection.
+        val save = activity.findViewById<View>(R.id.appsSave)
+        inst.runOnMainSync { assertTrue("save must take D-pad focus", save.requestFocus()) }
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+        inst.waitForIdleSync()
+        assertTrue("selected TV app must be saved", pkg in prefs.appsSelected)
+        inst.runOnMainSync { activity.finish() }
+    }
+}
