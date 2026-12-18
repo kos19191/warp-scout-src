@@ -29,7 +29,10 @@ class TvAppSelectionTest {
             val show = activity.javaClass.getDeclaredMethod("showPage", Int::class.javaPrimitiveType)
             show.isAccessible = true
             show.invoke(activity, 2)
+            val root = activity.findViewById<View>(R.id.root)
+            root.findViewWithTag<View>("tunnelPanelHead").performClick()
         }
+        inst.waitForIdleSync()
         var list: ListView? = null
         repeat(40) {
             inst.runOnMainSync {
