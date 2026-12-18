@@ -14,15 +14,6 @@ jobs:
         with:
           ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
           path: stable
-      - name: Diagnose previous TV run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          text=$(gh run view 50312016821 --log-failed | cut -f3- | grep -Ei 'error|failed|failure|exception|not found|sdkmanager|unable|test.+failed' | tail -15 | cut -c1-240 | base64 -w0); echo "::notice title=TV diagnostic::$text"
-      - name: Available TV images
-        run: |
-          text=$(sdkmanager --list | grep -F 'android-tv' | head -20 | base64 -w0); echo "::notice title=TV images::$text"
       - name: Prepare exact stable sources and instrumentation tests
         run: |
           set -euo pipefail
@@ -44,7 +35,6 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - name: Compile Android tests
-        if: false
         working-directory: stable
         run: ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelDebug :app:assembleTunnelDebugAndroidTest
       - name: Enable KVM
@@ -53,17 +43,15 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Run functional tests
-        if: false
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: 15
         with:
-          api-level: 30
+          api-level: 28
           target: android-tv
-          arch: x86_64
+          arch: x86
           disable-animations: true
           script: cd stable && ./gradlew --no-daemon --max-workers=2 :app:connectedTunnelDebugAndroidTest
-      - name: Require large-font test
-        if: false
+      - name: Require Android TV test
         run: |
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as ET
