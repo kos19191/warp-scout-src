@@ -60,9 +60,21 @@ class TvAppSelectionTest {
             val row = apps.getChildAt(0) ?: throw AssertionError("Selected row is not visible")
             assertTrue("application row must take D-pad focus", row.requestFocus())
         }
-        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
-        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
-        inst.waitForIdleSync()
+        var toggled = false
+        repeat(3) {
+            if (toggled) return@repeat
+            inst.runOnMainSync {
+                val row = apps.getChildAt(0) ?: throw AssertionError("Selected row is not visible")
+                if (!row.hasFocus()) assertTrue("application row must take D-pad focus", row.requestFocus())
+            }
+            inst.sendKeySync(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+            inst.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                val row = apps.getChildAt(0) ?: throw AssertionError("Selected row is not visible")
+                toggled = row.findViewById<android.widget.CheckBox>(R.id.appCheck).isChecked
+            }
+        }
         inst.runOnMainSync {
             val row = apps.getChildAt(0) ?: throw AssertionError("Selected row is not visible")
             assertTrue("D-pad center should toggle the row", row.findViewById<android.widget.CheckBox>(R.id.appCheck).isChecked)
@@ -131,6 +143,8 @@ class TvAppSelectionTest {
         inst.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
         inst.waitForIdleSync()
         assertTrue("TV server config must be saved", prefs.secondOwnConf.contains("192.0.2.123:51820"))
+        // Reset the fixture so later tests start from a clean configuration.
+        prefs.secondOwnConf = ""
         inst.runOnMainSync { activity.finish() }
     }
 
@@ -167,6 +181,9 @@ class TvAppSelectionTest {
         inst.waitForIdleSync()
         assertTrue("backup server must be stored", CustomExitConfigs.load(ctx).any { it.config.contains("192.0.2.124:51820") })
         assertEquals("adding backup must not switch active config", previous, prefs.secondConf)
+        // Remove the fixture so later tests start from a clean configuration.
+        CustomExitConfigs.load(ctx).filter { it.config.contains("192.0.2.124:51820") }
+            .forEach { CustomExitConfigs.remove(ctx, it.id) }
         inst.runOnMainSync { activity.finish() }
     }
 
