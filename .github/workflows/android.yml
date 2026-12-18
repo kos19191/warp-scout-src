@@ -585,6 +585,14 @@ jobs:
       actions: read
     uses: ./.github/workflows/stable514-publish.yml
 
+  stable514_tv_publish:
+    name: "Publish verified Android TV revision"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable514-tv-publish'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/stable514-tv-publish.yml
+
   stable514_tv_upgrade:
     name: "Check Android TV revision upgrade"
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable514-tv-upgrade'
