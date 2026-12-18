@@ -90,13 +90,23 @@ class TvAppSelectionTest {
         val prefs = Prefs(ctx)
         prefs.welcomePending = false
         prefs.uiMode = Prefs.UI_ADVANCED
+        prefs.secondOwnConf = ""
         val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         inst.waitForIdleSync()
         inst.runOnMainSync {
-            val open = activity.javaClass.getDeclaredMethod("openSecondConfPicker")
-            open.isAccessible = true
-            open.invoke(activity)
+            val show = activity.javaClass.getDeclaredMethod("showPage", Int::class.javaPrimitiveType)
+            show.isAccessible = true
+            show.invoke(activity, 2)
+            activity.findViewById<View>(R.id.bypassSecondHead).performClick()
         }
+        inst.waitForIdleSync()
+        inst.runOnMainSync {
+            val button = activity.findViewById<View>(R.id.root).findViewWithTag<View>("btnSecondOwnProfile")
+            assertTrue("empty own profile must be available on TV", button.isEnabled)
+            assertTrue("own server must take remote focus", button.requestFocus())
+        }
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
         inst.waitForIdleSync()
         val field = activity.javaClass.getDeclaredField("tvConfigDialog").apply { isAccessible = true }
         val dialog = field.get(activity) as? androidx.appcompat.app.AlertDialog
