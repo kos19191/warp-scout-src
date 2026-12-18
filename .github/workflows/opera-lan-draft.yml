@@ -170,7 +170,7 @@ jobs:
           lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
           echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
           echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
-          echo "$pkg_line" | grep -q "versionCode='270'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='271'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
           echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-lan-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
           echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
           unzip -l "$APK" > /tmp/apk-contents.log
@@ -218,6 +218,15 @@ jobs:
             echo "**Отдельная черновая непубличная сборка** на базе \`v1.10.51.2-opera-draft\` (\`v265\`, \`opera.patch\` без изменений) + инкрементальный патч \`lan-proxy.patch\`."
             echo
             echo "_Предыдущий черновик \`v265\` (\`v1.10.51.2-opera-draft\`, ID \`485041217\`) не затронут._"
+            echo
+            echo "### Что добавлено в \`v271\` (\`opera512lan6\`)"
+            echo "- **Усиление прямого подключения Opera (без WARP, по логу \`v270\` на T2 LTE):**"
+            echo "  - **Исправлены неработающие \`nosni\`-профили со смещением \`+s\`:** в \`DpiDesync\` при отсутствии SNI (\`nosni\`) позиция \`hostPos == 0\`, поэтому \`--tlsrec 1+s\`, \`--disorder 3+s\` и \`--split 6+s\` молча пропускались (4 из первых 10 профилей \`v270\` были дубликатами). Для \`nosni\` добавлены реальные числовые смещения (\`--tlsrec 5\`, \`--disorder 1 --tlsrec 5\`, \`--disoob 1 --tlsrec 5\`, \`--disorder 1 --split 5 --disorder 12 --split 24 --tlsrec 5\`, \`--fake -1 --ttl 5 --tlsrec 5\`, \`--tlsminor 1 --tlsrec 5\`)."
+            echo "  - **15 разных DPI-механизмов в самом начале списка (вместо 10 дубликатов):** пользовательская стратегия DPI вынесена наверх; далее идут \`sni:max.ru\`, \`nosni+tlsrec5\`, \`disorder+tlsrec\` (3/3 сработавший на API), \`nosni+disorder5\`, \`fake5+max\` (\`--fake-sni max.ru\`), \`sni:max.ru+fake5\`, \`tlsrec+oob\`, \`nosni+disoob5\`, \`fake3+max\`, \`fake6+max\`, \`sni:max.ru+disorder\`, \`split+disorder\`, \`fake4+max\`, \`fake8\`, \`nosni+fake5\`. Профиль, прошедший TLS только на \`502\`-узле, больше не тратит одиночный залп. Таймаут адаптивный (\`3.2 с\` без фейка, \`4.0 с\` для \`fake\`), ранний выход поднят до \`15\` профилей (или \`12\` за \`22 с\`)."
+            echo "  - **Корректная запись \`tlsDead\`:** при раннем выходе (или \`≥12\` с учётом \`unsupported\`) IP с 100% \`timeout/tcp-drop\` гарантированно сохраняется в \`tlsDead\` (ключ сети получил суффикс \`|2\`, чтобы после обновления с \`v270\` живые IP один раз честно прошли все 15 новых приёмов). При заданном \`customSni\` на \`tlsDead\`-IP проверяется 9 профилей вместо 6."
+            echo "  - **Пропуск мёртвых \`HTTP 502\`-IP до TCP-проверки:** известные \`bad502\` исключаются до отправки SYN (в логе — \`; пропущено 502: N\`), \`reopenFreshEndpoints\` не возвращает их в очередь, а при ошибке \`502 [Via: 1.0 opera-vpn]\` обновление идёт через \`refreshOrConnect\` без лишней перерегистрации. Максимум 2 «канарейки» проверяются только если нет ни одного живого IP и ни одной ошибки TLS. Итоговое сообщение больше не скрывает реальную блокировку TLS за старым \`502\`."
+            echo "  - **Получение свежих \`AM\`/\`AS\` без лишнего логина и персистентный \`API-801\` cooldown:** \`fetchSession\` опрашивает запасные регионы прямо на том же keep-alive TLS-сокете (при одиночном запуске) или переносит cookies (\`exportCookies\`/\`importCookies\` — без повторного \`/v4/subscriber_login\`), логирует причины отказов (\`пусто\`, \`пауза(801)\`, \`нет(...)\`) и при отсутствии не-502 IP в другом регионе может запросить его отдельно. Пауза \`API-801\` (10 мин) сохраняется в \`opera-cache.json\` (\`cooldown801\`) и переживает перезапуск сервиса; \`OperaApi.connect\`/\`refreshOrConnect\` останавливаются на \`801\` без повторов; \`prewarm\` считает только не-502 прокси."
+            echo "  - **Таймаут и подсказка автономного режима:** сторожевой таймер \`Opera TCP\` увеличен с \`42 с\` до \`90 с\` (при ранней ошибке отмена по-прежнему мгновенная); в \`VpnTunnelController\` добавлена отдельная подсказка для \`Opera TCP\`/\`Opera VPN\`, а совпадение «ключ» ограничено границей слова (слово «подключения» больше не выдаёт «ключи не подошли»). Убран дублирующий лог \`назначено N прил.\` в основном режиме Opera."
             echo
             echo "### Что добавлено в \`v270\` (\`opera512lan5\`)"
             echo "- **Стабильность Opera VPN (по реальному журналу устройства):**"
@@ -270,7 +279,7 @@ jobs:
             echo
             echo "### Ограничения"
             echo "- Поддерживается **только TCP** (без UDP/QUIC)."
-            echo "- \`applicationId\` остаётся \`dev.warpscout.app.tunnel.opera\` — установка обновит существующий \`WilyScout Opera\` (\`v265\`–\`v269\`) на устройстве (рядом с обычным \`WilyScout\`). Чтобы вернуться к \`v265\`, установите APK из черновика \`485041217\` (после удаления \`v270\`)."
+            echo "- \`applicationId\` остаётся \`dev.warpscout.app.tunnel.opera\` — установка обновит существующий \`WilyScout Opera\` (\`v265\`–\`v270\`) на устройстве (рядом с обычным \`WilyScout\`). Чтобы вернуться к \`v265\`, установите APK из черновика \`485041217\` (после удаления \`v271\`)."
             echo
             echo "### Установка (рядом с обычным WilyScout)"
             echo "| Поле | Значение |"
@@ -278,7 +287,7 @@ jobs:
             echo "| Файл | \`$APK_NAME\` |"
             echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
             echo "| Название | \`WilyScout Opera\` |"
-            echo "| Версия | \`1.10.51.2-opera-lan-draft\` (\`versionCode 270\`) |"
+            echo "| Версия | \`1.10.51.2-opera-lan-draft\` (\`versionCode 271\`) |"
             echo "| minSdk / targetSdk | Android 8.0 (26) / 35 |"
             echo "| Размер | \`$SIZE\` байт |"
             echo "| SHA-256 | \`$SHA256\` |"
@@ -305,7 +314,7 @@ jobs:
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/$EXISTING_ID" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v270)" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v271)" \
               -F draft=true \
               -F body=@notes.md > /tmp/release.json
             for asset_name in "$APK_NAME" "SHA256SUMS.txt"; do
@@ -318,7 +327,7 @@ jobs:
             gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v270)" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v271)" \
               -F draft=true \
               -F body=@notes.md > /tmp/release.json
           fi
