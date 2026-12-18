@@ -96,14 +96,26 @@ static void on_progress(int done, int total,
     if (r && (r->verdict == WS_VERDICT_HANDSHAKE_OK ||
               r->verdict == WS_VERDICT_COOKIE_REPLY))
         g_st.scan_found++;
+    int found = g_st.scan_found;
     pthread_mutex_unlock(&g_st.mu);
-    if (r) {
+
+    if (!r) return;
+    /* В журнал попадают только ИНТЕРЕСНЫЕ результаты: живые точки,
+     * закрытые порты и ошибки. «Молчит» (99,9% пула) не пишем —
+     * иначе7000+ строк вытесняют из буфера диагностику скана
+     * (сеть/ключи/peer), которая печатается в начале. */
+    if (r->verdict == WS_VERDICT_HANDSHAKE_OK ||
+        r->verdict == WS_VERDICT_COOKIE_REPLY ||
+        r->verdict == WS_VERDICT_UDP_CLOSED ||
+        r->verdict == WS_VERDICT_ERROR) {
         if (r->rtt >= 0)
             wlog("  %s:%u → %s (%.0f мс)", r->ep.host, r->ep.port,
                  ws_verdict_name(r->verdict), r->rtt);
         else
             wlog("  %s:%u → %s", r->ep.host, r->ep.port,
                  ws_verdict_name(r->verdict));
+    } else if (done % 500 == 0 || done == total) {
+        wlog("  скан: %d/%d, живых: %d", done, total, found);
     }
 }
 
