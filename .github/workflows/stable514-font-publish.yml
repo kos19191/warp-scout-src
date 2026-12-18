@@ -1,0 +1,32 @@
+name: Publish verified font rebuild of 1.10.51.4
+on:
+  workflow_call:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  replace:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Replace release files after verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for run in 50286235002 50287118103 50287873710 50288766539; do
+            test "$(gh run view "$run" --json conclusion --jq .conclusion)" = success
+          done
+          mkdir -p previous next
+          gh release download v1.10.51.4 -p WilyScout-1.10.51.4.apk -p SHA256SUMS.txt -D previous
+          (cd previous && sha256sum -c SHA256SUMS.txt)
+          gh run download 50287873710 -n stable514-font-candidate -D next
+          (cd next && sha256sum -c SHA256SUMS.txt)
+          restore() {
+            echo 'Replacement failed; attempting to restore previous release assets' >&2
+            gh release upload v1.10.51.4 previous/WilyScout-1.10.51.4.apk previous/SHA256SUMS.txt --clobber || true
+          }
+          trap restore ERR
+          gh release upload v1.10.51.4 next/WilyScout-1.10.51.4.apk next/SHA256SUMS.txt --clobber
+          trap - ERR
+          echo "::notice title=Published APK SHA256::$(sha256sum next/WilyScout-1.10.51.4.apk | cut -d' ' -f1)"
