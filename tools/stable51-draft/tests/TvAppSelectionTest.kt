@@ -98,12 +98,29 @@ class TvAppSelectionTest {
             open.invoke(activity)
         }
         inst.waitForIdleSync()
-        val root = inst.uiAutomation.rootInActiveWindow ?: throw AssertionError("TV config dialog did not open")
-        fun containsEditor(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
-            if (node.className?.toString()?.contains("EditText") == true) return true
-            return (0 until node.childCount).any { node.getChild(it)?.let(::containsEditor) == true }
+        val field = activity.javaClass.getDeclaredField("tvConfigDialog").apply { isAccessible = true }
+        val dialog = field.get(activity) as? androidx.appcompat.app.AlertDialog
+            ?: throw AssertionError("TV config dialog did not open")
+        val config = """
+            [Interface]
+            PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            Address = 10.2.0.2/32
+            [Peer]
+            PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            AllowedIPs = 0.0.0.0/0
+            Endpoint = 192.0.2.123:51820
+        """.trimIndent()
+        inst.runOnMainSync {
+            val editor = dialog.window!!.decorView.findViewWithTag<android.widget.EditText>("tvServerConfigInput")
+                ?: throw AssertionError("TV config editor is missing")
+            editor.setText(config)
+            val save = dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
+            assertTrue("TV server save must take D-pad focus", save.requestFocus())
         }
-        assertTrue("TV config entry must be accessible", containsEditor(root))
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+        inst.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+        inst.waitForIdleSync()
+        assertTrue("TV server config must be saved", prefs.secondOwnConf.contains("192.0.2.123:51820"))
         inst.runOnMainSync { activity.finish() }
     }
 

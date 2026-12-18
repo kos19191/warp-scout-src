@@ -23,10 +23,10 @@ index 5abab68..459e40c 100644
          )
          val result = try {
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index bbe2181..5bde0f1 100644
+index 0a79411..fba64c4 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-@@ -3945,7 +3945,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3946,7 +3946,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          scanActivityText = getString(if (mode == Engine.SCAN_MOBILE) R.string.simple_act_mobile else R.string.simple_act_start)
          if (mode == Engine.SCAN_MOBILE) banner(getString(R.string.scan_mobile_started))
          updateSimple()
@@ -146,7 +146,7 @@ index 1a4902c..d8dd851 100644
          check("шум: «пошли и встали» без шума — сразу замерзающий", "none" in NoiseBook.frozen(plainFroze, net, now))
          expect("шум: замена «none» — «как Chrome» (с 1.10.40)", NoiseBook.replacement(plainFroze, net, "none", order, now), "chrome:apteka.ru")
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
-index 6260929..721a651 100644
+index 6260929..a55d3fd 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 @@ -116,6 +116,9 @@ data class TuningSpec(
@@ -177,7 +177,7 @@ index 6260929..721a651 100644
                  // Остановили во время быстрого старта — полный подбор не начинаем. Раньше он
                  // начинался именно здесь: быстрая проверка «не подтвердилась» (её прервали), и
                  // «Остановить подбор» запускало полный скан пула вместо остановки.
-@@ -316,11 +321,62 @@ class AutoTuner(
+@@ -316,11 +321,65 @@ class AutoTuner(
                  } else {
                      spec
                  }
@@ -211,7 +211,7 @@ index 6260929..721a651 100644
 +        val outcome = DeferredNoiseRetry.run(deferred, endpoints, now, { progress.isCancelled() }) { profile, endpoint, remaining ->
 +            // Extreme custom delays would outlive the retry budget while sleeping before a send.
 +            val delay = profile.awg.jmax.toLong().coerceAtLeast(0) * spec.net.junkPacketsBeforeHandshake.coerceAtLeast(0)
-+            if (delay > 1000L || remaining <= delay + 500) null else {
++            val recovered = if (delay > 1000L || remaining <= delay + 500) null else {
 +                val startedAt = now()
 +                val first = retryProber.probe(endpoint, account, peerPublic, profile.takeIf { !it.isEmpty },
 +                    dataProbe = true, askSite = spec.excludedSites.isNotEmpty(), timeoutBudgetMs = remaining - delay)
@@ -229,6 +229,9 @@ index 6260929..721a651 100644
 +                    }
 +                }
 +            }
++            progress.log("  перепроверка ${profile.name} · ${endpoint.render()}: " +
++                if (recovered != null) "данные устойчиво идут" else "подтверждения нет")
++            recovered
 +        }
 +        val line = "перепроверка отложенного шума: проверено ${outcome.checked} вариантов, устойчивые данные у ${outcome.successes.size}" +
 +            if (outcome.timedOut) " · достигнут лимит времени" else ""
