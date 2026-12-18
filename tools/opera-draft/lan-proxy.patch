@@ -12183,7 +12183,7 @@ index 0000000..e8330e8
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
-index 512f67a..0a499ae 100644
+index 512f67a..4990170 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/OperaChecks.kt
 @@ -56,6 +56,7 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
@@ -12430,7 +12430,7 @@ index 512f67a..0a499ae 100644
 +        val relay = OperaTcpRelay(
 +            tunOut = object : OutputStream() {
 +                override fun write(b: Int) {}
-+                override fun write(b: Int, off: Int, len: Int) { outQ.add(b.copyOfRange(off, off + len)) }
++                override fun write(b: ByteArray, off: Int, len: Int) { outQ.add(b.copyOfRange(off, off + len)) }
 +            },
 +            isReady = { true },
 +            openTunnel = { _, _, _ ->
