@@ -34,6 +34,8 @@ class TvAppSelectionTest {
         repeat(40) {
             inst.runOnMainSync {
                 val host = activity.findViewById<View>(R.id.root).findViewWithTag<FrameLayout>("embeddedTunnelingHost")
+                val systemApps = host?.findViewById<android.widget.CheckBox>(R.id.appsSystemCheck)
+                if (systemApps != null && !systemApps.isChecked) systemApps.isChecked = true
                 val candidate = host?.findViewById<ListView>(R.id.appsList)
                 if (candidate != null && candidate.adapter != null && candidate.adapter.count > 0) list = candidate
             }
