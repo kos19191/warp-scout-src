@@ -56,6 +56,10 @@ class TvAppSelectionTest {
             apps.setSelection(0)
         }
         inst.waitForIdleSync()
+        inst.runOnMainSync {
+            val row = apps.getChildAt(0) ?: throw AssertionError("Selected row is not visible")
+            assertTrue("application row must take D-pad focus", row.requestFocus())
+        }
         inst.sendKeySync(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
         inst.sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
         inst.waitForIdleSync()
