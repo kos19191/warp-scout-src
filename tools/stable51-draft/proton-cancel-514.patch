@@ -23,7 +23,7 @@ index 474f2ea..58400a2 100644
          // Бета задаётся betaChannel независимо от versionName. Ставится отдельным приложением рядом с
          // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index 759fffd..cb789eb 100644
+index 759fffd..b4369c1 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -387,6 +387,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -34,7 +34,18 @@ index 759fffd..cb789eb 100644
              if ((prefs.secondExitOn || prefs.primaryProton) && protonKeyLine() != null) {
                  runCatching { ProtonExpiryNotice.ensureScheduled(this, prefs.protonKeyExpires, prefs.protonKeyPublic) }
                      .onFailure { TunnelDebug.stage("Proton: напоминание о сроке не запланировано (${it.javaClass.simpleName})") }
-@@ -4301,6 +4302,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -814,10 +815,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             prefs.secondProtonConf = prefs.secondConf
+         } else {
+             prefs.secondOwnConf = prefs.secondConf
+-            if (prefs.secondConf.isNotBlank() && !ProtonFree.isProton(prefs.secondConf)) {
+-                runCatching { WgConf.toWarpConfig("Свой выход", prefs.secondConf) }.getOrNull()
+-                    ?.let { CustomExitConfigs.add(this, it.endpoint.render(), prefs.secondConf) }
+-            }
+         }
+         prefs.secondDomains = binding.editSecondDomains.text?.toString()?.trim().orEmpty()
+         prefs.pinnedEndpoint = binding.editServer.text?.toString()?.trim().orEmpty()
+@@ -4301,6 +4298,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      return@doAfterTextChanged
                  }
              }
@@ -45,7 +56,7 @@ index 759fffd..cb789eb 100644
              prefs.secondConf = raw
              if (prefs.secondProfile == 1) prefs.secondProtonConf = raw else prefs.secondOwnConf = raw
              refreshSecondProfileChoices()
-@@ -4333,6 +4338,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4333,6 +4334,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.btnSaveSecond.setOnClickListener {
              runSaveAction(binding.btnSaveSecond) { applyWithRoutes(getString(R.string.dirty_second_exit)) }
          }
@@ -53,7 +64,7 @@ index 759fffd..cb789eb 100644
          binding.btnSaveDpi.setOnClickListener {
              runSaveAction(binding.btnSaveDpi) { saveAndApply(getString(R.string.dirty_junk)) }
          }
-@@ -5054,6 +5060,63 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5054,6 +5056,66 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          if (target != null) banner(getString(R.string.pin_reset_to_best, pinnedLine, target))
      }
  
@@ -62,7 +73,8 @@ index 759fffd..cb789eb 100644
 +    private val secondDraftBackup by lazy { getSharedPreferences("second_exit_applied", MODE_PRIVATE) }
 +    private val secondDraftKeys = setOf(
 +        "secondExitOn", "secondConf", "secondOwnConf", "secondProtonConf", "secondProtonFixed",
-+        "secondProfile", "secondDomains", "secondSources", "secondViaWarp", "secondProtonCountry", "primaryProton", "primaryOwn"
++        "secondProfile", "secondDomains", "secondSources", "secondViaWarp", "secondProtonCountry", "primaryProton", "primaryOwn",
++        "secondCidrs", "secondRoutesAt", "secondRoutesNote", "secondBuiltSig", "secondRules"
 +    )
 +
 +    private fun copySecondValues(source: android.content.SharedPreferences, dest: android.content.SharedPreferences) {
@@ -106,6 +118,8 @@ index 759fffd..cb789eb 100644
 +            refreshRoutesState()
 +            updateSecondState()
 +            ServiceSettingsStore.syncFromPrefs(this)
++            // The check button may already have reloaded the live routing table.
++            if (tunnel.supported && tunnel.isUp) tunnel.reloadSecondRoutes()
 +            dirtyLater?.let { tunnelHandler.removeCallbacks(it) }
 +            dirtyLater = null
 +        } finally {
@@ -117,7 +131,7 @@ index 759fffd..cb789eb 100644
      // ------------------------------------------------ второй выход (с 1.10.31: сайты — сами)
  
      // ------------------------------------------------ Proton VPN Free: автопоиск сервера (с 1.10.31)
-@@ -5078,6 +5141,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5078,6 +5140,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  val code = secondCountryCodes.getOrNull(position) ?: return
                  if (code == prefs.secondProtonCountry) return
                  prefs.secondProtonCountry = code
@@ -125,7 +139,7 @@ index 759fffd..cb789eb 100644
                  TunnelDebug.stage("второй выход: страна — " + code.ifEmpty { "любая, ближние первыми" })
                  updateSecondState()
                  markSettingsDirty(getString(R.string.dirty_second_exit))
-@@ -5089,7 +5153,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5089,7 +5152,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
  
      /** «Proton VPN Free: сервер выбирается сам…» и на каком сервере второй выход сейчас. */
      private fun renderSecondProton(up: Boolean, snap: TunnelStatus?) {
@@ -134,10 +148,11 @@ index 759fffd..cb789eb 100644
          binding.panelSecondProton.visibility = if (proton) View.VISIBLE else View.GONE
          if (!proton) return
          val servers = SecondProton.servers(this)
-@@ -7155,6 +7219,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7155,6 +7218,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       */
      private fun saveAndApply(why: String, upText: String? = null, downText: String? = null) {
          persistUi()
++        ensureCurrentOwnExitSaved()
 +        saveSecondBaseline()
          // Сервис (процесс туннеля) читает общий снимок настроек: при переподключении по сети он
          // должен взять новые маршруты, даже если туннель сейчас выключен и подключения отсюда нет.
@@ -151,7 +166,7 @@ index 759fffd..cb789eb 100644
          refreshSecondProfileChoices()
          if (!binding.switchSecondExit.isChecked) binding.switchSecondExit.isChecked = true
          runCatching { setupSecondCountry() }
-@@ -9340,6 +9407,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9340,10 +9407,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          if (!proton) prefs.primaryProton = false
          prefs.secondProfile = if (proton) 1 else 0
          if (proton) {
@@ -159,6 +174,10 @@ index 759fffd..cb789eb 100644
              prefs.secondProtonConf = text
          } else {
              prefs.secondOwnConf = text
+-            CustomExitConfigs.add(this, server.endpoint.render(), text)
+         }
+         binding.editSecondConf.setText(text)
+         refreshSecondProfileChoices()
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 index 5680ff4..f6ebec8 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
