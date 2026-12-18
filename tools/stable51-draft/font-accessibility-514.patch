@@ -22,10 +22,10 @@ index 58400a2..03330cc 100644
          // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
 diff --git a/app/src/main/kotlin/dev/warpscout/app/LargeFontLayout.kt b/app/src/main/kotlin/dev/warpscout/app/LargeFontLayout.kt
 new file mode 100644
-index 0000000..6383c93
+index 0000000..24c48a8
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/LargeFontLayout.kt
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,87 @@
 +package dev.warpscout.app
 +
 +import android.content.Context
@@ -45,6 +45,10 @@ index 0000000..6383c93
 +        if (!enabled(root.context)) return
 +        makeNavigationScrollable(nav)
 +        reflow(root, nav)
++    }
++
++    fun adaptContent(root: View) {
++        if (enabled(root.context)) reflow(root, null)
 +    }
 +
 +    private fun makeNavigationScrollable(nav: LinearLayout) {
@@ -72,7 +76,7 @@ index 0000000..6383c93
 +        }
 +    }
 +
-+    private fun reflow(view: View, nav: LinearLayout) {
++    private fun reflow(view: View, nav: LinearLayout?) {
 +        if (view === nav) return
 +        if (view is LinearLayout && view.orientation == LinearLayout.HORIZONTAL && view.childCount >= 2) {
 +            val children = (0 until view.childCount).map { view.getChildAt(it) }
@@ -110,7 +114,7 @@ index 0000000..6383c93
 +    private fun dp(view: View, value: Int): Int = (value * view.resources.displayMetrics.density + .5f).toInt()
 +}
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index b4369c1..55922be 100644
+index b4369c1..68deac4 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -438,6 +438,30 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -144,6 +148,54 @@ index b4369c1..55922be 100644
              shown = this
              // Отметка «экран достроен» (beta4-10.22): если процесс умирает без исключения, по журналу
              // видно, что запуск дошёл до конца и дело не в построении интерфейса.
+@@ -8812,6 +8836,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             )
+         }
+         fill()
++        LargeFontLayout.adaptContent(sheet.root)
+         dialog.setContentView(sheet.root)
+         configureStandardBottomSheet(dialog)
+         dialog.setOnDismissListener { updateSimple() }
+@@ -10333,6 +10358,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             host.removeAllViews()
+             val sheet = dev.warpscout.app.databinding.SheetAppsBinding.inflate(layoutInflater, host, false)
+             host.addView(sheet.root)
++            LargeFontLayout.adaptContent(sheet.root)
+             bindTunnelingPanel(
+                 sheet = sheet,
+                 embedded = true,
+@@ -11068,6 +11094,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             // Окно не закрываем после сохранения: «✓ Сохранено» остаётся на кнопке (beta4-10.3).
+             onSaved = null,
+         )
++        LargeFontLayout.adaptContent(sheet.root)
+         dialog.setContentView(sheet.root)
+         runCatching { configureStandardBottomSheet(dialog) }
+             .onFailure { t -> TunnelDebug.error("шторка «Туннелирование»: не раскрылась целиком — " + SafeMode.describe(t)) }
+diff --git a/app/src/main/kotlin/dev/warpscout/app/RouteScreen.kt b/app/src/main/kotlin/dev/warpscout/app/RouteScreen.kt
+index cb89029..3fa86ac 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/RouteScreen.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/RouteScreen.kt
+@@ -67,6 +67,7 @@ class RouteScreen(
+         val v = ScreenRouteBinding.inflate(LayoutInflater.from(d.context))
+         dialog = d
+         views = v
++        LargeFontLayout.adaptContent(v.root)
+         d.setContentView(v.root)
+         d.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+         d.onBackPressedDispatcher.addCallback(object : OnBackPressedCallback(true) {
+diff --git a/app/src/main/kotlin/dev/warpscout/app/WelcomeScreens.kt b/app/src/main/kotlin/dev/warpscout/app/WelcomeScreens.kt
+index 0500704..6e0d531 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/WelcomeScreens.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/WelcomeScreens.kt
+@@ -98,6 +98,7 @@ class WelcomeScreens(
+         val v = DialogWelcomeBinding.inflate(LayoutInflater.from(d.context))
+         dialog = d
+         views = v
++        LargeFontLayout.adaptContent(v.root)
+         d.setContentView(v.root)
+         d.setCancelable(false)
+         d.setCanceledOnTouchOutside(false)
 diff --git a/app/src/main/res/layout/screen_route.xml b/app/src/main/res/layout/screen_route.xml
 index 22b543a..9c004ac 100644
 --- a/app/src/main/res/layout/screen_route.xml

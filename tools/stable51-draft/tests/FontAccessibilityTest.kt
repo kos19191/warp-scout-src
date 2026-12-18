@@ -20,6 +20,24 @@ class FontAccessibilityTest {
         SystemClock.sleep(2500)
     }
 
+    @Test fun normalFontKeepsNormalNavigation() {
+        val ctx = inst.targetContext
+        try {
+            scale("1.0")
+            val prefs = Prefs(ctx)
+            prefs.uiMode = Prefs.UI_ADVANCED
+            prefs.welcomePending = false
+            val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertFalse("normal font should retain original navigation", activity.findViewById<LinearLayout>(R.id.navBar).parent is HorizontalScrollView)
+            }
+            activity.finish()
+        } finally {
+            scale("1.0")
+        }
+    }
+
     @Test fun largeTextNavigationAndButtons() {
         val ctx = inst.targetContext
         try {
@@ -47,6 +65,11 @@ class FontAccessibilityTest {
                 assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.pageLog).visibility)
                 val card = activity.findViewById<View>(R.id.simpleCardTunnel)
                 assertEquals(LinearLayout.VERTICAL, (card.parent as LinearLayout).orientation)
+                val save = activity.findViewById<View>(R.id.btnSaveSecond)
+                assertEquals("second-exit actions stack", LinearLayout.VERTICAL, (save.parent as LinearLayout).orientation)
+                val route = dev.warpscout.app.databinding.ScreenRouteBinding.inflate(activity.layoutInflater)
+                LargeFontLayout.adaptContent(route.root)
+                assertEquals("route button grows with text", android.view.ViewGroup.LayoutParams.WRAP_CONTENT, route.routeScan.layoutParams.height)
             }
             activity.finish()
         } finally {
