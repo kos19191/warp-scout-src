@@ -1,0 +1,160 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 58400a2..03330cc 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,7 +16,7 @@ android {
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 272
++        versionCode = 273
+         versionName = "1.10.51.4"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+@@ -28,7 +28,7 @@ android {
+         buildConfigField(
+             "String",
+             "BUILD_REV",
+-            "\"" + ("stable514proton") + "\""
++            "\"" + ("stable514font") + "\""
+         )
+         // Бета задаётся betaChannel независимо от versionName. Ставится отдельным приложением рядом с
+         // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
+diff --git a/app/src/main/kotlin/dev/warpscout/app/LargeFontLayout.kt b/app/src/main/kotlin/dev/warpscout/app/LargeFontLayout.kt
+new file mode 100644
+index 0000000..6383c93
+--- /dev/null
++++ b/app/src/main/kotlin/dev/warpscout/app/LargeFontLayout.kt
+@@ -0,0 +1,83 @@
++package dev.warpscout.app
++
++import android.content.Context
++import android.view.View
++import android.view.ViewGroup
++import android.widget.HorizontalScrollView
++import android.widget.LinearLayout
++import androidx.core.widget.TextViewCompat
++import com.google.android.material.button.MaterialButton
++
++/** Reflow controls at large system font sizes without reducing the user's chosen font size. */
++object LargeFontLayout {
++    private const val THRESHOLD = 1.3f
++    fun enabled(context: Context): Boolean = context.resources.configuration.fontScale >= THRESHOLD
++
++    fun apply(root: View, nav: LinearLayout) {
++        if (!enabled(root.context)) return
++        makeNavigationScrollable(nav)
++        reflow(root, nav)
++    }
++
++    private fun makeNavigationScrollable(nav: LinearLayout) {
++        val parent = nav.parent as? ViewGroup ?: return
++        if (parent is HorizontalScrollView) return
++        val index = parent.indexOfChild(nav)
++        val original = nav.layoutParams
++        parent.removeView(nav)
++        val scroll = HorizontalScrollView(nav.context).apply {
++            isFillViewport = false
++            isHorizontalScrollBarEnabled = true
++            addView(nav, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
++        }
++        parent.addView(scroll, index, original)
++        for (i in 0 until nav.childCount) {
++            val button = nav.getChildAt(i) as? MaterialButton ?: continue
++            (button.layoutParams as? LinearLayout.LayoutParams)?.let {
++                it.width = ViewGroup.LayoutParams.WRAP_CONTENT
++                it.height = ViewGroup.LayoutParams.WRAP_CONTENT
++                it.weight = 0f
++                button.layoutParams = it
++            }
++            button.setPaddingRelative(dp(button, 12), button.paddingTop, dp(button, 12), button.paddingBottom)
++            expandButton(button)
++        }
++    }
++
++    private fun reflow(view: View, nav: LinearLayout) {
++        if (view === nav) return
++        if (view is LinearLayout && view.orientation == LinearLayout.HORIZONTAL && view.childCount >= 2) {
++            val children = (0 until view.childCount).map { view.getChildAt(it) }
++            // Only groups entirely made of buttons: don't disturb inputs, maps or icon/text rows.
++            if (children.all { it is MaterialButton }) {
++                view.orientation = LinearLayout.VERTICAL
++                children.forEach { child ->
++                    (child.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
++                        lp.width = ViewGroup.LayoutParams.MATCH_PARENT
++                        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
++                        lp.weight = 0f
++                        lp.marginStart = 0
++                        child.layoutParams = lp
++                    }
++                }
++            }
++        }
++        if (view is MaterialButton) expandButton(view)
++        if (view is ViewGroup) for (i in 0 until view.childCount) reflow(view.getChildAt(i), nav)
++    }
++
++    private fun expandButton(button: MaterialButton) {
++        TextViewCompat.setAutoSizeTextTypeWithDefaults(button, TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE)
++        button.setSingleLine(false)
++        button.maxLines = Int.MAX_VALUE
++        button.ellipsize = null
++        // Most button dimensions are fixed dp; preserve the touch target as a minimum instead.
++        val lp = button.layoutParams
++        if (lp != null && lp.height > 0) {
++            button.minHeight = maxOf(button.minHeight, lp.height)
++            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
++            button.layoutParams = lp
++        }
++    }
++    private fun dp(view: View, value: Int): Int = (value * view.resources.displayMetrics.density + .5f).toInt()
++}
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index b4369c1..55922be 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -438,6 +438,30 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 TunnelDebug.error("оформление «Премиум» не настроилось: " + SafeMode.describe(t))
+             }
+             applyUiMode()
++            if (LargeFontLayout.enabled(this)) {
++                LargeFontLayout.apply(binding.root, binding.navBar)
++                // The two compact cards are side by side at normal font sizes.
++                val cards = binding.simple.simpleCardTunnel.parent as? LinearLayout
++                if (cards != null) {
++                    cards.orientation = LinearLayout.VERTICAL
++                    listOf(binding.simple.simpleCardTunnel, binding.simple.simpleCardBackup).forEach { card ->
++                        (card.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
++                            lp.width = LinearLayout.LayoutParams.MATCH_PARENT
++                            lp.height = LinearLayout.LayoutParams.WRAP_CONTENT
++                            lp.weight = 0f
++                            lp.marginStart = 0
++                            lp.marginEnd = 0
++                            card.layoutParams = lp
++                        }
++                    }
++                }
++                listOf(binding.simple.simpleRouteLine1, binding.simple.simpleTunnelTitle,
++                    binding.simple.simpleTunnelValue, binding.simple.simpleBackupTitle,
++                    binding.simple.simpleBackupValue).forEach { text ->
++                    text.maxLines = Int.MAX_VALUE
++                    text.ellipsize = null
++                }
++            }
+             shown = this
+             // Отметка «экран достроен» (beta4-10.22): если процесс умирает без исключения, по журналу
+             // видно, что запуск дошёл до конца и дело не в построении интерфейса.
+diff --git a/app/src/main/res/layout/screen_route.xml b/app/src/main/res/layout/screen_route.xml
+index 22b543a..9c004ac 100644
+--- a/app/src/main/res/layout/screen_route.xml
++++ b/app/src/main/res/layout/screen_route.xml
+@@ -15,7 +15,8 @@
+ 
+     <LinearLayout
+         android:layout_width="match_parent"
+-        android:layout_height="56dp"
++        android:layout_height="wrap_content"
++        android:minHeight="56dp"
+         android:gravity="center_vertical"
+         android:orientation="horizontal"
+         android:paddingStart="4dp"
