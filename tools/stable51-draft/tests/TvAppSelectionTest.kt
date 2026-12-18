@@ -84,4 +84,27 @@ class TvAppSelectionTest {
         assertTrue("selected TV app must be saved", pkg in prefs.appsSelected)
         inst.runOnMainSync { activity.finish() }
     }
+    @Test fun tvOwnServerOpensEditor() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        val prefs = Prefs(ctx)
+        prefs.welcomePending = false
+        prefs.uiMode = Prefs.UI_ADVANCED
+        val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        inst.waitForIdleSync()
+        inst.runOnMainSync {
+            val open = activity.javaClass.getDeclaredMethod("openSecondConfPicker")
+            open.isAccessible = true
+            open.invoke(activity)
+        }
+        inst.waitForIdleSync()
+        val root = inst.uiAutomation.rootInActiveWindow ?: throw AssertionError("TV config dialog did not open")
+        fun containsEditor(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+            if (node.className?.toString()?.contains("EditText") == true) return true
+            return (0 until node.childCount).any { node.getChild(it)?.let(::containsEditor) == true }
+        }
+        assertTrue("TV config entry must be accessible", containsEditor(root))
+        inst.runOnMainSync { activity.finish() }
+    }
+
 }

@@ -608,6 +608,13 @@ jobs:
       contents: read
     uses: ./.github/workflows/stable514-tv-build.yml
 
+  stable514_tv_config_test:
+    name: "Test TV server editor"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable514-tv-config-test'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/stable514-tv-config-test.yml
+
   stable514_tv_test:
     name: "Test app selection on Android TV"
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases == 'stable514-tv-test'
@@ -924,7 +931,7 @@ jobs:
   # а беты/вспомогательные сборки публикует как prerelease. Автоудаление релизов отключено выше.
   restore:
     name: "Восстановление релизов из исходных CI-артефактов"
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft' && github.event.inputs.restore_releases != 'android7-test' && github.event.inputs.restore_releases != 'stable-release-test' && github.event.inputs.restore_releases != 'android7-upload' && github.event.inputs.restore_releases != 'stable512-system-language' && github.event.inputs.restore_releases != 'opera-connectivity' && github.event.inputs.restore_releases != 'stable513-nodes' && github.event.inputs.restore_releases != 'stable513-update' && github.event.inputs.restore_releases != 'stable514-proton' && github.event.inputs.restore_releases != 'stable514-test' && github.event.inputs.restore_releases != 'stable514-functional' && github.event.inputs.restore_releases != 'stable514-publish' && github.event.inputs.restore_releases != 'stable514-font-test' && github.event.inputs.restore_releases != 'stable514-font-build' && github.event.inputs.restore_releases != 'stable514-font-upgrade' && github.event.inputs.restore_releases != 'stable514-font-publish' && github.event.inputs.restore_releases != 'stable514-tv-test' && github.event.inputs.restore_releases != 'stable514-tv-build' && github.event.inputs.restore_releases != 'stable514-tv-upgrade' && github.event.inputs.restore_releases != 'stable514-tv-publish'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.restore_releases != '' && github.event.inputs.restore_releases != 'stable512-draft' && github.event.inputs.restore_releases != 'stable512-transfer' && github.event.inputs.restore_releases != 'stable512-checksum' && github.event.inputs.restore_releases != 'stable512-publish' && github.event.inputs.restore_releases != 'stable512-english' && github.event.inputs.restore_releases != 'android7-draft' && github.event.inputs.restore_releases != 'android7-test' && github.event.inputs.restore_releases != 'stable-release-test' && github.event.inputs.restore_releases != 'android7-upload' && github.event.inputs.restore_releases != 'stable512-system-language' && github.event.inputs.restore_releases != 'opera-connectivity' && github.event.inputs.restore_releases != 'stable513-nodes' && github.event.inputs.restore_releases != 'stable513-update' && github.event.inputs.restore_releases != 'stable514-proton' && github.event.inputs.restore_releases != 'stable514-test' && github.event.inputs.restore_releases != 'stable514-functional' && github.event.inputs.restore_releases != 'stable514-publish' && github.event.inputs.restore_releases != 'stable514-font-test' && github.event.inputs.restore_releases != 'stable514-font-build' && github.event.inputs.restore_releases != 'stable514-font-upgrade' && github.event.inputs.restore_releases != 'stable514-font-publish' && github.event.inputs.restore_releases != 'stable514-tv-config-test' && github.event.inputs.restore_releases != 'stable514-tv-test' && github.event.inputs.restore_releases != 'stable514-tv-build' && github.event.inputs.restore_releases != 'stable514-tv-upgrade' && github.event.inputs.restore_releases != 'stable514-tv-publish'
     runs-on: ubuntu-latest
     permissions:
       contents: write
