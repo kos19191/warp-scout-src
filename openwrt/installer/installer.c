@@ -637,7 +637,7 @@ int main(void)
              "  apk add luci-lua-runtime >/dev/null 2>&1 || { echo WS_RUNTIME=0; exit 6; }\n"
              "else\n"
              "  (opkg update >/dev/null 2>&1 && opkg install luci-lua-runtime >/dev/null 2>&1) || { echo WS_RUNTIME=0; exit 6; }\n"
-             "fi\n",
+             "fi\n"
              /* LuCI: сброс кеша меню + перезапуск веб-сервера */
              "rm -f /tmp/luci-indexcache* 2>/dev/null || true\n"
              "rm -rf /tmp/luci-modulecache 2>/dev/null || true\n"
