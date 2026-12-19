@@ -631,14 +631,13 @@ int main(void)
              "  opkg update\n"
              "  opkg install --force-reinstall \"/tmp/$N\"\n"
              "fi\n"
-             /* пункт меню LuCI требует luci-lua-runtime (ошибка не фатальна) */
+             /* пункт меню LuCI требует luci-lua-runtime — обязательно;
+              * при неудаче exit6 (никаких ручных команд после установщика) */
              "if command -v apk >/dev/null 2>&1; then\n"
-             "  apk add luci-lua-runtime >/dev/null 2>&1 || \\\n"
-             "    echo 'ВНИМАНИЕ: luci-lua-runtime не установился - пункт меню LuCI не появится, поставьте его в разделе Software.'\n"
+             "  apk add luci-lua-runtime >/dev/null 2>&1 || { echo WS_RUNTIME=0; exit 6; }\n"
              "else\n"
-             "  (opkg update >/dev/null 2>&1 && opkg install luci-lua-runtime >/dev/null 2>&1) || \\\n"
-             "    echo 'ВНИМАНИЕ: luci-lua-runtime не установился - пункт меню LuCI не появится, поставьте его в разделе Software.'\n"
-             "fi\n"
+             "  (opkg update >/dev/null 2>&1 && opkg install luci-lua-runtime >/dev/null 2>&1) || { echo WS_RUNTIME=0; exit 6; }\n"
+             "fi\n",
              /* LuCI: сброс кеша меню + перезапуск веб-сервера */
              "rm -f /tmp/luci-indexcache* 2>/dev/null || true\n"
              "rm -rf /tmp/luci-modulecache 2>/dev/null || true\n"
@@ -657,8 +656,10 @@ int main(void)
              "  echo WS_FAIL=1\n"
              "  exit 4\n"
              "fi\n"
-             /* маркер свежего контроллера: если его нет — пакет не заменился */
-             "if grep -q os.getenv /usr/lib/lua/luci/controller/wilyscout.lua 2>/dev/null; then\n"
+             /* маркеры свежего пакета: контроллер + view + шаблонный рантайм */
+             "if grep -q os.getenv /usr/lib/lua/luci/controller/wilyscout.lua 2>/dev/null && "
+             "test -f /usr/lib/lua/luci/view/wilyscout/index.htm && "
+             "test -f /usr/lib/lua/luci/template.lua; then\n"
              "  echo WS_OK=1\n"
              "else\n"
              "  echo WS_STALE=1\n"
@@ -694,6 +695,15 @@ int main(void)
             printf("  ssh root@%s \"apk del wilyscout\"\n", g_ip);
         else
             printf("  ssh root@%s \"opkg remove wilyscout\"\n", g_ip);
+        wait_key();
+        return 1;
+    }
+    if (icode == 6) {
+        red();
+        printf("Роутер не смог поставить luci-lua-runtime — без него пункт\n");
+        printf("меню LuCI не появится. Проверьте интернет роутера\n");
+        printf("(Software → Update lists) и запустите установщик ещё раз.\n");
+        reset();
         wait_key();
         return 1;
     }

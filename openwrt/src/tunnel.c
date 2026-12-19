@@ -241,7 +241,31 @@ int ws_tunnel_up(const char *endpoint, const ws_account_t *acc,
         }
     }
 
-    /* 6. маршруты полного туннеля (default не трогаем) */
+    /* 6. триггер инициации: пакет в очередь ядра wg (ping -I в обход
+     * маршрутов — трафик ещё НЕ перехвачен, системный путь цел) */
+    if (!dry()) {
+        char *pr[] = { "ping", "-c", "1", "-W", "2", "-I", (char *)ifn,
+                       "1.1.1.1", NULL };
+        char sink[64];
+        ws_run(pr, sink, sizeof sink, 4);
+    }
+
+    snprintf(g_endpoint, sizeof g_endpoint, "%s", ep_ip);
+    g_have_if = 1;
+    wlog("wg поднят: %s dev %s (трафик пока не перехвачен — ждём handshake)",
+         ep_ip, ifn);
+    return 0;
+}
+
+/* Активация ПОСЛЕ успешного handshake: маршруты полного туннеля и DNS.
+ * Раньше это применяалось внутри ws_tunnel_up: при неудачном handshake
+ * роутер оставался с мёртвым warp0 — DNS умирал, скан шёл в чёрную дыру
+ * («живых:0» у всех точек). */
+void ws_tunnel_activate(void)
+{
+    const char *ifn = ifname();
+
+    /* маршруты полного туннеля (default не трогаем) */
     {
         char *r1[] = { "ip", "route", "replace", "0.0.0.0/1", "dev",
                        (char *)ifn, NULL };
@@ -259,7 +283,7 @@ int ws_tunnel_up(const char *endpoint, const ws_account_t *acc,
         }
     }
 
-    /* 7. DNS через туннель: dnsmasq → наш resolver */
+    /* DNS через туннель: dnsmasq → наш resolver */
     {
         const char *dns = ws_cfg_get("dns", "");
         if (dns[0] && !dry()) {
@@ -287,10 +311,7 @@ int ws_tunnel_up(const char *endpoint, const ws_account_t *acc,
         }
     }
 
-    snprintf(g_endpoint, sizeof g_endpoint, "%s", ep_ip);
-    g_have_if = 1;
-    wlog("туннель применён: %s dev %s", ep_ip, ifn);
-    return 0;
+    wlog("туннель активирован: маршруты+DNS через %s", ifn);
 }
 
 int ws_tunnel_down(void)

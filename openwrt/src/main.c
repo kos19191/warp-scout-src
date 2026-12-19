@@ -235,8 +235,12 @@ static void do_scan(void)
     g_st.scan_done = 0;
     g_st.scan_found = 0;
     g_st.st = WS_ST_SCANNING;
+    int tunnel_up = g_st.applied;
     snprintf(g_st.detail, sizeof g_st.detail, "подбор точек…");
     pthread_mutex_unlock(&g_st.mu);
+    if (tunnel_up)
+        wlog("внимание: туннель активен — скан идёт по его маршрутам, "
+             "при живых:0 отключите туннель и повторите");
 
     ws_endpoint_t *eps = NULL;
     int n = 0;
@@ -309,8 +313,10 @@ static int try_endpoint(const ws_account_t *acc, const char *epstr)
     wlog("ждём handshake (до 15 с)…");
     if (ws_tunnel_wait_handshake(15) != 0) {
         wlog("handshake не пришёл — пробуем следующую точку");
+        ws_tunnel_down(); /* не оставляем полутуннель: маршруты/DNS ещё не применялись */
         return -1;
     }
+    ws_tunnel_activate(); /* handshake есть — теперь перехватываем трафик */
     return 0;
 }
 
@@ -388,6 +394,7 @@ static void do_connect(void)
 
     /* все пробованные молчат — сбрасываем кандидатов, чтобы следующая
      * попытка после паузы сделала свежий скан */
+    ws_tunnel_down(); /* страховка: сеть должна быть чистой для скана */
     ws_cfg_set("last_endpoint", "");
     ws_cfg_save();
     pthread_mutex_lock(&g_st.mu);
