@@ -50,10 +50,29 @@ index 459e40c..194dbf5 100644
              val savedAt = System.currentTimeMillis()
              val entries = picked.mapNotNull { cand ->
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fba64c4..31c0131 100644
+index fba64c4..c273274 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-@@ -1164,7 +1164,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -983,6 +983,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                     dev.warpscout.core.net.TelegramMedia.SLOW -> getString(R.string.app_auto_status_slow)
+                     dev.warpscout.core.net.TelegramMedia.STALL,
+                     dev.warpscout.core.net.TelegramMedia.FAIL -> getString(R.string.app_auto_status_failed)
++                    dev.warpscout.core.net.TelegramMedia.NO_MEDIA,
++                    dev.warpscout.core.net.TelegramMedia.NO_ANSWER -> getString(R.string.app_auto_status_unverified)
+                     else -> getString(R.string.app_auto_check_pending)
+                 }
+                 view.text = getString(R.string.app_auto_current, route, result)
+@@ -990,6 +992,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                     !recent -> android.R.color.darker_gray
+                     s?.tgMedia == dev.warpscout.core.net.TelegramMedia.OK -> android.R.color.holo_green_dark
+                     s?.tgMedia == dev.warpscout.core.net.TelegramMedia.SLOW -> android.R.color.holo_orange_dark
++                    // Нет данных и нет ответа — не «не работает», а «не проверено» (нейтральный цвет).
++                    s?.tgMedia == dev.warpscout.core.net.TelegramMedia.NO_MEDIA ||
++                        s?.tgMedia == dev.warpscout.core.net.TelegramMedia.NO_ANSWER -> android.R.color.darker_gray
+                     else -> android.R.color.holo_red_dark
+                 }))
+                 return@forEach
+@@ -1164,7 +1169,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.junkBox.removeAllViews()
          junkChecks.clear()
          val enabled = prefs.enabledJunk
@@ -65,7 +84,7 @@ index fba64c4..31c0131 100644
              val row = LinearLayout(this).apply {
                  orientation = LinearLayout.HORIZONTAL
                  gravity = android.view.Gravity.CENTER_VERTICAL
-@@ -1176,6 +1180,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1176,6 +1185,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  isChecked = profile.name in enabled
                  layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
              }
@@ -83,7 +102,7 @@ index fba64c4..31c0131 100644
              val remove = com.google.android.material.button.MaterialButton(
                  this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
              ).apply {
-@@ -1185,10 +1200,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1185,10 +1205,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  setOnClickListener {
                      android.app.AlertDialog.Builder(this@MainActivity)
                          .setTitle("Удалить профиль шума?")
@@ -100,7 +119,7 @@ index fba64c4..31c0131 100644
                              buildJunkChecks()
                              markSettingsDirty("список шумов изменён")
                          }
-@@ -1197,6 +1216,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1197,6 +1221,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
              junkChecks += box
              row.addView(box)
@@ -108,7 +127,7 @@ index fba64c4..31c0131 100644
              row.addView(remove)
              binding.junkBox.addView(row)
          }
-@@ -1206,6 +1226,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1206,6 +1231,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              text = "＋ Добавить свой шум (SNI)"
              setOnClickListener { addCustomNoiseDialog() }
          })
@@ -122,7 +141,7 @@ index fba64c4..31c0131 100644
          binding.junkBox.addView(com.google.android.material.button.MaterialButton(
              this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
          ).apply {
-@@ -1247,6 +1274,105 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1247,6 +1279,105 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
      }
  
@@ -228,7 +247,7 @@ index fba64c4..31c0131 100644
      /** Отметки «Что проверять»: код сервиса → его галочка (см. buildResourceList). */
      private val availBoxes = ArrayList<Pair<String, MaterialCheckBox>>()
  
-@@ -3837,6 +3963,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3837,6 +3968,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
           * подряд (журнал 10.12 14:25: «остановлен человеком» ×4 — и ни строки о перезапусках).
           */
          source: String = "кнопка «Подобрать»",
@@ -240,7 +259,7 @@ index fba64c4..31c0131 100644
      ) {
          if (connecting) {
              banner(getString(R.string.scan_busy_connecting))
-@@ -3859,7 +3990,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3859,7 +3995,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              )
              if (foreignVpn != null) {
                  warnForeignVpn(foreignVpn) {
@@ -249,7 +268,7 @@ index fba64c4..31c0131 100644
                  }
                  return
              }
-@@ -3867,7 +3998,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3867,7 +4003,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Разрешение запрашиваем до отключения текущего туннеля и до запуска сетевых проб.
          // После ответа Android автоматически продолжаем именно тот поиск, который попросил человек.
          if (requestVpnPermission && tunnel.supported && !tunnel.ensurePermission(this)) {
@@ -258,7 +277,7 @@ index fba64c4..31c0131 100644
              banner(getString(R.string.vpn_permission_requesting))
              return
          }
-@@ -3901,16 +4032,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3901,16 +4037,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      if (isFinishing || isDestroyed) return@post
                      tunnelStartedAtLocal = 0L
                      exitRegion = ""
@@ -284,7 +303,7 @@ index fba64c4..31c0131 100644
          runStartedAt = System.currentTimeMillis()
          endpointBeforeRun = prefs.lastTunedEndpoint
          // Журнал подбора накапливается между запусками (с 1.10.52.11): раньше каждый старт затирал
-@@ -3947,8 +4084,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3947,8 +4089,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          if (mode == Engine.SCAN_MOBILE) banner(getString(R.string.scan_mobile_started))
          updateSimple()
          val scanSpec = prefs.tuningSpec().let { spec ->
@@ -302,7 +321,7 @@ index fba64c4..31c0131 100644
          }
          engine.start(scanSpec, manualConfig(), sink(), mode = mode) { result, error ->
              autoConnectAfterScan = false
-@@ -4053,7 +4197,37 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4053,7 +4202,37 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
              // До подбора туннель работал — возвращаем его при любом исходе: ошибка, отмена,
              // «живых точек нет». Раньше в этих случаях человек оставался без туннеля.
@@ -341,7 +360,7 @@ index fba64c4..31c0131 100644
              !found && !tunnel.isUp && excludedOnly.isNotEmpty() -> {
                  val exclText = dev.warpscout.core.net.ExitSite.describeExcludedHits(excludedOnly, isEnglishUi())
                  banner(getString(R.string.scan_only_excluded, exclText), error = true) { openExcludedSitesDialog() }
-@@ -6937,7 +7111,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6937,7 +7116,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.btnTunnel.setText(R.string.btn_connect_cancelling)
      }
  
@@ -354,7 +373,7 @@ index fba64c4..31c0131 100644
          if (connecting) {
              // Молча игнорировать нельзя: со стороны это выглядит как «кнопка не работает».
              banner(getString(R.string.tunnel_connecting_busy))
-@@ -6955,7 +7133,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6955,7 +7138,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          }
          animateShield()
          val skippedExcluded = LinkedHashMap<String, String>()
@@ -364,7 +383,7 @@ index fba64c4..31c0131 100644
          if (candidates.isEmpty()) {
              if (skippedExcluded.isNotEmpty()) {
                  if (tunnel.supported && !engine.running) {
-@@ -6972,8 +7151,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6972,8 +7156,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  showOnlyExcludedDialog(exclText)
                  return
              }
@@ -393,7 +412,7 @@ index fba64c4..31c0131 100644
          // На какой точке туннель работал до переключения: если выбранная не поднимется, итог
          // называем честно — «работает прежняя», а не просто «туннель поднят».
          val liveBefore = if (tunnel.isUp) TunnelDebug.endpoint.trim() else ""
-@@ -7210,6 +7409,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7210,6 +7414,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                          )
                          banner(getString(R.string.scan_only_excluded, exclText), error = true) { openExcludedSitesDialog() }
                          showOnlyExcludedDialog(exclText)
@@ -407,7 +426,7 @@ index fba64c4..31c0131 100644
                      } else {
                          banner(
                              getString(
-@@ -7532,6 +7738,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7532,6 +7743,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          base: WarpConfig,
          preferred: WarpConfig? = null,
          skippedExcluded: MutableMap<String, String>? = null,
@@ -418,7 +437,7 @@ index fba64c4..31c0131 100644
      ): List<WarpConfig> {
          val out = mutableListOf<WarpConfig>()
          val seen = HashSet<String>()
-@@ -7555,6 +7765,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7555,12 +7770,34 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      skippedExcluded?.putIfAbsent(ep, site)
                      return
                  }
@@ -431,7 +450,30 @@ index fba64c4..31c0131 100644
              }
              // Если сервис всё равно заменит замерзающий шум на рабочий профиль из NoiseMemory,
              // подменяем его ДО дедупликации (с 1.10.51-beta4-4): иначе один и тот же адрес с
-@@ -11852,8 +12068,36 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             // «imported», «chrome:apteka.ru» и «none» занимает три слота из шести.
+-            val frozen = !allowFrozen && (cfg.junk.name in frozenHere || (cfg.junk.isEmpty && "none" in frozenHere))
++            val markedFrozen = cfg.junk.name in frozenHere || (cfg.junk.isEmpty && "none" in frozenHere)
++            val frozen = !allowFrozen && markedFrozen
+             val eff = if (frozen && replacementMask != null) cfg.copy(junk = replacementMask) else cfg
++            if (eff.junk.name != cfg.junk.name) {
++                // Причина подмены — рядом с сообщением о выборе: без неё в журнале «выбран tls-fixed»
++                // соседствует с применённым chrome:apteka.ru, и причину приходится гадать.
++                TunnelDebug.stage(
++                    "шум ${cfg.junk.name} замерзает на этой сети (память шума) — в переборе " +
++                        "${cfg.endpoint.render()} заменён на ${eff.junk.name}"
++                )
++            }
++            if (allowFrozen && markedFrozen) {
++                // Выбранная человеком строка пробуется как выбрана — память не подменяет её
++                // незаметно; при провале следующий шаг переключит с объяснением причины.
++                TunnelDebug.stage(
++                    "выбранная строка: шум ${cfg.junk.name} память отмечает замерзающим — пробую как выбрал"
++                )
++            }
+             val key = pointKey(eff)
+             if (seen.add(key)) out += eff
+         }
+@@ -11852,8 +12089,36 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val eng = isEnglishUi()
          val labels = options.map { if (eng) it.labelEn else it.labelRu }.toTypedArray<CharSequence>()
          val checked = BooleanArray(options.size) { i -> options[i].code in current }
@@ -468,7 +510,7 @@ index fba64c4..31c0131 100644
              .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
                  if (which in checked.indices) checked[which] = isChecked
              }
-@@ -11898,6 +12142,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11898,6 +12163,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              .show()
      }
  
@@ -641,10 +683,18 @@ index 6c28960..c905ce4 100644
  
      /**
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index 09dce69..5046318 100644
+index 09dce69..2f46911 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
-@@ -1359,4 +1359,15 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
+@@ -581,6 +581,7 @@
+     <string name="app_auto_status_working">answers</string>
+     <string name="app_auto_status_slow">media lags</string>
+     <string name="app_auto_status_failed">media does not pass</string>
++    <string name="app_auto_status_unverified">not verified</string>
+     <string name="app_auto_status_both_failed">Both exits do not answer</string>
+     <string name="app_auto_check_pending">checking availability…</string>
+     <string name="app_auto_status_default">Standard routing by addresses</string>
+@@ -1359,4 +1360,15 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
      <string name="excluded_only_dialog_edit">Edit nodes</string>
      <string name="second_cancel_changes">Cancel</string>
      <string name="second_changes_cancelled">Second exit changes discarded</string>
@@ -661,10 +711,18 @@ index 09dce69..5046318 100644
 +    <string name="connect_failed_unknown">None of the %1$d endpoints came up; another %2$d were skipped by the strict ban — site unknown.</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 1664e5b..779e608 100644
+index 1664e5b..fead4ed 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1407,4 +1407,15 @@ TELEGRAM
+@@ -587,6 +587,7 @@
+     <string name="app_auto_status_working">отвечает</string>
+     <string name="app_auto_status_slow">медиа тормозит</string>
+     <string name="app_auto_status_failed">медиа не проходит</string>
++    <string name="app_auto_status_unverified">не проверено</string>
+     <string name="app_auto_status_both_failed">Оба выхода не отвечают</string>
+     <string name="app_auto_check_pending">проверяю доступность…</string>
+     <string name="app_auto_status_default">Штатный маршрут по адресам</string>
+@@ -1407,4 +1408,15 @@ TELEGRAM
      <string name="excluded_only_dialog_edit">Настроить узлы</string>
      <string name="second_cancel_changes">Отменить</string>
      <string name="second_changes_cancelled">Изменения второго выхода отменены</string>
@@ -681,10 +739,42 @@ index 1664e5b..779e608 100644
 +    <string name="connect_failed_unknown">Не поднялось ни одной из %1$d точек; ещё %2$d пропущены строгим запретом — площадка неизвестна.</string>
  </resources>
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
-index 20d01fd..bfc1d38 100644
+index 20d01fd..3de5924 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
-@@ -6655,10 +6655,15 @@ class WarpVpnService : VpnService() {
+@@ -4000,7 +4000,11 @@ class WarpVpnService : VpnService() {
+         val cached = TelegramMedia.preferredUrl()
+         if (cached != null) {
+             val quick = runTelegramMediaPinned(lane = lane, maxBytes = maxBytes, url = cached)
+-            if (quick.verdict != TelegramMedia.FAIL) return quick
++            // Отказ/ответ без данных/нет ответа — пробуем обычный адрес: кэшированный мог
++            // устареть (404) или не отвечать; успех и «не судим» — возвращаем как есть.
++            if (quick.verdict != TelegramMedia.FAIL && quick.verdict != TelegramMedia.NO_MEDIA &&
++                quick.verdict != TelegramMedia.NO_ANSWER
++            ) return quick
+         }
+         return runTelegramMediaPinned(lane = lane, maxBytes = maxBytes, url = TelegramMedia.PROBE_URL)
+     }
+@@ -4506,7 +4510,8 @@ class WarpVpnService : VpnService() {
+             // Чтобы переподъём не вернул «работавшую на этой сети» — ту самую замёрзшую точку.
+             rotationsSinceUp += 1
+             forceFastRetry = true
+-            TunnelDebug.stage("$oldPoint: загрузка встала ($why) — перехожу на ${next.first}")
++            // Какой профиль шума реально уйдёт в конфиг следующей точки — в журнале рядом с переходом.
++            TunnelDebug.stage("$oldPoint: загрузка встала ($why) — перехожу на ${next.first}${junkSuffix(next.second)}")
+             restartAfterNetworkChange("загрузка через туннель встала — переход на ${next.first}", R.string.status_reconnect_frozen)
+         } else {
+             TunnelDebug.stage("$oldPoint: загрузка встала ($why), других точек нет — переподключаюсь к ней же")
+@@ -4540,7 +4545,7 @@ class WarpVpnService : VpnService() {
+             // Чтобы переподъём не вернул «работавшую на этой сети» — ту самую точку без ответа.
+             rotationsSinceUp += 1
+             forceFastRetry = true
+-            TunnelDebug.stage("$oldPoint: через туннель нет ответа — перехожу на ${next.first}")
++            TunnelDebug.stage("$oldPoint: через туннель нет ответа — перехожу на ${next.first}${junkSuffix(next.second)}")
+             restartAfterNetworkChange(
+                 "проверка связи: через туннель нет ответа — переход на ${next.first}",
+                 R.string.status_reconnect_silent
+@@ -6655,10 +6660,15 @@ class WarpVpnService : VpnService() {
                  }
                  if (found.isEmpty()) {
                      val excl = lastRescueExcluded
@@ -704,7 +794,7 @@ index 20d01fd..bfc1d38 100644
                      }
                      retryLaterAfterFailure(failMsg)
                  } else {
-@@ -6703,8 +6708,16 @@ class WarpVpnService : VpnService() {
+@@ -6703,8 +6713,16 @@ class WarpVpnService : VpnService() {
      @Volatile
      private var lastRescueExcluded: Map<String, Int> = emptyMap()
  
@@ -721,7 +811,7 @@ index 20d01fd..bfc1d38 100644
          fun live() = gen == waitGen.get() && wanted && !destroyed
          val prober = WgProber(
              NetSettings(
-@@ -6769,8 +6782,13 @@ class WarpVpnService : VpnService() {
+@@ -6769,8 +6787,13 @@ class WarpVpnService : VpnService() {
          // Подсети, о которых уже известно «выход в России», — поиск выхода за рубежом их пропускает.
          val russianNets = HashSet<String>()
          val sites = HashMap<String, String>()
@@ -736,7 +826,7 @@ index 20d01fd..bfc1d38 100644
          fun enough(): Boolean = if (seekAbroad) {
              found.count { ExitSite.isAbroad(it.site) } >= dev.warpscout.core.tune.Shortlist.LIMIT
          } else {
-@@ -6796,12 +6814,22 @@ class WarpVpnService : VpnService() {
+@@ -6796,12 +6819,22 @@ class WarpVpnService : VpnService() {
                  if (seekAbroad && ExitSite.isRussian(r.stats.site)) break
                  val siteNow = ExitSite.normalize(r.stats.site)
                  if (siteNow.isNotEmpty() && ExitSite.isExcluded(siteNow, excludedSites)) {
@@ -759,7 +849,7 @@ index 20d01fd..bfc1d38 100644
                  val ms = r.stats.dataMs ?: continue
                  // Один ответ ещё ничего не обещает (журнал 22.11: подбор сервиса нашёл три точки без
                  // шума «с данными», и все замерзали через секунду). Долгая проба: данные должны идти
-@@ -6816,6 +6844,7 @@ class WarpVpnService : VpnService() {
+@@ -6816,6 +6849,7 @@ class WarpVpnService : VpnService() {
                      continue
                  }
                  found += RescuePoint(ep, profile, ms, r.stats.site)
@@ -767,7 +857,7 @@ index 20d01fd..bfc1d38 100644
                  break // одной рабочей комбинации на точку хватает
              }
          }
-@@ -6826,6 +6855,8 @@ class WarpVpnService : VpnService() {
+@@ -6826,6 +6860,8 @@ class WarpVpnService : VpnService() {
          } else {
              emptyMap()
          }
@@ -776,7 +866,7 @@ index 20d01fd..bfc1d38 100644
          val siteLine = if (sites.isEmpty()) "" else {
              ", выход: " + sites.values.groupingBy { it }.eachCount().entries
                  .sortedByDescending { ExitSite.rank(it.key) }
-@@ -6833,7 +6864,8 @@ class WarpVpnService : VpnService() {
+@@ -6833,7 +6869,8 @@ class WarpVpnService : VpnService() {
          }
          TunnelDebug.stage(
              "подбор сервиса: точек с данными — ${found.size}, " +
@@ -786,7 +876,7 @@ index 20d01fd..bfc1d38 100644
          )
          // Выход за рубежом — первыми, дальше быстрые (с 1.10.34).
          return found.sortedWith(compareByDescending<RescuePoint> { ExitSite.rank(it.site) }.thenBy { it.dataMs })
-@@ -6860,13 +6892,21 @@ class WarpVpnService : VpnService() {
+@@ -6860,13 +6897,21 @@ class WarpVpnService : VpnService() {
          val settings = serviceSettings()
          val set = AwgJunk.of(settings.junkJc, settings.junkJmin, settings.junkJmax)
          val bad = runCatching { NoiseMemory.frozen(this, net) }.getOrDefault(emptySet())
@@ -811,7 +901,7 @@ index 20d01fd..bfc1d38 100644
              .distinctBy { junkKey(it) }
              .filter { JunkLibrary.nameOf(it) !in bad }
          return ordered.take(4).ifEmpty { listOf(JunkLibrary.tlsFixed()) }
-@@ -6878,7 +6918,9 @@ class WarpVpnService : VpnService() {
+@@ -6878,7 +6923,9 @@ class WarpVpnService : VpnService() {
       * рабочие параметры (свап только строки Endpoint в готовом тексте).
       */
      private fun junkKey(p: JunkProfile): String =
@@ -822,7 +912,7 @@ index 20d01fd..bfc1d38 100644
  
      private fun sameJunk(a: JunkProfile, b: JunkProfile): Boolean = junkKey(a) == junkKey(b)
  
-@@ -7456,7 +7498,24 @@ class WarpVpnService : VpnService() {
+@@ -7456,7 +7503,24 @@ class WarpVpnService : VpnService() {
          // неизвестные, московские — последними (см. SiteMemory). Резервная, выбранная человеком, и
          // только что подобранные остаются впереди: это решения, а не догадки.
          val sites = runCatching { SiteMemory.sitesFor(this, kind) }.getOrDefault(emptyMap())
@@ -848,6 +938,19 @@ index 20d01fd..bfc1d38 100644
          val (dead, alive) = all.partition { it != current && sentryDead(kind, it, now) }
          return alive + dead
      }
+@@ -7697,6 +7761,12 @@ class WarpVpnService : VpnService() {
+      * [ConfigShortlist] сохранён её проверенный профиль обфускации (`junk`) — берёт его, а не
+      * оставляет шум от предыдущей (упавшей) точки. Маршруты, DNS, MTU и ключи остаются из [baseText].
+      */
++    /** « · шум X» — какой профиль шума реально уйдёт в конфиг (для журнала автопереключений). */
++    private fun junkSuffix(configText: String): String {
++        val name = runCatching { WgConf.toWarpConfig("WARP", configText)?.junk?.name }.getOrNull()
++        return if (name.isNullOrBlank()) "" else " · шум $name"
++    }
++
+     private fun configForEndpoint(baseText: String, endpoint: String, kind: String = memoryNetKind()): String {
+         val group = if (dev.warpscout.app.NetIdentity.isMobile(kind)) ConfigShortlist.GROUP_MOBILE
+             else ConfigShortlist.GROUP_WIFI
 diff --git a/core/src/main/kotlin/dev/warpscout/core/config/WgConf.kt b/core/src/main/kotlin/dev/warpscout/core/config/WgConf.kt
 index b363d95..f6dc1f7 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/config/WgConf.kt
@@ -1229,10 +1332,178 @@ index 83489ce..9afd696 100644
          }
      }
  
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/TelegramChoice.kt b/core/src/main/kotlin/dev/warpscout/core/net/TelegramChoice.kt
+index 3485230..4ed8d3b 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/net/TelegramChoice.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/net/TelegramChoice.kt
+@@ -62,7 +62,7 @@ object TelegramChoice {
+         return if (now - m.at in 0 until ttl) m.choice else ""
+     }
+ 
+-    /** Ранг загрузки: без остановок лучше, чем медленно, медленно лучше, чем «встаёт»; не пошла — −1. */
++    /** Ранг загрузки: без остановок лучше, чем медленно, медленно лучше, чем «встаёт»; не пошла или не проверена ([TelegramMedia.NO_MEDIA]/[TelegramMedia.NO_ANSWER]) — −1. */
+     fun rank(verdict: Int): Int = when (verdict) {
+         TelegramMedia.OK -> 2
+         TelegramMedia.SLOW -> 1
+@@ -72,6 +72,10 @@ object TelegramChoice {
+ 
+     /**
+      * Аварийный переход: WARP не загрузил медиа, а второй выход загрузил. Разница скорости не важна.
++     *
++     * [TelegramMedia.NO_MEDIA] и [TelegramMedia.NO_ANSWER] сюда НЕ входят (1.10.52.0): ответ сервера
++     * без данных и тайм-аут — не доказательство, что WARP не работает; без доказательства не
++     * переключаем маршрут.
+      */
+     fun shouldFailover(warpVerdict: Int, secondVerdict: Int): Boolean =
+         (warpVerdict == TelegramMedia.FAIL || warpVerdict == TelegramMedia.STALL) &&
+@@ -80,10 +84,16 @@ object TelegramChoice {
+     /** Порог «сильно тормозит» (Кбит/с): при такой скорости фото и видео в Telegram практически стоят. */
+     const val SEVERE_SLOW_KBPS = 500
+ 
+-    /** Есть смысл сравнить WARP со вторым выходом: отказ, зависание или тяжёлое торможение/рывки. */
++    /**
++     * Есть смысл сравнить WARP со вторым выходом: отказ, зависание, тяжёлое торможение/рывки, а
++     * также «сервер ответил, данных нет» и «сервер не ответил» (1.10.52.0) — сравнение даёт новые
++     * данные; сами по себе эти выводы маршрут не меняют (см. [shouldFailover]).
++     */
+     fun shouldCompare(verdict: Int, kbps: Int, maxGapMs: Long): Boolean =
+         verdict == TelegramMedia.FAIL ||
+             verdict == TelegramMedia.STALL ||
++            verdict == TelegramMedia.NO_MEDIA ||
++            verdict == TelegramMedia.NO_ANSWER ||
+             (verdict == TelegramMedia.SLOW && ((kbps in 0 until SEVERE_SLOW_KBPS) || maxGapMs >= TelegramMedia.JERK_MS))
+ 
+     /**
+@@ -126,7 +136,11 @@ object TelegramChoice {
+             !shouldFailover(warpVerdict, warpKbps, warpMaxGapMs, secondVerdict, secondKbps)
+     }
+ 
+-    /** Через Москву плохо — есть смысл проверить второй выход. */
++    /**
++     * Через Москву плохо — есть смысл проверить второй выход. Только по доказанным выводам:
++     * NO_MEDIA/NO_ANSWER сюда не входят — нет данных, нет и основания для уведомления или смены
++     * маршрута (1.10.52.0).
++     */
+     fun poor(verdict: Int): Boolean =
+         verdict == TelegramMedia.SLOW || verdict == TelegramMedia.STALL || verdict == TelegramMedia.FAIL
+ 
+@@ -165,6 +179,8 @@ object TelegramChoice {
+             if (kbps in 0 until TelegramMedia.SLOW_KBPS) "${SpeedTest.human(kbps)}, медленно" else "${SpeedTest.human(kbps)}, рывками"
+         TelegramMedia.STALL -> "встаёт посреди загрузки"
+         TelegramMedia.FAIL -> "не грузится"
++        TelegramMedia.NO_MEDIA -> "сервер ответил, данных нет"
++        TelegramMedia.NO_ANSWER -> "сервер не ответил"
+         else -> "не проверено"
+     }
+ }
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/TelegramMedia.kt b/core/src/main/kotlin/dev/warpscout/core/net/TelegramMedia.kt
+index 3617c19..1c6b845 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/net/TelegramMedia.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/net/TelegramMedia.kt
+@@ -86,6 +86,17 @@ object TelegramMedia {
+     const val FAIL = 4
+     /** Загрузка ушла не на сервер Telegram — о медиа Telegram она ничего не говорит. */
+     const val NOT_TELEGRAM = 5
++    /**
++     * Сервер ответил (в т.ч. HTTP 404), но байтов не пришло: связь с сервером есть, самой загрузки
++     * не было. НЕ успех и НЕ доказательство, что Telegram через туннель не работает (1.10.52.0:
++     * 404 ≠ успешная загрузка, выводы — только по реально загруженным данным).
++     */
++    const val NO_MEDIA = 6
++    /**
++     * Ответа сервера нет (соединение не поднялось, таймаут чтения, обрыв): проверить не удалось —
++     * выводов о Telegram (и о VPN) из одного тайм-аута не делаем (1.10.52.0).
++     */
++    const val NO_ANSWER = 7
+ 
+     /** Адрес IPv4 в сетях Telegram. */
+     fun isTelegramIp(ip: String?): Boolean {
+@@ -235,12 +246,12 @@ object TelegramMedia {
+                 .map { it.trim() }
+                 .filter { ipv4(it) != null }
+                 .distinct()
+-            if (v4.isEmpty()) return Fetch(FAIL, -1, 0L, 0L, "", "${target.host} не разрешился в адрес IPv4")
++            if (v4.isEmpty()) return Fetch(NO_ANSWER, -1, 0L, 0L, "", "${target.host} не разрешился в адрес IPv4 — проверить не удалось")
+             val ip = v4.firstOrNull(accept) ?: return Fetch(NOT_TELEGRAM, -1, 0L, 0L, v4.first(), "${target.host} → ${v4.first()}")
+             val socket = try {
+                 connector.open(ip, target.host, target.port, CONNECT_MS)
+             } catch (e: Exception) {
+-                return Fetch(FAIL, -1, 0L, 0L, ip, "соединение с ${target.host}: ${e.javaClass.simpleName} ${e.message.orEmpty().take(50)}")
++                return Fetch(NO_ANSWER, -1, 0L, 0L, ip, "соединение с ${target.host} не поднялось: ${e.javaClass.simpleName} ${e.message.orEmpty().take(50)}")
+             }
+             try {
+                 socket.soTimeout = readTimeoutMs
+@@ -257,16 +268,16 @@ object TelegramMedia {
+                     out.flush()
+                     BufferedInputStream(socket.getInputStream(), 16 * 1024)
+                 } catch (e: IOException) {
+-                    return Fetch(FAIL, -1, 0L, 0L, ip, "запрос не ушёл: ${e.javaClass.simpleName}")
++                    return Fetch(NO_ANSWER, -1, 0L, 0L, ip, "запрос не ушёл: ${e.javaClass.simpleName}")
+                 }
+                 val parsed: Head? = try {
+                     readHead(input)
+                 } catch (e: SocketTimeoutException) {
+-                    return Fetch(FAIL, -1, 0L, 0L, ip, "нет ответа от ${target.host} за ${readTimeoutMs / 1000.0} с")
++                    return Fetch(NO_ANSWER, -1, 0L, 0L, ip, "нет ответа от ${target.host} за ${readTimeoutMs / 1000.0} с — тайм-аут, выводов не делаю")
+                 } catch (e: IOException) {
+-                    return Fetch(FAIL, -1, 0L, 0L, ip, "ответ оборвался: ${e.javaClass.simpleName}")
++                    return Fetch(NO_ANSWER, -1, 0L, 0L, ip, "ответ оборвался: ${e.javaClass.simpleName}")
+                 }
+-                val head = parsed ?: return Fetch(FAIL, -1, 0L, 0L, ip, "ответ не HTTP")
++                val head = parsed ?: return Fetch(NO_ANSWER, -1, 0L, 0L, ip, "получен ответ, но не HTTP")
+                 if (head.code in 300..399) {
+                     val location = head.headers["location"].orEmpty().trim()
+                     if (location.isEmpty()) return Fetch(UNKNOWN, -1, 0L, 0L, ip, "перенаправление без адреса")
+@@ -274,11 +285,14 @@ object TelegramMedia {
+                         ?: return Fetch(UNKNOWN, -1, 0L, 0L, ip, "перенаправление не разобрано")
+                     continue
+                 }
+-                if (head.code == 404) return Fetch(OK, 0, 0L, 0L, ip, "HTTP 404 от ${target.host} (связь с CDN есть)")
+-                if (head.code !in 200..299) return Fetch(FAIL, -1, 0L, 0L, ip, "HTTP ${head.code} от ${target.host}")
++                // Сервер ответил, но данных нет: не успех (нужны байты) и не доказательство отказа.
++                if (head.code == 404) return Fetch(NO_MEDIA, 0, 0L, 0L, ip, "HTTP 404 от ${target.host} — файла нет: сервер ответил, данных нет")
++                if (head.code !in 200..299) return Fetch(NO_MEDIA, 0, 0L, 0L, ip, "HTTP ${head.code} от ${target.host} — сервер ответил, данных нет")
+                 val expected = head.headers["content-length"]?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+                 val done = readBody(input, expected, maxBytes.toLong(), maxMs, now, ip, target.host)
+-                if (done.verdict != FAIL) lastGoodUrl = current
++                // Кэшируем адреса, где реально шли байты: отказ и «ответ без данных» — не адрес, с
++                // которого «в прошлый раз пошло» (иначе после 404 адрес-зомби оставался бы первым).
++                if (done.verdict != FAIL && done.verdict != NO_MEDIA) lastGoodUrl = current
+                 return done
+             } finally {
+                 runCatching { socket.close() }
+@@ -336,7 +350,8 @@ object TelegramMedia {
+         val ms = (last - start).coerceAtLeast(1L)
+         val speed = kbps(total, ms)
+         val verdict = when {
+-            total <= 0L -> FAIL
++            // Заголовки пришли (2xx), а байтов нет — сервер ответил, данных не дал.
++            total <= 0L -> NO_MEDIA
+             cut && total < limit / 2 -> STALL
+             complete && total < MIN_BYTES -> UNKNOWN
+             else -> verdict(total, ms, maxGap, complete || total >= limit / 2)
+@@ -400,6 +415,8 @@ object TelegramMedia {
+         }
+         STALL -> "медиа встаёт: данные остановились посреди загрузки"
+         FAIL -> "медиа ✗ загрузка не пошла"
++        NO_MEDIA -> "медиа не загрузилось: сервер ответил, данных нет"
++        NO_ANSWER -> "медиа не проверено: сервер не ответил"
+         NOT_TELEGRAM -> "медиа не проверено: загрузка ушла не на сервер Telegram"
+         else -> "медиа не проверено"
+     }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
-index d68c26d..1bc0542 100644
+index d68c26d..b7dff21 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
+@@ -135,7 +135,7 @@ data class TunnelStatus(
+     /**
+      * Проверка медиа Telegram (с 1.10.34, см. TelegramMedia): небольшая загрузка с серверов Telegram
+      * с отметками времени — видно, идут ли данные ровно, а не только открывается ли соединение.
+-     * Значения — TelegramMedia.UNKNOWN / OK / SLOW / STALL / FAIL / NOT_TELEGRAM.
++     * Значения — TelegramMedia.UNKNOWN / OK / SLOW / STALL / FAIL / NOT_TELEGRAM / NO_MEDIA / NO_ANSWER.
+      */
+     val tgMedia: Int = 0,
+     /** Скорость той загрузки, Кбит/с; −1 — не мерили. */
 @@ -480,6 +480,17 @@ data class ServiceSettings(
       * строки статуса писались на выбранном языке (SharedPreferences между процессами не читаем).
       */
@@ -1271,7 +1542,7 @@ index d68c26d..1bc0542 100644
              )
          }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index d8dd851..e891c98 100644
+index d8dd851..57fc018 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -14,6 +14,7 @@ import dev.warpscout.core.tunnel.ExitRouter
@@ -1282,7 +1553,7 @@ index d8dd851..e891c98 100644
  import dev.warpscout.core.tunnel.IpPacket
  import dev.warpscout.core.crypto.Blake2s
  import dev.warpscout.core.crypto.Crypto
-@@ -383,6 +384,12 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -383,6 +384,15 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
              siteProbeChecks()
              telegramMediaChecks()
          }
@@ -1292,10 +1563,13 @@ index d8dd851..e891c98 100644
 +        section("свой профиль шума I1–I5 (1.10.52.0)") {
 +            junkProfileI1I5Checks()
 +        }
++        section("перепроверка отложенных шумов: лимиты, запреты, отмена (1.10.52.0)") {
++            deferredRetryChecks()
++        }
          section("браузер — только к нужным сайтам, поддомены второго выхода (1.10.35)") {
              appServicesChecks()
              tunnelRoutesChecks()
-@@ -631,6 +638,289 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -631,6 +641,301 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("настройки сервиса: старый снимок — обе функции включены", oldSettings?.abroadSearch == true && oldSettings.tgSecond)
      }
  
@@ -1472,6 +1746,18 @@ index d8dd851..e891c98 100644
 +            Shortlist.pick(listOf(candS("8.34.70.3", "DME"), candS("8.39.214.6", "ARN")), excludedSites = emptySet())
 +                .any { it.site == "DME" }
 +        )
++        // Переход на резерв сохраняет параметры выбранной комбинации: у каждой точки — свой адрес
++        // и свой профиль шума, резерв не собирается из частей первой точки.
++        val comboPrimary = candS("8.34.70.3", "DME")
++        val comboBackup = candS("8.39.214.6", "ARN")
++            .copy(config = candS("8.39.214.6", "ARN").config.copy(junk = JunkLibrary.chrome()))
++        val comboPicked = Shortlist.pick(listOf(comboPrimary, comboBackup), excludedSites = setOf("DME"))
++        expect(
++            "резерв: после исключения первая — своя комбинация резерва (адрес+профиль)",
++            comboPicked.map { it.config.endpoint.host }, listOf("8.39.214.6")
++        )
++        expect("резерв: профиль шума резерва не подменён", comboPicked.first().config.junk.name, comboBackup.config.junk.name)
++        check("резерв: профиль первой точки не протаскивается в резерв", comboPicked.none { it.config.junk.name == comboPrimary.config.junk.name })
 +    }
 +
 +    /**
@@ -1585,8 +1871,135 @@ index d8dd851..e891c98 100644
      /** 1.10.34: запрос площадки внутри сессии — «id.server» класса CHAOS к 1.1.1.1. */
      private fun siteProbeChecks() {
          val probe = dev.warpscout.core.tunnel.DataProbe
+@@ -701,6 +1006,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         expect("Telegram: пошло и встало — встаёт", t.verdict(48_000, 5_000, 3_000, false), t.STALL)
+         expect("Telegram: быстро, но с паузой в 1,5 с — рывками", t.verdict(262_144, 1_800, 1_500, true), t.SLOW)
+         check("Telegram: подпись говорит, что тормозит", t.describe(t.SLOW, 420, 200).contains("тормозит"))
++        check("Telegram: 404 подписан как «сервер ответил, данных нет»", t.describe(t.NO_MEDIA, -1, 0).contains("данных нет"))
++        check("Telegram: тайм-аут подписан как «сервер не ответил»", t.describe(t.NO_ANSWER, -1, 0).contains("не ответил"))
+         check("Telegram: сетей v4 — восемь", t.NETS_V4.size == 8)
+         check("Telegram: имя в сертификате — точное", t.nameMatches("telegram.org", "TELEGRAM.org."))
+         check("Telegram: «*.» — один уровень", t.nameMatches("*.telegram.org", "web.telegram.org") &&
+@@ -748,6 +1055,10 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+                     out.write(body(2_048))
+                 }
+                 "/away" -> out.write("HTTP/1.1 301 Moved\r\nLocation: https://elsewhere.test/x\r\n\r\n".toByteArray())
++                "/forbidden" -> out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".toByteArray())
++                "/empty" -> out.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray())
++                // Сервер молчит вообще: чтение заголовков упирается в тайм-аут (см. get ниже).
++                "/silent" -> Thread.sleep(1_500)
+                 else -> out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
+             }
+         }
+@@ -766,7 +1077,20 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+             check("медиа Telegram: оборвали посреди — встаёт", cut.verdict == t.STALL && cut.bytes == 20_000L, cut.toString())
+             val short = get("/short")
+             check("медиа Telegram: короткий ответ — не судим", short.verdict == t.UNKNOWN, short.toString())
+-            expect("медиа Telegram: нет файла (404) — связь с CDN есть", get("/missing").verdict, t.OK)
++            val missing = get("/missing")
++            check(
++                "медиа Telegram: нет файла (404) — сервер ответил, данных нет (не успех)",
++                missing.verdict == t.NO_MEDIA && missing.note.contains("404"), missing.toString()
++            )
++            val forbidden = get("/forbidden")
++            check("медиа Telegram: 403 — ответ получен, данных нет", forbidden.verdict == t.NO_MEDIA, forbidden.toString())
++            val empty = get("/empty")
++            check("медиа Telegram: 200 без байтов — данных нет", empty.verdict == t.NO_MEDIA, empty.toString())
++            val silent = get("/silent", timeout = 300)
++            check(
++                "медиа Telegram: тайм-аут чтения — не ответ, выводов не делаем",
++                silent.verdict == t.NO_ANSWER && silent.note.contains("нет ответа"), silent.toString()
++            )
+             check("медиа Telegram: перенаправление на другую схему — не идём", get("/away").verdict == t.UNKNOWN)
+             val before = server.connections.get()
+             val foreign = get("/full", accept = t::isTelegramIp)
+@@ -775,7 +1099,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+                 foreign.verdict == t.NOT_TELEGRAM && server.connections.get() == before, foreign.toString()
+             )
+             val v6 = get("/full", resolve = { listOf("::1") })
+-            check("медиа Telegram: только IPv4 — так ходит сам Telegram", v6.verdict == t.FAIL && v6.note.contains("IPv4"), v6.toString())
++            check("медиа Telegram: только IPv4 — так ходит сам Telegram", v6.verdict == t.NO_ANSWER && v6.note.contains("IPv4"), v6.toString())
+         } finally {
+             server.close()
+         }
+@@ -828,6 +1152,75 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         expect("Telegram: коротко — медленно", c.short(slow, 300), "300 Кбит/с, медленно")
+         expect("Telegram: коротко — рывками", c.short(slow, 2000), "2,0 Мбит/с, рывками")
+         expect("Telegram: коротко — без остановок", c.short(ok, 4100), "4,1 Мбит/с")
++        // 1.10.52.0: ответ сервера без данных и тайм-аут — не успех и не доказательство отказа.
++        val noMedia = TelegramMedia.NO_MEDIA
++        val noAnswer = TelegramMedia.NO_ANSWER
++        check("Telegram: 404 не уводит во второй выход", !c.shouldFailover(noMedia, ok))
++        check("Telegram: тайм-аут не уводит во второй выход", !c.shouldFailover(noAnswer, ok))
++        check("Telegram: 404/тайм-аут не объявляют медиа плохим (нет уведомления)", !c.poor(noMedia) && !c.poor(noAnswer))
++        check("Telegram: тайм-аут всё же стоит сравнить со вторым выходом", c.shouldCompare(noAnswer, -1, 0))
++        check("Telegram: 404 стоит сравнить со вторым выходом", c.shouldCompare(noMedia, -1, 0))
++        expect("Telegram: коротко — данных нет", c.short(noMedia, -1), "сервер ответил, данных нет")
++        expect("Telegram: коротко — сервер не ответил", c.short(noAnswer, -1), "сервер не ответил")
++        expect("Telegram: 404 — не лучший ранг", c.rank(noMedia), -1)
++        expect("Telegram: тайм-аут — не лучший ранг", c.rank(noAnswer), -1)
++    }
++
++    /**
++     * Ранняя и послепроверочная перепроверка отложенных шумов (1.10.52.0): лимиты, запреты
++     * пользователя, отмена, бюджет времени — и то, что обычный найденный вариант не задерживается
++     * ранней перепроверкой.
++     */
++    private fun deferredRetryChecks() {
++        val d = dev.warpscout.core.tune.DeferredNoiseRetry
++        // Лимиты ранней перепроверки строго меньше послепроверочной (см. комментарии в DeferredNoiseRetry).
++        check(
++            "отложенные: ранний лимит меньше полного (попытки/время/на профиль)",
++            d.EARLY_MAX_TOTAL < d.MAX_TOTAL && d.EARLY_BUDGET_MS < d.BUDGET_MS && d.EARLY_MAX_PER_PROFILE < d.MAX_PER_PROFILE
++        )
++        // Обычный поиск уже нашёл вариант — ранняя перепроверка подключение не задерживает.
++        expect("ранняя: обычный поиск нашёл вариант — не запускаем", d.shouldEarlyRecheck(quickAccepted = true, eligibleDeferred = 2, cancelled = false), false)
++        check("ранняя: быстрый старт не подошёл и отложенные есть — запускаем", d.shouldEarlyRecheck(false, 2, false))
++        expect("ранняя: отложенных нет — не запускаем", d.shouldEarlyRecheck(false, 0, false), false)
++        expect("ранняя: отмена — не запускаем", d.shouldEarlyRecheck(false, 2, true), false)
++        // Послепроверочная: после успеха без полного подбора — не перепроверяем; при отмене — тоже.
++        expect("отложенные: после успеха без полного подбора — не перепроверяем", d.shouldRetry(hasBest = true, fullManual = false, deferredCount = 3, cancelled = false), false)
++        check("отложенные: полный подбор — перепроверяем после", d.shouldRetry(true, true, 3, false))
++        check("отложенные: годных нет — перепроверяем после", d.shouldRetry(false, false, 3, false))
++        expect("отложенные: отмена — не перепроверяем", d.shouldRetry(false, false, 3, true), false)
++        // Запрещённый пользователем профиль в проверку не попадает (память не сильнее человека).
++        expect("отложенные: запрещённый пользователем профиль не проверяется", d.eligible(listOf("tls-fixed", "chrome", "plain"), { it }, setOf("chrome")), listOf("tls-fixed", "plain"))
++        expect("отложенные: без запретов список целиком", d.eligible(listOf("a", "b"), { it }, emptySet()), listOf("a", "b"))
++        // Лимит попыток: не больше заданного, даже если адресов и профилей хватает.
++        var calls = 0
++        val limited = d.run(
++            listOf("p1", "p2"), listOf("e1", "e2", "e3", "e4"),
++            now = { 0L }, cancelled = { false },
++            probe = { _, _, _ -> calls++; "работает" },
++            maxTotal = 3,
++        )
++        expect("отложенные: лимит попыток срабатывает", limited.checked, 3)
++        check("отложенные: рабочий профиль попадает в успехи (снова заработал)", limited.successes.isNotEmpty())
++        // Отмена прерывает: следующая попытка не начинается.
++        var n = 0
++        val silentProbe: (String, String, Long) -> String? = { _, _, _ -> n++; null }
++        val cancelledOut = d.run(
++            listOf("p"), (1..5).map { "e$it" },
++            now = { 0L }, cancelled = { n >= 1 },
++            probe = silentProbe,
++            maxPerProfile = 3, maxTotal = 10, budgetMs = 999_999,
++        )
++        check("отложенные: отмена прерывает проверку на первой попытке", cancelledOut.checked == 1 && cancelledOut.successes.isEmpty())
++        // Бюджет времени: попытки идут, но время их ограничивает.
++        var clock = 0L
++        val slowProbe: (String, String, Long) -> String? = { _, _, _ -> clock += 10_000; null }
++        val timed = d.run(
++            listOf("p1", "p2"), (1..6).map { "e$it" },
++            now = { clock }, cancelled = { false },
++            probe = slowProbe,
++            maxPerProfile = 3, maxTotal = 10, budgetMs = 15_000,
++        )
++        check("отложенные: бюджет времени останавливает перепроверку", timed.timedOut && timed.checked in 1..3 && timed.successes.isEmpty())
+     }
+ 
+     /** Подсети без адреса замера: замер через Москву, пока Telegram идёт через второй выход. */
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
-index a55d3fd..d32be47 100644
+index a55d3fd..10c9a8e 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 @@ -157,6 +157,21 @@ data class TuningSpec(
@@ -1676,7 +2089,211 @@ index a55d3fd..d32be47 100644
                  // Если быстрый старт не подтвердился, не гоним те же мёртвые точки первыми в полном подборе.
                  val nextSpec = if (confirmed && !quickExcluded) {
                      val excludedEps = quick.report.candidates
-@@ -417,7 +445,9 @@ class AutoTuner(
+@@ -321,10 +349,23 @@ class AutoTuner(
+                 } else {
+                     spec
+                 }
++                // Ранняя перепроверка отложенных шумов (см. DeferredNoiseRetry.shouldEarlyRecheck):
++                // быстрый старт не подошёл — до длительного полного перебора проверяем то, что память
++                // отложила, на малом бюджете. Нашли рабочий вариант — подключаемся без минутного скана.
++                earlyDeferredRecheck(spec, quick, started, account, peerPublic, progress)?.let { early ->
++                    progress.log("ранняя перепроверка нашла рабочий вариант — полный перебор не запускаю")
++                    return early
++                }
+                 return recheck(tuneWith(nextSpec, progress, started, notes, account, peerPublic, whitelistMode, whitelist))
+             }
+         }
+ 
++        // Быстрого старта не было (свежего кеша этой сети) — ранняя перепроверка имеет смысл и здесь:
++        // отложенные профили проверяются раньше полного перебора, при провале перебор идёт как обычно.
++        earlyDeferredRecheck(spec, null, started, account, peerPublic, progress)?.let { early ->
++            progress.log("ранняя перепроверка нашла рабочий вариант — полный перебор не запускаю")
++            return early
++        }
+         return recheck(tuneWith(spec, progress, started, notes, account, peerPublic, whitelistMode, whitelist))
+     }
+ 
+@@ -332,21 +373,62 @@ class AutoTuner(
+         spec: TuningSpec, original: TuningResult, account: dev.warpscout.core.model.WarpAccount,
+         peerPublic: ByteArray, progress: ProgressSink
+     ): TuningResult {
+-        val deferred = spec.deferredJunkProfiles.distinctBy { it.name }
++        // Без запрещённых пользователем профилей: память отложила — но решение человека сильнее.
++        val allDeferred = spec.deferredJunkProfiles.distinctBy { it.name }
++        val deferred = DeferredNoiseRetry.eligible(allDeferred, { it.name }, spec.excludeJunk)
++        if (deferred.size < allDeferred.size) {
++            progress.log("перепроверка отложенного шума: пропущено запрещённых профилей — ${allDeferred.size - deferred.size}")
++        }
+         if (!DeferredNoiseRetry.shouldRetry(original.best != null, spec.recheckDeferredOnSuccess, deferred.size, progress.isCancelled())) return original
+-        // Only numeric addresses: resolution can otherwise block beyond the retry deadline.
+-        val poolSpec = if (spec.endpointSpec.mode == PoolMode.FULL) spec.endpointSpec.copy(mode = PoolMode.STRATIFIED) else spec.endpointSpec
+-        val endpoints = EndpointPool.build(poolSpec.copy(maxEndpoints = minOf(poolSpec.maxEndpoints, 24)))
+-            .filter { ep -> ep.host.split('.').let { parts -> parts.size == 4 && parts.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true } } }
+-            .distinct().take(12)
++        val endpoints = retryEndpoints(spec)
+         if (endpoints.isEmpty()) {
+             progress.log("перепроверка отложенного шума: нет подходящих IPv4-адресов в выбранном пуле")
+             return original
+         }
+         progress.log("перепроверка отложенного шума ${deferred.joinToString { it.name }}: до 3 адресов на профиль, не более 45 секунд")
++        val outcome = DeferredNoiseRetry.run(deferred, endpoints, { System.nanoTime() / 1_000_000L },
++            { progress.isCancelled() }, deferredProbe(spec, account, peerPublic, progress, "перепроверка"))
++        val line = "перепроверка отложенного шума: проверено ${outcome.checked} вариантов, устойчивые данные у ${outcome.successes.size}" +
++            if (outcome.timedOut) " · достигнут лимит времени" else ""
++        progress.log(line)
++        if (progress.isCancelled() || outcome.successes.isEmpty()) return original
++        val all = original.report.candidates + outcome.successes
++        val report = original.report.copy(candidates = all, notes = original.report.notes + line)
++        if (original.best != null) return TuningResult(report, original.best, original.configText, original.accountSource)
++        val selected = finish(spec, LocalDateTime.now(), mutableListOf(), outcome.successes, emptyList(), account, progress)
++        return if (selected.best == null) original else TuningResult(report, selected.best, selected.configText, selected.accountSource)
++    }
++
++    /**
++     * Адреса для повторной проверки отложенных профилей: только числовые IPv4, из суженного пула —
++     * резолв имён не должен съедать дедлайн (общее для ранней и послепроверочной перепроверки).
++     */
++    private fun retryEndpoints(spec: TuningSpec): List<dev.warpscout.core.model.Endpoint> {
++        val poolSpec = if (spec.endpointSpec.mode == PoolMode.FULL) spec.endpointSpec.copy(mode = PoolMode.STRATIFIED) else spec.endpointSpec
++        return EndpointPool.build(poolSpec.copy(maxEndpoints = minOf(poolSpec.maxEndpoints, 24)))
++            .filter { ep -> ep.host.split('.').let { parts -> parts.size == 4 && parts.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true } } }
++            .distinct().take(12)
++    }
++
++    /**
++     * Одна проба «профиль × адрес» для перепроверки отложенных: handshake + передача данных +
++     * долгая проба, с правилами площадок (исключённые узлы и строгий запрет — см. ниже). Общая для
++     * ранней ([earlyDeferredRecheck]) и послепроверочной ([retryDeferred]) перепроверки, чтобы
++     * «доказавший работоспособность» профиль получал одинаковое лечение в обоих режимах.
++     *
++     * Площадка: при заданных исключениях точка без определённой площадки и точка через
++     * исключённый узел успехом не считаются — запреты пользователя не обходятся.
++     */
++    private fun deferredProbe(
++        spec: TuningSpec,
++        account: dev.warpscout.core.model.WarpAccount,
++        peerPublic: ByteArray,
++        progress: ProgressSink,
++        label: String,
++    ): (JunkProfile, dev.warpscout.core.model.Endpoint, Long) -> Candidate? {
+         val retryProber = WgProber(spec.net.copy(attempts = 1, timeoutMs = spec.net.timeoutMs.coerceIn(400, 1200), betweenAttemptsMs = 0))
+         val now = { System.nanoTime() / 1_000_000L }
+-        val outcome = DeferredNoiseRetry.run(deferred, endpoints, now, { progress.isCancelled() }) { profile, endpoint, remaining ->
++        return { profile, endpoint, remaining ->
+             // Extreme custom delays would outlive the retry budget while sleeping before a send.
+             val delay = profile.awg.jmax.toLong().coerceAtLeast(0) * spec.net.junkPacketsBeforeHandshake.coerceAtLeast(0)
+             val recovered = if (delay > 1000L || remaining <= delay + 500) null else {
+@@ -367,19 +449,100 @@ class AutoTuner(
+                     }
+                 }
+             }
+-            progress.log("  перепроверка ${profile.name} · ${endpoint.render()}: " +
++            progress.log("  $label ${profile.name} · ${endpoint.render()}: " +
+                 if (recovered != null) "данные устойчиво идут" else "подтверждения нет")
+             recovered
+         }
+-        val line = "перепроверка отложенного шума: проверено ${outcome.checked} вариантов, устойчивые данные у ${outcome.successes.size}" +
+-            if (outcome.timedOut) " · достигнут лимит времени" else ""
++    }
++
++    /**
++     * Ранняя ограниченная перепроверка отложенных шумов (с 1.10.52): между провалившимся быстрым
++     * стартом и длительным полным перебором. Журнал Samsung 10.12: полный скан дал 0/120, а
++     * отложенные профили нашли рабочие варианты — только после полного перебора.
++     *
++     * • лимиты — [DeferredNoiseRetry.EARLY_*] (маленькие: см. комментарии там);
++     * • запреты профилей ([TuningSpec.excludeJunk]) и площадок ([TuningSpec.excludedSites],
++     *   строгий запрет) соблюдаются; выход за рубежом ([TuningSpec.seekAbroad]) — русские точки
++     *   не берём, как и быстрый старт;
++     * • отмена уважается на каждой попытке;
++     * * успех → результат сразу (полный перебор не запускаем); провал → null, полный перебор идёт
++     *   как обычно, послепроверочная перепроверка не отменяется.
++     *
++     * @param quick отклонённый результат быстрого старта (null — быстрого старта не было).
++     * @return результат с рабочим кандидатом или null — продолжать обычный поиск.
++     */
++    private fun earlyDeferredRecheck(
++        spec: TuningSpec,
++        quick: TuningResult?,
++        started: LocalDateTime,
++        account: dev.warpscout.core.model.WarpAccount,
++        peerPublic: ByteArray,
++        progress: ProgressSink,
++    ): TuningResult? {
++        val allDeferred = spec.deferredJunkProfiles.distinctBy { it.name }
++        val deferred = DeferredNoiseRetry.eligible(allDeferred, { it.name }, spec.excludeJunk)
++        // Быстрый старт не принимался — quickAccepted всегда false на этих двух путях вызова;
++        // правило «не задерживать подключение, когда вариант уже найден» — в shouldEarlyRecheck.
++        if (!DeferredNoiseRetry.shouldEarlyRecheck(
++                quickAccepted = false, eligibleDeferred = deferred.size, cancelled = progress.isCancelled()
++            )) return null
++        val endpoints = retryEndpoints(spec)
++        if (endpoints.isEmpty()) {
++            progress.log("ранняя перепроверка отложенного шума: нет подходящих IPv4-адресов в пуле")
++            return null
++        }
++        val why = if (quick == null) "быстрого старта не было (нет свежего кеша этой сети)" else "быстрый старт не подошёл"
++        progress.log(
++            "ранняя перепроверка отложенного шума ($why): ${deferred.joinToString { it.name }} — " +
++                "до ${DeferredNoiseRetry.EARLY_MAX_PER_PROFILE} адресов на профиль, до " +
++                "${DeferredNoiseRetry.EARLY_MAX_TOTAL} попыток и ${DeferredNoiseRetry.EARLY_BUDGET_MS / 1000} с"
++        )
++        val outcome = DeferredNoiseRetry.run(deferred, endpoints, { System.nanoTime() / 1_000_000L },
++            { progress.isCancelled() }, deferredProbe(spec, account, peerPublic, progress, "ранняя перепроверка"),
++            maxPerProfile = DeferredNoiseRetry.EARLY_MAX_PER_PROFILE,
++            maxTotal = DeferredNoiseRetry.EARLY_MAX_TOTAL,
++            budgetMs = DeferredNoiseRetry.EARLY_BUDGET_MS)
++        val stop = when {
++            progress.isCancelled() -> "остановлено человеком"
++            outcome.successes.isNotEmpty() -> "найден рабочий вариант"
++            outcome.timedOut -> "достигнут лимит времени (${DeferredNoiseRetry.EARLY_BUDGET_MS / 1000} с)"
++            outcome.checked >= DeferredNoiseRetry.EARLY_MAX_TOTAL -> "достигнут лимит попыток (${DeferredNoiseRetry.EARLY_MAX_TOTAL})"
++            else -> "отведённые варианты проверены"
++        }
++        val line = "ранняя перепроверка: проверено ${outcome.checked} вариантов, устойчивые данные у " +
++            "${outcome.successes.size} — $stop"
+         progress.log(line)
+-        if (progress.isCancelled() || outcome.successes.isEmpty()) return original
+-        val all = original.report.candidates + outcome.successes
+-        val report = original.report.copy(candidates = all, notes = original.report.notes + line)
+-        if (original.best != null) return TuningResult(report, original.best, original.configText, original.accountSource)
+-        val selected = finish(spec, LocalDateTime.now(), mutableListOf(), outcome.successes, emptyList(), account, progress)
+-        return if (selected.best == null) original else TuningResult(report, selected.best, selected.configText, selected.accountSource)
++        if (progress.isCancelled() || outcome.successes.isEmpty()) return null
++        // Ищем выход за рубежом — русские точки не берём (как быстрый старт): иначе ранний успех
++        // заменил бы собой поиск заграницы.
++        fun abroadOk(c: Candidate) = !(spec.seekAbroad && dev.warpscout.core.net.ExitSite.isRussian(c.site))
++        val quickPool = (quick?.report?.candidates ?: emptyList()).filter(::abroadOk)
++        val pool = quickPool + outcome.successes.filter(::abroadOk)
++        if (pool.isEmpty()) {
++            progress.log("ранняя перепроверка: годных после правил поиска не осталось — полный перебор как обычно")
++            return null
++        }
++        val report = if (quick != null) {
++            quick.report.copy(candidates = quick.report.candidates + outcome.successes, notes = quick.report.notes + line)
++        } else {
++            TuningReport(
++                startedAt = started.format(tsFmt),
++                finishedAt = LocalDateTime.now().format(tsFmt),
++                profileName = spec.endpointSpec.name(),
++                candidates = outcome.successes,
++                resources = emptyList(),
++                endpointsTested = outcome.checked,
++                notes = listOf(line),
++            )
++        }
++        // Выбор — тем же finish, что и у полного подбора: исключённые узлы, строгий запрет и
++        // «только годные» применяются здесь автоматически.
++        val selected = finish(spec, LocalDateTime.now(), mutableListOf(), pool, emptyList(), account, progress)
++        if (selected.best == null) {
++            progress.log("ранняя перепроверка: рабочего кандидата не набралось — полный перебор как обычно")
++            return null
++        }
++        return TuningResult(report, selected.best, selected.configText, selected.accountSource)
+     }
+ 
+     /**
+@@ -417,7 +580,9 @@ class AutoTuner(
          }
          progress.log(
              "быстрый старт: проверяю сохранённые точки — " + points.joinToString { it.render() } +
@@ -1687,7 +2304,7 @@ index a55d3fd..d32be47 100644
          )
          return spec.copy(
              endpointSpec = EndpointSpec(
-@@ -601,6 +631,19 @@ class AutoTuner(
+@@ -601,6 +766,19 @@ class AutoTuner(
      val activeProfiles = resolvePhase2Profiles(baseActiveProfiles, plainDeadInCoarse, coarseWinningMask, spec.excludeJunk)
      val perProfile = LinkedHashMap<Endpoint, MutableMap<String, EndpointStats>>()
      val siteByHost = HashMap<String, String>()
@@ -1707,7 +2324,7 @@ index a55d3fd..d32be47 100644
      if (whitelistMode) {
          progress.log("фаза 2: пропускаем — только TLS (MASQUE)")
          for (stats in alive) {
-@@ -626,40 +669,81 @@ class AutoTuner(
+@@ -626,40 +804,81 @@ class AutoTuner(
              notes += line
              progress.log(line)
          }
@@ -1790,7 +2407,7 @@ index a55d3fd..d32be47 100644
 +                val site = siteByHost[ep.host] ?: return@any false
 +                !dev.warpscout.core.net.ExitSite.isExcluded(site, spec.excludedSites) &&
 +                    profiles.values.any { it.dataReplies > 0 }
-+            }
+             }
 +            // Счёт обновляем до решения о продолжении — итог честный и когда групп хватило.
 +            siteProgress = SiteSearch.Progress(
 +                responded = alive.size, checked = checkedEndpoints.size, siteKnown = siteByHost.size,
@@ -1800,7 +2417,7 @@ index a55d3fd..d32be47 100644
 +            if (!SiteSearch.shouldContinue(siteProgress, spec.siteLimits)) {
 +                siteLimited = SiteSearch.limited(siteProgress, spec.siteLimits)
 +                break
-             }
++            }
 +            val remaining = alive.filter { it.endpoint.render() !in checkedEndpoints }
 +            if (remaining.isEmpty()) break
 +            batch = PointMix.pickRefine(
@@ -1816,7 +2433,7 @@ index a55d3fd..d32be47 100644
          }
          if (spec.dataProbe) {
              // Итог проверки данных — в журнал подбора: по нему видно, режет ли сеть сам туннель.
-@@ -820,7 +904,10 @@ class AutoTuner(
+@@ -820,7 +1039,10 @@ class AutoTuner(
  
      return finish(
          spec, started, notes, finalList, resourceResults, account, progress, endpoints.size,
@@ -1828,7 +2445,7 @@ index a55d3fd..d32be47 100644
      )
      }
  
-@@ -1016,15 +1103,31 @@ class AutoTuner(
+@@ -1016,15 +1238,31 @@ class AutoTuner(
          requireUsable: Boolean = true,
          /** Показывать ли в журнале/заметках список исключённых узлов, если без них ничего не нашлось. */
          reportExcludedOnFail: Boolean = true,
@@ -1861,7 +2478,7 @@ index a55d3fd..d32be47 100644
          }
          val verifiedAny = pool.filter { it.resourcesTotal > 0 }
          val best = if (verifiedAny.any { it.resourcesOk > 0 }) {
-@@ -1042,12 +1145,26 @@ class AutoTuner(
+@@ -1042,12 +1280,26 @@ class AutoTuner(
          } else {
              emptyMap()
          }
@@ -1889,7 +2506,7 @@ index a55d3fd..d32be47 100644
          val report = TuningReport(
              startedAt = started.format(tsFmt),
              finishedAt = LocalDateTime.now().format(tsFmt),
-@@ -1057,13 +1174,25 @@ class AutoTuner(
+@@ -1057,13 +1309,25 @@ class AutoTuner(
              endpointsTested = endpointsTested,
              notes = notes,
              frozenProfiles = frozen,
@@ -1916,6 +2533,90 @@ index a55d3fd..d32be47 100644
                  candidates.isEmpty() -> "Готово: ни один кандидат не набрал баллов."
                  candidates.any { it.stats.replies > 0 } ->
                      "Готово: рукопожатие у части точек есть, но данные не пошли ни через одну — прежние конфиг и очередь не трогаю."
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt b/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt
+index 7b89914..b04e285 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt
+@@ -1,29 +1,74 @@
+ package dev.warpscout.core.tune
+ 
+-/** Bounded, round-robin retries. The probe must honour the remaining deadline. */
++/**
++ * Ограниченные повторные проверки профилей шума, которые память сети отложила как замерзающие.
++ *
++ * Два режима:
++ *  • послепроверочный ([run] с обычными лимитами) — после полного подбора, когда годных точек нет
++ *    или человек нажал «Подобрать» целиком (см. [shouldRetry]);
++ *  • ранний ([shouldEarlyRecheck], лимиты [EARLY_*]) — между провалившимся быстрым стартом и
++ *    длительным полным перебором: если отложенный профиль снова работает, подключение не ждёт
++ *    минуты скана (журнал Samsung 10.12: полный QUIC-скан дал 0/120, а перепроверка отложенных
++ *    нашла рабочие варианты — только слишком поздно).
++ *
++ * Запреты пользователя не обходятся: список отфильтрован [eligible] до запуска, площадки
++ * проверяются в пробе (см. AutoTuner.deferredProbe), отмена уважается на каждой попытке.
++ */
+ internal object DeferredNoiseRetry {
+     const val MAX_PER_PROFILE = 3
+     const val MAX_TOTAL = 24
+     const val BUDGET_MS = 45_000L
+ 
++    /**
++     * Ранняя перепроверка — маленькая по лимитам: она стоит между быстрым стартом и полным
++     * перебором, а не заменяет послепроверочную.
++     *
++     * • [EARLY_MAX_PER_PROFILE] = 2: один адрес подтверждает работоспособность, второй — что это
++     *   не случайность; третий оставляем полной перепроверке (обычный режим — 3).
++     * • [EARLY_MAX_TOTAL] = 8: типичный случай — два отложенных профиля × два адреса (4 попытки);
++     *   8 покрывает четыре профиля и всё равно упирается в бюджет раньше, чем в счётчик.
++     * • [EARLY_BUDGET_MS] = 15 с: одна проба — handshake (до 1,2 с) + данные + ~1,5 с долгой
++     *   пробы, то есть ~2–3 с; 15 с дают 5–7 проб и вшестеро короче стандартного лимита площадок
++     *   (90 с) и втрое короче послепроверочной перепроверки (45 с). Полный перебор — минуты, так
++     *   что цена раннего решения не превышает четверти обычного ожидания.
++     */
++    const val EARLY_MAX_PER_PROFILE = 2
++    const val EARLY_MAX_TOTAL = 8
++    const val EARLY_BUDGET_MS = 15_000L
++
+     fun shouldRetry(hasBest: Boolean, fullManual: Boolean, deferredCount: Int, cancelled: Boolean): Boolean =
+         deferredCount > 0 && !cancelled && (!hasBest || fullManual)
+ 
++    /**
++     * Запускать ли раннюю перепроверку перед полным перебором: быстрый старт не принял вариант,
++     * отложенные профили есть, отмены нет. Когда обычный поиск уже нашёл подходящий вариант
++     * (quickAccepted), ранняя перепроверка не нужна — она только задержала бы подключение.
++     */
++    fun shouldEarlyRecheck(quickAccepted: Boolean, eligibleDeferred: Int, cancelled: Boolean): Boolean =
++        !quickAccepted && !cancelled && eligibleDeferred > 0
++
++    /** Профили, которые разрешено проверять: без запрещённых пользователем (excludeJunk). */
++    fun <P> eligible(deferred: List<P>, name: (P) -> String, excludeJunk: Set<String>): List<P> =
++        if (excludeJunk.isEmpty()) deferred else deferred.filter { name(it) !in excludeJunk }
++
+     data class Outcome<T>(val checked: Int, val successes: List<T>, val timedOut: Boolean)
+ 
+     fun <P, E, T> run(
+         profiles: List<P>, endpoints: List<E>, now: () -> Long,
+-        cancelled: () -> Boolean, probe: (P, E, Long) -> T?
++        cancelled: () -> Boolean, probe: (P, E, Long) -> T?,
++        maxPerProfile: Int = MAX_PER_PROFILE,
++        maxTotal: Int = MAX_TOTAL,
++        budgetMs: Long = BUDGET_MS,
+     ): Outcome<T> {
+         if (profiles.isEmpty() || endpoints.isEmpty()) return Outcome(0, emptyList(), false)
+-        val deadline = now() + BUDGET_MS
++        val deadline = now() + budgetMs
+         var checked = 0
+         val successes = mutableListOf<T>()
+-        val rounds = minOf(MAX_PER_PROFILE, endpoints.size)
++        val rounds = minOf(maxPerProfile, endpoints.size)
+         for (round in 0 until rounds) {
+             for ((index, profile) in profiles.withIndex()) {
+                 val remaining = deadline - now()
+-                if (cancelled() || remaining <= 0 || checked >= MAX_TOTAL)
++                if (cancelled() || remaining <= 0 || checked >= maxTotal)
+                     return Outcome(checked, successes, remaining <= 0)
+                 val endpoint = endpoints[(index + round) % endpoints.size]
+                 checked++
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/Shortlist.kt b/core/src/main/kotlin/dev/warpscout/core/tune/Shortlist.kt
 index c8f86eb..a8f7612 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tune/Shortlist.kt

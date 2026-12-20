@@ -1,0 +1,60 @@
+name: Test stable 1.10.52.0 changes (no build, no release)
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Core unit tests
+        working-directory: stable
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :core:test 2>&1 | tee core-test.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' core-test.log | head -40 | while IFS= read -r line; do
+              echo "::error title=core-test::${line:0:190}"
+            done
+            tail -n 40 core-test.log
+            exit 1
+          }
+      - name: Core self-test
+        working-directory: stable
+        run: |
+          set -o pipefail
+          rc=0
+          ./gradlew --no-daemon --max-workers=2 :cli:run --args=selftest 2>&1 | tee selftest.out || rc=$?
+          if grep -q '✗' selftest.out; then
+            grep '✗' selftest.out | head -20 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            rc=1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^e: |FAILED|error:' selftest.out | head -30 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            tail -n 30 selftest.out
+            exit 1
+          fi
