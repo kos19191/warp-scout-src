@@ -58,3 +58,14 @@ jobs:
             tail -n 30 selftest.out
             exit 1
           fi
+      - name: App module compile (no publish)
+        working-directory: stable
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease 2>&1 | tee app-build.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' app-build.log | head -40 | while IFS= read -r line; do
+              echo "::error title=app-compile::${line:0:190}"
+            done
+            tail -n 40 app-build.log
+            exit 1
+          }
