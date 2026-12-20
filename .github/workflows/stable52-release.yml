@@ -1,5 +1,6 @@
 name: Build and draft-publish stable 1.10.52.0 (site search and noise profiles I1-I5)
 on:
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: write
