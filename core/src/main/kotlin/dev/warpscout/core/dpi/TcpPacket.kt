@@ -265,6 +265,88 @@ object TcpPacket {
     fun isUdpTo(p: ByteArray, len: Int, port: Int): Boolean {
         val off = l4Offset(p, len, 17) ?: return false
         return len >= off + 4 && u16(p, off + 2) == port
+
+    /** UDP-датаграмма из tun (адреса и [payload] скопированы — безопасно передавать в другой поток). */
+    class Udp(
+        val v6: Boolean,
+        val src: ByteArray,
+        val dst: ByteArray,
+        val sport: Int,
+        val dport: Int,
+        val payload: ByteArray,
+    )
+
+    /** Разбирает IPv4/IPv6 UDP-пакет [p] длиной [len]; null — не UDP или пакет обрезан. */
+    fun parseUdp(p: ByteArray, len: Int = p.size): Udp? {
+        val size = minOf(len, p.size)
+        val off = l4Offset(p, size, 17) ?: return null
+        if (size < off + 8) return null
+        val v6 = (p[0].toInt() ushr 4) == 6
+        val ipTotal = if (v6) 40 + u16(p, 4) else u16(p, 2)
+        if (ipTotal < off + 8 || ipTotal > size) return null
+        val udpLen = u16(p, off + 4)
+        if (udpLen < 8 || off + udpLen > ipTotal) return null
+        val src = if (v6) p.copyOfRange(8, 24) else p.copyOfRange(12, 16)
+        val dst = if (v6) p.copyOfRange(24, 40) else p.copyOfRange(16, 20)
+        val sport = u16(p, off)
+        val dport = u16(p, off + 2)
+        val payload = p.copyOfRange(off + 8, off + udpLen)
+        return Udp(v6, src, dst, sport, dport, payload)
+    }
+
+    /** Собирает IPv4/IPv6 UDP-пакет от [src]:[sport] к [dst]:[dport] с корректной контрольной суммой. */
+    fun buildUdp(
+        v6: Boolean,
+        src: ByteArray,
+        dst: ByteArray,
+        sport: Int,
+        dport: Int,
+        payload: ByteArray,
+        ipId: Int = 0,
+    ): ByteArray {
+        val udpLen = 8 + payload.size
+        val ipLen = if (v6) 40 else 20
+        val pkt = ByteArray(ipLen + udpLen)
+        if (v6) {
+            pkt[0] = 0x60
+            put16(pkt, 4, udpLen)
+            pkt[6] = 17
+            pkt[7] = 64
+            System.arraycopy(src, 0, pkt, 8, 16)
+            System.arraycopy(dst, 0, pkt, 24, 16)
+        } else {
+            pkt[0] = 0x45
+            put16(pkt, 2, ipLen + udpLen)
+            put16(pkt, 4, ipId and 0xFFFF)
+            pkt[8] = 64
+            pkt[9] = 17
+            System.arraycopy(src, 0, pkt, 12, 4)
+            System.arraycopy(dst, 0, pkt, 16, 4)
+            put16(pkt, 10, fold(sum16(pkt, 0, 20)))
+        }
+        put16(pkt, ipLen, sport)
+        put16(pkt, ipLen + 2, dport)
+        put16(pkt, ipLen + 4, udpLen)
+        if (payload.isNotEmpty()) System.arraycopy(payload, 0, pkt, ipLen + 8, payload.size)
+        val csum = fold(pseudo(v6, pkt, 17, udpLen) + sum16(pkt, ipLen, udpLen))
+        // В RFC 768/8200 нулевая сумма UDP записывается как 0xFFFF (в IPv6 0 означает «нет суммы» и запрещён).
+        put16(pkt, ipLen + 6, if (csum == 0) 0xFFFF else csum)
+        return pkt
+    }
+
+    /** Проверяет контрольные суммы IPv4/IPv6 UDP-пакета (для офлайн-тестов). */
+    fun udpChecksumOk(pkt: ByteArray): Boolean {
+        if (pkt.size < 28) return false
+        val v6 = (pkt[0].toInt() ushr 4) == 6
+        val ipLen = if (v6) 40 else (pkt[0].toInt() and 0x0F) * 4
+        if (pkt.size < ipLen + 8) return false
+        if (!v6 && fold(sum16(pkt, 0, ipLen)) != 0) return false
+        val udpLen = u16(pkt, ipLen + 4)
+        if (udpLen < 8 || ipLen + udpLen > pkt.size) return false
+        val raw = u16(pkt, ipLen + 6)
+        if (!v6 && raw == 0) return true
+        return fold(pseudo(v6, pkt, 17, udpLen) + sum16(pkt, ipLen, udpLen)) == 0
+    }
     }
 
     /** Смещение заголовка протокола [proto] в целом (не фрагменте) пакете; null — другой протокол. */

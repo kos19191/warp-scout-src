@@ -127,6 +127,12 @@ interface TunnelController {
      * только если уведомления выключены.
      */
     fun answerTelegram(switch: Boolean) {}
+
+    /** Применить настройки локального LAN/Wi-Fi прокси на лету (без перезапуска туннеля). */
+    fun reloadLanProxy() {}
+
+    /** Сбросить счётчики подключённых устройств LAN-прокси в оперативной памяти. */
+    fun resetLanProxyStats() {}
 }
 
 class UnsupportedTunnelController : TunnelController {

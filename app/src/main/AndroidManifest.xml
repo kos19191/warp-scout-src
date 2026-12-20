@@ -76,6 +76,13 @@
             </intent-filter>
         </activity>
 
+        <!-- Экран локальной раздачи трафика в LAN / по Wi-Fi (SOCKS5 + HTTP/PAC + QR). -->
+        <activity
+            android:name=".LanShareActivity"
+            android:exported="false"
+            android:label="@string/lan_share_title"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Разбор «warp-scout://import?…»-ссылок и .conf-файлов, открытых приложением -->
         <activity
             android:name=".ImportActivity"

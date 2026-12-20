@@ -47,6 +47,7 @@ fun main(args: Array<String>) {
             "gen" -> gen(opts)
             "parse" -> parse(opts)
             "dpi" -> dpi(opts)
+            "qr-pbm" -> qrPbm(opts)
             else -> help()
         }
     } catch (e: Exception) {
@@ -260,4 +261,13 @@ private fun parse(opts: Map<String, String?>) {
         val bytes = cfg.junk.i1.sumOf { it.size }
         println("мусорный пакет: $bytes байт, sha-like профиль ${Crypto.hex(dev.warpscout.core.crypto.Blake2s.hash(cfg.junk.i1.joinToString("").toByteArray())).take(16)}")
     }
+}
+
+private fun qrPbm(opts: Map<String, String?>) {
+    val text = opts["text"] ?: error("нужен параметр --text")
+    val outPath = opts["out"] ?: error("нужен параметр --out")
+    val scale = opts["scale"]?.toIntOrNull()?.coerceIn(1, 12) ?: 6
+    val matrix = dev.warpscout.core.lan.QrCode.encode(text)
+    File(outPath).writeText(matrix.toPbm(quietZone = 4, scale = scale), Charsets.US_ASCII)
+    println("[qr] ver=${matrix.version} size=${matrix.size} mask=${matrix.mask} -> $outPath")
 }

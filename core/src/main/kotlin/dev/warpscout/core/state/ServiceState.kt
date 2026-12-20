@@ -480,7 +480,58 @@ data class ServiceSettings(
      * строки статуса писались на выбранном языке (SharedPreferences между процессами не читаем).
      */
     val appLanguage: String = "",
+    /** Включена раздача трафика через локальный LAN/Wi-Fi прокси (SOCKS5 + HTTP/PAC, только TCP). */
+    val lanProxyEnabled: Boolean = false,
+    /** Порт SOCKS5 (0 = выключен, иначе 1024..65535). */
+    val lanProxySocksPort: Int = dev.warpscout.core.lan.LanProxyConfig.DEFAULT_SOCKS_PORT,
+    /** Порт HTTP / PAC / веб-памятки (0 = выключен, иначе 1024..65535). */
+    val lanProxyHttpPort: Int = dev.warpscout.core.lan.LanProxyConfig.DEFAULT_HTTP_PORT,
+    /** Логин для LAN-прокси (генерируется автоматически при первом включении). */
+    val lanProxyUser: String = "",
+    /** Пароль для LAN-прокси (генерируется автоматически при первом включении). */
+    val lanProxyPass: String = "",
+    /** Открытый LAN-прокси без логина и пароля (по умолчанию выключен). */
+    val lanProxyNoAuth: Boolean = false,
+    /** Режим маршрутизации LAN-прокси: 0 = по конфигу, 1 = весь трафик. */
+    val lanProxyMode: Int = dev.warpscout.core.lan.LanProxyConfig.MODE_CONFIG,
+    /** Выход LAN-прокси: 0 = авто по конфигу, 1 = WARP, 2 = Opera VPN, 3 = второй выход. */
+    val lanProxyExit: Int = dev.warpscout.core.lan.LanProxyConfig.EXIT_AUTO,
+    /** Принимать подключения к LAN-прокси только из локальных сетей (RFC 1918 / link-local / loopback / ULA). */
+    val lanProxyLanOnly: Boolean = true,
+    /** Строго не выпускать трафик WARP/второго выхода мимо маршрутов `tun` при частичной маршрутизации. */
+    val lanProxyStrictTun: Boolean = false,
+    /** Выбранные списки блокировок для доменного роутера LAN-прокси. */
+    val lanBlockIds: List<String> = emptyList(),
+    /** Выбранные прямые списки для доменного роутера LAN-прокси. */
+    val lanDirectIds: List<String> = emptyList(),
+    /** Списки, назначенные на второй выход, для доменного роутера LAN-прокси. */
+    val lanSecondIds: List<String> = emptyList(),
+    /** Ручной список сайтов через VPN (из «Мои сайты»). */
+    val lanTunnelSites: String = "",
+    /** Ручной список сайтов второго выхода. */
+    val lanSecondDomains: String = "",
 ) {
+
+
+    fun toLanProxyConfig(): dev.warpscout.core.lan.LanProxyConfig =
+        dev.warpscout.core.lan.LanProxyConfig(
+            enabled = lanProxyEnabled,
+            socksPort = dev.warpscout.core.lan.LanProxyConfig.normalizePort(
+                lanProxySocksPort,
+                dev.warpscout.core.lan.LanProxyConfig.DEFAULT_SOCKS_PORT,
+            ),
+            httpPort = dev.warpscout.core.lan.LanProxyConfig.normalizePort(
+                lanProxyHttpPort,
+                dev.warpscout.core.lan.LanProxyConfig.DEFAULT_HTTP_PORT,
+            ),
+            username = lanProxyUser,
+            password = lanProxyPass,
+            noAuth = lanProxyNoAuth,
+            mode = dev.warpscout.core.lan.LanProxyConfig.normalizeMode(lanProxyMode),
+            exit = dev.warpscout.core.lan.LanProxyConfig.normalizeExit(lanProxyExit),
+            lanOnly = lanProxyLanOnly,
+            strictTunnel = lanProxyStrictTun,
+        )
 
     /** Решение для автозапуска после загрузки/обновления с учётом явного разрешения после ручной остановки. */
     fun shouldAutoStart(wasOn: Boolean, stoppedByUser: Boolean): Boolean =
@@ -528,6 +579,21 @@ data class ServiceSettings(
         "showStatusIcon" to JsonVal.bool(showStatusIcon),
         "considerWhitelist" to JsonVal.bool(considerWhitelist),
         "appLanguage" to JsonVal.str(appLanguage),
+        "lanProxyEnabled" to JsonVal.bool(lanProxyEnabled),
+        "lanProxySocksPort" to JsonVal.num(lanProxySocksPort),
+        "lanProxyHttpPort" to JsonVal.num(lanProxyHttpPort),
+        "lanProxyUser" to JsonVal.str(lanProxyUser),
+        "lanProxyPass" to JsonVal.str(lanProxyPass),
+        "lanProxyNoAuth" to JsonVal.bool(lanProxyNoAuth),
+        "lanProxyMode" to JsonVal.num(lanProxyMode),
+        "lanProxyExit" to JsonVal.num(lanProxyExit),
+        "lanProxyLanOnly" to JsonVal.bool(lanProxyLanOnly),
+        "lanProxyStrictTun" to JsonVal.bool(lanProxyStrictTun),
+        "lanBlockIds" to JsonVal.arr(lanBlockIds.map { JsonVal.str(it) }),
+        "lanDirectIds" to JsonVal.arr(lanDirectIds.map { JsonVal.str(it) }),
+        "lanSecondIds" to JsonVal.arr(lanSecondIds.map { JsonVal.str(it) }),
+        "lanTunnelSites" to JsonVal.str(lanTunnelSites),
+        "lanSecondDomains" to JsonVal.str(lanSecondDomains),
     ).render()
 
     companion object {
@@ -597,6 +663,29 @@ data class ServiceSettings(
                 considerWhitelist = obj.bool("considerWhitelist") ?: false,
                 // Нет поля (снимок от прежней версии) — язык системный, как было.
                 appLanguage = obj.str("appLanguage").orEmpty(),
+                lanProxyEnabled = obj.bool("lanProxyEnabled") ?: false,
+                lanProxySocksPort = dev.warpscout.core.lan.LanProxyConfig.normalizePort(
+                    if (obj.fields.containsKey("lanProxySocksPort")) obj.lng("lanProxySocksPort").toInt()
+                    else dev.warpscout.core.lan.LanProxyConfig.DEFAULT_SOCKS_PORT,
+                    dev.warpscout.core.lan.LanProxyConfig.DEFAULT_SOCKS_PORT,
+                ),
+                lanProxyHttpPort = dev.warpscout.core.lan.LanProxyConfig.normalizePort(
+                    if (obj.fields.containsKey("lanProxyHttpPort")) obj.lng("lanProxyHttpPort").toInt()
+                    else dev.warpscout.core.lan.LanProxyConfig.DEFAULT_HTTP_PORT,
+                    dev.warpscout.core.lan.LanProxyConfig.DEFAULT_HTTP_PORT,
+                ),
+                lanProxyUser = obj.str("lanProxyUser").orEmpty(),
+                lanProxyPass = obj.str("lanProxyPass").orEmpty(),
+                lanProxyNoAuth = obj.bool("lanProxyNoAuth") ?: false,
+                lanProxyMode = dev.warpscout.core.lan.LanProxyConfig.normalizeMode(obj.lng("lanProxyMode").toInt()),
+                lanProxyExit = dev.warpscout.core.lan.LanProxyConfig.normalizeExit(obj.lng("lanProxyExit").toInt()),
+                lanProxyLanOnly = obj.bool("lanProxyLanOnly") ?: true,
+                lanProxyStrictTun = obj.bool("lanProxyStrictTun") ?: false,
+                lanBlockIds = strings(obj, "lanBlockIds"),
+                lanDirectIds = strings(obj, "lanDirectIds"),
+                lanSecondIds = strings(obj, "lanSecondIds"),
+                lanTunnelSites = obj.str("lanTunnelSites").orEmpty(),
+                lanSecondDomains = obj.str("lanSecondDomains").orEmpty(),
             )
         }
     }

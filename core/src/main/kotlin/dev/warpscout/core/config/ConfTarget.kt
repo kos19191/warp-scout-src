@@ -250,6 +250,80 @@ object SplitRoutes {
         return out
     }
 
+    /**
+     * Каноническое разбиение `0.0.0.0/0` без локальных/служебных диапазонов IPv4
+     * (`0/8`, `10/8`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, `224/4`, `240/4`).
+     * Нужно `VpnService.Builder` в полном туннеле, чтобы ответы локального LAN-прокси (`SYN-ACK` и
+     * трафик на `swlan0`/`ap0`/`wlan0`) не улетали обратно в `tun0`. `100.64.0.0/10` (CGNAT) не
+     * трогаем.
+     */
+    val PUBLIC_V4_CIDRS: List<String> = listOf(
+        "1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/7",
+        "11.0.0.0/8", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3",
+        "64.0.0.0/3", "96.0.0.0/4", "112.0.0.0/5", "120.0.0.0/6",
+        "124.0.0.0/7", "126.0.0.0/8", "128.0.0.0/3", "160.0.0.0/5",
+        "168.0.0.0/8", "169.0.0.0/9", "169.128.0.0/10", "169.192.0.0/11",
+        "169.224.0.0/12", "169.240.0.0/13", "169.248.0.0/14", "169.252.0.0/15",
+        "169.255.0.0/16", "170.0.0.0/7", "172.0.0.0/12", "172.32.0.0/11",
+        "172.64.0.0/10", "172.128.0.0/9", "173.0.0.0/8", "174.0.0.0/7",
+        "176.0.0.0/4", "192.0.0.0/9", "192.128.0.0/11", "192.160.0.0/13",
+        "192.169.0.0/16", "192.170.0.0/15", "192.172.0.0/14", "192.176.0.0/12",
+        "192.192.0.0/10", "193.0.0.0/8", "194.0.0.0/7", "196.0.0.0/6",
+        "200.0.0.0/5", "208.0.0.0/4",
+    )
+
+    /**
+     * Заменяет `0.0.0.0/0` на [PUBLIC_V4_CIDRS] и `::/0` на `2000::/3`, чтобы локальные и hotspot-сети
+     * оставались доступны напрямую. Адреса из [keepHosts] (например DNS туннеля вроде `10.2.0.1` у
+     * Proton), которые иначе выпали бы из маршрутов, возвращаются точечными `/32` или `/128`.
+     * Если среди [cidrs] нет default-маршрута, список возвращается без изменений.
+     */
+    fun excludeLan(cidrs: List<String>, keepHosts: Collection<String> = emptyList(), allowV6: Boolean = true): List<String> {
+        var expandedV4 = false
+        var expandedV6 = false
+        val out = LinkedHashSet<String>(cidrs.size + PUBLIC_V4_CIDRS.size)
+        for (raw in cidrs) {
+            val item = raw.trim()
+            if (item.isEmpty()) continue
+            when (item) {
+                "0.0.0.0/0" -> {
+                    out.addAll(PUBLIC_V4_CIDRS)
+                    expandedV4 = true
+                }
+                "::/0", "0:0:0:0:0:0:0:0/0" -> {
+                    if (allowV6) {
+                        out.add("2000::/3")
+                        expandedV6 = true
+                    }
+                }
+                else -> out.add(item)
+            }
+        }
+        if (expandedV4 || expandedV6) {
+            val currentV4 = if (expandedV4) out.filter { !it.contains(':') } else emptyList()
+            for (rawHost in keepHosts) {
+                val host = rawHost.trim().substringBefore('/').removePrefix("[").removeSuffix("]")
+                if (host.isEmpty()) continue
+                if (host.contains(':')) {
+                    if (allowV6 && expandedV6 && host != "::1" && !host.startsWith("fe80:", ignoreCase = true)) {
+                        val firstHextet = host.substringBefore(':').toIntOrNull(16)
+                        if (firstHextet == null || (firstHextet and 0xE000) != 0x2000) {
+                            out.add("$host/128")
+                        }
+                    }
+                } else if (expandedV4) {
+                    val addr = v4ToInt(host) ?: continue
+                    val b0 = (addr ushr 24) and 0xFF
+                    if (b0 == 0 || b0 == 127) continue
+                    if (currentV4.none { coversV4(it, addr) }) {
+                        out.add("$host/32")
+                    }
+                }
+            }
+        }
+        return out.toList()
+    }
+
     /** Число → «a.b.c.d». */
     private fun v4ToText(v: Int): String =
         "${(v ushr 24) and 0xFF}.${(v ushr 16) and 0xFF}.${(v ushr 8) and 0xFF}.${v and 0xFF}"

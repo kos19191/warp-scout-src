@@ -2048,6 +2048,14 @@
                         android:text="@string/btn_apply_automation" />
                 </LinearLayout>
 
+                <View style="@style/SettingsGroupDivider" />
+
+                <!-- Раздача в LAN / по Wi-Fi (вынесена в отдельный layout без новых ID в activity_main.xml). -->
+                <include
+                    layout="@layout/layout_lan_share_entry"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content" />
+
                 <!--
                   ── второй выход (вкладка «Маршруты») ──
                   Свой сервер в другой стране для сайтов и приложений, закрытых для России: Proton, свой

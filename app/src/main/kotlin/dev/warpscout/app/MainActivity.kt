@@ -432,6 +432,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             runCatching { setupThemeToggle() }
             runCatching { setupDesignToggle() }
             runCatching { setupLanguage() }
+            runCatching { setupLanShare() }
             runCatching { applyDesign() }.onFailure { t ->
                 TunnelDebug.error("оформление «Премиум» не настроилось: " + SafeMode.describe(t))
             }
@@ -612,6 +613,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     override fun onResume() {
         super.onResume()
+        runCatching { refreshLanShareEntry() }
         screenResumed = true
         // Экран достроен: дальше выбор вкладки — действие человека, разделы сворачиваются как обычно.
         suppressAccordionClose = false
@@ -12379,6 +12381,31 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
     }
 
+    private fun setupLanShare() {
+        val open: (android.view.View) -> Unit = {
+            startActivity(Intent(this, LanShareActivity::class.java))
+        }
+        binding.root.findViewById<android.view.View>(R.id.lanShareEntry)?.setOnClickListener(open)
+        binding.simple.simpleLanShare.setOnClickListener(open)
+        refreshLanShareEntry()
+    }
+
+    private fun refreshLanShareEntry() {
+        val summary = binding.root.findViewById<android.widget.TextView>(R.id.lanShareEntrySummary)
+        val enabled = prefs.lanProxyEnabled
+        if (enabled) {
+            val ports = listOfNotNull(
+                if (prefs.lanProxySocksPort > 0) "SOCKS5 :${prefs.lanProxySocksPort}" else null,
+                if (prefs.lanProxyHttpPort > 0) "HTTP :${prefs.lanProxyHttpPort}" else null,
+            ).joinToString(" · ")
+            summary?.text = getString(R.string.lan_share_entry_summary_on, ports)
+            binding.simple.simpleLanShare.text = getString(R.string.lan_share_simple_btn_on, ports)
+        } else {
+            summary?.setText(R.string.lan_share_entry_summary_off)
+            binding.simple.simpleLanShare.setText(R.string.lan_share_simple_btn)
+        }
+    }
+
     /**
      * «Оформление» → «Дизайн» и «Цвет» (с 1.10.49-beta7; с 1.10.49-beta8 дизайнов четыре, а у «Нежного» и
      * «Стекла» ещё и цвет). Выбор сохраняется сразу, экран пересоздаётся чуть позже: тема окна задаётся
@@ -12657,6 +12684,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
             binding.listsAccordionHead to R.drawable.ic_nav_routes,
             binding.bypassSecondHead to R.drawable.ic_server,
+            binding.root.findViewById<LinearLayout>(R.id.lanShareEntry) to R.drawable.ic_set_lan,
         )
         for ((head, icon) in heads) {
             if (head == null) continue

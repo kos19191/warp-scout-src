@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Отдельная разметка для входа в «Раздача в LAN»: не увеличивает число ID в activity_main.xml (253/255). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/lanShareEntry"
+    style="@style/SettingsGroupHead">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            style="@style/SettingsGroupTitle"
+            android:text="@string/lan_share_entry_title" />
+
+        <TextView
+            android:id="@+id/lanShareEntrySummary"
+            style="@style/SettingsGroupSummary"
+            android:text="@string/lan_share_entry_summary_off" />
+    </LinearLayout>
+
+    <ImageView
+        style="@style/SettingsGroupArrow"
+        android:src="@drawable/ic_chevron_right" />
+</LinearLayout>

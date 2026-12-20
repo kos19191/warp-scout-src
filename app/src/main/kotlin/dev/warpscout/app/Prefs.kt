@@ -904,6 +904,111 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    // ------------------------------------------------------------- LAN / Wi-Fi прокси
+
+    /** Включена ли раздача трафика по локальной сети (SOCKS5 + HTTP/PAC, только TCP). */
+    var lanProxyEnabled: Boolean
+        get() = sp.getBoolean("lanProxyEnabled", false)
+        set(v) {
+            if (v) ensureLanCredentials()
+            sp.edit().putBoolean("lanProxyEnabled", v).apply()
+            pushToService()
+        }
+
+    /** Порт SOCKS5 (0 = выключен, иначе 1024..65535). */
+    var lanProxySocksPort: Int
+        get() = dev.warpscout.core.lan.LanProxyConfig.normalizePort(
+            sp.getInt("lanProxySocksPort", dev.warpscout.core.lan.LanProxyConfig.DEFAULT_SOCKS_PORT),
+            dev.warpscout.core.lan.LanProxyConfig.DEFAULT_SOCKS_PORT,
+        )
+        set(v) {
+            sp.edit().putInt(
+                "lanProxySocksPort",
+                dev.warpscout.core.lan.LanProxyConfig.normalizePort(
+                    v,
+                    dev.warpscout.core.lan.LanProxyConfig.DEFAULT_SOCKS_PORT,
+                ),
+            ).apply()
+        }
+
+    /** Порт HTTP / PAC / веб-памятки (0 = выключен, иначе 1024..65535). */
+    var lanProxyHttpPort: Int
+        get() = dev.warpscout.core.lan.LanProxyConfig.normalizePort(
+            sp.getInt("lanProxyHttpPort", dev.warpscout.core.lan.LanProxyConfig.DEFAULT_HTTP_PORT),
+            dev.warpscout.core.lan.LanProxyConfig.DEFAULT_HTTP_PORT,
+        )
+        set(v) {
+            sp.edit().putInt(
+                "lanProxyHttpPort",
+                dev.warpscout.core.lan.LanProxyConfig.normalizePort(
+                    v,
+                    dev.warpscout.core.lan.LanProxyConfig.DEFAULT_HTTP_PORT,
+                ),
+            ).apply()
+        }
+
+    var lanProxyUser: String
+        get() = sp.getString("lanProxyUser", "").orEmpty()
+        set(v) {
+            sp.edit().putString("lanProxyUser", v.trim()).apply()
+        }
+
+    var lanProxyPass: String
+        get() = sp.getString("lanProxyPass", "").orEmpty()
+        set(v) {
+            sp.edit().putString("lanProxyPass", v.trim()).apply()
+        }
+
+    var lanProxyNoAuth: Boolean
+        get() = sp.getBoolean("lanProxyNoAuth", false)
+        set(v) {
+            sp.edit().putBoolean("lanProxyNoAuth", v).apply()
+        }
+
+    var lanProxyMode: Int
+        get() = dev.warpscout.core.lan.LanProxyConfig.normalizeMode(
+            sp.getInt("lanProxyMode", dev.warpscout.core.lan.LanProxyConfig.MODE_CONFIG)
+        )
+        set(v) {
+            sp.edit().putInt("lanProxyMode", dev.warpscout.core.lan.LanProxyConfig.normalizeMode(v)).apply()
+        }
+
+    var lanProxyExit: Int
+        get() = dev.warpscout.core.lan.LanProxyConfig.normalizeExit(
+            sp.getInt("lanProxyExit", dev.warpscout.core.lan.LanProxyConfig.EXIT_AUTO)
+        )
+        set(v) {
+            sp.edit().putInt("lanProxyExit", dev.warpscout.core.lan.LanProxyConfig.normalizeExit(v)).apply()
+        }
+
+    var lanProxyLanOnly: Boolean
+        get() = sp.getBoolean("lanProxyLanOnly", true)
+        set(v) {
+            sp.edit().putBoolean("lanProxyLanOnly", v).apply()
+        }
+
+    var lanProxyStrictTun: Boolean
+        get() = sp.getBoolean("lanProxyStrictTun", false)
+        set(v) {
+            sp.edit().putBoolean("lanProxyStrictTun", v).apply()
+        }
+
+    /** Гарантирует, что для LAN-прокси сгенерирована случайная пара логин/пароль (если оба пусты). */
+    fun ensureLanCredentials() {
+        val u = sp.getString("lanProxyUser", "").orEmpty()
+        val p = sp.getString("lanProxyPass", "").orEmpty()
+        if (u.isEmpty() && p.isEmpty()) {
+            regenerateLanProxyCredentials()
+        }
+    }
+
+    fun regenerateLanProxyCredentials() {
+        sp.edit()
+            .putString("lanProxyUser", dev.warpscout.core.lan.LanProxyConfig.generateUsername())
+            .putString("lanProxyPass", dev.warpscout.core.lan.LanProxyConfig.generatePassword())
+            .apply()
+    }
+
     /**
      * Правила, которые действуют сейчас: второй выход включён и Android 10+ (раньше система не
      * говорит VPN, чьё соединение). Выключили второй выход — правила хранятся, но не действуют: иначе
@@ -1778,6 +1883,21 @@ class Prefs(private val context: Context) {
                 LANG_EN -> "en"
                 else -> ""
             },
+            lanProxyEnabled = lanProxyEnabled,
+            lanProxySocksPort = lanProxySocksPort,
+            lanProxyHttpPort = lanProxyHttpPort,
+            lanProxyUser = lanProxyUser,
+            lanProxyPass = lanProxyPass,
+            lanProxyNoAuth = lanProxyNoAuth,
+            lanProxyMode = lanProxyMode,
+            lanProxyExit = lanProxyExit,
+            lanProxyLanOnly = lanProxyLanOnly,
+            lanProxyStrictTun = lanProxyStrictTun,
+            lanBlockIds = if (lanProxyEnabled) allowBlockIds.sorted() else emptyList(),
+            lanDirectIds = if (lanProxyEnabled) allowDirectIds.sorted() else emptyList(),
+            lanSecondIds = if (lanProxyEnabled) secondSources.sorted() else emptyList(),
+            lanTunnelSites = if (lanProxyEnabled) tunnelSites else "",
+            lanSecondDomains = if (lanProxyEnabled) secondDomains else "",
         )
     }
 

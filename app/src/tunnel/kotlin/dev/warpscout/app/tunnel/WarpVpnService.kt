@@ -517,6 +517,13 @@ class WarpVpnService : VpnService() {
     /** Разделитель пакетов между выходами: tun читает только он. */
     private var dispatcher: TunDispatcher? = null
 
+    private val lanProxyLock = Any()
+    @Volatile
+    private var lanProxyServer: dev.warpscout.core.lan.LanProxyServer? = null
+    /** Маршруты tun этой сессии (после excludeLan) — их проверяет строгий режим LAN-прокси. */
+    @Volatile
+    private var lanRoutesCache: dev.warpscout.core.tunnel.ExitRouter? = null
+
     /**
      * Свои выходы приложений этой сессии (с 1.10.52.13, см. CustomExitPlan): слот → data plane,
      * поток и канал-внутри-WARP. Сокет напрямую держит сам data plane (его канал закрывает).
@@ -872,6 +879,14 @@ class WarpVpnService : VpnService() {
             handleDpiReload(startId)
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_LAN_PROXY_RELOAD) {
+            handleLanProxyReload(startId)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_LAN_PROXY_RESET) {
+            handleLanProxyReset(startId)
+            return START_NOT_STICKY
+        }
         // Ответ на вопрос про Telegram (с 1.10.36): кнопка уведомления или окно на экране. Приходит
         // обычным startService, как проверки выше: туннель не трогаем и не поднимаем.
         if (intent?.action == ACTION_TG_SWITCH || intent?.action == ACTION_TG_STAY) {
@@ -1058,6 +1073,7 @@ class WarpVpnService : VpnService() {
         destroyed = true
         wanted = false
         cancelWifiDiagnostic()
+        stopLanProxy()
         shutdown()
         if (live === this) live = null
         super.onDestroy()
@@ -1839,6 +1855,7 @@ class WarpVpnService : VpnService() {
                                 }
                                 if (myEpoch == epoch.get()) {
                                     TunnelState.second = TunnelStatus.SECOND_UP
+                                    lanProxyServer?.emitStatus(force = true)
                                     runCatching { syncAppAutoRules() }
                                 }
                             }
@@ -2092,6 +2109,9 @@ class WarpVpnService : VpnService() {
                 // два провала подряд — точка не годится, переходим на следующую. Проверка идёт в
                 // своём потоке, поэтому запускается раньше слежения за трафиком (оно ждёт до 8 с).
                 startLinkCheck(myEpoch, "после подъёма", 1_500L, reconnectOnFail = true, autoSpeed = true)
+                if (!quietSession && serviceSettings().lanProxyEnabled) {
+                    syncLanProxyAsync("после подъёма")
+                }
                 watchTraffic(startId, myEpoch)
             }
         }.apply { isDaemon = true; name = "warpscout-vpn-watch"; start() }
@@ -5952,7 +5972,20 @@ class WarpVpnService : VpnService() {
         cfg.dns.forEach { if (it.isNotBlank()) runCatching { builder.addDnsServer(it.trim()) } }
         // Основной Proton — полный захват tun; обычный WARP — маршруты из настроек и DNS/GitHub.
         val routeText = if (primaryProton) "0.0.0.0/0, ::/0" else tunRouteText(cfg, log = true, v6 = v6 != null)
-        routeText.split(',').map { it.trim() }.filter { it.contains('/') }.forEach { cidr ->
+        val rawRoutes = routeText.split(',').map { it.trim() }.filter { it.contains('/') }
+        val hasDefault = rawRoutes.any { it == "0.0.0.0/0" || it == "::/0" || it == "0:0:0:0:0:0:0:0/0" }
+        // Исключаем локальные и hotspot-подсети (RFC 1918, link-local, loopback, ULA) из default-маршрута,
+        // сохраняя DNS туннеля: иначе ответы LAN-прокси (SYN-ACK на swlan0/ap0/wlan0) заворачиваются
+        // обратно в tun0, так как процесс WilyScout включён в VPN. Для строгого режима LAN-прокси
+        // запоминаем итоговую таблицу маршрутов.
+        val routes = if (hasDefault) {
+            TunnelDebug.stage("маршруты: локальные/hotspot подсети исключены из tun (сохранены DNS туннеля)")
+            SplitRoutes.excludeLan(rawRoutes, keepHosts = cfg.dns, allowV6 = v6 != null)
+        } else {
+            rawRoutes
+        }
+        lanRoutesCache = runCatching { dev.warpscout.core.tunnel.ExitRouter.of(routes) }.getOrNull()
+        routes.forEach { cidr ->
             // IPv6-маршрут без IPv6-адреса на интерфейсе — чёрная дыра (пакеты уходят в tun и
             // пропадают). Проверено на живом запросе: с таким маршрутом Telegram и браузер
             // «открывались наполовину». Поэтому v6-маршруты добавляем только с адресом.
@@ -6146,6 +6179,189 @@ class WarpVpnService : VpnService() {
     private fun notifyManager(): NotificationManager =
         getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+    private fun handleLanProxyReload(startId: Int) {
+        val running = !destroyed && isTunnelAlive() && TunnelState.up
+        if (!running) {
+            Thread({ stopLanProxy() }, "warpscout-lan-stop").apply { isDaemon = true; start() }
+            idleStop(startId)
+            return
+        }
+        syncLanProxyAsync("из настроек")
+    }
+
+    private fun handleLanProxyReset(startId: Int) {
+        val srv = lanProxyServer
+        if (srv != null && srv.isRunning) {
+            Thread({ srv.resetStats() }, "warpscout-lan-reset").apply { isDaemon = true; start() }
+            return
+        }
+        val running = !destroyed && isTunnelAlive() && TunnelState.up
+        if (!running) {
+            Thread({ dev.warpscout.app.status.LanProxyStatusStore.clear(this) }, "warpscout-lan-clear").apply {
+                isDaemon = true
+                start()
+            }
+            idleStop(startId)
+        }
+    }
+
+    private fun syncLanProxyAsync(reason: String) {
+        Thread({ syncLanProxy(reason) }, "warpscout-lan-sync").apply { isDaemon = true; start() }
+    }
+
+    private fun syncLanProxy(reason: String) {
+        val settings = serviceSettings()
+        val tunnelUp = !destroyed && isTunnelAlive() && TunnelState.up
+        if (!tunnelUp || !settings.lanProxyEnabled) {
+            stopLanProxy()
+            return
+        }
+        val cfg = settings.toLanProxyConfig()
+        if (!cfg.hasAnyListener) {
+            stopLanProxy()
+            dev.warpscout.app.status.LanProxyStatusStore.write(
+                this,
+                dev.warpscout.core.lan.LanProxyStatus(
+                    running = false,
+                    error = "Не задан ни один порт",
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            return
+        }
+        val router = runCatching {
+            dev.warpscout.core.lan.LanDomainRouter.fromConfig(
+                store = dev.warpscout.core.lists.FileListStore(java.io.File(filesDir, "allowlists")),
+                blockIds = settings.lanBlockIds,
+                directIds = settings.lanDirectIds,
+                secondIds = settings.lanSecondIds,
+                tunnelSites = settings.lanTunnelSites,
+                secondSites = settings.lanSecondDomains,
+            )
+        }.getOrElse { dev.warpscout.core.lan.LanDomainRouter() }
+
+        synchronized(lanProxyLock) {
+            val stillUp = !destroyed && isTunnelAlive() && TunnelState.up
+            if (!stillUp) {
+                stopLanProxyLocked()
+                return
+            }
+            val cur = lanProxyServer
+            if (cur != null && cur.isRunning &&
+                cur.boundSocksPort == cfg.socksPort &&
+                cur.boundHttpPort == cfg.httpPort
+            ) {
+                cur.updateConfig(cfg, router)
+                TunnelDebug.stage("LAN-прокси: настройки обновлены на лету ($reason)")
+                return
+            }
+            stopLanProxyLocked()
+            val srv = dev.warpscout.core.lan.LanProxyServer(
+                initialConfig = cfg,
+                initialRouter = router,
+                dialer = { host, port, decision, activeCfg, timeoutMs, isAlive ->
+                    dialLanUpstream(host, port, decision, activeCfg, timeoutMs, isAlive)
+                },
+                env = {
+                    val d = dispatcher
+                    val s = serviceSettings()
+                    dev.warpscout.core.lan.LanProxyServer.EnvSnapshot(
+                        fullTunnel = s.primaryProton ||
+                            s.routes.split(',').any { it.trim() == "0.0.0.0/0" },
+                        operaReady = false,
+                        secondReady = d?.multiLane == true && TunnelState.second == TunnelStatus.SECOND_UP,
+                    )
+                },
+                onStatus = { st -> dev.warpscout.app.status.LanProxyStatusStore.write(this, st) },
+                log = { msg -> runCatching { TunnelDebug.stage(msg) } },
+                protectClient = { s -> runCatching { protect(s) }.getOrDefault(false) },
+            )
+            if (srv.start()) {
+                lanProxyServer = srv
+            } else {
+                dev.warpscout.app.status.LanProxyStatusStore.write(this, srv.snapshot())
+            }
+        }
+    }
+
+    private fun stopLanProxy() {
+        synchronized(lanProxyLock) {
+            stopLanProxyLocked()
+        }
+    }
+
+    private fun stopLanProxyLocked() {
+        val cur = lanProxyServer
+        lanProxyServer = null
+        runCatching { cur?.stop() }
+        dev.warpscout.app.status.LanProxyStatusStore.clear(this)
+    }
+
+    private fun resolveLanHost(host: String): java.net.InetAddress {
+        val clean = host.trim().removePrefix("[").removeSuffix("]")
+        if (dev.warpscout.core.lan.LanDomainRouter.parseIpLiteral(clean) != null) {
+            return java.net.InetAddress.getByName(clean)
+        }
+        val all = java.net.InetAddress.getAllByName(clean)
+        return all.firstOrNull { it is java.net.Inet4Address } ?: all.first()
+    }
+
+    private fun dialLanUpstream(
+        host: String,
+        port: Int,
+        decision: dev.warpscout.core.lan.LanDomainRouter.Decision,
+        cfg: dev.warpscout.core.lan.LanProxyConfig,
+        timeoutMs: Int,
+        isAlive: () -> Boolean,
+    ): dev.warpscout.core.lan.LanProxyServer.Upstream {
+        val s = serviceSettings()
+        return when (decision) {
+            dev.warpscout.core.lan.LanDomainRouter.Decision.DIRECT -> {
+                val addr = resolveLanHost(host)
+                val sock = protectedTcp()
+                try {
+                    sock.connect(java.net.InetSocketAddress(addr, port), timeoutMs)
+                    dev.warpscout.core.lan.LanProxyServer.wrapSocket(sock)
+                } catch (t: Throwable) {
+                    runCatching { sock.close() }
+                    throw t
+                }
+            }
+            dev.warpscout.core.lan.LanDomainRouter.Decision.OPERA -> {
+                // Opera VPN в этой бета-сборке не подключается: выход «Opera» в LAN-прокси недоступен.
+                throw java.io.IOException("Opera VPN не поддерживается в этой сборке")
+            }
+            dev.warpscout.core.lan.LanDomainRouter.Decision.WARP,
+            dev.warpscout.core.lan.LanDomainRouter.Decision.SECOND -> {
+                val lane = if (decision == dev.warpscout.core.lan.LanDomainRouter.Decision.SECOND) 1 else 0
+                val d = dispatcher
+                if (lane == 1 && (d?.multiLane != true || TunnelState.second != TunnelStatus.SECOND_UP)) {
+                    throw java.io.IOException("Второй выход не поднят")
+                }
+                val addr = resolveLanHost(host)
+                if (cfg.strictTun && !s.primaryProton && lanRoutesCache?.route(addr.address) != 1) {
+                    throw java.io.IOException("Адрес вне маршрутов tun (строгий режим)")
+                }
+                val sock = java.net.Socket()
+                sock.tcpNoDelay = true
+                var lp = -1
+                try {
+                    sock.bind(java.net.InetSocketAddress(0))
+                    lp = sock.localPort
+                    if (d != null) d.pinAddr(lp, addr, port, lane)
+                    sock.connect(java.net.InetSocketAddress(addr, port), timeoutMs)
+                    dev.warpscout.core.lan.LanProxyServer.wrapSocket(sock) {
+                        if (d != null && lp > 0) d.unpinAddr(lp, addr, port)
+                    }
+                } catch (t: Throwable) {
+                    if (d != null && lp > 0) runCatching { d.unpinAddr(lp, addr, port) }
+                    runCatching { sock.close() }
+                    throw t
+                }
+            }
+        }
+    }
+
     private fun shutdown() {
         // Эпоха растёт первой: любой поток подъёма сразу становится недействительным.
         epoch.incrementAndGet()
@@ -6166,6 +6382,7 @@ class WarpVpnService : VpnService() {
         TunnelState.status = "туннель остановлен"
         unwatchNetwork()
         closeAll()
+        runCatching { stopLanProxy() }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         // Процесс может умереть сразу после stopSelf — состояние должно быть записано уже сейчас.
         runCatching { TunnelStatusPublisher.flush() }
@@ -8360,6 +8577,9 @@ class WarpVpnService : VpnService() {
         const val ACTION_TG_SWITCH = "dev.warpscout.app.tunnel.TG_SWITCH"
         const val ACTION_TG_STAY = "dev.warpscout.app.tunnel.TG_STAY"
 
+        const val ACTION_LAN_PROXY_RELOAD = "dev.warpscout.app.tunnel.LAN_PROXY_RELOAD"
+        const val ACTION_LAN_PROXY_RESET = "dev.warpscout.app.tunnel.LAN_PROXY_RESET"
+
         /** Сеть, о которой задан вопрос про Telegram. */
         const val EXTRA_NET = "net"
 
@@ -8532,6 +8752,20 @@ class WarpVpnService : VpnService() {
         fun reloadDpi(context: Context) {
             runCatching {
                 context.startService(Intent(context, WarpVpnService::class.java).apply { action = ACTION_DPI_RELOAD })
+            }
+        }
+
+        /** Применить настройки локального LAN/Wi-Fi прокси на лету без перезапуска VPN. */
+        fun reloadLanProxy(context: Context) {
+            runCatching {
+                context.startService(Intent(context, WarpVpnService::class.java).apply { action = ACTION_LAN_PROXY_RELOAD })
+            }
+        }
+
+        /** Сбросить статистику подключённых клиентов LAN-прокси в ОЗУ. */
+        fun resetLanProxyStats(context: Context) {
+            runCatching {
+                context.startService(Intent(context, WarpVpnService::class.java).apply { action = ACTION_LAN_PROXY_RESET })
             }
         }
 
