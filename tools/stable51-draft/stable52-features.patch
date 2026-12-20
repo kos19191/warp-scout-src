@@ -1271,7 +1271,7 @@ index d68c26d..1bc0542 100644
              )
          }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index d8dd851..7d8f65f 100644
+index d8dd851..3c9e880 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -14,6 +14,7 @@ import dev.warpscout.core.tunnel.ExitRouter
@@ -1295,7 +1295,7 @@ index d8dd851..7d8f65f 100644
          section("браузер — только к нужным сайтам, поддомены второго выхода (1.10.35)") {
              appServicesChecks()
              tunnelRoutesChecks()
-@@ -631,6 +638,278 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -631,6 +638,282 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("настройки сервиса: старый снимок — обе функции включены", oldSettings?.abroadSearch == true && oldSettings.tgSecond)
      }
  
@@ -1552,7 +1552,11 @@ index d8dd851..7d8f65f 100644
 +        val i1only = cp.build("один", "<b 0x11>", "", "", "", "") { err = it }!!
 +        val text1 = WgConf.render(cfg.copy(junk = i1only))
 +        expect("I1–I5: строка I1 ровно одна", text1.lines().count { it.startsWith("I1 =") }, 1)
-+        expect("I1–I5: импорт I1 — чанки, а не подписи", WgConf.toWarpConfig("т", text1)?.junk?.signs, emptyList())
++        expect(
++            "I1–I5: импорт I1 — чанки, а не подписи",
++            WgConf.toWarpConfig("т", text1)?.junk?.signs?.size ?: -1,
++            0
++        )
 +
 +        // Разные наборы — разные профили при дедупликации в подборе.
 +        val other = five.copy(signs = listOf(dev.warpscout.core.model.ISign(3, "<b 0x01>")))
