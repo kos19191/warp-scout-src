@@ -31,14 +31,32 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Core unit tests
         working-directory: stable
-        run: ./gradlew --no-daemon --max-workers=2 :core:test
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :core:test 2>&1 | tee core-test.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' core-test.log | head -40 | while IFS= read -r line; do
+              echo "::error title=core-test::${line:0:190}"
+            done
+            tail -n 40 core-test.log
+            exit 1
+          }
       - name: Core self-test
         working-directory: stable
         run: |
           set -o pipefail
-          ./gradlew --no-daemon --max-workers=2 :cli:run --args=selftest | tee selftest.out
+          rc=0
+          ./gradlew --no-daemon --max-workers=2 :cli:run --args=selftest 2>&1 | tee selftest.out || rc=$?
           if grep -q '✗' selftest.out; then
-            echo '::error title=selftest::Self-test reported failures marked ✗'
+            grep '✗' selftest.out | head -20 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            rc=1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^e: |FAILED|error:' selftest.out | head -30 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            tail -n 30 selftest.out
             exit 1
           fi
   build:
@@ -67,7 +85,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build release APK
         working-directory: stable
-        run: ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease 2>&1 | tee build.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' build.log | head -40 | while IFS= read -r line; do
+              echo "::error title=build::${line:0:190}"
+            done
+            tail -n 40 build.log
+            exit 1
+          }
       - name: Verify package, version and signature
         env:
           GH_TOKEN: ${{ github.token }}
