@@ -1271,7 +1271,7 @@ index d68c26d..1bc0542 100644
              )
          }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index d8dd851..3c9e880 100644
+index d8dd851..e891c98 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -14,6 +14,7 @@ import dev.warpscout.core.tunnel.ExitRouter
@@ -1295,7 +1295,7 @@ index d8dd851..3c9e880 100644
          section("браузер — только к нужным сайтам, поддомены второго выхода (1.10.35)") {
              appServicesChecks()
              tunnelRoutesChecks()
-@@ -631,6 +638,282 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -631,6 +638,289 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("настройки сервиса: старый снимок — обе функции включены", oldSettings?.abroadSearch == true && oldSettings.tgSecond)
      }
  
@@ -1410,9 +1410,9 @@ index d8dd851..3c9e880 100644
 +        check("исключения: отмена останавливает продолжение", !s.shouldContinue(gCancel, SiteSearch.Limits.DEFAULT))
 +        check("исключения: отмена — не лимит (кнопки продолжения нет)", !s.limited(gCancel, SiteSearch.Limits.DEFAULT))
 +        // «Продолжить поиск»: до 60 точек и 180 с суммарно.
-+        val gCont = g1.copy(checked = 40, excluded = 40, elapsedMs = 170_000)
++        val gCont = g1.copy(responded = 80, checked = 40, excluded = 40, elapsedMs = 170_000)
 +        check("исключения: продолжение — до 60 точек и 180 с", s.shouldContinue(gCont, SiteSearch.Limits.CONTINUED))
-+        val gContLimit = g1.copy(checked = 60, excluded = 60, elapsedMs = 170_000)
++        val gContLimit = g1.copy(responded = 90, checked = 60, excluded = 60, elapsedMs = 170_000)
 +        check(
 +            "исключения: продолжение — 60 точек исчерпано",
 +            !s.shouldContinue(gContLimit, SiteSearch.Limits.CONTINUED) && s.limited(gContLimit, SiteSearch.Limits.CONTINUED)
@@ -1422,11 +1422,14 @@ index d8dd851..3c9e880 100644
 +        // (д) Честный отчёт: без «разрешённых нет вообще», когда проверена часть.
 +        expect("исключения: не проверено = ответили − проверено", g1.unchecked, 30)
 +        val text = s.summary(g1)
-+        check("исключения: отчёт называет ответивших", text.contains("Ответили 40"))
++        check("исключения: отчёт называет ответивших", text.contains("ответили 40"))
 +        check("исключения: отчёт называет проверенных", text.contains("из 10 проверенных"))
 +        check("исключения: отчёт называет исключённых", text.contains("исключено 10"))
 +        check("исключения: отчёт называет не проверенных", text.contains("не проверено 30"))
-+        check("исключения: без лимита в отчёте нет «по лимиту»", !text.contains("по лимиту"))
++        check(
++            "исключения: нашли разрешённую — в отчёте нет «по лимиту»",
++            !s.summary(gAllowed).contains("по лимиту")
++        )
 +        val limitedText = s.summary(gLimit)
 +        check("исключения: при лимите отчёт говорит «по лимиту»", limitedText.contains("по лимиту"))
 +
@@ -1568,7 +1571,11 @@ index d8dd851..3c9e880 100644
 +        val net = "Wi-Fi·192.168.1.1"
 +        val now = 1_800_000_000_000L
 +        fun myEv(kind: Char, at: Long, ep: String = "8.34.70.3:500") = NoiseBook.Event(net, "мой", kind, ep, at)
-+        val frozeTwice = listOf(myEv(NoiseBook.FROZE, now - 60_000), myEv(NoiseBook.FROZE, now - 30_000))
++        val frozeTwice = listOf(
++            myEv(NoiseBook.FROZE, now - 60_000),
++            // Шум-маска замерзает на двух РАЗНЫХ точках — на одной это может быть сама точка.
++            myEv(NoiseBook.FROZE, now - 30_000, ep = "8.6.112.7:2408"),
++        )
 +        check("I1–I5: профиль замерз по двум точкам", NoiseBook.frozen(frozeTwice, net, now).contains("мой"))
 +        val recovered = frozeTwice + myEv(NoiseBook.WORKED, now - 1_000)
 +        check("I1–I5: успешный повтор снимает замерзку", "мой" !in NoiseBook.frozen(recovered, net, now))
