@@ -415,6 +415,9 @@ class LanShareActivity : AppCompatActivity() {
         if (enabled && prefs.lanProxyNoAuth) {
             warnings.add(getString(R.string.lan_warn_no_auth))
         }
+        if (prefs.lanProxyMode == LanProxyConfig.MODE_CONFIG) {
+            warnings.add(getString(R.string.lan_warn_mode_config_direct))
+        }
         if (enabled && st.running && prefs.lanProxyExit == LanProxyConfig.EXIT_OPERA && !st.operaReady) {
             warnings.add(getString(R.string.lan_warn_opera_not_ready))
         }
@@ -439,7 +442,7 @@ class LanShareActivity : AppCompatActivity() {
             selectedIp.isNotEmpty() && httpPort > 0 ->
                 getString(R.string.lan_share_setup_note_ip, "$selectedIp:$httpPort", LanProxyConfig.pacUrl(selectedIp, httpPort))
             selectedIp.isNotEmpty() && socksPort > 0 ->
-                getString(R.string.lan_share_setup_note_ip, "$selectedIp:$socksPort (SOCKS5)", "—")
+                getString(R.string.lan_share_setup_note_socks, "$selectedIp:$socksPort")
             else -> getString(R.string.lan_share_setup_note)
         }
 

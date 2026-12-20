@@ -12386,7 +12386,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             startActivity(Intent(this, LanShareActivity::class.java))
         }
         binding.root.findViewById<android.view.View>(R.id.lanShareEntry)?.setOnClickListener(open)
-        binding.simple.simpleLanShare.setOnClickListener(open)
         refreshLanShareEntry()
     }
 
@@ -12399,10 +12398,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 if (prefs.lanProxyHttpPort > 0) "HTTP :${prefs.lanProxyHttpPort}" else null,
             ).joinToString(" · ")
             summary?.text = getString(R.string.lan_share_entry_summary_on, ports)
-            binding.simple.simpleLanShare.text = getString(R.string.lan_share_simple_btn_on, ports)
         } else {
             summary?.setText(R.string.lan_share_entry_summary_off)
-            binding.simple.simpleLanShare.setText(R.string.lan_share_simple_btn)
         }
     }
 

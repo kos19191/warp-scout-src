@@ -1421,8 +1421,6 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="lan_share_entry_title">LAN / Wi-Fi Sharing</string>
     <string name="lan_share_entry_summary_off">SOCKS5 and HTTP/PAC proxy for nearby devices · off</string>
     <string name="lan_share_entry_summary_on">Enabled · %1$s</string>
-    <string name="lan_share_simple_btn">Share over Wi-Fi / LAN</string>
-    <string name="lan_share_simple_btn_on">LAN sharing · %1$s</string>
     <string name="lan_share_enable">Enable LAN proxy</string>
     <string name="lan_share_status_off">Off · starts and updates live without restarting the VPN.</string>
     <string name="lan_share_status_waiting_vpn">Waiting for VPN — starts automatically once the tunnel is up.</string>
@@ -1435,6 +1433,7 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="lan_warn_opera_not_ready">Opera VPN exit is not running yet. Reconnect the tunnel (Opera starts automatically for LAN proxy).</string>
     <string name="lan_warn_second_not_ready">Second exit is not up in this session — connections routed to it will fail.</string>
     <string name="lan_warn_partial_tun">Partial routing is active: WARP only carries addresses inside tun routes. Pick All addresses or Opera VPN exit for all sites.</string>
+    <string name="lan_warn_mode_config_direct">List mode: only domains from active WilyScout lists go through the exit. Other connections that arrive at the proxy go directly over the host phone\'s network (bypassing the VPN).</string>
     <string name="lan_share_ip_title">This device\'s LAN address</string>
     <string name="lan_share_no_ip">No active Wi-Fi / LAN IP</string>
     <string name="lan_share_refresh_ip">Refresh IP</string>
@@ -1485,6 +1484,7 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="lan_share_clients_empty">No clients have connected to the proxy yet. Devices connected to your hotspot without proxy/PAC settings bypass the VPN directly and will not appear here. Counters live in memory only.</string>
     <string name="lan_share_setup_note">Without root, Android does not route hotspot traffic through VPN automatically. Configure the proxy or PAC URL below on the other device (Windows: Settings → Network &amp; internet → Proxy).</string>
     <string name="lan_share_setup_note_ip">Without root, Android does not route hotspot traffic through VPN automatically. Set proxy %1$s or PAC %2$s on the other device (Windows: Settings → Network &amp; internet → Proxy).</string>
+    <string name="lan_share_setup_note_socks">System Wi-Fi settings do not accept SOCKS5: use %1$s from apps that support it (Telegram, Firefox), or enable the HTTP port for the system proxy. Without root, Android does not route hotspot traffic through the VPN automatically.</string>
     <string name="lan_share_test_proxy">Test local proxy</string>
     <string name="lan_share_test_running">Testing ports on %1$s…</string>
     <string name="lan_share_test_not_ready">Turn on the tunnel and LAN sharing first, and wait for a local IP.</string>

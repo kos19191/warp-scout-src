@@ -1086,6 +1086,55 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 dev.warpscout.core.tunnel.AppExit.stronger(dev.warpscout.core.tunnel.AppExit.WARP, 4), 4)
         }
         run {
+            // Недоступный свой выход (fail-closed на уровне диспетчера TunDispatcher): очередь слота
+            // на паузе — как после неудачного старта Xray — диспетчер придерживает пакеты и не шлёт
+            // их ни в WARP, ни в очередь. Живая очередь отдаёт пакет слоту; строгое удерживание
+            // действует только для своего выхода (lastStrict), обычный второй выход при мёртвом
+            // канале может уйти в WARP — оба исхода фиксируем ниже.
+            val strictTable = dev.warpscout.core.tunnel.AppExitTable(
+                mapOf(300 to dev.warpscout.core.tunnel.AppExit.ruleForSlot(0)),
+                owner = { _, local, _ -> if (local.port == 40300) 300 else -1 },
+                log = {},
+                customNames = listOf("NL"),
+            )
+            val dnsPacket = udp4("172.16.0.2", 40300, "203.0.113.9", 53, ByteArray(4))
+            fun dispatch(
+                lanes: List<dev.warpscout.core.tunnel.PacketQueueIn>,
+                table: dev.warpscout.core.tunnel.AppExitTable,
+            ): Pair<dev.warpscout.core.tunnel.TunDispatcher, List<String>> {
+                val lines = ArrayList<String>()
+                val d = dev.warpscout.core.tunnel.TunDispatcher(
+                    java.io.ByteArrayInputStream(dnsPacket),
+                    ExitRouter.EMPTY,
+                    lanes,
+                ) { lines += it }
+                d.appExits = table
+                d.run()
+                return d to lines
+            }
+            // Выход недоступен: слот на паузе → строгое удерживание, в основной рукав ничего не ушло.
+            val heldLanes = List(3) { dev.warpscout.core.tunnel.PacketQueueIn("lane$it") }
+            heldLanes[2].paused = true
+            val (held, heldLogs) = dispatch(heldLanes, strictTable)
+            expect("свои выходы: недоступный выход — пакеты придержаны, не в WARP",
+                held.strictHeld, 1L)
+            expect("свои выходы: недоступный выход — в журнале про придерживание",
+                heldLogs.any { line -> line.contains("придерживаю") }, true)
+            heldLanes.forEach { it.close() }
+            expect("свои выходы: недоступный выход — в основной рукав пакет не попал",
+                heldLanes[0].view().read(ByteArray(1)), -1)
+            expect("свои выходы: недоступный выход — и в очередь слота не попал",
+                heldLanes[2].view().read(ByteArray(1)), -1)
+            // Выход жив: пакет уходит своему слоту, строгого удержания нет.
+            val liveLanes = List(3) { dev.warpscout.core.tunnel.PacketQueueIn("lane$it") }
+            val (live, _) = dispatch(liveLanes, strictTable)
+            expect("свои выходы: живой свой выход — строгого удержания нет",
+                live.strictHeld, 0L)
+            val got = liveLanes[2].view().read(ByteArray(1))
+            expect("свои выходы: живой свой выход — пакет в слоте", got > 0, true)
+            liveLanes.forEach { it.close() }
+        }
+        run {
             // «Весь трафик через выбранный выход» (defaultRule): любой пакет — в выбранный рукав,
             // включая DNS, ICMP и пакеты без владельца; явное правило приложения сильнее умолчания.
             val all = dev.warpscout.core.tunnel.AppExitTable(

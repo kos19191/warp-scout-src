@@ -1485,8 +1485,6 @@ TELEGRAM
     <string name="lan_share_entry_title">Раздача в LAN / по Wi-Fi</string>
     <string name="lan_share_entry_summary_off">SOCKS5 и HTTP/PAC прокси для других устройств · выключена</string>
     <string name="lan_share_entry_summary_on">Включена · %1$s</string>
-    <string name="lan_share_simple_btn">Раздать по Wi-Fi / LAN</string>
-    <string name="lan_share_simple_btn_on">Раздача LAN · %1$s</string>
     <string name="lan_share_enable">Включить LAN-прокси</string>
     <string name="lan_share_status_off">Выключена · включается и меняется на лету без перезапуска VPN.</string>
     <string name="lan_share_status_waiting_vpn">Ожидает подключения VPN — запустится автоматически после подъёма туннеля.</string>
@@ -1499,6 +1497,7 @@ TELEGRAM
     <string name="lan_warn_opera_not_ready">Выход Opera VPN ещё не запущен. Переподключите туннель (Opera поднимется автоматически для LAN-прокси).</string>
     <string name="lan_warn_second_not_ready">Второй выход не поднят в этой сессии — подключения к нему будут отклоняться.</string>
     <string name="lan_warn_partial_tun">Включена частичная маршрутизация: в WARP уходят только адреса из активных маршрутов tun. Для всех сайтов выберите «Все адреса» или выход Opera VPN.</string>
+    <string name="lan_warn_mode_config_direct">Режим «по спискам»: через выход идут только домены из активных списков WilyScout. Остальные соединения, пришедшие в прокси, идут напрямую через сеть телефона-хоста (мимо VPN).</string>
     <string name="lan_share_ip_title">Адрес этого устройства в сети</string>
     <string name="lan_share_no_ip">Нет активного Wi-Fi / LAN IP</string>
     <string name="lan_share_refresh_ip">Обновить IP</string>
@@ -1549,6 +1548,7 @@ TELEGRAM
     <string name="lan_share_clients_empty">Пока никто не подключался к прокси. Устройства, просто подключённые к точке доступа без настройки прокси/PAC, идут напрямую и здесь не отображаются. Список хранится только в оперативной памяти.</string>
     <string name="lan_share_setup_note">На Android без root трафик точки доступа не идёт в VPN автоматически. На другом устройстве обязательно укажите прокси или PAC-ссылку ниже (Windows: Параметры → Сеть и интернет → Прокси).</string>
     <string name="lan_share_setup_note_ip">На Android без root трафик точки доступа не идёт в VPN автоматически. На другом устройстве укажите прокси %1$s или PAC %2$s (Windows: Параметры → Сеть и интернет → Прокси).</string>
+    <string name="lan_share_setup_note_socks">Системные настройки Wi-Fi не принимают SOCKS5: подключайте %1$s из приложений с его поддержкой (Telegram, Firefox) или включите HTTP-порт для системного прокси. На Android без root трафик точки доступа в VPN не идёт автоматически.</string>
     <string name="lan_share_test_proxy">Проверить локальный прокси</string>
     <string name="lan_share_test_running">Проверяю порты на %1$s…</string>
     <string name="lan_share_test_not_ready">Сначала включите туннель, раздачу и дождитесь локального IP.</string>
