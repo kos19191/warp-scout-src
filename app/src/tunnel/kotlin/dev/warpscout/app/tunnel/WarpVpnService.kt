@@ -6339,7 +6339,7 @@ class WarpVpnService : VpnService() {
                     throw java.io.IOException("Второй выход не поднят")
                 }
                 val addr = resolveLanHost(host)
-                if (cfg.strictTun && !s.primaryProton && lanRoutesCache?.route(addr.address) != 1) {
+                if (cfg.strictTunnel && !s.primaryProton && lanRoutesCache?.route(addr.address) != 1) {
                     throw java.io.IOException("Адрес вне маршрутов tun (строгий режим)")
                 }
                 val sock = java.net.Socket()
