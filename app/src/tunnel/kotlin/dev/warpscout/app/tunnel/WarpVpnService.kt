@@ -6180,7 +6180,7 @@ class WarpVpnService : VpnService() {
         getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     private fun handleLanProxyReload(startId: Int) {
-        val running = !destroyed && isTunnelAlive() && TunnelState.up
+        val running = !destroyed && plane != null && worker?.isAlive == true && TunnelState.up
         if (!running) {
             Thread({ stopLanProxy() }, "warpscout-lan-stop").apply { isDaemon = true; start() }
             idleStop(startId)
@@ -6195,7 +6195,7 @@ class WarpVpnService : VpnService() {
             Thread({ srv.resetStats() }, "warpscout-lan-reset").apply { isDaemon = true; start() }
             return
         }
-        val running = !destroyed && isTunnelAlive() && TunnelState.up
+        val running = !destroyed && plane != null && worker?.isAlive == true && TunnelState.up
         if (!running) {
             Thread({ dev.warpscout.app.status.LanProxyStatusStore.clear(this) }, "warpscout-lan-clear").apply {
                 isDaemon = true
@@ -6211,7 +6211,7 @@ class WarpVpnService : VpnService() {
 
     private fun syncLanProxy(reason: String) {
         val settings = serviceSettings()
-        val tunnelUp = !destroyed && isTunnelAlive() && TunnelState.up
+        val tunnelUp = !destroyed && plane != null && worker?.isAlive == true && TunnelState.up
         if (!tunnelUp || !settings.lanProxyEnabled) {
             stopLanProxy()
             return
@@ -6241,7 +6241,7 @@ class WarpVpnService : VpnService() {
         }.getOrElse { dev.warpscout.core.lan.LanDomainRouter() }
 
         synchronized(lanProxyLock) {
-            val stillUp = !destroyed && isTunnelAlive() && TunnelState.up
+            val stillUp = !destroyed && plane != null && worker?.isAlive == true && TunnelState.up
             if (!stillUp) {
                 stopLanProxyLocked()
                 return
