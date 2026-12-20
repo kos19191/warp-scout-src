@@ -1,0 +1,138 @@
+name: Build and draft-publish stable 1.10.52.0 (site search and noise profiles I1-I5)
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Core unit tests
+        working-directory: stable
+        run: ./gradlew --no-daemon --max-workers=2 :core:test
+      - name: Core self-test
+        working-directory: stable
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :cli:run --args=selftest | tee selftest.out
+          if grep -q '✗' selftest.out; then
+            echo '::error title=selftest::Self-test reported failures marked ✗'
+            exit 1
+          fi
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build release APK
+        working-directory: stable
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease
+      - name: Verify package, version and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p before out
+          gh release download v1.10.51.4 --pattern WilyScout-1.10.51.4.apk --dir before
+          APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' | head -1)
+          [ -n "$APK" ]
+          TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          info() { "$TOOLS/aapt" dump badging "$1" | grep '^package:'; }
+          pkg() { info "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
+          ver() { info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
+          cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
+          old=before/WilyScout-1.10.51.4.apk
+          [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel' ]
+          [ "$(pkg "$APK")" = "$(pkg "$old")" ]
+          [ "$(ver "$APK")" = '276' ]
+          signature=$(cert "$APK")
+          [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
+          info "$APK" | grep -F "versionName='1.10.52.0'"
+          cp "$APK" out/WilyScout-1.10.52.0.apk
+          (cd out && sha256sum WilyScout-1.10.52.0.apk > SHA256SUMS.txt)
+      - name: Keep candidate for verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: stable52-candidate
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: stable52-candidate
+          path: out
+      - name: Create draft release v1.10.52.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd out
+          SHA=$(sha256sum WilyScout-1.10.52.0.apk | cut -d' ' -f1)
+          cat > notes.md <<'EOF'
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.10.52.0.apk и открыть на устройстве (поверх 1.10.51.4, тот же ключ подписи, versionCode 276).
+
+          ## Поиск при исключении узлов Cloudflare
+          - Первая группа кандидатов проверяется как раньше; если все проверенные точки выходят через исключённые узлы или их площадка не определена, подбор продолжает следующие группы живых кандидатов — до 30 точек и 90 секунд суммарно.
+          - По лимиту — честный счёт (сколько ответили, у скольких определена площадка, сколько исключено, сколько не проверено) и кнопка «Продолжить поиск» ещё на 30 точек и 90 секунд (итого до 60 и 3 минуты).
+          - Сохранённая точка перепроверяется заново: подсказка о прошлой площадке не сильнее запрета — точка, выходящая через исключённый узел, в результат не идёт.
+          - Исключение применяется при обычном подключении, резервном переборе и авто-подборе сервиса; при неудаче прежний конфиг и очередь не затираются.
+          - Неизвестная площадка не считается разрешённой. Переключатель «Строго» в настройках «Не использовать узлы»: включён (по умолчанию) — автоперебор не использует такие точки, при ручном подключении приложение спрашивает явно; выключен — такие точки допускаются с предупреждением. Точно известный исключённый узел не используется в обоих режимах.
+
+          ## Свой профиль шума I1–I5
+          - Именованный профиль рядом с настройкой своего SNI: поля I1–I5 в синтаксисе AmneziaWG, частичный набор разрешён; ошибка сохранения называет конкретное поле.
+          - Каждый заполненный I-параметр отправляется отдельным пакетом в порядке I1→I5 при подборе, в сохранённом конфиге, при реальном подключении и в резервном переборе; в журнале — имя профиля и результат.
+          - Профили можно изменять и удалять; новые участвуют в памяти шума и повторной проверке отложенных, успешный повтор снимает отметку замерзания.
+          - Существующие SNI-профили, настройки и бэкапы сохраняются.
+
+          SHA256 WilyScout-1.10.52.0.apk: PLACEHOLDER_SHA
+          EOF
+          python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
+          gh release view v1.10.52.0 >/dev/null 2>&1 && gh release delete v1.10.52.0 --yes || true
+          gh release create v1.10.52.0 --draft --title "WilyScout 1.10.52.0" --notes-file notes.md WilyScout-1.10.52.0.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.10.52.0 SHA256 $SHA"
