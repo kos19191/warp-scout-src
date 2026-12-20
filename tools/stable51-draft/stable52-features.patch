@@ -1271,10 +1271,18 @@ index d68c26d..1bc0542 100644
              )
          }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index d8dd851..6b73efb 100644
+index d8dd851..7d8f65f 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-@@ -383,6 +383,12 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -14,6 +14,7 @@ import dev.warpscout.core.tunnel.ExitRouter
+ import dev.warpscout.core.tunnel.Keepalive
+ import dev.warpscout.core.tunnel.StallDetector
+ import dev.warpscout.core.tune.CachedPoint
++import dev.warpscout.core.tune.SiteSearch
+ import dev.warpscout.core.tunnel.IpPacket
+ import dev.warpscout.core.crypto.Blake2s
+ import dev.warpscout.core.crypto.Crypto
+@@ -383,6 +384,12 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
              siteProbeChecks()
              telegramMediaChecks()
          }
@@ -1287,7 +1295,7 @@ index d8dd851..6b73efb 100644
          section("браузер — только к нужным сайтам, поддомены второго выхода (1.10.35)") {
              appServicesChecks()
              tunnelRoutesChecks()
-@@ -631,6 +637,278 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -631,6 +638,278 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("настройки сервиса: старый снимок — обе функции включены", oldSettings?.abroadSearch == true && oldSettings.tgSecond)
      }
  
@@ -1309,7 +1317,7 @@ index d8dd851..6b73efb 100644
 +                confirmed = true, usable = 12, quickSite = "DME",
 +                excluded = setOf("DME"), seekAbroad = false, minPoints = 10,
 +            ),
-+            s.QuickReject.EXCLUDED
++            SiteSearch.QuickReject.EXCLUDED
 +        )
 +        expect(
 +            "исключения: точка через разрешённый ARN при исключённом DME — принимается",
@@ -1317,11 +1325,11 @@ index d8dd851..6b73efb 100644
 +                confirmed = true, usable = 12, quickSite = "ARN",
 +                excluded = setOf("DME"), seekAbroad = false, minPoints = 10,
 +            ),
-+            s.QuickReject.NONE
++            SiteSearch.QuickReject.NONE
 +        )
 +        check(
 +            "исключения: сообщение полного подбора упоминает исключённые узлы",
-+            s.rejectMessage(s.QuickReject.EXCLUDED, "DME").contains("исключён")
++            s.rejectMessage(SiteSearch.QuickReject.EXCLUDED, "DME").contains("исключён")
 +        )
 +        // (в) Неизвестная площадка не считается разрешённой (строгий запрет по умолчанию).
 +        expect(
@@ -1331,7 +1339,7 @@ index d8dd851..6b73efb 100644
 +                excluded = setOf("DME"), seekAbroad = false, minPoints = 10,
 +                strictUnknown = true,
 +            ),
-+            s.QuickReject.UNKNOWN_SITE
++            SiteSearch.QuickReject.UNKNOWN_SITE
 +        )
 +        expect(
 +            "строгий выключен: площадка неизвестна, но данные есть — допуск (с предупреждением в UI)",
@@ -1340,7 +1348,7 @@ index d8dd851..6b73efb 100644
 +                excluded = setOf("DME"), seekAbroad = false, minPoints = 10,
 +                strictUnknown = false,
 +            ),
-+            s.QuickReject.NONE
++            SiteSearch.QuickReject.NONE
 +        )
 +        expect(
 +            "без исключений строгий запрет не действует: неизвестная площадка не мешает",
@@ -1349,7 +1357,7 @@ index d8dd851..6b73efb 100644
 +                excluded = emptySet(), seekAbroad = false, minPoints = 10,
 +                strictUnknown = true,
 +            ),
-+            s.QuickReject.NONE
++            SiteSearch.QuickReject.NONE
 +        )
 +        // Поведение без исключённых узлов не ухудшилось.
 +        expect(
@@ -1358,7 +1366,7 @@ index d8dd851..6b73efb 100644
 +                confirmed = true, usable = 12, quickSite = "DME",
 +                excluded = emptySet(), seekAbroad = false, minPoints = 10,
 +            ),
-+            s.QuickReject.NONE
++            SiteSearch.QuickReject.NONE
 +        )
 +        expect(
 +            "без исключений: поиск заграницы — как раньше",
@@ -1366,7 +1374,7 @@ index d8dd851..6b73efb 100644
 +                confirmed = true, usable = 12, quickSite = "DME",
 +                excluded = emptySet(), seekAbroad = true, minPoints = 10,
 +            ),
-+            s.QuickReject.ABROAD
++            SiteSearch.QuickReject.ABROAD
 +        )
 +        expect(
 +            "без исключений: мало живых точек — полный подбор, как раньше",
@@ -1374,42 +1382,42 @@ index d8dd851..6b73efb 100644
 +                confirmed = true, usable = 3, quickSite = null,
 +                excluded = emptySet(), seekAbroad = false, minPoints = 10,
 +            ),
-+            s.QuickReject.TOO_FEW
++            SiteSearch.QuickReject.TOO_FEW
 +        )
 +
 +        // (б) Группы: первая группа только DME — продолжаем; разрешённая рабочая во второй — стоп.
-+        val g1 = s.Progress(
++        val g1 = SiteSearch.Progress(
 +            responded = 40, checked = 10, siteKnown = 10, excluded = 10,
 +            allowedWorking = false, cancelled = false, elapsedMs = 10_000,
 +        )
-+        check("исключения: группа1 (все DME) — продолжаем поиск", s.shouldContinue(g1, s.Limits.DEFAULT))
++        check("исключения: группа1 (все DME) — продолжаем поиск", s.shouldContinue(g1, SiteSearch.Limits.DEFAULT))
 +        val g2 = g1.copy(checked = 20, excluded = 20, elapsedMs = 40_000)
-+        check("исключения: группа2 — продолжаем, лимит не исчерпан", s.shouldContinue(g2, s.Limits.DEFAULT))
++        check("исключения: группа2 — продолжаем, лимит не исчерпан", s.shouldContinue(g2, SiteSearch.Limits.DEFAULT))
 +        val gAllowed = g2.copy(checked = 28, excluded = 20, allowedWorking = true, siteKnown = 28)
-+        check("исключения: разрешённая рабочая точка найдена — стоп", !s.shouldContinue(gAllowed, s.Limits.DEFAULT))
-+        check("исключения: найдено разрешённое — не «по лимиту»", !s.limited(gAllowed, s.Limits.DEFAULT))
++        check("исключения: разрешённая рабочая точка найдена — стоп", !s.shouldContinue(gAllowed, SiteSearch.Limits.DEFAULT))
++        check("исключения: найдено разрешённое — не «по лимиту»", !s.limited(gAllowed, SiteSearch.Limits.DEFAULT))
 +        // Лимит по числу точек (30) и по времени (90 с).
 +        val gLimit = g1.copy(checked = 30, excluded = 30, elapsedMs = 80_000)
-+        check("исключения: 30 точек — лимит, продолжать нельзя", !s.shouldContinue(gLimit, s.Limits.DEFAULT))
-+        check("исключения: 30 точек — limited, кнопка «Продолжить поиск»", s.limited(gLimit, s.Limits.DEFAULT))
++        check("исключения: 30 точек — лимит, продолжать нельзя", !s.shouldContinue(gLimit, SiteSearch.Limits.DEFAULT))
++        check("исключения: 30 точек — limited, кнопка «Продолжить поиск»", s.limited(gLimit, SiteSearch.Limits.DEFAULT))
 +        val gTime = g1.copy(elapsedMs = 95_000)
 +        check(
 +            "исключения: 95 с — лимит по времени",
-+            !s.shouldContinue(gTime, s.Limits.DEFAULT) && s.limited(gTime, s.Limits.DEFAULT)
++            !s.shouldContinue(gTime, SiteSearch.Limits.DEFAULT) && s.limited(gTime, SiteSearch.Limits.DEFAULT)
 +        )
 +        // (е) Отмена уважается и не выдаётся за лимит.
 +        val gCancel = g1.copy(cancelled = true)
-+        check("исключения: отмена останавливает продолжение", !s.shouldContinue(gCancel, s.Limits.DEFAULT))
-+        check("исключения: отмена — не лимит (кнопки продолжения нет)", !s.limited(gCancel, s.Limits.DEFAULT))
++        check("исключения: отмена останавливает продолжение", !s.shouldContinue(gCancel, SiteSearch.Limits.DEFAULT))
++        check("исключения: отмена — не лимит (кнопки продолжения нет)", !s.limited(gCancel, SiteSearch.Limits.DEFAULT))
 +        // «Продолжить поиск»: до 60 точек и 180 с суммарно.
 +        val gCont = g1.copy(checked = 40, excluded = 40, elapsedMs = 170_000)
-+        check("исключения: продолжение — до 60 точек и 180 с", s.shouldContinue(gCont, s.Limits.CONTINUED))
++        check("исключения: продолжение — до 60 точек и 180 с", s.shouldContinue(gCont, SiteSearch.Limits.CONTINUED))
 +        val gContLimit = g1.copy(checked = 60, excluded = 60, elapsedMs = 170_000)
 +        check(
 +            "исключения: продолжение — 60 точек исчерпано",
-+            !s.shouldContinue(gContLimit, s.Limits.CONTINUED) && s.limited(gContLimit, s.Limits.CONTINUED)
++            !s.shouldContinue(gContLimit, SiteSearch.Limits.CONTINUED) && s.limited(gContLimit, SiteSearch.Limits.CONTINUED)
 +        )
-+        expect("исключения: группы по 8", s.Limits.DEFAULT.groupSize, 8)
++        expect("исключения: группы по 8", SiteSearch.Limits.DEFAULT.groupSize, 8)
 +
 +        // (д) Честный отчёт: без «разрешённых нет вообще», когда проверена часть.
 +        expect("исключения: не проверено = ответили − проверено", g1.unchecked, 30)
