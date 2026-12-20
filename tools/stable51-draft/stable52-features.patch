@@ -1999,7 +1999,7 @@ index d8dd851..57fc018 100644
  
      /** Подсети без адреса замера: замер через Москву, пока Telegram идёт через второй выход. */
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
-index a55d3fd..10c9a8e 100644
+index a55d3fd..a05ca14 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 @@ -157,6 +157,21 @@ data class TuningSpec(
@@ -2137,7 +2137,7 @@ index a55d3fd..10c9a8e 100644
          }
          progress.log("перепроверка отложенного шума ${deferred.joinToString { it.name }}: до 3 адресов на профиль, не более 45 секунд")
 +        val outcome = DeferredNoiseRetry.run(deferred, endpoints, { System.nanoTime() / 1_000_000L },
-+            { progress.isCancelled() }, deferredProbe(spec, account, peerPublic, progress, "перепроверка"))
++            { progress.isCancelled() }, probe = deferredProbe(spec, account, peerPublic, progress, "перепроверка"))
 +        val line = "перепроверка отложенного шума: проверено ${outcome.checked} вариантов, устойчивые данные у ${outcome.successes.size}" +
 +            if (outcome.timedOut) " · достигнут лимит времени" else ""
 +        progress.log(line)
@@ -2183,7 +2183,7 @@ index a55d3fd..10c9a8e 100644
              // Extreme custom delays would outlive the retry budget while sleeping before a send.
              val delay = profile.awg.jmax.toLong().coerceAtLeast(0) * spec.net.junkPacketsBeforeHandshake.coerceAtLeast(0)
              val recovered = if (delay > 1000L || remaining <= delay + 500) null else {
-@@ -367,19 +449,100 @@ class AutoTuner(
+@@ -367,19 +449,101 @@ class AutoTuner(
                      }
                  }
              }
@@ -2239,10 +2239,11 @@ index a55d3fd..10c9a8e 100644
 +                "${DeferredNoiseRetry.EARLY_MAX_TOTAL} попыток и ${DeferredNoiseRetry.EARLY_BUDGET_MS / 1000} с"
 +        )
 +        val outcome = DeferredNoiseRetry.run(deferred, endpoints, { System.nanoTime() / 1_000_000L },
-+            { progress.isCancelled() }, deferredProbe(spec, account, peerPublic, progress, "ранняя перепроверка"),
++            { progress.isCancelled() },
 +            maxPerProfile = DeferredNoiseRetry.EARLY_MAX_PER_PROFILE,
 +            maxTotal = DeferredNoiseRetry.EARLY_MAX_TOTAL,
-+            budgetMs = DeferredNoiseRetry.EARLY_BUDGET_MS)
++            budgetMs = DeferredNoiseRetry.EARLY_BUDGET_MS,
++            probe = deferredProbe(spec, account, peerPublic, progress, "ранняя перепроверка"))
 +        val stop = when {
 +            progress.isCancelled() -> "остановлено человеком"
 +            outcome.successes.isNotEmpty() -> "найден рабочий вариант"
@@ -2293,7 +2294,7 @@ index a55d3fd..10c9a8e 100644
      }
  
      /**
-@@ -417,7 +580,9 @@ class AutoTuner(
+@@ -417,7 +581,9 @@ class AutoTuner(
          }
          progress.log(
              "быстрый старт: проверяю сохранённые точки — " + points.joinToString { it.render() } +
@@ -2304,7 +2305,7 @@ index a55d3fd..10c9a8e 100644
          )
          return spec.copy(
              endpointSpec = EndpointSpec(
-@@ -601,6 +766,19 @@ class AutoTuner(
+@@ -601,6 +767,19 @@ class AutoTuner(
      val activeProfiles = resolvePhase2Profiles(baseActiveProfiles, plainDeadInCoarse, coarseWinningMask, spec.excludeJunk)
      val perProfile = LinkedHashMap<Endpoint, MutableMap<String, EndpointStats>>()
      val siteByHost = HashMap<String, String>()
@@ -2324,7 +2325,7 @@ index a55d3fd..10c9a8e 100644
      if (whitelistMode) {
          progress.log("фаза 2: пропускаем — только TLS (MASQUE)")
          for (stats in alive) {
-@@ -626,40 +804,81 @@ class AutoTuner(
+@@ -626,40 +805,81 @@ class AutoTuner(
              notes += line
              progress.log(line)
          }
@@ -2433,7 +2434,7 @@ index a55d3fd..10c9a8e 100644
          }
          if (spec.dataProbe) {
              // Итог проверки данных — в журнал подбора: по нему видно, режет ли сеть сам туннель.
-@@ -820,7 +1039,10 @@ class AutoTuner(
+@@ -820,7 +1040,10 @@ class AutoTuner(
  
      return finish(
          spec, started, notes, finalList, resourceResults, account, progress, endpoints.size,
@@ -2445,7 +2446,7 @@ index a55d3fd..10c9a8e 100644
      )
      }
  
-@@ -1016,15 +1238,31 @@ class AutoTuner(
+@@ -1016,15 +1239,31 @@ class AutoTuner(
          requireUsable: Boolean = true,
          /** Показывать ли в журнале/заметках список исключённых узлов, если без них ничего не нашлось. */
          reportExcludedOnFail: Boolean = true,
@@ -2478,7 +2479,7 @@ index a55d3fd..10c9a8e 100644
          }
          val verifiedAny = pool.filter { it.resourcesTotal > 0 }
          val best = if (verifiedAny.any { it.resourcesOk > 0 }) {
-@@ -1042,12 +1280,26 @@ class AutoTuner(
+@@ -1042,12 +1281,26 @@ class AutoTuner(
          } else {
              emptyMap()
          }
@@ -2506,7 +2507,7 @@ index a55d3fd..10c9a8e 100644
          val report = TuningReport(
              startedAt = started.format(tsFmt),
              finishedAt = LocalDateTime.now().format(tsFmt),
-@@ -1057,13 +1309,25 @@ class AutoTuner(
+@@ -1057,13 +1310,25 @@ class AutoTuner(
              endpointsTested = endpointsTested,
              notes = notes,
              frozenProfiles = frozen,
@@ -2534,10 +2535,10 @@ index a55d3fd..10c9a8e 100644
                  candidates.any { it.stats.replies > 0 } ->
                      "Готово: рукопожатие у части точек есть, но данные не пошли ни через одну — прежние конфиг и очередь не трогаю."
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt b/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt
-index 7b89914..b04e285 100644
+index 7b89914..df5f863 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt
-@@ -1,29 +1,74 @@
+@@ -1,29 +1,77 @@
  package dev.warpscout.core.tune
  
 -/** Bounded, round-robin retries. The probe must honour the remaining deadline. */
@@ -2597,10 +2598,13 @@ index 7b89914..b04e285 100644
      fun <P, E, T> run(
          profiles: List<P>, endpoints: List<E>, now: () -> Long,
 -        cancelled: () -> Boolean, probe: (P, E, Long) -> T?
-+        cancelled: () -> Boolean, probe: (P, E, Long) -> T?,
++        cancelled: () -> Boolean,
 +        maxPerProfile: Int = MAX_PER_PROFILE,
 +        maxTotal: Int = MAX_TOTAL,
 +        budgetMs: Long = BUDGET_MS,
++        // probe — последним параметром: хвостовой лямбда привязывается к последнему, и прежние
++        // вызовы вида run(a, b, now, cancelled) { ... } остаются рабочими.
++        probe: (P, E, Long) -> T?,
      ): Outcome<T> {
          if (profiles.isEmpty() || endpoints.isEmpty()) return Outcome(0, emptyList(), false)
 -        val deadline = now() + BUDGET_MS
