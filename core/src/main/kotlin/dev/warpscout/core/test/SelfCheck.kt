@@ -1028,7 +1028,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             val seen = HashMap<Int, Int>()
             // Порт источника → uid: так Android называет владельца соединения (владелец владелец
             // определяется адресами/портами). Иначе у всех потоков один владелец — и одно правило.
-            val byPort = mapOf(40300 to 300, 40200 to 200, 40100 to 100)
+            val byPort = mapOf(40300 to 300, 40200 to 200, 40100 to 100, 40500 to 500)
             val table = dev.warpscout.core.tunnel.AppExitTable(
                 rules,
                 owner = { _, local, _ -> byPort[local.port] ?: -1 },
@@ -1051,11 +1051,27 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 decide(6, 443, 200), 1)
             expect("свои выходы: WARP-правило по-прежнему в рукав 0",
                 decide(6, 443, 100), 0)
-            expect("свои выходы: DNS не разбирается (UDP/53 — сразу основной рукав)",
+            // DNS и свой выход (дизайн dc8d299,14 дек): пока правил своих выходов нет, DNS — как
+            // решил адрес; при наличии любого такого правила DNS идёт обычным порядком, и приложение
+            // со своим выходом резолвит через него, а не через WARP (UDP терминируется в релее и
+            // уходит DNS-по-TCP, см. TcpExitRelay.dnsOverTcp). Fail-closed на уровне таблицы:
+            // decide для DNS приложения со своим выходом не возвращает основной рукав.
+            expect("свои выходы: DNS идёт через свой выход (UDP/53 → рукав 2)",
                 udp4("172.16.0.2", 40300, "203.0.113.9", 53, ByteArray(4))
-                    .let { table.decide(it, it.size, 0) }, 0)
-            expect("свои выходы: DNS и по TCP не разбирается",
-                decide(6, 53, 300), 0)
+                    .let { table.decide(it, it.size, 0) }, 2)
+            expect("свои выходы: DNS и через TCP идёт через свой выход (TCP/53 → рукав 2)",
+                decide(6, 53, 300), 2)
+            expect("свои выходы: DNS по IPv6 идёт через свой выход (рукав 2, не основной)",
+                udp6("2001:db8::2", 40300, "2001:db8::1", 53, ByteArray(4))
+                    .let { table.decide(it, it.size, 0) }, 2)
+            expect("свои выходы: DNS второго выхода — рукав 1",
+                decide(17, 53, 200), 1)
+            expect("свои выходы: DNS приложения с WARP-правилом — рукав 0",
+                decide(17, 53, 100), 0)
+            expect("свои выходы: DNS приложения без правил — основной рукав по адресу",
+                decide(17, 53, 500), 0)
+            expect("свои выходы: DNS при неизвестном владельце — основной рукав",
+                decide(17, 53, 999), 0)
             expect("свои выходы: правило 4 — это слот 0",
                 dev.warpscout.core.tunnel.AppExit.customSlot(4), 0)
             expect("свои выходы: строка «pkg|c|uuid» переживает разбор",
@@ -5109,6 +5125,28 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         var c = PacketMath.checksum(p, 20, u.size, pseudo)
         if (c == 0) c = 0xFFFF
         PacketMath.put16(p, 26, c)
+        return p
+    }
+
+    /** IPv6 UDP-пакет с верной транспортной суммой (псевдозаголовок из адресов). */
+    private fun udp6(src: String, sport: Int, dst: String, dport: Int, payload: ByteArray): ByteArray {
+        val u = ByteArray(8 + payload.size)
+        PacketMath.put16(u, 0, sport)
+        PacketMath.put16(u, 2, dport)
+        PacketMath.put16(u, 4, u.size)
+        System.arraycopy(payload, 0, u, 8, payload.size)
+        val p = ByteArray(40 + u.size)
+        p[0] = 0x60
+        PacketMath.put16(p, 4, u.size)
+        p[6] = 17
+        p[7] = 64
+        System.arraycopy(PacketMath.addrOf(src)!!, 0, p, 8, 16)
+        System.arraycopy(PacketMath.addrOf(dst)!!, 0, p, 24, 16)
+        System.arraycopy(u, 0, p, 40, u.size)
+        val pseudo = PacketMath.sum(p, 8, 32) + 17L + u.size
+        var c = PacketMath.checksum(p, 40, u.size, pseudo)
+        if (c == 0) c = 0xFFFF
+        PacketMath.put16(p, 46, c)
         return p
     }
 
