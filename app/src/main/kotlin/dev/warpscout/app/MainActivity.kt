@@ -13032,7 +13032,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             b.layoutParams = b.layoutParams.apply { height = dp(62f) }
         }
         showPage(selectedTab)
-            operaUi.operaHead to R.drawable.ic_server,
     }
 
     /** Значки слева от заголовков разделов в «Настройках», «Обходе», «Подборе» и «Маршрутах» — в новом облике. */
@@ -13058,6 +13057,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             binding.listsAccordionHead to R.drawable.ic_nav_routes,
             binding.bypassSecondHead to R.drawable.ic_server,
             binding.root.findViewById<LinearLayout>(R.id.lanShareEntry) to R.drawable.ic_set_lan,
+            operaUi.operaHead to R.drawable.ic_server,
         )
         for ((head, icon) in heads) {
             if (head == null) continue
