@@ -1,0 +1,99 @@
+name: Beta APK → черновик релиза
+
+# Помощник: берёт артефакт warpscout-apk из указанного рана android.yml и создаёт
+# НЕПУБЛИЧНЫЙ (draft) релиз с APK и SHA256SUMS.txt. Публикация не выполняется:
+# релиз остаётся черновиком, версия не меняется, существующие релизы не перезаписываются.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "CI-ран android.yml с артефактом warpscout-apk"
+        required: true
+        default: "50709154654"
+      tag:
+        description: "Тег черновика (без смены версии приложения)"
+        required: true
+        default: "v1.10.52.22-beta-draft"
+      title:
+        description: "Заголовок релиза"
+        required: true
+        default: "WilyScout β 1.10.52.22 — черновик"
+      target:
+        description: "Коммит для тега (пусто = HEAD запуска workflow)"
+        required: false
+        default: "8c67905ad04527235b14ddcc4c6e871d65d96ab0"
+
+permissions:
+  contents: write
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Скачать артефакт warpscout-apk из указанного рана
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          case "$RUN_ID" in (*[!0-9]*) echo "::error title=Ран::run_id должен быть числом"; exit 1;; esac
+          gh run download "$RUN_ID" --repo "${{ github.repository }}" -n warpscout-apk -D apkdir
+          echo "Содержимое артефакта:"
+          find apkdir -type f | sort
+
+      - name: Собрать APK и SHA256SUMS
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error title=Тег::тег должен начинаться с v и версии"; exit 1;;
+          esac
+          APK=$(find apkdir -name '*.apk' -type f | head -n 1)
+          if [ -z "$APK" ]; then echo "::error title=APK::в артефакте нет .apk"; exit 1; fi
+          DEST="WilyScout-${TAG#v}.apk"
+          cp "$APK" "$DEST"
+          sha256sum "$DEST" > SHA256SUMS.txt
+          echo "Файл: $DEST"
+          cat SHA256SUMS.txt
+
+      - name: Создать draft-релиз (без публикации, без перезаписи)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          RUN_ID: ${{ inputs.run_id }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          DEST="WilyScout-${TAG#v}.apk"
+          TARGET="${TARGET:-$GITHUB_SHA}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            echo "Релиз $TAG уже существует — существующие файлы не перезаписываются."
+            HAS=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq "[.assets[].name] | index(\"$DEST\") != null")
+            if [ "$HAS" = "true" ]; then
+              echo "Asset $DEST уже есть — ничего не меняю."
+              exit 0
+            fi
+            gh release upload "$TAG" "$DEST" SHA256SUMS.txt --repo "${{ github.repository }}"
+            echo "Asset добавлен в существующий draft $TAG."
+          else
+            cat > notes.md <<EOF
+          Черновик беты — НЕ публиковать. Пакет ставится отдельно: dev.warpscout.app.tunnel.beta (рядом со стабильным dev.warpscout.app).
+
+          Сборка: CI-ран $RUN_ID, коммит $TARGET. versionName 1.10.52.22 / versionCode 252 (номер версии не менялся).
+
+          Что в сборке: убрана плашка «Последний подбор»; LAN-прокси назван честно (прокси, не раздача), вход только в расширенном режиме; защита исключённых приложений (режим «кроме выбранных» действует и при основном Proton, отказы addDisallowed видны в журнале); черновой перенос Opera VPN по TCP (только TCP, Android 10+).
+
+          Проверки: самопроверка CI зелёная (включая передачу данных через ретранслятор Opera по loopback). На устройстве не проверялось: реальный tun/сокеты, исключённые приложения, фактический IP через Opera, поведение клиентов LAN-прокси.
+          EOF
+            gh release create "$TAG" "$DEST" SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --draft \
+              --title "$TITLE" \
+              --target "$TARGET" \
+              --notes-file notes.md
+            echo "Создан draft-релиз $TAG (не опубликован)."
+          fi
