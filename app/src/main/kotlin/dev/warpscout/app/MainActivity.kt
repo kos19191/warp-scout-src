@@ -2048,18 +2048,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         // Строгая изоляция исключённых приложений (StrictIsolation): отдельный переключатель,
         // по умолчанию выключен. Применяется при следующем подъёме туннеля — как и режимы выше.
-        binding.switchStrictIsolation.isChecked = prefs.strictIsolation
-        if (android.os.Build.VERSION.SDK_INT < 29) {
-            binding.switchStrictIsolation.isEnabled = false
-            binding.textStrictIsolationNote.text = getString(R.string.strict_isolation_unsupported)
-        }
-        binding.switchStrictIsolation.setOnCheckedChangeListener { _, checked ->
-            if (checked == prefs.strictIsolation) return@setOnCheckedChangeListener
-            prefs.strictIsolation = checked
-            TunnelDebug.stage(
-                "строгая изоляция исключённых приложений: " + if (checked) "включена" else "выключена"
-            )
-            markSettingsDirty(getString(R.string.dirty_apps_mode))
+        // View без id (по тегу): у activity_main.xml их и так 252 — ViewBinding упирается в
+        // лимит параметров метода JVM, см. комментарий в макете.
+        val switchStrictIsolation = binding.root.findViewByTag<com.google.android.material.materialswitch.MaterialSwitch>("strictIsolationSwitch")
+        val textStrictIsolationNote = binding.root.findViewByTag<android.widget.TextView>("strictIsolationNote")
+        if (switchStrictIsolation == null || textStrictIsolationNote == null) {
+            TunnelDebug.stage("строгая изоляция исключённых приложений: переключатель не найден в макете (тег) — блок пропущен")
+        } else {
+            switchStrictIsolation.isChecked = prefs.strictIsolation
+            if (android.os.Build.VERSION.SDK_INT < 29) {
+                switchStrictIsolation.isEnabled = false
+                textStrictIsolationNote.text = getString(R.string.strict_isolation_unsupported)
+            }
+            switchStrictIsolation.setOnCheckedChangeListener { _, checked ->
+                if (checked == prefs.strictIsolation) return@setOnCheckedChangeListener
+                prefs.strictIsolation = checked
+                TunnelDebug.stage(
+                    "строгая изоляция исключённых приложений: " + if (checked) "включена" else "выключена"
+                )
+                markSettingsDirty(getString(R.string.dirty_apps_mode))
+            }
         }
         binding.checkAppsSystem.setOnCheckedChangeListener { _, _ ->
             legacyAppSearchPending?.let { binding.editAppSearch.removeCallbacks(it) }

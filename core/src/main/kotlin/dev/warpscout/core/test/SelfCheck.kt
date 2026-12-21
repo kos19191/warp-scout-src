@@ -5295,6 +5295,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val dropTable = dev.warpscout.core.tunnel.AppExitTable(
             rules = emptyMap(),
             owner = { _, _, _ -> 1001 },
+            names = mapOf(1001 to "com.blocked"),
             log = { logged += it },
             isolation = except,
             packagesOf = ::pkgs,

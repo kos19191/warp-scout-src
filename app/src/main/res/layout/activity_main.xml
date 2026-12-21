@@ -848,15 +848,20 @@
                       переключатель в настройках, по умолчанию выключен — без него поведение
                       существующих пользователей не меняется.
                     -->
+                    <!--
+                      id у этих двух view намеренно НЕТ: у activity_main.xml их и так 252,
+                      и ViewBinding-конструктор упирается в лимит параметров метода JVM (255).
+                      Доступ по тегу (findViewByTag) — как здесь, поле биндинга не создаётся.
+                    -->
                     <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchStrictIsolation"
+                        android:tag="strictIsolationSwitch"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:text="@string/strict_isolation_switch" />
 
                     <TextView
-                        android:id="@+id/textStrictIsolationNote"
+                        android:tag="strictIsolationNote"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="@string/strict_isolation_note"

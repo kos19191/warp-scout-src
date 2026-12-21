@@ -43,12 +43,15 @@ object OperaRoute {
     /**
      * Активный маршрут не совпадает с настройкой: живая сессия по старому маршруту не
      * подтверждает новую настройку — нужно переподключение (или «Проверка» заново).
-     * Неизвестный активный маршрут (снимок старой версии, проверка не ставила код) — ложной
-     * тревоги не поднимаем.
+     * Исключение — WARP ↔ второй выход: это один и тот же туннель (второй выход внутри режима
+     * «через WARP»), переподключения не требуется. Неизвестный активный маршрут (снимок старой
+     * версии, проверка не ставила код) — ложной тревоги не поднимаем.
      */
     fun needsReconnect(desired: Int, active: Int): Boolean {
         if (desired == TunnelStatus.OPERA_VIA_UNKNOWN || active == TunnelStatus.OPERA_VIA_UNKNOWN) return false
-        return isWarpFamily(desired) != isWarpFamily(active)
+        if (desired == active) return false
+        if (isWarpFamily(desired) && isWarpFamily(active)) return false
+        return true
     }
 
     /**
