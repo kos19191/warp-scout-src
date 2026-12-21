@@ -23,6 +23,9 @@
     <string name="apps_only_state">Through the tunnel: %1$d (%2$s)</string>
     <string name="apps_except_empty">\"All except selected\" mode, but nothing is checked — everything goes through the tunnel.</string>
     <string name="apps_except_state">Direct, bypassing the tunnel: %1$d (%2$s)</string>
+    <string name="strict_isolation_switch">Strict check of excluded apps</string>
+    <string name="strict_isolation_note">If an app from the exclusion list still ends up in the tunnel (after an update or a system glitch), its new connections are blocked. Requires Android 10+; when the system does not name the connection owner, the connection is let through.</string>
+    <string name="strict_isolation_unsupported">Strict check requires Android 10 or newer.</string>
     <string name="apps_more">…and %1$d more — refine your search</string>
     <string name="section_resource_results">Availability</string>
     <string name="services_hint">How checks work: ChatGPT — by the country the site sees (via WARP it is usually your own country, and then ChatGPT refuses even if everything else opens); Telegram — by connecting to its servers; the rest — by loading the page. What to check — the \"Finder\" tab, \"What to check\" section.</string>
@@ -1360,10 +1363,10 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="reserve_add_link">Paste a link</string>
     <string name="reserve_add_sub">Subscription link</string>
     <string name="reserve_add_file">From a file</string>
-    <string name="reserve_link_hint">vless://… or trojan://… or a WireGuard config</string>
+    <string name="reserve_link_hint">vless://… (TLS or REALITY), trojan://…, ss://… or a WireGuard config</string>
     <string name="reserve_paste">Paste</string>
     <string name="reserve_add">Add</string>
-    <string name="reserve_invalid_link">Does not look like a vless/trojan link or a WireGuard config</string>
+    <string name="reserve_invalid_link">Does not look like a supported link: vless:// (TLS/REALITY), trojan://, ss:// or a WireGuard config</string>
     <string name="reserve_sub_hint">A subscription URL from your service: the server list downloads itself and refreshes by tapping it.</string>
     <string name="reserve_sub_hint_url">https://…</string>
     <string name="reserve_sub_bad_url">An https:// subscription link is required</string>
@@ -1417,7 +1420,7 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="reserve_search_error">Search failed. Check the connection and try again.</string>
     <string name="reserve_empty_link">Paste a link or configuration first.</string>
     <string name="reserve_save_failed">Could not save the profile on this device. Please try again.</string>
-    <string name="reserve_link_error">The link was not saved: %1$s\nOnly VLESS over TCP with TLS or without encryption and Trojan over TLS are supported. REALITY, Vision, WebSocket and gRPC are not yet supported.</string>
+    <string name="reserve_link_error">The link was not saved: %1$s\nSupported: VLESS over TCP (TLS, REALITY or no encryption), Trojan over TLS, Shadowsocks without a plugin, and WireGuard/AmneziaWG configs. Not supported: Vision (flow), WebSocket, gRPC, HTTPUpgrade, hysteria2/TUIC.</string>
 
     <string name="lan_share_title">LAN / Wi-Fi proxy</string>
     <string name="lan_share_back">Back</string>
@@ -1518,6 +1521,9 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="opera_state_check_failed_live">Check failed: %1$s. Live exit (%2$s) is still running.</string>
     <string name="opera_via_label_warp">via WARP</string>
     <string name="opera_via_label_direct">direct</string>
+    <string name="opera_via_label_proxy">via external proxy</string>
+    <string name="opera_via_label_second">via second exit</string>
+    <string name="opera_via_stale">Route not reconnected: active is “%1$s”, the setting is “%2$s”. Reconnect the tunnel to apply.</string>
     <string name="opera_hint">TCP only: QUIC (UDP 443) is rejected, other UDP is dropped, DNS stays on WARP. If Opera is down, assigned apps never fall back to WARP. Pick \"Opera VPN\" next to an app in Tunneling.</string>
     <string name="dirty_opera">Opera VPN exit</string>
     <string name="route_sub_opera">via Opera VPN (%1$s, TCP only)</string>

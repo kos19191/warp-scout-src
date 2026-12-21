@@ -793,6 +793,17 @@ class Prefs(private val context: Context) {
             pushToService()
         }
 
+    /**
+     * Строгая изоляция исключённых приложений (см. `StrictIsolation`): пакетный контроль владельца
+     * соединений поверх ядерных правил. По умолчанию выключена.
+     */
+    var strictIsolation: Boolean
+        get() = sp.getBoolean("strictIsolation", false)
+        set(v) {
+            sp.edit().putBoolean("strictIsolation", v).apply()
+            pushToService()
+        }
+
     /** Пакеты, выбранные в режимах «только» и «кроме» (один список на оба режима). */
     /**
      * Набор по умолчанию (Telegram, Instagram, YouTube, Facebook, X — см. DefaultApps) уже
@@ -1927,6 +1938,7 @@ class Prefs(private val context: Context) {
             secondCidrs = if (primaryProtonNow) "0.0.0.0/0, ::/0" else secondCidrs,
             appsMode = if (primaryProtonNow) ServiceSettings.APPS_ALL else appsMode,
             appsSelected = if (primaryProtonNow) emptyList() else appsSelected.toList().sorted(),
+            strictIsolation = strictIsolation && !primaryProtonNow,
             primaryProton = primaryProtonNow,
             failover = failoverQueue,
             backup = backupEndpoint,

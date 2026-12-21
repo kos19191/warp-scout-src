@@ -843,6 +843,25 @@
                         app:strokeColor="#FFFF8A00"
                         app:strokeWidth="2dp" />
 
+                    <!--
+                      Строгая изоляция исключённых приложений (StrictIsolation): отдельный
+                      переключатель в настройках, по умолчанию выключен — без него поведение
+                      существующих пользователей не меняется.
+                    -->
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchStrictIsolation"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/strict_isolation_switch" />
+
+                    <TextView
+                        android:id="@+id/textStrictIsolationNote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/strict_isolation_note"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
                     <!-- С 1.10.35: браузер среди выбранных — только к нужным сайтам -->
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchBrowserSites"

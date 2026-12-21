@@ -141,6 +141,13 @@ data class TunnelStatus(
     /** Время последнего обновления/проверки состояния Opera (0 — не проверяли). */
     val operaCheckAt: Long = 0L,
     /**
+     * Фактически активный маршрут Opera (см. `OperaRoute`): [OPERA_VIA_UNKNOWN] — неизвестен
+     * (снимок старой версии / нет активной сессии), иначе [OPERA_VIA_WARP] / [OPERA_VIA_DIRECT] /
+     * [OPERA_VIA_PROXY] / [OPERA_VIA_SECOND]. Это факт живой сессии, а НЕ текущая настройка:
+     * по нему интерфейс показывает реальный маршрут и необходимость переподключения.
+     */
+    val operaVia: Int = OPERA_VIA_UNKNOWN,
+    /**
      * Проверка медиа Telegram (с 1.10.34, см. TelegramMedia): небольшая загрузка с серверов Telegram
      * с отметками времени — видно, идут ли данные ровно, а не только открывается ли соединение.
      * Значения — TelegramMedia.UNKNOWN / OK / SLOW / STALL / FAIL / NOT_TELEGRAM.
@@ -209,6 +216,7 @@ data class TunnelStatus(
         "operaPeer" to JsonVal.str(operaPeer),
         "operaError" to JsonVal.str(operaError),
         "operaCheckAt" to JsonVal.num(operaCheckAt),
+        "operaVia" to JsonVal.num(operaVia),
         "tgMedia" to JsonVal.num(tgMedia),
         "tgMediaKbps" to JsonVal.num(tgMediaKbps),
         "tgMediaAt" to JsonVal.num(tgMediaAt),
@@ -288,6 +296,18 @@ data class TunnelStatus(
         /** Opera VPN не поднялся: трафик назначенных приложений придерживается (fail-closed). */
         const val OPERA_FAILED = 3
 
+        /**
+         * Маршрут Opera VPN ([TunnelStatus.operaVia]): код фактически использованного выхода.
+         * UNKNOWN — неизвестен/нет сессии; WARP — основной рукав WARP; DIRECT — прямые сокеты
+         * через protect(); PROXY — через внешний прокси пользователя; SECOND — автоматический
+         * второй выход (Proton/WG) внутри режима «через WARP».
+         */
+        const val OPERA_VIA_UNKNOWN = 0
+        const val OPERA_VIA_WARP = 1
+        const val OPERA_VIA_DIRECT = 2
+        const val OPERA_VIA_PROXY = 3
+        const val OPERA_VIA_SECOND = 4
+
         /** Второй выход поднимается (ждёт основной туннель или рукопожатие своего сервера). */
         const val SECOND_STARTING = 1
 
@@ -341,6 +361,8 @@ data class TunnelStatus(
                 operaPeer = obj.str("operaPeer").orEmpty(),
                 operaError = obj.str("operaError").orEmpty(),
                 operaCheckAt = obj.lng("operaCheckAt"),
+                // Снимок без поля (прежняя версия) — маршрут неизвестен, ложной тревоги не поднимаем.
+                operaVia = obj.lng("operaVia").toInt().let { if (it in OPERA_VIA_UNKNOWN..OPERA_VIA_SECOND) it else OPERA_VIA_UNKNOWN },
                 // Нет полей (снимок от прежней версии) — медиа не проверяли, Telegram через WARP.
                 tgMedia = obj.lng("tgMedia").toInt(),
                 tgMediaKbps = if (obj.fields.containsKey("tgMediaKbps")) obj.lng("tgMediaKbps").toInt() else -1,
@@ -372,6 +394,12 @@ data class ServiceSettings(
     val appsMode: Int = 0,
     /** Выбранные приложения. */
     val appsSelected: List<String> = emptyList(),
+    /**
+     * Строгая изоляция исключённых приложений (см. `StrictIsolation`): второй, пакетный контроль
+     * владельца соединений поверх ядерных правил. По умолчанию выключена — поведение существующих
+     * пользователей не меняется; включается отдельным переключателем в настройках приложений.
+     */
+    val strictIsolation: Boolean = false,
     /**
      * Очередь точек входа из последнего подключения (host:port, лучшая первой).
      *
@@ -581,6 +609,7 @@ data class ServiceSettings(
         "secondCidrs" to JsonVal.str(secondCidrs),
         "appsMode" to JsonVal.num(appsMode),
         "appsSelected" to JsonVal.arr(appsSelected.map { JsonVal.str(it) }),
+        "strictIsolation" to JsonVal.bool(strictIsolation),
         "failover" to JsonVal.arr(failover.map { JsonVal.str(it) }),
         "backup" to JsonVal.str(backup),
         "backupMobile" to JsonVal.str(backupMobile),
@@ -658,6 +687,7 @@ data class ServiceSettings(
                 secondCidrs = obj.str("secondCidrs").orEmpty(),
                 appsMode = obj.lng("appsMode").toInt(),
                 appsSelected = apps,
+                strictIsolation = obj.bool("strictIsolation") ?: false,
                 failover = (obj.fields["failover"] as? JsonVal.Arr)?.items.orEmpty()
                     .mapNotNull { (it as? JsonVal.Str)?.v }
                     .filter { it.isNotBlank() },

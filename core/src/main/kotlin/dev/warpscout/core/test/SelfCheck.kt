@@ -437,6 +437,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("выход Opera VPN (1.10.51.2-opera-draft)") {
             OperaChecks { name, ok, detail -> check(name, ok, detail) }.run()
         }
+        section("бета: маршрут Opera и строгая изоляция исключённых приложений (1.10.52-beta2)") {
+            strictIsolationChecks()
+        }
         section("бета: стратегии DPI как у ByeDPI — свои, фейк, Discord, план по группам сайтов (1.10.49-beta4)") {
             DpiStrategyChecks { name, ok, detail -> check(name, ok, detail) }.run()
         }
@@ -2431,14 +2434,20 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         // Отказы — с понятной причиной, а не молча.
         fun rejected(link: String, why: String): Boolean =
             (dev.warpscout.core.proxy.ProxyLink.parse(link) as? dev.warpscout.core.proxy.ProxyLink.Result.Bad)?.let { why in it.why } == true
-        check("reality отказ (этап 4)", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?security=reality&pbk=abc", "4"))
-        check("flow=xtls отказ (этап 4)", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?flow=xtls-rprx-vision", "4"))
+        // REALITY в этой сборке работает (Xray-ветка) — отказ здесь должен вести именно туда, а не обещать «этап 4».
+        check("reality отказ ведёт в Xray-ветку", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?security=reality&pbk=abc", "Xray"))
+        check("reality отказ не обещает «этап 4»",
+            !(rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?security=reality&pbk=abc", "этап 4")))
+        check("flow=vision отказ — понятная причина", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?flow=xtls-rprx-vision", "Vision"))
         check("ws отказ", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?type=ws&path=%2F", "ws"))
         check("grpc отказ", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?type=grpc", "grpc"))
         check("tcp http-маскировка не выдаётся за простой tcp", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?headerType=http", "http"))
         check("hy2 отказ (UDP мёртв)", rejected("hysteria2://pw@x:443/", "UDP") || rejected("hysteria2://pw@x:443/", "белом списк"))
         check("tuic отказ", rejected("tuic://01234567-89ab-cdef-0123-456789abcdef:pw@x:443", "UDP") || rejected("tuic://01234567-89ab-cdef-0123-456789abcdef:pw@x:443", "белом списк"))
-        check("ss отказ", rejected("ss://YWVzLTI1Ni1nY206cHc=@x:8388", "поддерживается"))
+        // ss:// в обычном диалоге уходит в Xray-ветку; здесь отказ — только при прямом вызове.
+        check("ss отказ при прямом вызове ведёт в Xray", rejected("ss://YWVzLTI1Ni1nY206cHc=@x:8388", "Xray"))
+        check("vmess отказ с понятной причиной", rejected("vmess://eyJhZGQiOiJ4In0@x:443", "vmess") || rejected("vmess://eyJhZGQiOiJ4In0@x:443", "vless"))
+        check("vmess похож на ссылку — WG-разбор не пробуем", dev.warpscout.core.proxy.ProxyLink.looksLike("vmess://x@y:443"))
         check("плохой uuid отказ", rejected("vless://not-a-uuid@x:443", "uuid") || rejected("vless://not-a-uuid@x:443", "UUID"))
         check("encryption!=none отказ", rejected("vless://01234567-89ab-cdef-0123-456789abcdef@x:443?encryption=auto", "encryption"))
         check("не ссылка — не наша", !dev.warpscout.core.proxy.ProxyLink.looksLike("[Interface]\nPrivateKey=AAA="))
@@ -5248,6 +5257,96 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         if (c == 0) c = 0xFFFF
         PacketMath.put16(p, 46, c)
         return p
+    }
+
+    /** Политика строгой изоляции: проверяем решения и интеграцию с таблицей — без реального VPN. */
+    private fun strictIsolationChecks() {
+        val except = dev.warpscout.core.tunnel.StrictIsolation(
+            dev.warpscout.core.state.ServiceSettings.APPS_EXCEPT,
+            allowed = emptySet(),
+            excluded = setOf("com.blocked"),
+        )
+        val only = dev.warpscout.core.tunnel.StrictIsolation(
+            dev.warpscout.core.state.ServiceSettings.APPS_ONLY,
+            allowed = setOf("com.allowed"),
+            excluded = emptySet(),
+        )
+        fun pkgs(uid: Int): Array<String>? = when (uid) {
+            1001 -> arrayOf("com.blocked")
+            1002 -> arrayOf("com.allowed")
+            1003 -> arrayOf("com.blocked", "com.allowed") // общий uid (привилегии)
+            else -> null
+        }
+        val vDrop = dev.warpscout.core.tunnel.StrictIsolation.Verdict.DROP
+        val vAllow = dev.warpscout.core.tunnel.StrictIsolation.Verdict.ALLOW
+        val vUnknown = dev.warpscout.core.tunnel.StrictIsolation.Verdict.UNKNOWN
+        expect("изоляция: пакет исключённого приложения — DROP", except.verdict(1001, ::pkgs), vDrop)
+        expect("изоляция: чужой пакет — ALLOW", except.verdict(1002, ::pkgs), vAllow)
+        expect("изоляция: uid с исключённым пакетом — DROP (как ядерные правила)", except.verdict(1003, ::pkgs), vDrop)
+        expect("изоляция: uid не назван системой — UNKNOWN", except.verdict(-1, ::pkgs), vUnknown)
+        expect("изоляция: владельцы пакетов неизвестны — UNKNOWN", except.verdict(1009, ::pkgs), vUnknown)
+        expect("изоляция (только свои): свой — ALLOW", only.verdict(1002, ::pkgs), vAllow)
+        expect("изоляция (только свои): чужой — DROP", only.verdict(1001, ::pkgs), vDrop)
+        expect("изоляция (только свои): uid без пакетов — UNKNOWN", only.verdict(1004, ::pkgs), vUnknown)
+
+        // Интеграция с таблицей: LANE_DROP до любых маршрутов; без настройки — ничего не меняется.
+        val syn = tcpSyn4("172.16.0.2", "203.0.113.9", 41000)
+        val logged = ArrayList<String>()
+        val dropTable = dev.warpscout.core.tunnel.AppExitTable(
+            rules = emptyMap(),
+            owner = { _, _, _ -> 1001 },
+            log = { logged += it },
+            isolation = except,
+            packagesOf = ::pkgs,
+        )
+        expect("изоляция: decide блокирует соединение исключённого", dropTable.decide(syn, syn.size, 0), dev.warpscout.core.tunnel.AppExitTable.LANE_DROP)
+        expect("изоляция: повторный пакет потока блокируется (кэш)", dropTable.decide(syn, syn.size, 0), dev.warpscout.core.tunnel.AppExitTable.LANE_DROP)
+        expect("изоляция: счётчик блокировок один на поток", dropTable.strictBlockedFlows, 1L)
+        expect("изоляция: в журнале подпись приложения", logged.any { "com.blocked" in it }, true)
+        val allowTable = dev.warpscout.core.tunnel.AppExitTable(
+            rules = emptyMap(),
+            owner = { _, _, _ -> 1002 },
+            isolation = except,
+            packagesOf = ::pkgs,
+        )
+        expect("изоляция: чужой пакет проходит обычным порядком", allowTable.decide(syn, syn.size, 0), 0)
+        val unknownOwner = dev.warpscout.core.tunnel.AppExitTable(
+            rules = emptyMap(),
+            owner = { _, _, _ -> -1 },
+            isolation = except,
+            packagesOf = { null },
+        )
+        expect("изоляция: неизвестный владелец не блокируется (UNKNOWN=ALLOW)", unknownOwner.decide(syn, syn.size, 0), 0)
+        val offTable = dev.warpscout.core.tunnel.AppExitTable(
+            rules = emptyMap(),
+            owner = { _, _, _ -> 1001 },
+        )
+        expect("изоляция: без настройки блокировок нет (поведение прежнее)", offTable.decide(syn, syn.size, 0) == dev.warpscout.core.tunnel.AppExitTable.LANE_DROP, false)
+
+        // UDP — та же политика; фрагмент без портов — UNKNOWN → не блокируется.
+        val udp = udp4("172.16.0.2", 50000, "203.0.113.9", 443, ByteArray(8) { 0x42 })
+        expect("изоляция: UDP исключённого блокируется", dropTable.decide(udp, udp.size, 0), dev.warpscout.core.tunnel.AppExitTable.LANE_DROP)
+        val frag = syn.copyOf().also { it[6] = 0x20; it[7] = 0x01 }
+        expect("изоляция: фрагмент без портов не блокируется (первый пакет потока уже заблокирован)", dropTable.decide(frag, frag.size, 0) == dev.warpscout.core.tunnel.AppExitTable.LANE_DROP, false)
+        // IPv6 — тот же strictVerdict (готовый сборщик пакета из самопроверки).
+        val v6 = udp6("2001:db8::2", 41000, "2001:db8::1", 443, ByteArray(8) { 0x42 })
+        expect("изоляция: IPv6 исключённого блокируется", dropTable.decide(v6, v6.size, 0), dev.warpscout.core.tunnel.AppExitTable.LANE_DROP)
+
+        // Диспетчер: LANE_DROP — пакет не отдаётся ни одному рукаву (ни в WARP, ни в свой/второй/Opera).
+        val lanes = List(3) { dev.warpscout.core.tunnel.PacketQueueIn("lane$it") }
+        val dispLogs = ArrayList<String>()
+        val disp = dev.warpscout.core.tunnel.TunDispatcher(
+            java.io.ByteArrayInputStream(syn),
+            ExitRouter.EMPTY,
+            lanes,
+        ) { dispLogs += it }
+        disp.appExits = dropTable
+        disp.run()
+        expect("изоляция: диспетчер не отдал заблокированный пакет ни одному рукаву",
+            lanes[0].view().read(ByteArray(1)), -1)
+        expect("изоляция: в журнале диспетчера строка про блокировку",
+            dispLogs.any { "строгая изоляция" in it }, true)
+        lanes.forEach { it.close() }
     }
 
     private fun ip4Ok(p: ByteArray): Boolean = PacketMath.fold(PacketMath.sum(p, 0, 20)) == 0xFFFF

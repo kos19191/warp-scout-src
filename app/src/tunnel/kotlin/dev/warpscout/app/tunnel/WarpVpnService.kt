@@ -81,6 +81,7 @@ import dev.warpscout.core.tunnel.PacketMath
 import dev.warpscout.core.tunnel.TapPacketOut
 import dev.warpscout.core.tunnel.TcpGuard
 import dev.warpscout.core.tunnel.SecondRetry
+import dev.warpscout.core.tunnel.StrictIsolation
 import dev.warpscout.core.tunnel.UdpChannel
 import java.io.File
 import java.io.FileInputStream
@@ -2217,7 +2218,7 @@ class WarpVpnService : VpnService() {
             }
             if (!ownsOpera) runCatching { operaLane.close() }
         } else if (!quietSession) {
-            TunnelState.setOpera(TunnelStatus.OPERA_OFF, "", "")
+            TunnelState.setOpera(TunnelStatus.OPERA_OFF, "", "", via = TunnelStatus.OPERA_VIA_UNKNOWN)
         }
 
         // Handshake ждём НЕ здесь (мы и так на отдельном потоке, а главному потоку делать нечего):
@@ -3205,7 +3206,38 @@ class WarpVpnService : VpnService() {
         // «ушло через WARP — свой сервер его не принял», хотя второй выход работал (журнал 07.12).
         val addressScopedPackages = (settings.addressScopedApps + packageName).distinct()
         val restrictAddressRouting = settings.addressScopedRouting
-        if (rules.isEmpty() && customRules.isEmpty() && operaApps.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
+        // Строгая изоляция исключённых приложений (см. StrictIsolation; переключатель, по умолчанию
+        // выкл). План считаем тем же, что addAllowed/addDisallowed в applyAppSplit, — ядерные правила
+        // и пакетный контроль должны говорить об одном и том же. Android < 10 владельца система не
+        // называет — объект не создаётся, проверка не работает и не притворяется, что работает.
+        val isolation: StrictIsolation? = if (
+            settings.strictIsolation &&
+            settings.appsMode != ServiceSettings.APPS_ALL &&
+            Build.VERSION.SDK_INT >= 29
+        ) {
+            val sel = settings.appsSelected.filter { it != packageName }
+            val exitPkgs = appExitRules().keys + operaAppsNow(settings)
+            val joined = runCatching {
+                dev.warpscout.core.lists.AppServices.companionsFor(sel + operaAppsNow(settings))
+            }.getOrDefault(emptyList())
+            val plan = dev.warpscout.core.state.AppSplit.plan(
+                settings.appsMode, sel, packageName, exitPkgs, joined.map { it.companion.pkg },
+            )
+            // Пустой план — ядерные правила ничего не исключают (например, «только выбранные» со
+            // пустым списком — идут все, см. applyAppSplit) — и проверке нечего блокировать.
+            if (settings.appsMode == ServiceSettings.APPS_ONLY) {
+                plan.allowed.toSet().takeIf { it.isNotEmpty() }?.let {
+                    StrictIsolation(settings.appsMode, it, emptySet())
+                }
+            } else {
+                plan.disallowed.toSet().takeIf { it.isNotEmpty() }?.let {
+                    StrictIsolation(settings.appsMode, emptySet(), it)
+                }
+            }
+        } else {
+            null
+        }
+        if (rules.isEmpty() && customRules.isEmpty() && operaApps.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting && isolation == null) return null
         // «Весь трафик через выбранный выход» (этап 1): ключ «*» в правилах — умолчание для всех
         // приложений без своего правила (и для пакетов без владельца). Строгость — по типу выхода.
         // Владелец соединения умолчанию не нужен, поэтому работает и на Android < 10.
@@ -3232,6 +3264,8 @@ class WarpVpnService : VpnService() {
                 restrictAddressRouting = restrictAddressRouting,
                 customNames = customNames,
                 defaultRule = defaultRule,
+                isolation = isolation,
+                packagesOf = { uid -> runCatching { packageManager.getPackagesForUid(uid) }.getOrNull() },
             )
         }
         if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || customRules.isNotEmpty() || operaApps.isNotEmpty() || auto)) {
@@ -3248,6 +3282,20 @@ class WarpVpnService : VpnService() {
             val info = resolveAppInfo(pkg) ?: return@forEach
             addressScopedUids += info.uid
             names.putIfAbsent(info.uid, info.label)
+        }
+        // Строгой изоляции нужны названия пакетов обоих списков — в журнале блокировка подписана
+        // именем приложения, а не «uid 10123».
+        if (isolation != null) {
+            (isolation.allowed + isolation.excluded).forEach { pkg ->
+                val info = resolveAppInfo(pkg) ?: return@forEach
+                names.putIfAbsent(info.uid, info.label)
+            }
+            if (!auto) {
+                TunnelDebug.stage(
+                    "строгая изоляция исключённых приложений: включена (${isolation.describe()}) — " +
+                        "каждое новое соединение проверяется по владельцу; неизвестный владелец пропускается"
+                )
+            }
         }
         // «Только второй выход» (с 1.10.44-beta1): TikTok с выходом «Второй выход» при упавшем втором
         // выходе не уходит в WARP — см. AppServices.strictSecond.
@@ -3305,7 +3353,7 @@ class WarpVpnService : VpnService() {
                 names.putIfAbsent(info.uid, c.title)
             }
         }
-        if (byUid.isEmpty() && !auto && addressScopedUids.isEmpty() && !restrictAddressRouting && defaultRule == AppExit.AUTO) {
+        if (byUid.isEmpty() && !auto && addressScopedUids.isEmpty() && !restrictAddressRouting && defaultRule == AppExit.AUTO && isolation == null) {
             TunnelDebug.stage("выход по приложениям: выбранных приложений нет на телефоне (${missing.joinToString(", ")})")
             return null
         }
@@ -3340,6 +3388,8 @@ class WarpVpnService : VpnService() {
             customNames = customNames,
             operaLane = operaLane,
             defaultRule = defaultRule,
+            isolation = isolation,
+            packagesOf = { uid -> runCatching { packageManager.getPackagesForUid(uid) }.getOrNull() },
         )
     }
 
@@ -7975,7 +8025,6 @@ class WarpVpnService : VpnService() {
         fullTunnel: Boolean,
         tunRoutes: ExitRouter?,
         vpnActive: () -> Boolean,
-        warpReady: () -> Boolean,
         socketBucket: MutableSet<Socket>,
         alive: () -> Boolean,
     ): OperaDirectChoice {
@@ -8056,43 +8105,10 @@ class WarpVpnService : VpnService() {
 
         var lastFetchedRawEndpoints: Set<Pair<String, Int>> = emptySet()
 
-        fun fetchSessionViaWarp(allowCachedRefresh: Boolean, targetRegion: String, reason: String): dev.warpscout.core.opera.OperaSession? {
-            if (!alive() || !warpReady()) return null
-            TunnelDebug.stage("Opera VPN (напрямую): $reason — беру список серверов через WARP, сам прокси проверю напрямую")
-            return runCatching {
-                val base = getCachedOperaSession(targetRegion) ?: cachedSession?.takeIf { it.region == targetRegion }
-                val res = obtainWarpOperaSession(
-                    region = targetRegion,
-                    cachedSession = base,
-                    allowCachedRefresh = allowCachedRefresh,
-                    splitter = splitter,
-                    fullTunnel = fullTunnel,
-                    tunRoutes = tunRoutes,
-                    vpnActive = vpnActive,
-                    socketBucket = socketBucket,
-                    preferredLane = 0,
-                    alive = alive,
-                )
-                lastFetchedRawEndpoints = res.session.proxies.flatMap { p ->
-                    p.allPorts.ifEmpty { listOf(p.port) }.map { p.ip to it }
-                }.toSet()
-                val stored = putCachedOperaSession(res.session)
-                prewarmOtherOperaRegionsAsync(
-                    stored,
-                    operaDialer(
-                        viaWarp = true,
-                        splitter = splitter,
-                        fullTunnel = fullTunnel,
-                        tunRoutes = tunRoutes,
-                        vpnActive = vpnActive,
-                        trick = if (res.usedLane == 0) res.usedApiTrick else null,
-                        lane = res.usedLane,
-                    ),
-                    foreignLane = res.usedLane == 1,
-                )
-                stored
-            }.getOrNull()
-        }
+        // Честный прямой режим (без «через WARP»): здесь никогда не было и больше не будет
+        // запасного пути через WARP — ни для API и списка серверов, ни для прокси. Если API
+        // напрямую не ответил, берём сохранённый список с диска (см. ветку allowStaleFallback
+        // ниже — это явно пишется в журнал) либо падаем с понятной ошибкой.
 
         fun fetchSession(
             allowCachedRefresh: Boolean,
@@ -8262,15 +8278,16 @@ class WarpVpnService : VpnService() {
             }
 
             if (!alive()) throw java.io.IOException("отменено")
-            val viaWarpSession = fetchSessionViaWarp(allowCachedRefresh, targetRegion, "API напрямую не ответил ($lastApiSummary)")
-            if (viaWarpSession != null) return viaWarpSession
 
             if (allowStaleFallback) {
                 val stale = cachedSession?.takeIf { it.proxies.isNotEmpty() }
                     ?: getCachedOperaSession(targetRegion)?.takeIf { it.proxies.isNotEmpty() }
                     ?: operaSessions.values.firstOrNull { it.proxies.isNotEmpty() }
                 if (stale != null) {
-                    TunnelDebug.stage("Opera VPN (напрямую): API не ответил ($lastApiSummary), пробую сохранённые IP с диска (${stale.region}: ${stale.proxies.size})")
+                    TunnelDebug.stage(
+                        "Opera VPN (напрямую): API не ответил ($lastApiSummary) — использую сохранённый список серверов с диска " +
+                            "(${stale.region}: ${stale.proxies.size}; новый список через прямой API не получен)"
+                    )
                     return stale
                 }
             }
@@ -8841,6 +8858,11 @@ class WarpVpnService : VpnService() {
         operaLiveRegion = region
         operaLiveViaWarp = viaWarp
         operaLivePeerLabel = ""
+        // Предварительный код маршрута для состояния STARTING; факт (UP) уточняется ниже по choice.
+        val liveViaProvisional = dev.warpscout.core.opera.OperaRoute.code(
+            viaWarp = viaWarp,
+            upstreamProxyConfigured = serviceSettings().operaUpstreamProxy.isNotBlank(),
+        )
         val authRefreshNeeded = java.util.concurrent.atomic.AtomicBoolean(false)
         val vpnActiveFn: () -> Boolean = { synchronized(life) { tun != null } }
         val dataDialer = operaDialer(viaWarp, splitter, fullTunnel, tunRoutes, vpnActive = vpnActiveFn)
@@ -8860,7 +8882,10 @@ class WarpVpnService : VpnService() {
                 operaLivePeerLabel = ""
                 lane.paused = true
                 runCatching { relay.resetFlows() }
-                TunnelState.setOpera(TunnelStatus.OPERA_FAILED, "", "серверы не отвечают")
+                TunnelState.setOpera(
+                    TunnelStatus.OPERA_FAILED, "", "серверы не отвечают",
+                    via = TunnelStatus.OPERA_VIA_UNKNOWN,
+                )
                 wakeOpera()
             },
             log = { if (alive()) TunnelDebug.stage(it) },
@@ -8915,7 +8940,7 @@ class WarpVpnService : VpnService() {
         val backoffs = longArrayOf(3_000L, 6_000L, 15_000L, 30_000L, 60_000L, 180_000L)
         var failCount = 0
         try {
-            TunnelState.setOpera(TunnelStatus.OPERA_STARTING, "", "")
+            TunnelState.setOpera(TunnelStatus.OPERA_STARTING, "", "", via = liveViaProvisional)
             if (viaWarp) {
                 while (alive() && !Thread.currentThread().isInterrupted) {
                     val ready = try {
@@ -8932,20 +8957,18 @@ class WarpVpnService : VpnService() {
             while (alive() && !Thread.currentThread().isInterrupted) {
                 try {
                     if (TunnelState.opera != TunnelStatus.OPERA_UP) {
-                        TunnelState.setOpera(TunnelStatus.OPERA_STARTING, "", "")
+                        TunnelState.setOpera(TunnelStatus.OPERA_STARTING, "", "", via = liveViaProvisional)
                     }
                     val cached = getCachedOperaSession(region)
                     val session: dev.warpscout.core.opera.OperaSession
                     val probe: dev.warpscout.core.opera.OperaProbeResult
                     val effectiveRegion: String
                     val modeTag: String
+                    var viaCode: Int = liveViaProvisional
                     var activeWarpLane = 0
                     var activeWarpProfile = OperaDirectProfile("plain", null, DpiTrick.PLAIN)
                     var prewarmDialer: dev.warpscout.core.opera.OperaDialer? = null
                     var liveProxies: List<dev.warpscout.core.opera.OperaProxy> = emptyList()
-                    val warpReadyFn: () -> Boolean = {
-                        handshake.count == 0L || runCatching { handshake.await(1_500L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-                    }
                     if (viaWarp) {
                         val choice = obtainWarpOperaSessionAndProxy(
                             region = region,
@@ -8989,6 +9012,8 @@ class WarpVpnService : VpnService() {
                             choice.profile.id != "plain" -> ", через WARP · ${choice.profile.id}"
                             else -> ""
                         }
+                        // Фактический маршрут живой сессии — в снимок состояния (см. OperaRoute).
+                        viaCode = if (choice.lane == 1) TunnelStatus.OPERA_VIA_SECOND else TunnelStatus.OPERA_VIA_WARP
                     } else {
                         val choice = obtainDirectOperaSessionAndProxy(
                             region = region,
@@ -8998,7 +9023,6 @@ class WarpVpnService : VpnService() {
                             fullTunnel = fullTunnel,
                             tunRoutes = tunRoutes,
                             vpnActive = vpnActiveFn,
-                            warpReady = warpReadyFn,
                             socketBucket = operaControlSockets,
                             alive = alive,
                         )
@@ -9034,6 +9058,7 @@ class WarpVpnService : VpnService() {
                         } else {
                             ", напрямую · ${choice.profile.id}"
                         }
+                        viaCode = if (choice.viaProxyLabel.isNotEmpty()) TunnelStatus.OPERA_VIA_PROXY else TunnelStatus.OPERA_VIA_DIRECT
                     }
 
                     val storedSession = putCachedOperaSession(session)
@@ -9054,7 +9079,7 @@ class WarpVpnService : VpnService() {
                     val peerLabel = if (effectiveRegion != region) "$baseLabel (вместо $region)" else baseLabel
                     operaLivePeerLabel = peerLabel
                     operaLiveReady.set(true)
-                    TunnelState.setOpera(TunnelStatus.OPERA_UP, peerLabel, "")
+                    TunnelState.setOpera(TunnelStatus.OPERA_UP, peerLabel, "", via = viaCode)
                     val poolNote = if (!viaWarp) ", пул ${poolSession.proxies.size}" else ""
                     TunnelDebug.ok("Opera VPN: работает ($peerLabel$modeTag, ${probe.proxy.tlsServerName} / ${probe.proxy.ip}$poolNote)")
 
@@ -9103,7 +9128,6 @@ class WarpVpnService : VpnService() {
                                         fullTunnel = fullTunnel,
                                         tunRoutes = tunRoutes,
                                         vpnActive = vpnActiveFn,
-                                        warpReady = warpReadyFn,
                                         socketBucket = operaControlSockets,
                                         alive = alive,
                                     )
@@ -9187,7 +9211,6 @@ class WarpVpnService : VpnService() {
                                     fullTunnel = fullTunnel,
                                     tunRoutes = tunRoutes,
                                     vpnActive = vpnActiveFn,
-                                    warpReady = warpReadyFn,
                                     socketBucket = operaControlSockets,
                                     alive = alive,
                                 )
@@ -9217,7 +9240,10 @@ class WarpVpnService : VpnService() {
                             lane.paused = true
                             pool.setSession(null)
                             relay.resetFlows()
-                            TunnelState.setOpera(TunnelStatus.OPERA_FAILED, "", shortOperaError(e))
+                            TunnelState.setOpera(
+                                TunnelStatus.OPERA_FAILED, "", shortOperaError(e),
+                                via = TunnelStatus.OPERA_VIA_UNKNOWN,
+                            )
                         }
                     }
                     if (!pool.isReady()) {
@@ -9234,7 +9260,10 @@ class WarpVpnService : VpnService() {
                     relay.resetFlows()
                     val reasonUi = shortOperaError(e, maxLen = 140)
                     val reasonLog = shortOperaError(e, maxLen = 700)
-                    TunnelState.setOpera(TunnelStatus.OPERA_FAILED, "", reasonUi)
+                    TunnelState.setOpera(
+                        TunnelStatus.OPERA_FAILED, "", reasonUi,
+                        via = TunnelStatus.OPERA_VIA_UNKNOWN,
+                    )
                     TunnelDebug.problem("Opera VPN: $reasonLog — трафик назначенных приложений придержан (в WARP не идёт)")
                     failCount++
                     val delay = backoffs[(failCount - 1).coerceIn(0, backoffs.lastIndex)]
@@ -9261,25 +9290,34 @@ class WarpVpnService : VpnService() {
         val hasWorker = synchronized(life) { operaWorker?.isAlive == true }
         val liveReady = hasWorker && operaLiveReady.get()
         val sameAsLive = region == operaLiveRegion && viaWarp == operaLiveViaWarp
-        // Не дублируем поток, только если сам runOperaExit прямо сейчас подключается к тем же параметрам.
-        // Если же предыдущая ручная проверка другого режима завершилась ошибкой, всегда запускаем новую!
-        if (hasWorker && !liveReady && sameAsLive) {
+        // Решения — в OperaRoute (покрыты самопроверкой): live-поток того же режима разбуживаем
+        // и не дублируем; смена ползунка/региона всегда запускает новую проверку — старая рабочая
+        // сессия не подтверждение новой настройки; режим «через WARP» без туннеля — честная ошибка.
+        if (dev.warpscout.core.opera.OperaRoute.shouldWakeLive(hasWorker, liveReady, sameAsLive)) {
             wakeOpera()
-            if (TunnelState.opera == TunnelStatus.OPERA_STARTING) {
+        }
+        when (dev.warpscout.core.opera.OperaRoute.decideCheck(
+            viaWarp = viaWarp,
+            tunnelUp = tunnelUp,
+            sameParams = sameAsLive,
+        )) {
+            dev.warpscout.core.opera.OperaRoute.CheckAction.REUSE_RUNNING -> {
                 TunnelDebug.stage("проверка Opera VPN: подключение ($region, ${if (viaWarp) "через WARP" else "напрямую"}) уже идёт")
                 return
             }
-        }
-        if (viaWarp && !tunnelUp) {
-            val livePeer = if (liveReady && !sameAsLive) operaLivePeerLabel else ""
-            TunnelState.setOpera(
-                TunnelStatus.OPERA_FAILED,
-                livePeer,
-                "включите основной туннель (или отключите «через WARP»)",
-            )
-            TunnelDebug.stage("проверка Opera VPN: основной туннель выключен — включите туннель или снимите «через WARP»")
-            idleStop(startId)
-            return
+            dev.warpscout.core.opera.OperaRoute.CheckAction.FAIL_TUNNEL_DOWN -> {
+                val livePeer = if (liveReady && !sameAsLive) operaLivePeerLabel else ""
+                TunnelState.setOpera(
+                    TunnelStatus.OPERA_FAILED,
+                    livePeer,
+                    "включите основной туннель (или отключите «через WARP»)",
+                    via = if (liveReady) null else TunnelStatus.OPERA_VIA_UNKNOWN,
+                )
+                TunnelDebug.stage("проверка Opera VPN: основной туннель выключен — включите туннель или снимите «через WARP»")
+                idleStop(startId)
+                return
+            }
+            dev.warpscout.core.opera.OperaRoute.CheckAction.START_NEW -> Unit
         }
         val gen = cancelOperaCheck()
         val isCurrent: () -> Boolean = { operaCheckGen.get() == gen }
@@ -9299,6 +9337,7 @@ class WarpVpnService : VpnService() {
                 val modeTag: String
                 val prewarmDialer: dev.warpscout.core.opera.OperaDialer
                 var prewarmForeign = false
+                var viaCode: Int = TunnelStatus.OPERA_VIA_UNKNOWN
                 if (viaWarp) {
                     val choice = obtainWarpOperaSessionAndProxy(
                         region = region,
@@ -9330,6 +9369,8 @@ class WarpVpnService : VpnService() {
                         choice.profile.id != "plain" -> ", через WARP · ${choice.profile.id}"
                         else -> ""
                     }
+                    // Фактический маршрут этой проверки — в снимок состояния (см. OperaRoute).
+                    viaCode = if (choice.lane == 1) TunnelStatus.OPERA_VIA_SECOND else TunnelStatus.OPERA_VIA_WARP
                 } else {
                     val choice = obtainDirectOperaSessionAndProxy(
                         region = region,
@@ -9339,9 +9380,6 @@ class WarpVpnService : VpnService() {
                         fullTunnel = operaFullTunnel,
                         tunRoutes = operaRoutesCache,
                         vpnActive = vpnActiveFn,
-                        warpReady = {
-                            plane != null && worker?.isAlive == true && TunnelState.up && disp != null
-                        },
                         socketBucket = operaCheckSockets,
                         alive = isCurrent,
                     )
@@ -9362,6 +9400,7 @@ class WarpVpnService : VpnService() {
                     } else {
                         ", напрямую · ${choice.profile.id}"
                     }
+                    viaCode = if (choice.viaProxyLabel.isNotEmpty()) TunnelStatus.OPERA_VIA_PROXY else TunnelStatus.OPERA_VIA_DIRECT
                 }
                 if (!isCurrent()) return@Thread
                 val storedSession = putCachedOperaSession(session)
@@ -9371,7 +9410,14 @@ class WarpVpnService : VpnService() {
                 if (sameAsLive && hasWorker && operaLiveReady.get()) {
                     operaLivePeerLabel = label
                 }
-                TunnelState.setOpera(TunnelStatus.OPERA_UP, label, "")
+                // Живой выход работает — его маршрут в снимке главнее результата ручной проверки:
+                // UI не должен выдать проверку нового режима за активный маршрут.
+                TunnelState.setOpera(
+                    TunnelStatus.OPERA_UP,
+                    label,
+                    "",
+                    via = if (hasWorker && operaLiveReady.get()) null else viaCode,
+                )
                 TunnelDebug.ok("проверка Opera VPN: работает ($label$modeTag, ${probe.proxy.tlsServerName} / ${probe.proxy.ip})")
                 if (hasWorker && !operaLiveReady.get() && sameAsLive) {
                     wakeOpera()
@@ -9385,7 +9431,13 @@ class WarpVpnService : VpnService() {
                 val liveNote = if (livePeer.isNotEmpty()) {
                     " (рабочий выход $livePeer ${if (operaLiveViaWarp) "через WARP" else "напрямую"} продолжает работать)"
                 } else ""
-                TunnelState.setOpera(TunnelStatus.OPERA_FAILED, livePeer, reasonUi)
+                // Проверка упала: активного маршрута нет (через живой выход — его код не трогаем).
+                TunnelState.setOpera(
+                    TunnelStatus.OPERA_FAILED,
+                    livePeer,
+                    reasonUi,
+                    via = if (liveNow) null else TunnelStatus.OPERA_VIA_UNKNOWN,
+                )
                 TunnelDebug.problem("проверка Opera VPN: $reasonLog$liveNote")
             } finally {
                 val stillRunning = plane != null && worker?.isAlive == true && (TunnelState.up || TunnelState.busy || TunnelState.wanted)
@@ -9439,7 +9491,10 @@ class WarpVpnService : VpnService() {
         val addr = fixedAddr ?: resolveOperaHost(host, direct = !viaWarp, vpnActive = vpnActive())
         val ipText = addr.hostAddress.orEmpty()
         if (viaWarp) {
-            if (!fullTunnel && tunRoutes != null && tunRoutes.route(addr.address) != 1) {
+            // Режим «через WARP» не имеет запасного выхода наружу мимо туннеля: если адрес не
+            // покрыт маршрутами (или маршрутов вовсе нет при раздельном режиме) — честная ошибка,
+            // а не молчаливое прямое подключение сокетом.
+            if (!fullTunnel && (tunRoutes == null || tunRoutes.route(addr.address) != 1)) {
                 if (isPublicOperaIp(addr)) saveCachedOperaCidrs(listOfNotNull(addr.hostAddress))
                 throw java.io.IOException("адрес Opera вне маршрутов туннеля — включите «Весь трафик» / «Только выбранные» или переподключите")
             }
@@ -9842,7 +9897,7 @@ class WarpVpnService : VpnService() {
         wakeOpera()
         opWorker?.let { tw -> if (tw !== Thread.currentThread()) runCatching { tw.interrupt(); tw.join(500) } }
         if (TunnelState.opera != TunnelStatus.OPERA_OFF) {
-            TunnelState.setOpera(TunnelStatus.OPERA_OFF, "", "")
+            TunnelState.setOpera(TunnelStatus.OPERA_OFF, "", "", via = TunnelStatus.OPERA_VIA_UNKNOWN)
         }
         runCatching { p?.stop() }
         // Поток закрыт → читающий его цикл выйдет сам; join только из чужого потока.

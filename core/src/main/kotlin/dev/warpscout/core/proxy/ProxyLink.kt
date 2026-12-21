@@ -8,16 +8,17 @@ package dev.warpscout.core.proxy
  * неотличимы от HTTPS, поэтому живут там, где WG лежит. Ссылка сохраняется в «Моих конфигах»
  * как обычный профиль; приложение (или «весь трафик») назначается ему как своему выходу.
  *
- * Что берём в этап 2 — осознанно узко, чтобы рукав был надёжным:
+ * Что берём — осознанно узко, чтобы рукав был надёжным:
  *  • VLESS по голому TCP: security=tls (TLS от сервера) или none (без шифрования — для отладки),
- *    без flow (Vision — вместе с REALITY, этап 4);
+ *    без flow (Vision);
  *  • Trojan по TLS (у него TLS — часть протокола).
  *
  * Что отклоняем с понятной причиной (не молча «не разобрался»):
- *  • security=reality — этап 4 (нужен свой X25519-обмен по чужому хелло);
+ *  • security=reality и ss:// — их разбирает Xray-ветка (XrayLinks/XrayRuntime) до сюда;
+ *    при прямом вызове отвечаем, что это не сюда, а не «этап 4» (он давно в сборке);
  *  • type/network=ws/grpc/httpupgrade — другой транспорт поверх TCP, отдельная работа;
  *  • hysteria2/tuic — это QUIC/UDP: под белым списком мертвы, смысла добавлять нет;
- *  • ss:// — шифрованный TCP без TLS, тоже отдельная работа.
+ *  • vmess:// — парсер vmess не писали, чтобы не угадывать формат.
  */
 object ProxyLink {
 
@@ -55,7 +56,7 @@ object ProxyLink {
     /** Текст похож на прокси-ссылку (любую, даже неподдерживаемую) — тогда WG-разбор не пробуем. */
     fun looksLike(text: String): Boolean {
         val t = text.trim().removePrefix("\uFEFF")
-        return listOf("vless://", "trojan://", "hysteria2://", "hy2://", "tuic://", "ss://")
+        return listOf("vless://", "trojan://", "hysteria2://", "hy2://", "tuic://", "ss://", "vmess://")
             .any { t.startsWith(it, ignoreCase = true) }
     }
 
@@ -69,7 +70,10 @@ object ProxyLink {
             t.startsWith("hysteria2://") || t.startsWith("hy2://") || t.startsWith("tuic://") ->
                 Result.Bad("QUIC/UDP пока не поддерживается")
             t.startsWith("ss://") ->
-                Result.Bad("Shadowsocks пока не поддерживается")
+                // В обычном диалоге добавления ss:// уходит в Xray-ветку раньше; сюда — только при прямом вызове.
+                Result.Bad("Shadowsocks разбирает Xray-ветка (ss://) — эта функция только для vless/trojan")
+            t.startsWith("vmess://") ->
+                Result.Bad("vmess пока не поддерживается — нужна ссылка vless:// или trojan://")
             else -> Result.Bad("неизвестная ссылка: ждём vless:// или trojan://")
         }
     }
@@ -129,7 +133,7 @@ object ProxyLink {
     private fun commonChecks(u: Url): String? {
         val net = u.query["type"] ?: u.query["network"] ?: "tcp"
         if (net.isNotEmpty() && net != "tcp") {
-            return "транспорт «$net» пока не поддерживается — только голый TCP (этап 2)"
+            return "транспорт «$net» пока не поддерживается — только голый TCP"
         }
         // mode=gun — это gRPC без явного type=grpc (так пишут часть подборок).
         val headerType = u.query["headerType"].orEmpty()
@@ -137,7 +141,7 @@ object ProxyLink {
             return "маскировка «$headerType» пока не поддерживается"
         }
         if (u.query["mode"] == "gun") {
-            return "транспорт «grpc» пока не поддерживается — только голый TCP (этап 2)"
+            return "транспорт «grpc» пока не поддерживается — только голый TCP"
         }
         return null
     }
@@ -148,13 +152,13 @@ object ProxyLink {
         commonChecks(u)?.let { return Result.Bad(it) }
         val security = (u.query["security"] ?: "none").lowercase()
         if (security == "reality" || security == "xtls") {
-            return Result.Bad("REALITY — следующий этап (этап 4); пока только security=tls")
+            return Result.Bad("security=«$security» разбирает Xray-ветка (VLESS REALITY) — здесь только tls или none")
         }
         if (security != "tls" && security != "none") {
             return Result.Bad("security=«$security» не знаем — только tls или none")
         }
         val flow = u.query["flow"].orEmpty()
-        if (flow.isNotEmpty()) return Result.Bad("flow=«$flow» (Vision) — вместе с REALITY, этап 4")
+        if (flow.isNotEmpty()) return Result.Bad("flow=«$flow» (Vision) пока не поддерживается — только без flow")
         val encryption = u.query["encryption"].orEmpty()
         if (encryption.isNotEmpty() && encryption != "none") {
             return Result.Bad("encryption=«$encryption» не знаем — у VLESS только none")

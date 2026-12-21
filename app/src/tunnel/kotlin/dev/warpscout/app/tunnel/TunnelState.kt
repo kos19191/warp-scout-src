@@ -195,12 +195,33 @@ object TunnelState {
     var operaCheckAt: Long = 0L
         private set
 
-    fun setOpera(state: Int, peer: String = "", error: String = "", at: Long = System.currentTimeMillis()) {
-        if (opera == state && operaPeer == peer && operaError == error && at == operaCheckAt) return
+    /**
+     * Фактически активный маршрут Opera (`TunnelStatus.OPERA_VIA_*`, см. `OperaRoute`).
+     * Пишется только теми, кто владеет состоянием (live-поток и проверка), через [setOpera].
+     */
+    @Volatile
+    var operaVia: Int = TunnelStatus.OPERA_VIA_UNKNOWN
+        private set
+
+    /**
+     * @param via код фактически активного маршрута; null — маршрут не трогаем (текущая
+     *   активная сессия остаётся прежней: проверка, завершившаяся ошибкой при живом выходе,
+     *   не сбивает код работающего маршрута).
+     */
+    fun setOpera(
+        state: Int,
+        peer: String = "",
+        error: String = "",
+        at: Long = System.currentTimeMillis(),
+        via: Int? = null,
+    ) {
+        val newVia = via ?: operaVia
+        if (opera == state && operaPeer == peer && operaError == error && at == operaCheckAt && operaVia == newVia) return
         opera = state
         operaPeer = peer
         operaError = error
         operaCheckAt = at
+        operaVia = newVia
         publishNow(urgent = true)
     }
 
@@ -395,6 +416,7 @@ object TunnelState {
         operaPeer = operaPeer,
         operaError = operaError,
         operaCheckAt = operaCheckAt,
+        operaVia = operaVia,
         tgMedia = tgMedia,
         tgMediaKbps = tgMediaKbps,
         tgMediaAt = tgMediaAt,
@@ -437,7 +459,7 @@ object TunnelState {
             dataCheckAt = snapshot.dataCheckAt
             second = snapshot.second
             secondPeer = snapshot.secondPeer
-            setOpera(snapshot.opera, snapshot.operaPeer, snapshot.operaError, snapshot.operaCheckAt)
+            setOpera(snapshot.opera, snapshot.operaPeer, snapshot.operaError, snapshot.operaCheckAt, via = snapshot.operaVia)
             setTgMedia(snapshot.tgMediaAt, snapshot.tgMedia, snapshot.tgMediaKbps)
             tgSecond = snapshot.tgSecond
             setTgAsk(snapshot.tgAskAt, snapshot.tgAsk)

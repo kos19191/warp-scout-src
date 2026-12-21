@@ -1,5 +1,6 @@
 package dev.warpscout.core.tunnel
 
+import dev.warpscout.core.state.ServiceSettings
 import java.net.InetAddress
 import java.net.InetSocketAddress
 
@@ -259,6 +260,14 @@ class AppExitTable(
     private val defaultRule: Int = AppExit.AUTO,
     /** Рукав диспетчера для выхода Opera VPN (>= 2); −1 — Opera в этой сессии не поднят. */
     private val operaLane: Int = -1,
+    /**
+     * Строгая изоляция исключённых приложений (см. [StrictIsolation]): null — выключена (по
+     * умолчанию), пакеты идут как раньше. При включённой проверке [decide] возвращает [LANE_DROP]
+     * для соединения, чей владелец не должен находиться в туннеле.
+     */
+    private val isolation: StrictIsolation? = null,
+    /** uid → пакеты этого uid (для [StrictIsolation.verdict]); null/пусто — владелец неизвестен. */
+    private val packagesOf: (Int) -> Array<String>? = { null },
 ) {
     private val rules: Map<Int, Int> = rules.filterValues {
         it == AppExit.WARP || it == AppExit.SECOND || AppExit.isCustom(it) || (it == AppExit.OPERA && operaLane > 0)
@@ -434,6 +443,164 @@ class AppExitTable(
     var disabled: Boolean = false
         private set
 
+    // ---------------------------------------------------------------- строгая изоляция (StrictIsolation)
+
+    /** Соединений спрошено у системы ради строгой изоляции. */
+    @Volatile
+    var strictLookups: Long = 0L
+        private set
+
+    /** Заблокировано соединений, чей владелец не должен находиться в туннеле. */
+    @Volatile
+    var strictBlockedFlows: Long = 0L
+        private set
+
+    /** Соединений с неизвестным владельцем (политика — пропуск, см. [StrictIsolation]). */
+    @Volatile
+    var strictUnknownFlows: Long = 0L
+        private set
+
+    private var strictMisses: Long = 0L
+
+    /** Система не называет владельцев — строгая проверка выключена до конца сессии. */
+    private var strictUnavailable = false
+
+    private var strictSaidUnavailable = false
+
+    /** О каком uid уже написали строку блокировки (один раз на сессию). */
+    private val strictSaidUids = HashSet<Int>()
+
+    /** Вердикты строгой изоляции по соединениям IPv6: ключ → ordinal [StrictIsolation.Verdict]. */
+    private val strictFlows = object : LinkedHashMap<FlowKey, Int>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FlowKey, Int>?): Boolean = size > maxFlows
+    }
+
+    /** То же для IPv4 — поиск без аллокаций на пакет, как у [v4Flows] (горячий путь диспетчера). */
+    private val strictScratchV4 = V4Key()
+
+    private val strictV4Flows = object : LinkedHashMap<V4Key, Int>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<V4Key, Int>?): Boolean = size > maxFlows
+    }
+
+    /**
+     * Вердикт строгой изоляции на пакет: владелец спрашивается один раз на соединение (как и
+     * правило выхода) и кэшируется. Нет ключа соединения (фрагмент с не нулевым смещением,
+     * не TCP/UDP) — UNKNOWN: политика «пропуск», первый пакет потока уже заблокирован.
+     */
+    private fun strictVerdict(p: ByteArray, len: Int): StrictIsolation.Verdict {
+        val st = isolation ?: return StrictIsolation.Verdict.ALLOW
+        if (disabled || strictUnavailable) {
+            if (!strictSaidUnavailable) {
+                strictSaidUnavailable = true
+                log("строгая изоляция: система не называет владельцев соединений — проверка не работает, соединения пропускаются")
+            }
+            return StrictIsolation.Verdict.UNKNOWN
+        }
+        if (len < 1 || len > p.size) return StrictIsolation.Verdict.UNKNOWN
+        val ver = (p[0].toInt() ushr 4) and 0x0F
+        var proto = 0
+        var srcIp = 0
+        var sport = 0
+        var dstIp = 0
+        var dport = 0
+        var key6: FlowKey? = null
+        when (ver) {
+            4 -> {
+                if (len < 20) return StrictIsolation.Verdict.UNKNOWN
+                val ihl = (p[0].toInt() and 0x0F) * 4
+                if (ihl < 20 || len < ihl + 4) return StrictIsolation.Verdict.UNKNOWN
+                val fragOffset = ((p[6].toInt() and 0x1F) shl 8) or (p[7].toInt() and 0xFF)
+                if (fragOffset != 0) return StrictIsolation.Verdict.UNKNOWN
+                proto = p[9].toInt() and 0xFF
+                if (proto != FlowKey.TCP && proto != FlowKey.UDP) return StrictIsolation.Verdict.UNKNOWN
+                sport = ((p[ihl].toInt() and 0xFF) shl 8) or (p[ihl + 1].toInt() and 0xFF)
+                dport = ((p[ihl + 2].toInt() and 0xFF) shl 8) or (p[ihl + 3].toInt() and 0xFF)
+                srcIp = ((p[12].toInt() and 0xFF) shl 24) or ((p[13].toInt() and 0xFF) shl 16) or
+                    ((p[14].toInt() and 0xFF) shl 8) or (p[15].toInt() and 0xFF)
+                dstIp = ((p[16].toInt() and 0xFF) shl 24) or ((p[17].toInt() and 0xFF) shl 16) or
+                    ((p[18].toInt() and 0xFF) shl 8) or (p[19].toInt() and 0xFF)
+            }
+
+            6 -> {
+                val k6 = FlowKey.of(p, len) ?: return StrictIsolation.Verdict.UNKNOWN
+                key6 = k6
+                proto = k6.proto
+                sport = k6.sport
+                dport = k6.dport
+            }
+
+            else -> return StrictIsolation.Verdict.UNKNOWN
+        }
+        val cached: Int? = if (key6 != null) {
+            strictFlows[key6]
+        } else {
+            strictScratchV4.set(proto, srcIp, sport, dstIp, dport)
+            strictV4Flows[strictScratchV4]
+        }
+        if (cached != null) return StrictIsolation.Verdict.values()[cached]
+        strictLookups++
+        val local: InetSocketAddress
+        val remote: InetSocketAddress
+        if (key6 != null) {
+            local = key6.local
+            remote = key6.remote
+        } else {
+            local = InetSocketAddress(InetAddress.getByAddress(intToIp4(srcIp)), sport)
+            remote = InetSocketAddress(InetAddress.getByAddress(intToIp4(dstIp)), dport)
+        }
+        val uid = try {
+            owner(proto, local, remote)
+        } catch (_: Exception) {
+            -1
+        }
+        val verdict = if (uid < 0) {
+            strictMisses++
+            if (strictMisses >= FAIL_LIMIT && strictMisses == strictLookups) {
+                strictUnavailable = true
+                log(
+                    "строгая изоляция не работает: Android не называет владельцев соединений " +
+                        "($strictMisses запросов без ответа) — соединения пропускаются"
+                )
+                StrictIsolation.Verdict.UNKNOWN
+            } else {
+                strictUnknownFlows++
+                StrictIsolation.Verdict.UNKNOWN
+            }
+        } else {
+            st.verdict(uid, packagesOf).also { v ->
+                when (v) {
+                    StrictIsolation.Verdict.DROP -> {
+                        strictBlockedFlows++
+                        if (strictSaidUids.add(uid)) {
+                            val why = if (st.mode == ServiceSettings.APPS_ONLY) {
+                                "вне списка «только выбранные»"
+                            } else {
+                                "в списке исключений"
+                            }
+                            log(
+                                "строгая изоляция: ${names[uid] ?: "uid $uid"} ($uid) $why — соединение заблокировано, " +
+                                    "пакеты этого приложения через туннель не идут"
+                            )
+                        }
+                    }
+
+                    StrictIsolation.Verdict.UNKNOWN -> strictUnknownFlows++
+                    StrictIsolation.Verdict.ALLOW -> {}
+                }
+            }
+        }
+        if (key6 != null) {
+            strictFlows[key6] = verdict.ordinal
+        } else {
+            strictV4Flows[strictScratchV4.copy()] = verdict.ordinal
+        }
+        return verdict
+    }
+
+    private fun intToIp4(v: Int): ByteArray = byteArrayOf(
+        (v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte(),
+    )
+
     /**
      * Куда отправить пакет. [base] — решение по адресу ([ExitRouter.route]: 0 — WARP, 1 — второй
      * выход). Ручное правило приложения выше; адресный выбор второго выхода применяется только к
@@ -446,6 +613,9 @@ class AppExitTable(
      */
     fun decide(p: ByteArray, len: Int, base: Int): Int {
         lastStrict = false
+        // Строгая изоляция — до любых остальных решений: соединению, которому здесь быть не должно,
+        // не виден ни рукав выхода, ни запасной путь в WARP (см. StrictIsolation; по умолчанию выкл).
+        if (isolation != null && strictVerdict(p, len) == StrictIsolation.Verdict.DROP) return LANE_DROP
         // «Весь трафик через выбранный выход»: рукав умолчания. DNS и не-TCP/UDP при включённом
         // умолчании идут туда же — иначе при мёртвом основном выходе (белый список) DNS ломал бы всё.
         // Считается до проверки disabled: умолчанию владелец соединения не нужен.
@@ -703,6 +873,13 @@ class AppExitTable(
 
     companion object {
         const val FAIL_LIMIT = 64L
+
+        /**
+         * [decide] вернул «заблокировано строгой изоляцией»: диспетчер не отдаёт пакет ни одному
+         * рукаву (см. TunDispatcher). Отрицательное — вне пространства рукавов (0..lanes) и
+         * закодированных правил (uid+1 << RULE_BITS | rule >= 16).
+         */
+        const val LANE_DROP = -2
 
         /** Внутреннее правило «только второй выход» (с 1.10.44-beta1): в настройках его нет, это [AppExit.SECOND] + [strict]. */
         const val SECOND_STRICT = 3

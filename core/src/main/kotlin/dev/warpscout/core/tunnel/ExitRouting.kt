@@ -543,6 +543,17 @@ class TunDispatcher(
     /** Про молчаливый возврат во второй выход→WARP в журнал — один раз за сессию. */
     private var fallbackSaid = false
 
+    /**
+     * Пакетов, заблокированных строгой изоляцией исключённых приложений
+     * ([AppExitTable.LANE_DROP], см. [StrictIsolation]; по умолчанию выключена).
+     */
+    @Volatile
+    var strictDropped: Long = 0L
+        private set
+
+    /** Про блокировки строгой изоляции в журнал — один раз за сессию (детали — в таблице выхода). */
+    private var strictDropSaid = false
+
     fun stop() {
         stopped = true
         lanes.forEach { runCatching { it.close() } }
@@ -579,6 +590,16 @@ class TunDispatcher(
             val pin = if (anyPinned) pinnedLane(buf, n) else -1
             val table = appExits
             val wanted = if (pin >= 0) pin else table?.decide(buf, n, byAddress) ?: byAddress
+            // Строгая изоляция: соединению здесь быть не должно — не отдаём его ни одному рукаву
+            // (ни в WARP, ни в свой/второй/Opera): пакет просто не идёт через туннель.
+            if (wanted == AppExitTable.LANE_DROP) {
+                strictDropped++
+                if (!strictDropSaid) {
+                    strictDropSaid = true
+                    log("строгая изоляция: часть соединений заблокирована — детали в строках «строгая изоляция» выше")
+                }
+                continue
+            }
             val wantedUsable = wanted in lanes.indices && lanes[wanted].usable()
             // В режиме основного Proton выход из строя не должен незаметно возвращать трафик в WARP:
             // либо второй канал доступен, либо пакет отбрасывается (fail-closed).

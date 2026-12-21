@@ -2046,6 +2046,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             popup.show()
         }
+        // Строгая изоляция исключённых приложений (StrictIsolation): отдельный переключатель,
+        // по умолчанию выключен. Применяется при следующем подъёме туннеля — как и режимы выше.
+        binding.switchStrictIsolation.isChecked = prefs.strictIsolation
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            binding.switchStrictIsolation.isEnabled = false
+            binding.textStrictIsolationNote.text = getString(R.string.strict_isolation_unsupported)
+        }
+        binding.switchStrictIsolation.setOnCheckedChangeListener { _, checked ->
+            if (checked == prefs.strictIsolation) return@setOnCheckedChangeListener
+            prefs.strictIsolation = checked
+            TunnelDebug.stage(
+                "строгая изоляция исключённых приложений: " + if (checked) "включена" else "выключена"
+            )
+            markSettingsDirty(getString(R.string.dirty_apps_mode))
+        }
         binding.checkAppsSystem.setOnCheckedChangeListener { _, _ ->
             legacyAppSearchPending?.let { binding.editAppSearch.removeCallbacks(it) }
             legacyAppSearchPending = null
@@ -5440,6 +5455,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val apps = prefs.appExitsOpera
             val region = prefs.operaRegion
             val viaLabel = getString(if (prefs.operaViaWarp) R.string.opera_via_label_warp else R.string.opera_via_label_direct)
+            // Фактически активный маршрут (снимок сервиса) против желаемой настройки: живая сессия
+            // по старому маршруту не подтверждение новой настройки — см. OperaRoute.needsReconnect.
+            fun viaLabelOf(code: Int): String = when (code) {
+                TunnelStatus.OPERA_VIA_WARP -> getString(R.string.opera_via_label_warp)
+                TunnelStatus.OPERA_VIA_DIRECT -> getString(R.string.opera_via_label_direct)
+                TunnelStatus.OPERA_VIA_PROXY -> getString(R.string.opera_via_label_proxy)
+                TunnelStatus.OPERA_VIA_SECOND -> getString(R.string.opera_via_label_second)
+                else -> viaLabel
+            }
             operaUi.spinnerOperaRegion.isEnabled = enabled
             operaUi.switchOperaViaWarp.isEnabled = enabled
             operaUi.operaDirectOptions.visibility = if (!prefs.operaViaWarp) View.VISIBLE else View.GONE
@@ -5447,15 +5471,30 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             operaUi.editOperaProxy.isEnabled = enabled
             val snap = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
             val up = tunnel.supported && tunnel.isUp
+            val desiredVia = dev.warpscout.core.opera.OperaRoute.code(
+                viaWarp = prefs.operaViaWarp,
+                upstreamProxyConfigured = prefs.operaUpstreamProxy.isNotBlank(),
+            )
+            val activeVia = snap?.operaVia ?: TunnelStatus.OPERA_VIA_UNKNOWN
+            val reconnectNote = if (
+                snap?.opera == TunnelStatus.OPERA_UP &&
+                dev.warpscout.core.opera.OperaRoute.needsReconnect(desiredVia, activeVia)
+            ) {
+                "\n" + getString(
+                    R.string.opera_via_stale,
+                    viaLabelOf(activeVia),
+                    viaLabelOf(desiredVia),
+                )
+            } else ""
             val (text, colorRes) = when {
                 !enabled -> getString(R.string.opera_state_off) to R.color.state_off
                 !supported -> getString(R.string.opera_state_unsupported) to R.color.state_off
                 snap?.opera == TunnelStatus.OPERA_STARTING -> getString(R.string.opera_state_starting, region, viaLabel) to R.color.state_off
-                snap?.opera == TunnelStatus.OPERA_UP -> getString(
+                snap?.opera == TunnelStatus.OPERA_UP -> (getString(
                     R.string.opera_state_up,
                     snap.operaPeer.ifBlank { region },
-                    viaLabel,
-                ) to R.color.state_ok
+                    viaLabelOf(activeVia),
+                ) + reconnectNote) to R.color.state_ok
                 snap?.opera == TunnelStatus.OPERA_FAILED && snap.operaPeer.isNotBlank() -> getString(
                     R.string.opera_state_check_failed_live,
                     snap.operaError.ifBlank { "ошибка подключения" },

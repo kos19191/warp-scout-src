@@ -23,6 +23,9 @@
     <string name="apps_only_state">Через туннель: %1$d (%2$s)</string>
     <string name="apps_except_empty">Режим «всё, кроме выбранных», но ничего не отмечено — через туннель идут все.</string>
     <string name="apps_except_state">Напрямую, мимо туннеля: %1$d (%2$s)</string>
+    <string name="strict_isolation_switch">Строгая проверка исключённых приложений</string>
+    <string name="strict_isolation_note">Если приложение из списка исключений всё же попадёт в туннель (после обновления или сбоя системы), его новые соединения блокируются. Нужен Android 10+; когда система не называет владельца соединения, оно пропускается.</string>
+    <string name="strict_isolation_unsupported">Для строгой проверки нужен Android 10 или новее.</string>
     <string name="apps_more">…и ещё %1$d — уточните поиск</string>
     <string name="section_resource_results">Доступность</string>
     <string name="services_hint">Как проверяется: ChatGPT — по стране, которую видит сайт (через WARP это обычно ваша же страна, и тогда ChatGPT откажет, даже если остальное открывается); Telegram — подключением к его серверам; остальные — загрузкой страницы. Что выбрать для проверки — вкладка «Подбор», раздел «Что проверять».</string>
@@ -1424,10 +1427,10 @@ TELEGRAM
     <string name="reserve_add_link">Вставить ссылку</string>
     <string name="reserve_add_sub">Подписка по ссылке</string>
     <string name="reserve_add_file">Из файла</string>
-    <string name="reserve_link_hint">vless://… или trojan://… или конфиг WireGuard</string>
+    <string name="reserve_link_hint">vless://… (TLS или REALITY), trojan://…, ss://… или конфиг WireGuard</string>
     <string name="reserve_paste">Вставить</string>
     <string name="reserve_add">Добавить</string>
-    <string name="reserve_invalid_link">Не похоже на ссылку vless/trojan или конфиг WireGuard</string>
+    <string name="reserve_invalid_link">Не похоже на поддерживаемую ссылку: vless:// (TLS/REALITY), trojan://, ss:// или конфиг WireGuard</string>
     <string name="reserve_sub_hint">Ссылка на подписку вашего сервиса: список серверов скачивается сам и потом обновляется тапом по ней.</string>
     <string name="reserve_sub_hint_url">https://…</string>
     <string name="reserve_sub_bad_url">Нужна ссылка https:// на подписку</string>
@@ -1481,7 +1484,7 @@ TELEGRAM
     <string name="reserve_search_error">Поиск не удался. Проверьте интернет и попробуйте снова.</string>
     <string name="reserve_empty_link">Сначала вставьте ссылку или конфигурацию.</string>
     <string name="reserve_save_failed">Не удалось записать профиль на устройство. Попробуйте ещё раз.</string>
-    <string name="reserve_link_error">Ссылка не сохранена: %1$s\nПока поддерживаются VLESS по TCP с TLS или без шифрования и Trojan с TLS. REALITY, Vision, WebSocket и gRPC пока не поддерживаются.</string>
+    <string name="reserve_link_error">Ссылка не сохранена: %1$s\nПоддерживаются: VLESS по TCP (с TLS, REALITY или без шифрования), Trojan с TLS, Shadowsocks без плагина и конфиги WireGuard/AmneziaWG. Не поддерживаются: Vision (flow), WebSocket, gRPC, HTTPUpgrade, hysteria2/TUIC.</string>
 
     <string name="lan_share_title">Прокси в LAN / по Wi-Fi</string>
     <string name="lan_share_back">Назад</string>
@@ -1582,6 +1585,9 @@ TELEGRAM
     <string name="opera_state_check_failed_live">Проверка не прошла: %1$s. Рабочий выход (%2$s) продолжает работать.</string>
     <string name="opera_via_label_warp">через WARP</string>
     <string name="opera_via_label_direct">напрямую</string>
+    <string name="opera_via_label_proxy">через внешний прокси</string>
+    <string name="opera_via_label_second">через второй выход</string>
+    <string name="opera_via_stale">Маршрут не переподключён: активен «%1$s», настройка — «%2$s». Переподключите туннель, чтобы применить.</string>
     <string name="opera_hint">Только TCP: QUIC (UDP 443) отклоняется, прочий UDP отбрасывается, DNS идёт через WARP. При сбое Opera трафик выбранных приложений не возвращается в WARP. Выберите «Opera VPN» напротив нужного приложения в «Туннелировании».</string>
     <string name="dirty_opera">выход Opera VPN</string>
     <string name="route_sub_opera">через Opera VPN (%1$s, только TCP)</string>
