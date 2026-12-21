@@ -851,7 +851,7 @@
                     <!--
                       id у этих двух view намеренно НЕТ: у activity_main.xml их и так 252,
                       и ViewBinding-конструктор упирается в лимит параметров метода JVM (255).
-                      Доступ по тегу (findViewByTag) — как здесь, поле биндинга не создаётся.
+                      Доступ по тегу (findViewWithTag) — как здесь, поле биндинга не создаётся.
                     -->
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:tag="strictIsolationSwitch"

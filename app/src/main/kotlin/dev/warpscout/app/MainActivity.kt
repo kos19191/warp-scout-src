@@ -2050,8 +2050,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // по умолчанию выключен. Применяется при следующем подъёме туннеля — как и режимы выше.
         // View без id (по тегу): у activity_main.xml их и так 252 — ViewBinding упирается в
         // лимит параметров метода JVM, см. комментарий в макете.
-        val switchStrictIsolation = binding.root.findViewByTag<com.google.android.material.materialswitch.MaterialSwitch>("strictIsolationSwitch")
-        val textStrictIsolationNote = binding.root.findViewByTag<android.widget.TextView>("strictIsolationNote")
+        val switchStrictIsolation = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("strictIsolationSwitch")
+        val textStrictIsolationNote = binding.root.findViewWithTag<android.widget.TextView>("strictIsolationNote")
         if (switchStrictIsolation == null || textStrictIsolationNote == null) {
             TunnelDebug.stage("строгая изоляция исключённых приложений: переключатель не найден в макете (тег) — блок пропущен")
         } else {
