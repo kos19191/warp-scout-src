@@ -2639,6 +2639,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
 
         // Рукав TCP на петле: SYN → SYN-ACK → push → соединение открыто, коннектор получил адрес.
         runTcpExitLoop()
+        // Сирота и таймаут DNS: два молчания рукава, которые в журнале выглядели как «соединений 0».
+        tcpExitOrphanChecks()
+        tcpExitDnsTimeoutChecks()
     }
 
     /** Локальный SOCKS проверяет аутентификацию, точный адрес и обмен байтами. */
@@ -2744,6 +2747,107 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 check("рукав: seq ответа", d.seq == iss + 1)
                 check("рукав: тело ответа", String(d.data, d.dataOff, d.dataLen) == "HTTP/1.1 200 OK")
             }
+        } finally {
+            relay.stop()
+        }
+    }
+
+    /**
+     * Сирота в рукаве: пакет потока, который рукав не открывал (правило приложения сменилось
+     * после установки соединения) — сброс вместо молчания: в журнале молчание выглядело как
+     * «пакетов много, соединений ноль», а приложение ждало ответа до своего таймаута.
+     */
+    private fun tcpExitOrphanChecks() {
+        val out = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+        val opened = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        val relay = dev.warpscout.core.tunnel.TcpExitRelay(
+            tunOut = { out.offer(it.copyOf(it.size)) },
+            connector = object : dev.warpscout.core.tunnel.TcpExitRelay.Connector {
+                override fun open(
+                    dst: ByteArray, port: Int, timeoutMs: Int,
+                ): dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
+                    opened.offer(true)
+                    return object : dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
+                        override fun read(b: ByteArray, o: Int, l: Int): Int = -1
+                        override fun write(b: ByteArray, o: Int, l: Int) {}
+                        override fun close() {}
+                    }
+                }
+            },
+            name = "проверка-сирота",
+        )
+        try {
+            val app = byteArrayOf(10, 0, 0, 2)
+            val srv = byteArrayOf(93, 184.toByte(), 216.toByte(), 34)
+            val orphan = TcpPacket.build(false, app, srv, 51002, 443, 7000, 0, TcpPacket.ACK, 65535, ipId = 21)
+            check("сирота: пакет взят", relay.take(orphan, orphan.size))
+            val rst = out.poll(1, java.util.concurrent.TimeUnit.SECONDS)
+            check("сирота: вместо молчания — RST", rst != null)
+            if (rst != null) {
+                val seg = TcpPacket.parse(rst, rst.size)!!
+                check("сирота: RST-флаги", seg.has(TcpPacket.RST))
+                check(
+                    "сирота: RST направлен приложению",
+                    seg.src.contentEquals(srv) && seg.dst.contentEquals(app) &&
+                        seg.sport == 443 && seg.dport == 51002,
+                )
+            }
+            check(
+                "сирота: коннектор не открывался",
+                opened.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) == null,
+            )
+            // Свой RST рукав не встречает: петли сбросов нет.
+            val mine = TcpPacket.build(false, app, srv, 51002, 443, 7001, 0, TcpPacket.RST or TcpPacket.ACK, 0, ipId = 22)
+            relay.take(mine, mine.size)
+            check(
+                "сирота: входящий RST молча",
+                out.poll(300, java.util.concurrent.TimeUnit.MILLISECONDS) == null,
+            )
+        } finally {
+            relay.stop()
+        }
+    }
+
+    /**
+     * DNS-по-TCP при молчащем сервере: таймаут чтения обязателен — иначе запрос приложения
+     * держит поток вечно (в журнале зафиксирован рост числа потоков при неподдающемся выходе).
+     * Здесь сервер «принял и молчит»: без таймаута ответа нет вовсе, с таймаутом — «порт закрыт».
+     */
+    private fun tcpExitDnsTimeoutChecks() {
+        val out = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+        val timeoutSet = java.util.concurrent.atomic.AtomicBoolean(false)
+        val relay = dev.warpscout.core.tunnel.TcpExitRelay(
+            tunOut = { out.offer(it.copyOf(it.size)) },
+            connector = object : dev.warpscout.core.tunnel.TcpExitRelay.Connector {
+                override fun open(
+                    dst: ByteArray, port: Int, timeoutMs: Int,
+                ): dev.warpscout.core.tunnel.TcpExitRelay.Duplex =
+                    object : dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
+                        override fun read(b: ByteArray, o: Int, l: Int): Int {
+                            if (timeoutSet.get()) throw java.net.SocketTimeoutException("dns")
+                            Thread.sleep(50)
+                            return -1
+                        }
+
+                        override fun write(b: ByteArray, o: Int, l: Int) {}
+                        override fun close() {}
+                        override fun readTimeout(ms: Int) {
+                            timeoutSet.set(ms > 0)
+                        }
+                    }
+            },
+            name = "проверка-dns",
+            timing = dev.warpscout.core.tunnel.TcpExitRelay.Timing(dnsMs = 200),
+        )
+        try {
+            val p = udp4("172.16.0.2", 53000, "8.8.8.8", 53, ByteArray(4))
+            check("dns-таймаут: пакет взят", relay.take(p, p.size))
+            val icmp = out.poll(3, java.util.concurrent.TimeUnit.SECONDS)
+            check(
+                "dns-таймаут: молчащий сервер даёт «порт закрыт», а не вечное чтение",
+                icmp != null && icmp[9].toInt() and 0xFF == 1,
+            )
+            check("dns-таймаут: таймаут чтения выставлен", timeoutSet.get())
         } finally {
             relay.stop()
         }
@@ -5519,6 +5623,59 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             s4NoOwner.decide(s4x, s4x.size, 0), 0)
         expect("сценарий 4 (владелец не назван): счётчик блокировок не растёт",
             s4NoOwner.strictBlockedFlows, 0L)
+
+        // Выбор диспетчера — как его делает сервис (SessionLanes). Проверке нужен не только
+        // готовый диспетчер, но и решение его создать: раньше обычный WARP без второго выхода,
+        // без DPI и со строгой изоляцией давал пустой лист рукавов (splitter == null) — гейт
+        // не исполнялся и проверки в сессии не было, хотя переключатель был включён.
+        val modeStrict = dev.warpscout.core.tunnel.SessionLanes.mode(
+            secondaryExit = false, primaryProton = false, dpiActive = false, strictWanted = true,
+        )
+        expect("диспетчер: строгая изоляция при обычном WARP — режим SINGLE",
+            modeStrict, dev.warpscout.core.tunnel.SessionLanes.SINGLE)
+        expect("диспетчер: обычный WARP без проверок — прямой путь, диспетчера нет",
+            dev.warpscout.core.tunnel.SessionLanes.mode(false, false, false, false),
+            dev.warpscout.core.tunnel.SessionLanes.DIRECT)
+        expect("диспетчер: обход DPI сам по себе — SINGLE",
+            dev.warpscout.core.tunnel.SessionLanes.mode(false, false, true, false),
+            dev.warpscout.core.tunnel.SessionLanes.SINGLE)
+        expect("диспетчер: основной Proton — PROTON, неготовый второй придерживается",
+            dev.warpscout.core.tunnel.SessionLanes.mode(false, true, true, true),
+            dev.warpscout.core.tunnel.SessionLanes.PROTON)
+        expect("диспетчер: второй/custom/Opera-выход — MULTI при любых прочих условиях",
+            dev.warpscout.core.tunnel.SessionLanes.mode(true, true, true, true),
+            dev.warpscout.core.tunnel.SessionLanes.MULTI)
+        expect("диспетчер: нужен всем, кроме DIRECT",
+            dev.warpscout.core.tunnel.SessionLanes.dispatcherNeeded(false, false, false, true) &&
+                !dev.warpscout.core.tunnel.SessionLanes.dispatcherNeeded(false, false, false, false))
+        // Из режима — лист, из листа — диспетчер: тот же порядок, что в сервисе; внутри —
+        // таблица isolationOnly (как её строит гейт) и пакеты через созданный диспетчер.
+        val lanesStrict = when (modeStrict) {
+            dev.warpscout.core.tunnel.SessionLanes.SINGLE ->
+                listOf(dev.warpscout.core.tunnel.PacketQueueIn("основной"))
+            else -> emptyList()
+        }
+        expect("диспетчер: из SINGLE — ровно один рукав", lanesStrict.size, 1)
+        val dispStrict = dev.warpscout.core.tunnel.TunDispatcher(
+            packetStream(listOf(synTo(40100), synTo(40200))),
+            ExitRouter.EMPTY,
+            lanesStrict,
+        ) {}
+        dispStrict.appExits = s1Table
+        dispStrict.run()
+        val leftStrict = ArrayList<Pair<Int, ByteArray>>()
+        lanesStrict[0].view().let { v ->
+            val b2 = ByteArray(2000)
+            while (true) {
+                val n2 = v.read(b2)
+                if (n2 <= 0) break
+                leftStrict += 2 to b2.copyOf(n2)
+            }
+        }
+        expect("диспетчер: обычный пакет в рукав, исключённый — мимо",
+            leftStrict.size == 1 && PacketMath.u16(leftStrict[0].second, 20) == 40200)
+        expect("диспетчер: строгих блокировок ровно столько, сколько исключённых пакетов",
+            dispStrict.strictDropped, 1L)
     }
 
     private fun ip4Ok(p: ByteArray): Boolean = PacketMath.fold(PacketMath.sum(p, 0, 20)) == 0xFFFF

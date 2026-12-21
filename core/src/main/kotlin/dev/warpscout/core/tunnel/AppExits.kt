@@ -660,6 +660,8 @@ class AppExitTable(
         if (!need) return base
         if (len < 1 || len > p.size) return base
         return try {
+            // DNS-пакет этого потока: при любом исходе ниже решает, куда он пойдёт (см. Opera).
+            var dnsFlow = false
             val ver = (p[0].toInt() ushr 4) and 0x0F
             val code = if (ver == 4) {
                 if (len < 20) return base
@@ -671,7 +673,8 @@ class AppExitTable(
                 if (proto != FlowKey.TCP && proto != FlowKey.UDP) return if (defaultLane >= 0) defaultLane else base
                 val sport = ((p[ihl].toInt() and 0xFF) shl 8) or (p[ihl + 1].toInt() and 0xFF)
                 val dport = ((p[ihl + 2].toInt() and 0xFF) shl 8) or (p[ihl + 3].toInt() and 0xFF)
-                if (!anyCustom && (dport == 53 || sport == 53)) return if (defaultLane >= 0) defaultLane else base
+                dnsFlow = dport == 53 || sport == 53
+                if (!anyCustom && dnsFlow) return if (defaultLane >= 0) defaultLane else base
                 val srcIp = ((p[12].toInt() and 0xFF) shl 24) or ((p[13].toInt() and 0xFF) shl 16) or
                     ((p[14].toInt() and 0xFF) shl 8) or (p[15].toInt() and 0xFF)
                 val dstIp = ((p[16].toInt() and 0xFF) shl 24) or ((p[17].toInt() and 0xFF) shl 16) or
@@ -700,7 +703,8 @@ class AppExitTable(
                 // запросов системе.
                 if (rules.isEmpty() && defaultRule == AppExit.AUTO && !restrictAddressRouting && base == 0) return base
                 val key = FlowKey.of(p, len) ?: return if (defaultLane >= 0) defaultLane else base
-                if (!anyCustom && (key.dport == 53 || key.sport == 53)) return if (defaultLane >= 0) defaultLane else base
+                dnsFlow = key.dport == 53 || key.sport == 53
+                if (!anyCustom && dnsFlow) return if (defaultLane >= 0) defaultLane else base
                 flows[key] ?: lookup(key, p, len).also { flows[key] = it }
             } else {
                 return if (defaultLane >= 0) defaultLane else base
@@ -729,7 +733,14 @@ class AppExitTable(
                 }
 
                 AppExit.OPERA -> {
-                    if (operaLane > 0) {
+                    // DNS приложения с Opera-выходом никогда не в Opera (только TCP, см.
+                    // OperaTcpRelay): ускорение порта 53 выключается, как только в сессии
+                    // появляются свои выходы (anyCustom), — и запрос молча отбрасывался рукавом:
+                    // приложение не резолвилось, новые соединения не открывались вовсе, хотя
+                    // проверка выхода отчитывалась об успехе. Как и обещает строка журнала, —
+                    // через WARP (addressBase).
+                    if (dnsFlow) addressBase
+                    else if (operaLane > 0) {
                         movedToOpera++
                         lastStrict = true
                         lastStrictExit = "Opera VPN"

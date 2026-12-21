@@ -53,6 +53,12 @@ class TcpExitRelay(
         fun read(b: ByteArray, off: Int, len: Int): Int
         fun write(b: ByteArray, off: Int, len: Int)
         fun close()
+
+        /**
+         * Таймаут одного чтения (мс,0 — без таймаута). Реализация может проигнорировать, но
+         * потоки без него (DNS-по-TCP при молчащем сервере) виснут вечно — см. dnsOverTcp.
+         */
+        fun readTimeout(ms: Int) {}
     }
 
     interface Connector {
@@ -201,8 +207,15 @@ class TcpExitRelay(
             return true
         }
         if (!isNewSyn(packet, len)) {
-            val closedAt = recentClosed[key] ?: return false
-            return clock() - closedAt < LINGER_MS
+            val closedAt = recentClosed[key]
+            if (closedAt != null && clock() - closedAt < LINGER_MS) return true
+            // Сирота: соединение это мы не открывали — поток пошёл на этот выход уже после
+            // установки (правило приложения сменилось) или после закрытия рукава. Молча
+            // выбрасывать нельзя: приложение ждёт ответа до своего таймаута, а в журнале такое
+            // выглядит как «пакетов много, соединений ноль». Как и Opera-рукав, сбрасываем
+            // сразу — приложение переподключится новым SYN и заработает.
+            TcpPacket.parse(packet, len)?.let { seg -> if (!seg.has(TcpPacket.RST)) emitRst(seg) }
+            return true
         }
         if (flows.size >= MAX_FLOWS) return true // переполнены: молча роняем, приложение повторит
         val s = TcpPacket.parse(packet, len) ?: return false
@@ -261,6 +274,10 @@ class TcpExitRelay(
     private fun dnsOverTcp(v6: Boolean, appIp: ByteArray, appPort: Int, dnsIp: ByteArray, query: ByteArray) {
         val stream = connector.open(dnsIp, 53, timing.dnsMs)
         try {
+            // Таймаут чтения обязателен: сервер, принявший соединение, но не отвечающий на
+            // запрос, иначе держит поток вечно — в журнале зафиксирован рост числа потоков
+            // при молчащем выходе (один вечный поток на каждый запрос приложения).
+            stream.readTimeout(timing.dnsMs)
             val head = ByteArray(2)
             head[0] = (query.size ushr 8).toByte()
             head[1] = query.size.toByte()
@@ -355,6 +372,23 @@ class TcpExitRelay(
     private fun sendSynAck(f: Flow) {
         f.synAckAt = clock()
         emit(segment(f, f.iss, TcpPacket.SYN or TcpPacket.ACK, mss = f.mss))
+    }
+
+    /** Сброс сироты (см. takeTcp): мы — тот сервер, к которому шёл пакет; номера — зеркально. */
+    private fun emitRst(seg: TcpPacket.Seg) {
+        val rstAck = seg.seq + seg.dataLen + (if (seg.has(TcpPacket.FIN)) 1 else 0)
+        emit(
+            TcpPacket.build(
+                seg.v6,
+                seg.dst, seg.src,
+                seg.dport, seg.sport,
+                if (seg.has(TcpPacket.ACK)) seg.ack else 0,
+                if (seg.has(TcpPacket.ACK)) 0 else rstAck,
+                if (seg.has(TcpPacket.ACK)) TcpPacket.RST else (TcpPacket.RST or TcpPacket.ACK),
+                0,
+                ipId = ipId.incrementAndGet(),
+            )
+        )
     }
 
     private fun sendAck(f: Flow) = emit(segment(f, ackSeq(f), TcpPacket.ACK))

@@ -1527,10 +1527,23 @@ class WarpVpnService : VpnService() {
             null
         }
         var operaLaneIndex = -1
-        val lanes = when {
+        // Какие рукава нужны — единым решением (см. SessionLanes): раньше обычный WARP без второго
+        // выхода давал пустой лист (splitter == null), и строгая изоляция исключённых приложений
+        // при нём не создавалась — переключатель включён, а проверки в сессии нет. Строгая
+        // изоляция теперь такая же причина завести диспетчер, как обход DPI.
+        val strictWanted = dev.warpscout.core.tunnel.StrictIsolation.wanted(
+            settingsNow.strictIsolation, settingsNow.appsMode, Build.VERSION.SDK_INT,
+        )
+        val laneMode = dev.warpscout.core.tunnel.SessionLanes.mode(
+            secondaryExit = secondReady || customExits.isNotEmpty() || operaLane != null,
+            primaryProton = primaryProton,
+            dpiActive = dpiOn != null,
+            strictWanted = strictWanted,
+        )
+        val lanes = when (laneMode) {
             // Очереди своих выходов — за вторым (рукав = 2 + слот, см. AppExit.customSlot).
             // Очередь Opera VPN — после своих выходов, стартует на паузе (fail-closed до проверки CONNECT).
-            secondReady || customExits.isNotEmpty() || operaLane != null -> buildList {
+            dev.warpscout.core.tunnel.SessionLanes.MULTI -> buildList {
                 add(PacketQueueIn("основной"))
                 add(if (secondReady) PacketQueueIn("второй") else PacketQueueIn("второго нет").apply { paused = true })
                 customExits.sortedBy { it.slot }.forEach { add(it.lane) }
@@ -1539,11 +1552,12 @@ class WarpVpnService : VpnService() {
                     add(operaLane)
                 }
             }
-            primaryProton -> listOf(
+            dev.warpscout.core.tunnel.SessionLanes.PROTON -> listOf(
                 PacketQueueIn("основной"),
                 PacketQueueIn("Proton недоступен").apply { paused = true }
             )
-            dpiOn != null -> listOf(PacketQueueIn("основной"))
+            // Один «основной» рукав: обход DPI и/или строгая изоляция — проверке нужен диспетчер.
+            dev.warpscout.core.tunnel.SessionLanes.SINGLE -> listOf(PacketQueueIn("основной"))
             else -> emptyList()
         }
         if (primaryProton && !secondReady) {
@@ -1634,9 +1648,7 @@ class WarpVpnService : VpnService() {
             // шлюз её не знал — переключатель мог быть включён, а таблица не создавалась и проверки
             // не было: ни при обычном WARP без второго выхода, ни при основном Proton.
             val wantNormal = (secondReady || customExits.isNotEmpty() || operaLaneIndex > 0) && !primaryProton
-            val wantStrict = dev.warpscout.core.tunnel.StrictIsolation.wanted(
-                settingsNow.strictIsolation, settingsNow.appsMode, Build.VERSION.SDK_INT,
-            )
+            val wantStrict = strictWanted
             var strictTable: AppExitTable? = null
             var strictFailed = false
             if (wantNormal) {
@@ -5957,6 +5969,12 @@ class WarpVpnService : VpnService() {
         private val vless: Boolean,
     ) : dev.warpscout.core.tunnel.TcpExitRelay.Duplex {
         private var headerDone = !vless
+
+        override fun readTimeout(ms: Int) {
+            // Таймаут одного чтения — им пользуется DNS-по-TCP: молчащий сервер не должен
+            // держать поток вечно (в журнале — рост числа потоков при неподдающемся выходе).
+            runCatching { sock.soTimeout = ms.coerceAtLeast(0) }
+        }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (!headerDone) {
