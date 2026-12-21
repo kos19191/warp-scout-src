@@ -261,8 +261,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private var bannerShownAt = 0L
     private var bannerIsError = false
 
-    /** В строке «Последний подбор» сейчас «… назад» из [showLastRun] — её надо освежать при возврате. */
-    private var lastRunShown = false
 
     /** Экран на виду (между onResume и onPause): только тогда нужен опрос состояния туннеля. */
     private var screenResumed = false
@@ -641,9 +639,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             // Внутри — проверка процесса сервиса сразу, а не через 2,5 минуты: после обновления
             // приложения или убийства системой экран иначе ещё долго показывал «работает».
             updateTunnelButton()
-            // «… назад» считается в момент показа: без этого после возврата висело «11 ч 45 мин
-            // назад», хотя прошло уже 12 ч 14 мин (снимок экрана к Диагностике-8).
-            if (lastRunShown) showLastRun()
             // Панель «успех» прячется через 8 с, но onPause снимает этот таймер — и если уйти из
             // приложения раньше, «Туннель поднят: …» висела до следующего пересоздания экрана, даже
             // когда туннель давно выключен. Возвращаем таймер (или прячем сразу, если 8 с прошли).
@@ -774,7 +769,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.checkListChecks.isChecked = prefs.checkByLists
         binding.textTargetNote.text = prefs.confTargetEnum().note
         updatePoolSummary(persist = false)
-        showLastRun()
         binding.textNetwork.text = CleanNetwork.statusLine(this)
     }
 
@@ -5114,20 +5108,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         showPage(TAB_START)
         runCatching { Backup.saveAsync(this, getString(R.string.backup_note_tuned, result.best?.endpoint?.render().orEmpty())) }
         binding.textStatus.setText(R.string.status_done)
-        val elapsedMs = if (runStartedAt > 0L) (System.currentTimeMillis() - runStartedAt).coerceAtLeast(0L) else 0L
-        val took = if (elapsedMs in 1L until 24 * 3600_000L) humanDuration(elapsedMs) else "—"
-        val hhmm = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-        val time = hhmm.format(java.util.Date(prefs.lastTunedAt))
-        val bestNow = result.best?.endpoint?.render()
-        // Итог только что закончившегося подбора — его при возврате не перетираем строкой «… назад».
-        lastRunShown = false
-        binding.textDone.text = when {
-            // сменой считается только случай, когда endpoint реально другой, чем до этого запуска
-            bestNow != null && endpointBeforeRun.isNotBlank() && bestNow != endpointBeforeRun ->
-                getString(R.string.done_new, time, hhmm.format(java.util.Date(prefs.lastChangedAt)))
-            bestNow != null && bestNow == endpointBeforeRun -> getString(R.string.done_same, time)
-            else -> getString(R.string.done_ok, time, took)
-        }
         binding.textNetwork.text = CleanNetwork.statusLine(this)
         val best = result.best
         resetStalePin(result, best)
@@ -5949,20 +5929,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         } else {
             getString(R.string.pool_summary_default, prefs.poolModeName(), spec.subnets.size, spec.ports.size, count)
         }
-    }
-
-    /** «Готово в 14:32» + «это новый конфиг» — чтобы по экрану было видно результат и его свежесть. */
-    private fun showLastRun() {
-        lastRunShown = true
-        val at = prefs.lastTunedAt
-        if (at <= 0L) {
-            binding.textDone.setText(R.string.done_never)
-            return
-        }
-        val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(at))
-        val ago = humanDuration(System.currentTimeMillis() - at)
-        val stale = System.currentTimeMillis() - at > 6L * 3600_000L
-        binding.textDone.text = getString(if (stale) R.string.done_last_stale else R.string.done_last, time, ago)
     }
 
     private fun humanDuration(ms: Long): String {

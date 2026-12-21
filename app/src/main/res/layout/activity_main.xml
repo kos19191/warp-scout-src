@@ -251,21 +251,6 @@
                         android:padding="@dimen/space_l">
 
                         <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="@string/home_last_tune"
-                            android:textAppearance="?attr/textAppearanceLabelLarge"
-                            android:textColor="?attr/colorOnSurfaceVariant" />
-
-                        <TextView
-                            android:id="@+id/textDone"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="@dimen/space_s"
-                            android:text="@string/done_never"
-                            android:textAppearance="?attr/textAppearanceTitleMedium" />
-
-                        <TextView
                             android:id="@+id/textBest"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -2050,7 +2035,7 @@
 
                 <View style="@style/SettingsGroupDivider" />
 
-                <!-- Раздача в LAN / по Wi-Fi (вынесена в отдельный layout без новых ID в activity_main.xml). -->
+                <!-- Прокси в LAN / по Wi-Fi (вынесена в отдельный layout без новых ID в activity_main.xml). -->
                 <include
                     layout="@layout/layout_lan_share_entry"
                     android:layout_width="match_parent"

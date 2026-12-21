@@ -681,6 +681,7 @@ class LanProxyServer(
                     <body>
                     <h1>WilyScout Opera — LAN-прокси</h1>
                     <p class="muted">Режим: $modeNote · выход: $exitNote · только TCP</p>
+                    <p class="muted">Это прокси, а не раздача всего трафика: подключаются только приложения, настроенные на этот прокси.</p>
                     <div class="card">
                     <h2>Адреса</h2>
                     <p>HTTP / HTTPS: $httpLine<br>SOCKS5: $socksLine</p>

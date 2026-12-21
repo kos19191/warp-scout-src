@@ -1416,9 +1416,9 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="reserve_save_failed">Could not save the profile on this device. Please try again.</string>
     <string name="reserve_link_error">The link was not saved: %1$s\nOnly VLESS over TCP with TLS or without encryption and Trojan over TLS are supported. REALITY, Vision, WebSocket and gRPC are not yet supported.</string>
 
-    <string name="lan_share_title">LAN / Wi-Fi Sharing</string>
+    <string name="lan_share_title">LAN / Wi-Fi proxy</string>
     <string name="lan_share_back">Back</string>
-    <string name="lan_share_entry_title">LAN / Wi-Fi Sharing</string>
+    <string name="lan_share_entry_title">LAN / Wi-Fi proxy</string>
     <string name="lan_share_entry_summary_off">SOCKS5 and HTTP/PAC proxy for nearby devices · off</string>
     <string name="lan_share_entry_summary_on">Enabled · %1$s</string>
     <string name="lan_share_enable">Enable LAN proxy</string>
@@ -1482,12 +1482,12 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="lan_share_clients_title">Connected devices</string>
     <string name="lan_share_reset_stats">Reset</string>
     <string name="lan_share_clients_empty">No clients have connected to the proxy yet. Devices connected to your hotspot without proxy/PAC settings bypass the VPN directly and will not appear here. Counters live in memory only.</string>
-    <string name="lan_share_setup_note">Without root, Android does not route hotspot traffic through VPN automatically. Configure the proxy or PAC URL below on the other device (Windows: Settings → Network &amp; internet → Proxy).</string>
-    <string name="lan_share_setup_note_ip">Without root, Android does not route hotspot traffic through VPN automatically. Set proxy %1$s or PAC %2$s on the other device (Windows: Settings → Network &amp; internet → Proxy).</string>
-    <string name="lan_share_setup_note_socks">System Wi-Fi settings do not accept SOCKS5: use %1$s from apps that support it (Telegram, Firefox), or enable the HTTP port for the system proxy. Without root, Android does not route hotspot traffic through the VPN automatically.</string>
+    <string name="lan_share_setup_note">This is a proxy, not full traffic sharing: only client apps configured to use it go through it. Without root, Android does not route hotspot traffic through VPN automatically. Configure the proxy or PAC URL below on the other device (Windows: Settings → Network &amp; internet → Proxy).</string>
+    <string name="lan_share_setup_note_ip">This is a proxy, not full traffic sharing: only client apps configured to use it go through it. Without root, Android does not route hotspot traffic through VPN automatically. Set proxy %1$s or PAC %2$s on the other device (Windows: Settings → Network &amp; internet → Proxy).</string>
+    <string name="lan_share_setup_note_socks">This is a proxy, not full traffic sharing: only client apps configured to use it go through it. System Wi-Fi settings do not accept SOCKS5: use %1$s from apps that support it (Telegram, Firefox), or enable the HTTP port for the system proxy. Without root, Android does not route hotspot traffic through the VPN automatically.</string>
     <string name="lan_share_test_proxy">Test local proxy</string>
     <string name="lan_share_test_running">Testing ports on %1$s…</string>
-    <string name="lan_share_test_not_ready">Turn on the tunnel and LAN sharing first, and wait for a local IP.</string>
+    <string name="lan_share_test_not_ready">Turn on the tunnel and the LAN proxy first, and wait for a local IP.</string>
     <string name="lan_share_client_row_fmt">%1$d active / %2$d total · ↑ %3$s ↓ %4$s · %5$s</string>
     <string name="lan_ago_now">just now</string>
     <string name="lan_ago_sec">%1$ds ago</string>

@@ -1480,9 +1480,9 @@ TELEGRAM
     <string name="reserve_save_failed">Не удалось записать профиль на устройство. Попробуйте ещё раз.</string>
     <string name="reserve_link_error">Ссылка не сохранена: %1$s\nПока поддерживаются VLESS по TCP с TLS или без шифрования и Trojan с TLS. REALITY, Vision, WebSocket и gRPC пока не поддерживаются.</string>
 
-    <string name="lan_share_title">Раздача в LAN / по Wi-Fi</string>
+    <string name="lan_share_title">Прокси в LAN / по Wi-Fi</string>
     <string name="lan_share_back">Назад</string>
-    <string name="lan_share_entry_title">Раздача в LAN / по Wi-Fi</string>
+    <string name="lan_share_entry_title">Прокси в LAN / по Wi-Fi</string>
     <string name="lan_share_entry_summary_off">SOCKS5 и HTTP/PAC прокси для других устройств · выключена</string>
     <string name="lan_share_entry_summary_on">Включена · %1$s</string>
     <string name="lan_share_enable">Включить LAN-прокси</string>
@@ -1546,12 +1546,12 @@ TELEGRAM
     <string name="lan_share_clients_title">Подключённые устройства</string>
     <string name="lan_share_reset_stats">Сбросить</string>
     <string name="lan_share_clients_empty">Пока никто не подключался к прокси. Устройства, просто подключённые к точке доступа без настройки прокси/PAC, идут напрямую и здесь не отображаются. Список хранится только в оперативной памяти.</string>
-    <string name="lan_share_setup_note">На Android без root трафик точки доступа не идёт в VPN автоматически. На другом устройстве обязательно укажите прокси или PAC-ссылку ниже (Windows: Параметры → Сеть и интернет → Прокси).</string>
-    <string name="lan_share_setup_note_ip">На Android без root трафик точки доступа не идёт в VPN автоматически. На другом устройстве укажите прокси %1$s или PAC %2$s (Windows: Параметры → Сеть и интернет → Прокси).</string>
-    <string name="lan_share_setup_note_socks">Системные настройки Wi-Fi не принимают SOCKS5: подключайте %1$s из приложений с его поддержкой (Telegram, Firefox) или включите HTTP-порт для системного прокси. На Android без root трафик точки доступа в VPN не идёт автоматически.</string>
+    <string name="lan_share_setup_note">Это прокси, а не раздача всего трафика: через него идут только приложения клиента, настроенные на этот прокси. На Android без root трафик точки доступа не идёт в VPN автоматически. На другом устройстве обязательно укажите прокси или PAC-ссылку ниже (Windows: Параметры → Сеть и интернет → Прокси).</string>
+    <string name="lan_share_setup_note_ip">Это прокси, а не раздача всего трафика: через него идут только приложения клиента, настроенные на этот прокси. На Android без root трафик точки доступа не идёт в VPN автоматически. На другом устройстве укажите прокси %1$s или PAC %2$s (Windows: Параметры → Сеть и интернет → Прокси).</string>
+    <string name="lan_share_setup_note_socks">Это прокси, а не раздача всего трафика: через него идут только приложения клиента, настроенные на этот прокси. Системные настройки Wi-Fi не принимают SOCKS5: подключайте %1$s из приложений с его поддержкой (Telegram, Firefox) или включите HTTP-порт для системного прокси. На Android без root трафик точки доступа в VPN не идёт автоматически.</string>
     <string name="lan_share_test_proxy">Проверить локальный прокси</string>
     <string name="lan_share_test_running">Проверяю порты на %1$s…</string>
-    <string name="lan_share_test_not_ready">Сначала включите туннель, раздачу и дождитесь локального IP.</string>
+    <string name="lan_share_test_not_ready">Сначала включите туннель, прокси и дождитесь локального IP.</string>
     <string name="lan_share_client_row_fmt">%1$d акт. / %2$d всего · ↑ %3$s ↓ %4$s · %5$s</string>
     <string name="lan_ago_now">только что</string>
     <string name="lan_ago_sec">%1$d с назад</string>
