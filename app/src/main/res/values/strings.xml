@@ -1053,10 +1053,13 @@
     <string name="app_exit_auto">Само</string>
     <string name="app_exit_warp">WARP</string>
     <string name="app_exit_second">Второй выход</string>
+    <string name="app_exit_opera">Opera VPN</string>
     <string name="app_exit_menu_auto">Само</string>
     <string name="app_exit_menu_auto_tg">Само</string>
     <string name="app_exit_menu_warp">WARP</string>
     <string name="app_exit_menu_second">Второй выход</string>
+    <string name="app_exit_menu_opera">Opera VPN (%1$s)</string>
+    <string name="app_exit_menu_opera_off">Opera VPN (выкл.)</string>
     <!-- 1.10.52.13: приложение целиком через профиль из «Моих конфигов» -->
     <string name="app_exit_custom_missing">Свой выход (профиль удалён)</string>
     <string name="app_exit_custom_limit">Активных своих выходов — не больше %1$d. Этот профиль уже назначен другим приложениям — добавить его сюда можно, а новый активный появится, если освободить место.</string>
@@ -1558,4 +1561,28 @@ TELEGRAM
     <string name="lan_ago_min">%1$d мин назад</string>
     <string name="lan_ago_hr">%1$d ч назад</string>
     <string name="lan_share_footer_hint">Оба устройства должны быть в одной сети Wi-Fi или подключены к вашей точке доступа. Поддерживается только TCP (без UDP/QUIC). Обычный Wi-Fi QR в Android не умеет передавать настройки прокси — настройте прокси вручную, через PAC или отсканируйте QR выше. Счётчики клиентов хранятся только в ОЗУ и очищаются при остановке туннеля.</string>
+    <string name="group_opera_title">Opera VPN</string>
+    <string name="group_opera_summary">Отдельный выход для выбранных приложений · только TCP · Android 10+</string>
+    <string name="opera_enable">Включить выход Opera VPN</string>
+    <string name="opera_region_label">Регион Opera VPN</string>
+    <string name="opera_region_eu">Европа (EU)</string>
+    <string name="opera_region_am">Америка (AM)</string>
+    <string name="opera_region_as">Азия (AS)</string>
+    <string name="opera_via_warp">Подключаться к Opera через WARP (провайдер видит только WARP; выключите для прямого подключения)</string>
+    <string name="opera_fake_sni_hint">Свой SNI (необязательно, напр. max.ru; пусто = автоподбор)</string>
+    <string name="opera_proxy_hint">Внешний прокси (socks5://… или http://…, пусто = напрямую)</string>
+    <string name="btn_opera_check">Проверить Opera</string>
+    <string name="opera_state_off">Выключено. Назначенные приложения идут по обычному правилу.</string>
+    <string name="opera_state_unsupported">Выбор отдельного выхода по приложениям требует Android 10 или новее.</string>
+    <string name="opera_state_idle">Не назначено приложений · сеть Opera не используется. Выберите «Opera VPN» в списке приложений выше или в «Туннелировании».</string>
+    <string name="opera_state_waiting_tunnel">Назначено прил.: %1$d · запустится при включении туннеля (регион %2$s, %3$s).</string>
+    <string name="opera_state_starting">Подключаю Opera VPN (%1$s, %2$s)… Трафик назначенных приложений придержан.</string>
+    <string name="opera_state_up">Работает · %1$s (%2$s)</string>
+    <string name="opera_state_failed">Не работает: %1$s. Трафик назначенных приложений придержан (в WARP не идёт).</string>
+    <string name="opera_state_check_failed_live">Проверка не прошла: %1$s. Рабочий выход (%2$s) продолжает работать.</string>
+    <string name="opera_via_label_warp">через WARP</string>
+    <string name="opera_via_label_direct">напрямую</string>
+    <string name="opera_hint">Только TCP: QUIC (UDP 443) отклоняется, прочий UDP отбрасывается, DNS идёт через WARP. При сбое Opera трафик выбранных приложений не возвращается в WARP. Выберите «Opera VPN» напротив нужного приложения в «Туннелировании».</string>
+    <string name="dirty_opera">выход Opera VPN</string>
+    <string name="route_sub_opera">через Opera VPN (%1$s, только TCP)</string>
 </resources>

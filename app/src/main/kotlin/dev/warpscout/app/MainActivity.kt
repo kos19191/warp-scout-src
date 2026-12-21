@@ -20,6 +20,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.radiobutton.MaterialRadioButton
 import dev.warpscout.app.databinding.ActivityMainBinding
+import dev.warpscout.app.databinding.LayoutOperaSectionBinding
 import dev.warpscout.app.status.ServiceSettingsStore
 import dev.warpscout.core.state.TunnelStatus
 import dev.warpscout.app.status.TunnelStatusBus
@@ -67,6 +68,9 @@ const val ACTION_PROTON_RENEW = "dev.warpscout.app.action.PROTON_RENEW"
 class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
     private lateinit var binding: ActivityMainBinding
+    private val operaUi: LayoutOperaSectionBinding by lazy(LazyThreadSafetyMode.NONE) {
+        LayoutOperaSectionBinding.bind(binding.root.findViewById(R.id.operaSectionRoot))
+    }
     private lateinit var prefs: Prefs
     private val engine by lazy { Engine.shared(this) }
     private val tunnel by lazy { TunnelFactory.create(this) }
@@ -158,6 +162,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private val previewExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
         Thread(task, "warpscout-route-preview").apply { isDaemon = true }
     }
+    /** Фоновое чтение небольших файлов состояния и хвоста журнала без блокировки главного потока. */
+    private val uiIoExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "warpscout-ui-io").apply { isDaemon = true }
+    }
+    private var appsListDirty = false
+    private var appsRefreshBatching = false
+    private var appsRefreshPendingRebuild = false
+    private var appsRefreshPendingState = false
+    @Volatile
+    private var cachedAppAutoStatus: dev.warpscout.core.tunnel.AppAuto.Status? = null
+    private val appAutoReloading = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val diagDumpBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var legacyAppSearchPending: Runnable? = null
     private var backupCheckKey = ""
     private var backupCheckAt = 0L
 
@@ -432,6 +449,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             runCatching { setupLanguage() }
             runCatching { setupLanShare() }
             runCatching { applyDesign() }.onFailure { t ->
+            runCatching { setupOpera() }
                 TunnelDebug.error("оформление «Премиум» не настроилось: " + SafeMode.describe(t))
             }
             applyUiMode()
@@ -568,12 +586,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         welcome?.dismiss()
         welcome = null
+        operaStatusListener?.let { TunnelStatusBus.removeListener(it) }
+        operaStatusListener = null
         runCatching { routeScreen?.dismiss() }
         routeScreen = null
         stopTunnelPolling()
         previewExecutor.shutdownNow()
+        uiIoExecutor.shutdownNow()
+        legacyAppSearchPending?.let { if (::binding.isInitialized) binding.editAppSearch.removeCallbacks(it) }
+        legacyAppSearchPending = null
         embeddedAutoRefresh = null
         sheetAutoRefresh = null
+        embeddedAppsRefresh = null
+        sheetAppsRefresh = null
         if (shown === this) shown = null
         if (UpdateFlow.ui === this) UpdateFlow.ui = null
         super.onDestroy()
@@ -924,77 +949,126 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     /** Последние проверки доступности выходов; файл пишет VPN-сервис. */
     private fun appAutoStatus(): dev.warpscout.core.tunnel.AppAuto.Status? = runCatching {
         val f = File(filesDir, dev.warpscout.core.tunnel.AppAuto.STATUS_FILE)
-        if (f.exists()) dev.warpscout.core.tunnel.AppAuto.Status.decode(f.readText()) else null
+        val decoded = if (f.exists()) dev.warpscout.core.tunnel.AppAuto.Status.decode(f.readText()) else null
+        cachedAppAutoStatus = decoded
+        decoded
     }.getOrNull()
 
-    /** Показать выход, который сейчас отвечает, под кнопкой «Само». */
-    private fun refreshAppExitStatusViews(status: dev.warpscout.core.tunnel.AppAuto.Status? = appAutoStatus()) {
-        val now = System.currentTimeMillis()
-        val liveStatus = status?.takeIf { now - it.at in 0..(2 * dev.warpscout.core.tunnel.AppAuto.GAP_MS) }
-        val tunnelState = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
-        (appExitStatusViews.entries + appRowExitStatusViews.entries).forEach { (pkg, view) ->
-            if (!prefs.secondExitOn || effectiveExitRule(pkg) != AppExit.AUTO) {
-                view.visibility = View.GONE
-                return@forEach
-            }
-            view.visibility = View.VISIBLE
-            val service = AppServices.serviceOf(pkg)?.title
-            if (service == "Telegram") {
-                val s = tunnelState
-                val at = s?.tgMediaAt ?: 0L
-                val recent = at > 0L && now - at in 0..(2 * TG_MEDIA_GAP_FOR_UI_MS)
-                val route = if (s?.tgSecond == true) getString(R.string.app_auto_route_second) else getString(R.string.app_auto_route_warp)
-                val result = if (!recent) {
-                    getString(R.string.app_auto_check_pending)
-                } else when (s?.tgMedia) {
-                    dev.warpscout.core.net.TelegramMedia.OK -> getString(R.string.app_auto_status_working)
-                    dev.warpscout.core.net.TelegramMedia.SLOW -> getString(R.string.app_auto_status_slow)
-                    dev.warpscout.core.net.TelegramMedia.STALL,
-                    dev.warpscout.core.net.TelegramMedia.FAIL -> getString(R.string.app_auto_status_failed)
-                    else -> getString(R.string.app_auto_check_pending)
+    /** Перечитать файл статусов «Само» в фоне и обновить видимые подписи без диска на главном потоке. */
+    private fun reloadAppAutoStatusAsync() {
+        if (isDestroyed || uiIoExecutor.isShutdown) return
+        if (!appAutoReloading.compareAndSet(false, true)) return
+        try {
+            uiIoExecutor.execute {
+                try {
+                    val loaded = appAutoStatus()
+                    runOnUiThread {
+                        if (uiReady() && !isDestroyed && (appExitStatusViews.isNotEmpty() || appRowExitStatusViews.isNotEmpty())) {
+                            refreshAppExitStatusViews(loaded)
+                        }
+                    }
+                } finally {
+                    appAutoReloading.set(false)
                 }
-                view.text = getString(R.string.app_auto_current, route, result)
-                view.setTextColor(ContextCompat.getColor(this, when {
-                    !recent -> android.R.color.darker_gray
-                    s?.tgMedia == dev.warpscout.core.net.TelegramMedia.OK -> android.R.color.holo_green_dark
-                    s?.tgMedia == dev.warpscout.core.net.TelegramMedia.SLOW -> android.R.color.holo_orange_dark
-                    else -> android.R.color.holo_red_dark
-                }))
-                return@forEach
             }
+        } catch (_: Throwable) {
+            appAutoReloading.set(false)
+        }
+    }
+
+    /** Обновить подпись статуса «Само» только у одной строки, не трогая вёрстку без изменений. */
+    private fun applyAppExitStatusView(
+        pkg: String,
+        view: TextView,
+        secondOn: Boolean,
+        rules: Map<String, Int>,
+        liveStatus: dev.warpscout.core.tunnel.AppAuto.Status?,
+        tunnelState: TunnelStatus?,
+        now: Long,
+    ) {
+        if (!secondOn || effectiveExitRule(pkg, rules) != AppExit.AUTO) {
+            if (view.visibility != View.GONE) view.visibility = View.GONE
+            return
+        }
+        val text: String
+        val colorRes: Int
+        val service = AppServices.serviceOf(pkg)?.title
+        if (service == "Telegram") {
+            val s = tunnelState
+            val at = s?.tgMediaAt ?: 0L
+            val recent = at > 0L && now - at in 0..(2 * TG_MEDIA_GAP_FOR_UI_MS)
+            val route = if (s?.tgSecond == true) getString(R.string.app_auto_route_second) else getString(R.string.app_auto_route_warp)
+            val result = if (!recent) {
+                getString(R.string.app_auto_check_pending)
+            } else when (s?.tgMedia) {
+                dev.warpscout.core.net.TelegramMedia.OK -> getString(R.string.app_auto_status_working)
+                dev.warpscout.core.net.TelegramMedia.SLOW -> getString(R.string.app_auto_status_slow)
+                dev.warpscout.core.net.TelegramMedia.STALL,
+                dev.warpscout.core.net.TelegramMedia.FAIL -> getString(R.string.app_auto_status_failed)
+                else -> getString(R.string.app_auto_check_pending)
+            }
+            text = getString(R.string.app_auto_current, route, result)
+            colorRes = when {
+                !recent -> android.R.color.darker_gray
+                s?.tgMedia == dev.warpscout.core.net.TelegramMedia.OK -> android.R.color.holo_green_dark
+                s?.tgMedia == dev.warpscout.core.net.TelegramMedia.SLOW -> android.R.color.holo_orange_dark
+                else -> android.R.color.holo_red_dark
+            }
+        } else {
             val row = liveStatus?.rows?.firstOrNull { it.service.equals(service, ignoreCase = true) }
-            val text: String
-            val color: Int
             when {
                 row == null -> {
                     text = if (service == null || !dev.warpscout.core.tunnel.AppAuto.covers(service)) {
                         getString(R.string.app_auto_status_default)
                     } else getString(R.string.app_auto_check_pending)
-                    color = android.R.color.darker_gray
+                    colorRes = android.R.color.darker_gray
                 }
                 row.warp.unknown || row.second.unknown -> {
                     text = getString(R.string.app_auto_check_pending)
-                    color = android.R.color.darker_gray
+                    colorRes = android.R.color.darker_gray
                 }
                 row.exit == AppExit.SECOND && row.second.ok -> {
                     text = getString(R.string.app_auto_current, getString(R.string.app_auto_route_second), getString(R.string.app_auto_status_working))
-                    color = android.R.color.holo_green_dark
+                    colorRes = android.R.color.holo_green_dark
                 }
                 row.warp.ok -> {
                     text = getString(R.string.app_auto_current, getString(R.string.app_auto_route_warp), getString(R.string.app_auto_status_working))
-                    color = android.R.color.holo_green_dark
+                    colorRes = android.R.color.holo_green_dark
                 }
                 !row.second.ok -> {
                     text = getString(R.string.app_auto_status_both_failed)
-                    color = android.R.color.holo_red_dark
+                    colorRes = android.R.color.holo_red_dark
                 }
                 else -> {
                     text = getString(R.string.app_auto_check_pending)
-                    color = android.R.color.darker_gray
+                    colorRes = android.R.color.darker_gray
                 }
             }
-            view.text = text
-            view.setTextColor(ContextCompat.getColor(this, color))
+        }
+        val resolvedColor = ContextCompat.getColor(this, colorRes)
+        if (view.text?.toString() != text) view.text = text
+        if (view.currentTextColor != resolvedColor) view.setTextColor(resolvedColor)
+        if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
+    }
+
+    /** Показать выход, который сейчас отвечает, под кнопкой «Само» (из кэша, без диска). */
+    private fun refreshAppExitStatusViews(status: dev.warpscout.core.tunnel.AppAuto.Status? = cachedAppAutoStatus) {
+        if (appExitStatusViews.isEmpty() && appRowExitStatusViews.isEmpty()) return
+        val secondOn = prefs.secondExitOn
+        if (!secondOn) {
+            appExitStatusViews.values.forEach { if (it.visibility != View.GONE) it.visibility = View.GONE }
+            appRowExitStatusViews.values.forEach { if (it.visibility != View.GONE) it.visibility = View.GONE }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val liveStatus = status?.takeIf { now - it.at in 0..(2 * dev.warpscout.core.tunnel.AppAuto.GAP_MS) }
+        val tunnelState = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+        val rules = prefs.appExits
+        appExitStatusViews.forEach { (pkg, view) ->
+            applyAppExitStatusView(pkg, view, true, rules, liveStatus, tunnelState, now)
+        }
+        appRowExitStatusViews.forEach { (pkg, view) ->
+            applyAppExitStatusView(pkg, view, true, rules, liveStatus, tunnelState, now)
         }
     }
 
@@ -1035,6 +1109,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         // общим списком, который захламляет раздел второго выхода.
         binding.textAppAuto.visibility = View.GONE
         refreshAppExitStatusViews()
+        if (prefs.secondExitOn) reloadAppAutoStatusAsync()
     }
 
     private fun appsByPointSection(report: dev.warpscout.core.model.TuningReport): String {
@@ -1343,11 +1418,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 button.setTextColor(color)
                 if (premium) button.iconTint = android.content.res.ColorStateList.valueOf(color)
             }
+            if (safe == TAB_ROUTES && appsListDirty && isLegacyAppsBoxVisible()) {
+                rebuildAppsList()
+            }
             // Открыли «Журнал» — сразу видно, что происходит сейчас. Раньше окно показывало
             // начало списка, и свежую строку приходилось искать листанием.
             if (safe == TAB_LOG) {
                 logTail.forceEnd()
                 diagTail.forceEnd()
+                updateTunnelDiagnostics()
             }
             // Подбор мог пройти в фоне — список «Доступность» показываем свежим (с 1.10.49-beta5 он
             // на вкладке «Обход», раньше был в «Журнале»).
@@ -1858,11 +1937,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun setupAppsListFold() {
         val fold = SettingsAccordion(prefs) { open ->
             getString(if (open) R.string.group_expanded else R.string.group_collapsed)
+        }.apply {
+            onToggle = { key, open -> if (key == GROUP_APPS_LIST && open && appsListDirty) rebuildAppsList() }
         }
         runCatching {
             binding.appsListBody.visibility = View.VISIBLE
             fold.add(GROUP_APPS_LIST, requireNotNull(binding.root.findViewWithTag<View>("routeAppsHead")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsBody")), requireNotNull(binding.root.findViewWithTag<View>("routeAppsArrow")))
             fold.add(GROUP_ROUTES_SECOND_EXIT, binding.bypassSecondHead, binding.bypassSecondBody, binding.bypassSecondArrow)
+            fold.add(GROUP_ROUTES_OPERA, operaUi.operaHead, operaUi.operaBody, operaUi.operaArrow)
             // Список приложений начинается свёрнутым, как и «Второй выход» (1.10.51-beta4-10.17):
             // раньше он держался раскрытым с прошлого захода, и вкладка открывалась сразу длинной.
             fold.close(GROUP_APPS_LIST)
@@ -1964,8 +2046,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             popup.show()
         }
-        binding.checkAppsSystem.setOnCheckedChangeListener { _, _ -> rebuildAppsList() }
-        binding.editAppSearch.doAfterTextChanged { rebuildAppsList() }
+        binding.checkAppsSystem.setOnCheckedChangeListener { _, _ ->
+            legacyAppSearchPending?.let { binding.editAppSearch.removeCallbacks(it) }
+            legacyAppSearchPending = null
+            rebuildAppsList()
+        }
+        binding.editAppSearch.doAfterTextChanged {
+            legacyAppSearchPending?.let { binding.editAppSearch.removeCallbacks(it) }
+            val task = Runnable {
+                legacyAppSearchPending = null
+                if (uiReady() && !isDestroyed) rebuildAppsList()
+            }
+            legacyAppSearchPending = task
+            binding.editAppSearch.postDelayed(task, 180L)
+        }
         // При открытой клавиатуре держим поле поиска у верхнего края прокручиваемой области,
         // чтобы под ним оставались строки приложений, а не скрытый клавиатурой список.
         binding.editAppSearch.setOnFocusChangeListener { _, hasFocus ->
@@ -2488,29 +2582,60 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * главном потоке — это заметные подтормаживания при каждом возврате в приложение.
      */
     private fun refreshInstalledApps() {
-        val before = appEntries.size
+        val beforeKey = appEntries.map { it.pkg to it.label }.hashCode()
+        val beforeSize = appEntries.size
+        val app = applicationContext
         Thread {
             val loaded = loadAppsSync()
             val copies = DefaultApps.otherProfileCopies(this)
+            val browsers = Browsers.among(app, loaded.map { it.pkg }).toSet()
+            val loadedKey = loaded.map { it.pkg to it.label }.hashCode()
+            runCatching { CustomExitConfigs.load(app) }
+            runCatching { appAutoStatus() }
             runOnUiThread {
-                if (!::binding.isInitialized) return@runOnUiThread
+                if (!uiReady() || isDestroyed) return@runOnUiThread
+                val changed = loaded.size != beforeSize || loadedKey != beforeKey
                 appEntries = loaded
                 otherProfileCopies = copies
-                prefs.browserPackages = Browsers.among(this, loaded.map { it.pkg }).toSet()
-                if (loaded.size != before) {
-                    rebuildAppsList()
-                    updateAppsState()
+                if (prefs.browserPackages != browsers) {
+                    prefs.browserPackages = browsers
                 }
-                val shown = runCatching { applyDefaultApps() }.onFailure { t ->
-                    TunnelDebug.error("приложения по умолчанию: " + SafeMode.describe(t))
-                }.getOrNull()
-                runCatching { syncListLinkedApps() }.onFailure { t ->
-                    TunnelDebug.error("приложения по спискам: " + SafeMode.describe(t))
+                appsRefreshBatching = true
+                appsRefreshPendingRebuild = false
+                appsRefreshPendingState = false
+                var pendingRebuild = false
+                var pendingState = false
+                try {
+                    if (changed) {
+                        rebuildAppsList()
+                        updateAppsState()
+                    }
+                    val shown = runCatching { applyDefaultApps() }.onFailure { t ->
+                        TunnelDebug.error("приложения по умолчанию: " + SafeMode.describe(t))
+                    }.getOrNull()
+                    runCatching { syncListLinkedApps() }.onFailure { t ->
+                        TunnelDebug.error("приложения по спискам: " + SafeMode.describe(t))
+                    }
+                    // С 1.10.44 (в бете — с 1.10.44-beta4): TikTok, ChatGPT, Claude, Gemini, Grok — второй выход
+                    // по умолчанию.
+                    runCatching { applySecondDefaults(shown) }.onFailure { t ->
+                        TunnelDebug.error("второй выход по умолчанию: " + SafeMode.describe(t))
+                    }
+                } finally {
+                    appsRefreshBatching = false
+                    pendingRebuild = appsRefreshPendingRebuild
+                    pendingState = appsRefreshPendingState
+                    appsRefreshPendingRebuild = false
+                    appsRefreshPendingState = false
                 }
-                // С 1.10.44 (в бете — с 1.10.44-beta4): TikTok, ChatGPT, Claude, Gemini, Grok — второй выход
-                // по умолчанию.
-                runCatching { applySecondDefaults(shown) }.onFailure { t ->
-                    TunnelDebug.error("второй выход по умолчанию: " + SafeMode.describe(t))
+                if (pendingRebuild) rebuildAppsList()
+                if (pendingState) updateAppsState()
+                if (changed) {
+                    runCatching { sheetAppsRefresh?.invoke(loaded) }
+                    if (embeddedAppsRefresh != null) {
+                        embeddedPanelAppKey = loadedKey
+                        runCatching { embeddedAppsRefresh?.invoke(loaded) }
+                    }
                 }
             }
         }.apply { isDaemon = true; name = "warpscout-apps" }.start()
@@ -2561,7 +2686,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val add = (if (first) found else unseen) - prefs.appsSelected - prefs.appsUnticked
         if (add.isEmpty() && !modeChanged) return null
         prefs.appsSelected = prefs.appsSelected + add
-        runCatching { ServiceSettingsStore.syncFromPrefs(this) }
+        runCatching { ServiceSettingsStore.writeAsync(applicationContext, prefs.serviceSettings()) }
         val names = add.map { labelOfPackage(it) }.sortedBy { it.lowercase() }
         TunnelDebug.stage(
             "приложения по умолчанию: " + (if (modeChanged) "включено «только выбранные»; " else "") +
@@ -2618,6 +2743,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val kept = plan.kept.map { pkg ->
             labelOfPackage(pkg) + " — " + when (plan.exits[pkg]) {
                 AppExit.SECOND -> "уже второй выход"
+                AppExit.OPERA -> "уже Opera VPN"
                 AppExit.WARP -> "всегда WARP"
                 else -> if (prefs.appsMode == Prefs.APPS_EXCEPT) "исключено из туннеля" else "снято с туннеля руками"
             }
@@ -2628,7 +2754,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         prefs.appExits = plan.exits
         if (plan.selected != prefs.appsSelected) prefs.appsSelected = plan.selected
-        runCatching { ServiceSettingsStore.syncFromPrefs(this) }
+        runCatching { ServiceSettingsStore.writeAsync(applicationContext, prefs.serviceSettings()) }
         val names = plan.added.map { labelOfPackage(it) }.sortedBy { it.lowercase() }
         val ticked = plan.ticked.map { labelOfPackage(it) }.sortedBy { it.lowercase() }
         TunnelDebug.stage(
@@ -2677,7 +2803,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private val appsRowsPerFrame = 24
 
+    private fun isLegacyAppsBoxVisible(): Boolean =
+        uiReady() && !simpleShown() && selectedTab == TAB_ROUTES &&
+            binding.pageApps.visibility == View.VISIBLE &&
+            (appsListFold?.isOpen(GROUP_APPS_LIST) ?: true)
+
     private fun rebuildAppsList() {
+        if (appsRefreshBatching) {
+            appsRefreshPendingRebuild = true
+            return
+        }
+        if (!isLegacyAppsBoxVisible()) {
+            ++appsBuildToken
+            if (binding.appsBox.childCount > 0) binding.appsBox.removeAllViews()
+            appChecks.clear()
+            appExitButtons.clear()
+            appExitStatusViews.clear()
+            appsListDirty = true
+            return
+        }
+        appsListDirty = false
         binding.appsBox.removeAllViews()
         appChecks.clear()
         appExitButtons.clear()
@@ -2691,6 +2836,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val showSystem = binding.checkAppsSystem.isChecked
         val selected = prefs.appsSelected
         val exits = prefs.appExits
+        val exitsCustom = if (exitsOn) prefs.appExitsCustom else emptyMap()
+        val customNamesById = if (exitsOn && exitsCustom.isNotEmpty()) {
+            (CustomExitConfigs.cached() ?: runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList()))
+                .associate { it.id to it.name }
+        } else emptyMap()
+        val appsListAuto = prefs.appsListAuto
+        val browserSitesWanted = runCatching { prefs.browserSitesWanted() }.getOrDefault(false)
+        val browserRules = if (browserSitesWanted) browserRulesLabel() else ""
+        val addressLists = buildSet {
+            val lists = dev.warpscout.core.lists.AllowLists
+            if (prefs.routesMode == 2 || browserHoldsRoutes()) {
+                addAll(prefs.allowBlockIds)
+                if (lists.ALL_BLOCKED_ID in prefs.allowBlockIds) addAll(lists.ALL_BLOCKED_CHILDREN)
+            }
+            if (prefs.secondExitOn) addAll(lists.activeSecondSources(prefs.allowBlockIds, prefs.secondSources))
+        }
         val matched = appEntries.filter { app ->
             val only = appsSheetFilterPkgs
             if (only != null && app.pkg !in only && app.label !in only) return@filter false
@@ -2699,21 +2860,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         fun addRow(app: AppEntry) {
             val title = if (app.system) getString(R.string.app_row_system, app.label) else app.label
-            val addressLists = buildSet {
-                val lists = dev.warpscout.core.lists.AllowLists
-                if (prefs.routesMode == 2 || browserHoldsRoutes()) {
-                    addAll(prefs.allowBlockIds)
-                    if (lists.ALL_BLOCKED_ID in prefs.allowBlockIds) addAll(lists.ALL_BLOCKED_CHILDREN)
-                }
-                if (prefs.secondExitOn) addAll(lists.activeSecondSources(prefs.allowBlockIds, prefs.secondSources))
-            }
             val linkedList = AppServices.serviceOf(app.pkg)?.lists?.firstOrNull { it in addressLists }
             val linkedTitle = linkedList?.let { dev.warpscout.core.lists.AllowLists.byId[it]?.title }
             val displayTitle = when {
                 linkedTitle != null -> getString(R.string.app_row_list_policy, title, linkedTitle)
-                app.pkg in prefs.appsListAuto -> getString(R.string.app_row_list_auto, title)
-                Browsers.isBrowser(this, app.pkg) && runCatching { prefs.browserSitesWanted() }.getOrDefault(false) ->
-                    getString(R.string.app_row_browser_policy, title, browserRulesLabel())
+                app.pkg in appsListAuto -> getString(R.string.app_row_list_auto, title)
+                browserSitesWanted && Browsers.isBrowser(this, app.pkg) ->
+                    getString(R.string.app_row_browser_policy, title, browserRules)
                 else -> title
             }
             val row = dev.warpscout.app.databinding.ItemAppRowBinding.inflate(layoutInflater, binding.appsBox, false)
@@ -2726,7 +2879,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             appChecks[app.pkg] = row.appCheck
             row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
             val rule = effectiveExitRule(app.pkg, exits)
-            row.appExit.text = exitLabelFor(app.pkg, rule)
+            row.appExit.text = exitsCustom[app.pkg]?.let { id ->
+                customNamesById[id] ?: getString(R.string.app_exit_custom_missing)
+            } ?: exitLabel(rule)
             row.appExit.setOnClickListener { anchor ->
                 showExitMenu(anchor, app.pkg, effectiveExitRule(app.pkg)) { picked, pickedUuid ->
                     pickExitAdvanced(app.pkg, picked, pickedUuid)
@@ -2785,7 +2940,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val end = minOf(index + appsRowsPerFrame, matched.size)
             while (index < end) addRow(matched[index++])
             if (index < matched.size) {
-                binding.appsBox.post { buildChunk() }
+                binding.appsBox.postOnAnimation { buildChunk() }
                 return
             }
             if (matched.isEmpty()) {
@@ -2794,7 +2949,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     textSize = 12f
                 })
             }
-            refreshAppExitStatusViews()
             updateAppsState()
         }
         buildChunk()
@@ -2822,6 +2976,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     }
 
     private fun updateAppsState() {
+        if (appsRefreshBatching) {
+            appsRefreshPendingState = true
+            return
+        }
         // Список нужен только там, где есть что выбирать. В режиме «все приложения» он
         // ничего не переключает, но занимает пол-экрана и выглядит как рабочая настройка —
         // поэтому прячем его целиком: поиск, «системные», сам список.
@@ -2837,6 +2995,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         binding.checkAppsSystem.visibility = if (needsList) View.VISIBLE else View.GONE
         binding.appsBox.visibility = if (needsList) View.VISIBLE else View.GONE
         binding.appsRowsScroll.visibility = if (needsList) View.VISIBLE else View.GONE
+        runCatching { updateOperaState() }
         // Свёрнутый список (с 1.10.49-beta6): заголовок с итогом прячется вместе со списком. Ошибка в
         // подписи не должна мешать остальному — отметки и выходы важнее.
         runCatching {
@@ -4744,11 +4903,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun exportJournal() {
         // Журнал подбора и состояние читаем здесь, на главном потоке, — файл собираем в фоне.
         val scanText = log.toString()
-        // С проверкой процесса сервиса: в шапке журнала, выгруженного через минуту после
-        // обновления, стояло «туннель работает», хотя обновление его уже закрыло (Диагностика-8).
-        val snapshot = runCatching { TunnelStatusBus.snapshot(this, verify = true) }.getOrNull()
         val app = applicationContext
         Thread({
+            // С проверкой процесса сервиса в фоне: в шапке журнала, выгруженного через минуту после
+            // обновления, стояло «туннель работает», хотя обновление его уже закрыло (Диагностика-8).
+            val snapshot = runCatching { TunnelStatusBus.snapshot(app, verify = true) }.getOrNull()
             val now = java.util.Date()
             val text = buildString {
                 appendLine("WilyScout ${BuildConfig.VERSION_NAME} · сборка ${BuildConfig.BUILD_REV}")
@@ -5170,6 +5329,153 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * Страна второго выхода для Proton VPN Free: сервер в ней приложение находит само (см.
      * SecondProton). Применится при следующем подключении — как и остальные настройки туннеля.
      */
+    private var operaStatusListener: ((TunnelStatus) -> Unit)? = null
+
+    private fun setupOpera() {
+        val codes = dev.warpscout.core.opera.OperaApi.REGIONS
+        val labels = listOf(
+            getString(R.string.opera_region_eu),
+            getString(R.string.opera_region_am),
+            getString(R.string.opera_region_as),
+        )
+        operaUi.spinnerOperaRegion.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+        operaUi.spinnerOperaRegion.setSelection(codes.indexOf(prefs.operaRegion).coerceAtLeast(0))
+        operaUi.switchOperaEnabled.isChecked = prefs.operaEnabled
+        operaUi.switchOperaViaWarp.isChecked = prefs.operaViaWarp
+        operaUi.editOperaFakeSni.setText(prefs.operaFakeSni)
+        operaUi.editOperaProxy.setText(prefs.operaUpstreamProxy)
+        val syncOperaDirectFields = {
+            val sni = operaUi.editOperaFakeSni.text?.toString()?.trim().orEmpty()
+            val proxy = operaUi.editOperaProxy.text?.toString()?.trim().orEmpty()
+            var changed = false
+            if (sni != prefs.operaFakeSni) {
+                prefs.operaFakeSni = sni
+                changed = true
+            }
+            if (proxy != prefs.operaUpstreamProxy) {
+                prefs.operaUpstreamProxy = proxy
+                changed = true
+            }
+            if (changed) markSettingsDirty(getString(R.string.dirty_opera))
+        }
+        val operaTextWatcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                syncOperaDirectFields()
+            }
+        }
+        operaUi.editOperaFakeSni.addTextChangedListener(operaTextWatcher)
+        operaUi.editOperaProxy.addTextChangedListener(operaTextWatcher)
+
+        operaUi.switchOperaEnabled.setOnCheckedChangeListener { _, checked ->
+            if (checked == prefs.operaEnabled) return@setOnCheckedChangeListener
+            prefs.operaEnabled = checked
+            TunnelDebug.stage("Opera VPN: " + if (checked) "включён" else "выключен")
+            runCatching {
+                rebuildAppsList()
+                updateAppsState()
+                refreshEmbeddedTunnelingPanel()
+            }
+            updateOperaState()
+            markSettingsDirty(getString(R.string.dirty_opera))
+        }
+
+        operaUi.spinnerOperaRegion.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val code = codes.getOrNull(position) ?: return
+                if (code == prefs.operaRegion) return
+                prefs.operaRegion = code
+                TunnelDebug.stage("Opera VPN: регион — $code")
+                updateOperaState()
+                markSettingsDirty(getString(R.string.dirty_opera))
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
+
+        operaUi.switchOperaViaWarp.setOnCheckedChangeListener { _, checked ->
+            if (checked == prefs.operaViaWarp) return@setOnCheckedChangeListener
+            prefs.operaViaWarp = checked
+            TunnelDebug.stage("Opera VPN: транспорт — " + if (checked) "через WARP" else "напрямую")
+            updateOperaState()
+            markSettingsDirty(getString(R.string.dirty_opera))
+        }
+
+        operaUi.btnOperaCheck.setOnClickListener {
+            if (!tunnel.supported) return@setOnClickListener
+            syncOperaDirectFields()
+            tunnel.requestOperaCheck()
+            operaUi.textOperaState.text = getString(
+                R.string.opera_state_starting,
+                prefs.operaRegion,
+                getString(if (prefs.operaViaWarp) R.string.opera_via_label_warp else R.string.opera_via_label_direct),
+            )
+            operaUi.textOperaState.setTextColor(androidx.core.content.ContextCompat.getColor(this, R.color.state_off))
+        }
+
+        val listener: (TunnelStatus) -> Unit = {
+            runOnUiThread {
+                updateOperaState()
+                if (uiReady() && TunnelStatusBus.death != TunnelStatusBus.DEATH_NONE) {
+                    runCatching {
+                        updateConnStatus()
+                        refreshTunnelButtonLabel()
+                    }
+                }
+            }
+        }
+        operaStatusListener?.let { TunnelStatusBus.removeListener(it) }
+        operaStatusListener = listener
+        TunnelStatusBus.addListener(listener)
+
+        updateOperaState()
+    }
+
+    private fun updateOperaState() {
+        if (!uiReady()) return
+        runCatching {
+            val enabled = prefs.operaEnabled
+            val supported = Build.VERSION.SDK_INT >= 29
+            val apps = prefs.appExitsOpera
+            val region = prefs.operaRegion
+            val viaLabel = getString(if (prefs.operaViaWarp) R.string.opera_via_label_warp else R.string.opera_via_label_direct)
+            operaUi.spinnerOperaRegion.isEnabled = enabled
+            operaUi.switchOperaViaWarp.isEnabled = enabled
+            operaUi.operaDirectOptions.visibility = if (!prefs.operaViaWarp) View.VISIBLE else View.GONE
+            operaUi.editOperaFakeSni.isEnabled = enabled
+            operaUi.editOperaProxy.isEnabled = enabled
+            val snap = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+            val up = tunnel.supported && tunnel.isUp
+            val (text, colorRes) = when {
+                !enabled -> getString(R.string.opera_state_off) to R.color.state_off
+                !supported -> getString(R.string.opera_state_unsupported) to R.color.state_off
+                snap?.opera == TunnelStatus.OPERA_STARTING -> getString(R.string.opera_state_starting, region, viaLabel) to R.color.state_off
+                snap?.opera == TunnelStatus.OPERA_UP -> getString(
+                    R.string.opera_state_up,
+                    snap.operaPeer.ifBlank { region },
+                    viaLabel,
+                ) to R.color.state_ok
+                snap?.opera == TunnelStatus.OPERA_FAILED && snap.operaPeer.isNotBlank() -> getString(
+                    R.string.opera_state_check_failed_live,
+                    snap.operaError.ifBlank { "ошибка подключения" },
+                    snap.operaPeer,
+                ) to R.color.state_error
+                snap?.opera == TunnelStatus.OPERA_FAILED -> getString(
+                    R.string.opera_state_failed,
+                    snap.operaError.ifBlank { "ошибка подключения" },
+                ) to R.color.state_error
+                apps.isEmpty() -> getString(R.string.opera_state_idle) to R.color.state_off
+                !up -> getString(R.string.opera_state_waiting_tunnel, apps.size, region, viaLabel) to R.color.state_off
+                else -> getString(R.string.opera_state_starting, region, viaLabel) to R.color.state_off
+            }
+            if (operaUi.textOperaState.text.toString() != text) {
+                operaUi.textOperaState.text = text
+            }
+            operaUi.textOperaState.setTextColor(androidx.core.content.ContextCompat.getColor(this, colorRes))
+        }
+    }
+
     private fun setupSecondCountry() {
         val codes = listOf("") + ProtonFree.countries(SecondProton.servers(this))
         secondCountryCodes = codes
@@ -5780,6 +6086,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             val up = tunnel.supported && tunnel.isUp
             val snap = if (up) runCatching { TunnelStatusBus.snapshot(this) }.getOrNull() else null
             renderSecondProton(up, snap)
+            updateOperaState()
             binding.textSecondState.text = buildString {
                 when {
                     !prefs.secondExitOn -> append(getString(R.string.second_off))
@@ -7989,6 +8296,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         }
         binding.textConnStatus.text = text
         binding.textConnStatus.setTextColor(color)
+        updateOperaState()
         updateSimple()
     }
 
@@ -8046,7 +8354,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         updateConnStatus()
         binding.tunnelDiagBox.visibility = if (tunnel.supported) View.VISIBLE else View.GONE
         if (!tunnel.supported) return
-        val dump = tunnel.debugDump()
+        if (simpleShown() || selectedTab != TAB_LOG) return
+        if (isDestroyed || uiIoExecutor.isShutdown) return
+        if (!diagDumpBusy.compareAndSet(false, true)) return
+        val app = applicationContext
+        val prevDump = lastDiagDump
         val status = when {
             tunnel.isUp -> getString(R.string.tunnel_state_up, TunnelDebug.endpoint.ifBlank { "endpoint неизвестен" })
             TunnelDebug.touched && System.currentTimeMillis() - TunnelDebug.lastStageMs < 30_000L ->
@@ -8054,32 +8366,46 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             TunnelDebug.lastError != null -> getString(R.string.tunnel_state_failed, TunnelDebug.lastError)
             else -> getString(R.string.tunnel_state_idle)
         }
-        // Экран открыт и обновляется несколько раз в секунду: переписываем только изменившееся,
-        // иначе каждые 700 мс заново строится список подсказок и переверстывается текст.
-        // Журнал в дампе хранится на русском — его же разбирает TunnelTrouble.advise ниже; переводим
-        // только показываемый текст (с 1.10.52), хранимый и экспортируемый остаётся исходным.
-        val full = "$status\n${Lang.trBlock(this, dump)}"
-        if (binding.textTunnelState.text.toString() != full) {
-            binding.textTunnelState.text = full
-            // Новые шаги дописываются в конец: если человек не отлистал выше, держимся за хвост,
-            // иначе свежие строки уезжали бы вниз за пределы окна.
-            diagTail.toEnd()
-        }
-        if (dump == lastDiagDump) return
-        lastDiagDump = dump
-        binding.tunnelAdviceBox.removeAllViews()
-        TunnelTrouble.advise(dump).forEach { advice ->
-            binding.tunnelAdviceBox.addView(
-                android.widget.TextView(this).apply {
-                    text = "• ${getString(advice.titleRes)}: ${getString(advice.whatToDoRes)}"
-                    textSize = 12f
-                    setPadding(0, 6, 0, 6)
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    )
+        try {
+            uiIoExecutor.execute {
+                try {
+                    val dump = runCatching { tunnel.debugDump() }.getOrDefault("")
+                    // Журнал в дампе хранится на русском — его же разбирает TunnelTrouble.advise ниже; переводим
+                    // только показываемый текст (с 1.10.52), хранимый и экспортируемый остаётся исходным.
+                    val full = "$status\n${runCatching { Lang.trBlock(app, dump) }.getOrDefault(dump)}"
+                    val advices = if (dump != prevDump) runCatching { TunnelTrouble.advise(dump) }.getOrDefault(emptyList()) else null
+                    runOnUiThread {
+                        if (!uiReady() || isDestroyed) return@runOnUiThread
+                        if (binding.textTunnelState.text.toString() != full) {
+                            binding.textTunnelState.text = full
+                            // Новые шаги дописываются в конец: если человек не отлистал выше, держимся за хвост,
+                            // иначе свежие строки уезжали бы вниз за пределы окна.
+                            diagTail.toEnd()
+                        }
+                        if (dump == lastDiagDump) return@runOnUiThread
+                        lastDiagDump = dump
+                        val list = advices ?: TunnelTrouble.advise(dump)
+                        binding.tunnelAdviceBox.removeAllViews()
+                        list.forEach { advice ->
+                            binding.tunnelAdviceBox.addView(
+                                android.widget.TextView(this).apply {
+                                    text = "• ${getString(advice.titleRes)}: ${getString(advice.whatToDoRes)}"
+                                    textSize = 12f
+                                    setPadding(0, 6, 0, 6)
+                                    layoutParams = LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.MATCH_PARENT,
+                                        LinearLayout.LayoutParams.WRAP_CONTENT
+                                    )
+                                }
+                            )
+                        }
+                    }
+                } finally {
+                    diagDumpBusy.set(false)
                 }
-            )
+            }
+        } catch (_: Throwable) {
+            diagDumpBusy.set(false)
         }
     }
 
@@ -8324,6 +8650,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             } else {
                 tunnelHandler.removeCallbacks(simpleTick)
                 runCatching { renderShortlist() }
+                if (selectedTab == TAB_ROUTES && appsListDirty && isLegacyAppsBoxVisible()) {
+                    runCatching { rebuildAppsList() }
+                }
+                if (selectedTab == TAB_LOG) {
+                    runCatching { updateTunnelDiagnostics() }
+                }
                 if (premium) {
                     runCatching { updateAdvOrb() }
                     startSimpleTick()
@@ -8766,7 +9098,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private val appExitStatusTick = object : Runnable {
         override fun run() {
             if (!screenResumed) return
-            runCatching { refreshAppExitStatusViews() }
+            if (prefs.secondExitOn && (appExitStatusViews.isNotEmpty() || appRowExitStatusViews.isNotEmpty())) {
+                runCatching { reloadAppAutoStatusAsync() }
+            }
             tunnelHandler.postDelayed(this, 10_000L)
         }
     }
@@ -9427,13 +9761,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun appExitsAvailable(): Boolean {
         if (Build.VERSION.SDK_INT < 29) return false
         if (secondExitAvailable()) return true
-        return runCatching { CustomExitConfigs.load(this).isNotEmpty() }.getOrDefault(false)
+        if (prefs.operaEnabled || prefs.appExitsOpera.isNotEmpty()) return true
+        return (CustomExitConfigs.cached() ?: runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())).isNotEmpty()
     }
 
     /** Имя своего профиля по uuid назначения; null — назначения нет. */
     private fun customNameOf(pkg: String): String? {
         val uuid = prefs.appExitsCustom[pkg] ?: return null
-        return runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList())
+        return (CustomExitConfigs.cached() ?: runCatching { CustomExitConfigs.load(this) }.getOrDefault(emptyList()))
             .firstOrNull { it.id == uuid }?.name ?: getString(R.string.app_exit_custom_missing)
     }
 
@@ -9441,6 +9776,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         when (rule) {
             AppExit.WARP -> R.string.app_exit_warp
             AppExit.SECOND -> R.string.app_exit_second
+            AppExit.OPERA -> R.string.app_exit_opera
             else -> R.string.app_exit_auto
         }
     )
@@ -9472,8 +9808,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return rules.entries
             .sortedBy { labelOfPackage(it.key).lowercase() }
             .joinToString(", ") { (pkg, rule) ->
-                val exit = customNameOf(pkg)
-                    ?: getString(if (rule == AppExit.SECOND) R.string.app_exit_second else R.string.app_exit_warp)
+                val exit = customNameOf(pkg) ?: getString(
+                    when (rule) {
+                        AppExit.SECOND -> R.string.app_exit_second
+                        AppExit.OPERA -> R.string.app_exit_opera
+                        else -> R.string.app_exit_warp
+                    }
+                )
                 "${labelOfPackage(pkg)} — $exit"
             }
     }
@@ -9485,7 +9826,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      * незаметно расширить маршруты: это поменяло бы выход и для других приложений.
      */
     private fun exitPartialFor(rule: Int, appsMode: Int = prefs.appsMode): Boolean {
-        if (rule != AppExit.SECOND) return false
+        if (rule != AppExit.SECOND && rule != AppExit.OPERA) return false
         val browser = runCatching { prefs.browserSitesWanted() }.getOrDefault(false)
         val partialRoutes = prefs.routesMode != 0 || browser
         if (!partialRoutes) return false
@@ -9536,6 +9877,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
         val secondOn = secondExitAvailable()
         if (secondOn) menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
+        if (prefs.operaEnabled || current == AppExit.OPERA) {
+            val operaLabel = if (prefs.operaEnabled) {
+                getString(R.string.app_exit_menu_opera, prefs.operaRegion)
+            } else {
+                getString(R.string.app_exit_menu_opera_off)
+            }
+            menu.add(0, AppExit.OPERA + 1, 2, operaLabel)
+        }
         // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
         // 100+индекс. Текущий узнаём по uuid в назначениях (prefs.appExitsCustom): номер слота в
         // правиле при переименованиях/переупорядочении съезжается, uuid — нет. Профиль, удалённый
@@ -9563,6 +9912,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             runCatching {
                 when {
                     item.itemId in 1..3 -> onPick(item.itemId - 1, null)
+                    item.itemId == AppExit.OPERA + 1 -> onPick(AppExit.OPERA, null)
                     item.itemId == 10_000 -> { /* строка-индикатор удалённого профиля: не выбирается */ }
                     else -> onPick(AppExit.CUSTOM_BASE, profiles.getOrNull(item.itemId - 100)?.id)
                 }
@@ -9652,7 +10002,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
     private fun confirmBrowserExit(
         pkg: String, rule: Int, mode: Int, partialRoutes: Boolean, apply: () -> Unit
     ) {
-        if (rule != AppExit.SECOND || !partialRoutes || !Browsers.isBrowser(this, pkg)) {
+        if ((rule != AppExit.SECOND && rule != AppExit.OPERA) || !partialRoutes || !Browsers.isBrowser(this, pkg)) {
             apply()
             return
         }
@@ -10905,6 +11255,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      */
     private var sheetAutoRefresh: (() -> Unit)? = null
     private var embeddedAutoRefresh: (() -> Unit)? = null
+    private var sheetAppsRefresh: ((List<AppEntry>) -> Unit)? = null
+    private var embeddedAppsRefresh: ((List<AppEntry>) -> Unit)? = null
 
     /**
      * Обновляет встроенную панель «Туннелирование» во вкладке расширенного режима — использует
@@ -10942,6 +11294,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         try {
             val host = existingHost
             embeddedAutoRefresh = null
+            embeddedAppsRefresh = null
             host.removeAllViews()
             val sheet = dev.warpscout.app.databinding.SheetAppsBinding.inflate(layoutInflater, host, false)
             host.addView(sheet.root)
@@ -11072,6 +11425,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             else -> exits.keys
         }
         activeApps.forEach { pkg ->
+            if (exits[pkg] == AppExit.OPERA) return@forEach
             val svc = dev.warpscout.core.lists.AppServices.serviceOf(pkg) ?: return@forEach
             val isSecond = (exits[pkg] == AppExit.SECOND)
             val target = if (isSecond) secondBuckets else firstBuckets
@@ -11271,10 +11625,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         var apps: List<AppEntry> = appEntries
         // Иконки — в общем кэше процесса (AppIcons, 10.44).
         var visibleApps: List<AppEntry> = emptyList()
+        var customNames: Map<String, String> = emptyMap()
+        var rowSecondOn = false
+        var rowStatusNow = 0L
+        var rowLiveStatus: dev.warpscout.core.tunnel.AppAuto.Status? = null
+        var rowTunnelState: TunnelStatus? = null
+        var searchPending: Runnable? = null
+        if (exitsOn && prefs.secondExitOn) reloadAppAutoStatusAsync()
 
         val previewGeneration = java.util.concurrent.atomic.AtomicInteger(0)
         var previewPending: Runnable? = null
         fun refreshAutoSites() {
+            if (sheet.sheetPanelSites.visibility != View.VISIBLE) return
             val version = previewGeneration.incrementAndGet()
             previewPending?.let { tunnelHandler.removeCallbacks(it) }
             val loading = getString(R.string.sites_auto_loading)
@@ -11342,22 +11704,35 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     ""
                 }
                 row.appPackage.text = if (joined.isEmpty()) app.pkg else getString(R.string.apps_row_companion, app.pkg, joined)
-                row.appAutoStatus.visibility = View.GONE
                 row.appCheck.isChecked = app.pkg in selected
                 row.appCheck.visibility = if (mode == Prefs.APPS_ALL) View.GONE else View.VISIBLE
                 val rule = effectiveExitRule(app.pkg, exits)
+                val prevPkg = row.appAutoStatus.tag as? String
+                if (prevPkg != null && prevPkg != app.pkg && appRowExitStatusViews[prevPkg] === row.appAutoStatus) {
+                    appRowExitStatusViews.remove(prevPkg)
+                }
+                row.appAutoStatus.tag = app.pkg
                 if (exitsOn && mode != Prefs.APPS_ALL && app.pkg in selected && rule == AppExit.AUTO) {
                     appRowExitStatusViews[app.pkg] = row.appAutoStatus
-                    refreshAppExitStatusViews()
+                    applyAppExitStatusView(
+                        app.pkg,
+                        row.appAutoStatus,
+                        rowSecondOn,
+                        exits,
+                        rowLiveStatus,
+                        rowTunnelState,
+                        rowStatusNow,
+                    )
                 } else {
-                    appRowExitStatusViews.remove(app.pkg)
-                    row.appAutoStatus.visibility = View.GONE
+                    if (appRowExitStatusViews[app.pkg] === row.appAutoStatus) {
+                        appRowExitStatusViews.remove(app.pkg)
+                    }
+                    if (row.appAutoStatus.visibility != View.GONE) row.appAutoStatus.visibility = View.GONE
                 }
                 row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
                 if (exitsOn) {
                     row.appExit.text = customs[app.pkg]?.let { id ->
-                        CustomExitConfigs.load(this@MainActivity).firstOrNull { it.id == id }?.let { shortExitName(it) }
-                            ?: getString(R.string.app_exit_custom_missing)
+                        customNames[id] ?: getString(R.string.app_exit_custom_missing)
                     } ?: exitLabel(rule)
                     row.appExit.setOnClickListener { v ->
                         showExitMenu(v, app.pkg, effectiveExitRule(app.pkg, exits), customs) { picked, pickedUuid -> pickExit(app.pkg, picked, pickedUuid) }
@@ -11384,16 +11759,29 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             else -> getString(R.string.sheet_apps_count, selected.size) + otherProfileNote() + "\n" + getString(R.string.clone_app_hint)
         }
 
-        fun refresh() {
+        fun refresh(includeAutoSites: Boolean = true) {
             val needsList = mode != Prefs.APPS_ALL || exitsOn
             sheet.appsListBox.visibility = if (needsList) View.VISIBLE else View.GONE
             sheet.appsExitHint.visibility = if (exitsOn && !keyboardCompact) View.VISIBLE else View.GONE
+            customNames = if (exitsOn) {
+                (CustomExitConfigs.cached() ?: runCatching { CustomExitConfigs.load(this@MainActivity) }.getOrDefault(emptyList()))
+                    .associate { it.id to it.name }
+            } else emptyMap()
+            rowSecondOn = exitsOn && prefs.secondExitOn
+            if (rowSecondOn) {
+                rowStatusNow = System.currentTimeMillis()
+                rowLiveStatus = cachedAppAutoStatus?.takeIf { rowStatusNow - it.at in 0..(2 * dev.warpscout.core.tunnel.AppAuto.GAP_MS) }
+                rowTunnelState = runCatching { TunnelStatusBus.snapshot(this@MainActivity) }.getOrNull()
+            } else {
+                rowLiveStatus = null
+                rowTunnelState = null
+            }
             sheet.appsAllTrafficRow.visibility = View.GONE
             visibleApps = if (needsList) visibleList() else emptyList()
             appRowExitStatusViews.clear()
             adapter.notifyDataSetChanged()
             sheet.appsCount.text = countText()
-            refreshAutoSites()
+            if (includeAutoSites) refreshAutoSites()
         }
 
         pickExit = { pkg, rule, customUuid ->
@@ -11555,8 +11943,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
             popup.show()
         }
-        sheet.appsSearch.doAfterTextChanged { refresh() }
-        sheet.appsSystemCheck.setOnCheckedChangeListener { _, _ -> refresh() }
+        sheet.appsSearch.doAfterTextChanged {
+            searchPending?.let { sheet.appsSearch.removeCallbacks(it) }
+            val task = Runnable {
+                searchPending = null
+                if (!isDestroyed && sheet.root.isAttachedToWindow) refresh(includeAutoSites = false)
+            }
+            searchPending = task
+            sheet.appsSearch.postDelayed(task, 180L)
+        }
+        sheet.appsSystemCheck.setOnCheckedChangeListener { _, _ ->
+            searchPending?.let { sheet.appsSearch.removeCallbacks(it) }
+            searchPending = null
+            refresh(includeAutoSites = false)
+        }
         if (!embedded) {
             sheet.appsSearch.setOnFocusChangeListener { _, hasFocus ->
                 if (hasFocus) {
@@ -11690,10 +12090,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
 
         sheet.sheetRefreshListsBtn.setOnClickListener { refreshLists() }
         // Список скачался, пока окно открыто, — подсети и домены в «Сайтах» показываем свежими.
+        val onAppsUpdated: (List<AppEntry>) -> Unit = { updated ->
+            if (!isDestroyed && sheet.root.isAttachedToWindow) {
+                apps = updated
+                refresh(includeAutoSites = false)
+            }
+        }
         if (embedded) {
             embeddedAutoRefresh = { refreshAutoSites() }
+            embeddedAppsRefresh = onAppsUpdated
         } else {
             sheetAutoRefresh = { refreshAutoSites() }
+            sheetAppsRefresh = onAppsUpdated
         }
 
         sheet.appsCancel.setOnClickListener { onCancel?.invoke() }
@@ -11734,15 +12142,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             }
         }
 
-        refresh()
+        refresh(includeAutoSites = false)
         if (apps.isEmpty()) {
             Thread({
                 val loaded = loadAppsSync()
                 runOnUiThread {
-                    if (!::binding.isInitialized) return@runOnUiThread
+                    if (!::binding.isInitialized || isDestroyed) return@runOnUiThread
                     appEntries = loaded
                     apps = loaded
-                    runCatching { refresh() }
+                    if (sheet.root.isAttachedToWindow) runCatching { refresh(includeAutoSites = false) }
                 }
             }, "warpscout-apps-sheet").apply { isDaemon = true }.start()
         }
@@ -11769,6 +12177,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             .onFailure { t -> TunnelDebug.error("шторка «Туннелирование»: не раскрылась целиком — " + SafeMode.describe(t)) }
         dialog.setOnDismissListener {
             sheetAutoRefresh = null
+            sheetAppsRefresh = null
             appRowExitStatusViews.clear()
             refreshAppExitStatusViews()
             updateSimple()
@@ -12623,6 +13032,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
             b.layoutParams = b.layoutParams.apply { height = dp(62f) }
         }
         showPage(selectedTab)
+            operaUi.operaHead to R.drawable.ic_server,
     }
 
     /** Значки слева от заголовков разделов в «Настройках», «Обходе», «Подборе» и «Маршрутах» — в новом облике. */
@@ -12898,15 +13308,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val byLabel = compareBy<String> { labelOfPackage(it).lowercase() }
         val exits = prefs.appExitsActive()
         val second = exits.filterValues { it == AppExit.SECOND }.keys.sortedWith(byLabel)
+        val opera = exits.filterValues { it == AppExit.OPERA }.keys.sortedWith(byLabel)
         val selected = prefs.appsSelected
         val out = ArrayList<RouteScreen.Group>()
         val sites = " · " + sitesNote()
         if (second.isNotEmpty()) {
             out += RouteScreen.Group(RouteScreen.KIND_SECOND, appNames(second), getString(R.string.route_sub_second, ""), second)
         }
+        if (opera.isNotEmpty()) {
+            out += RouteScreen.Group(RouteScreen.KIND_SECOND, appNames(opera), getString(R.string.route_sub_opera, prefs.operaRegion), opera)
+        }
         when (prefs.appsMode) {
             Prefs.APPS_ONLY -> {
-                val warp = selected.filter { it !in second }.sortedWith(byLabel)
+                val warp = selected.filter { it !in second && it !in opera }.sortedWith(byLabel)
                 if (warp.isNotEmpty()) {
                     out += RouteScreen.Group(RouteScreen.KIND_WARP, appNames(warp), getString(R.string.route_sub_warp, sites), warp)
                 }
@@ -13035,6 +13449,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         const val GROUP_BYPASS_TG = "bypass_tg"
         const val GROUP_BYPASS_AUTO = "auto"
         const val GROUP_ROUTES_SECOND_EXIT = "routes_second_exit"
+        const val GROUP_ROUTES_OPERA = "routes_opera_exit"
 
         /** Что настраивается на вкладке «Туннелирование» и в шторке (с 1.10.31). */
         const val KIND_APPS = 0

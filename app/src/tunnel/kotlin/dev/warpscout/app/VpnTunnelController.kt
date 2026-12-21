@@ -271,6 +271,11 @@ class VpnTunnelController(private val context: Context) : TunnelController {
         WarpVpnService.resetLanProxyStats(context)
     }
 
+    override fun requestOperaCheck() {
+        runCatching { dev.warpscout.app.status.ServiceSettingsStore.syncFromPrefs(context) }
+        WarpVpnService.requestOperaCheck(context)
+    }
+
     // Причину отказа называет сервис, а живёт она в снимке его состояния: в процессе интерфейса
     // TunnelDebug.lastError почти всегда пуст, и вместо причины показывалось «нет ответа».
     override fun lastError(): String? = TunnelState.error ?: TunnelDebug.lastError

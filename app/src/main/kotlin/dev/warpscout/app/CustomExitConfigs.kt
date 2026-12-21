@@ -9,8 +9,14 @@ import java.util.UUID
 object CustomExitConfigs {
     private const val FILE_NAME = "custom-exits.txt"
     private const val SEPARATOR = "---"
+    private val SEPARATOR_RE = Regex("(?m)^${Regex.escape(SEPARATOR)}$")
     private val encoder = Base64.getUrlEncoder().withoutPadding()
     private val decoder = Base64.getUrlDecoder()
+    private val cacheLock = Any()
+    private var cachedEntries: List<Entry>? = null
+    private var cachedExists: Boolean = false
+    private var cachedStamp: Long = Long.MIN_VALUE
+    private var cachedSize: Long = -1L
 
     data class Entry(
         val id: String,
@@ -20,12 +26,35 @@ object CustomExitConfigs {
         val sub: String = "",
     )
 
+    /** Return the last loaded or saved entries without touching disk, or null before first load. */
+    fun cached(): List<Entry>? = synchronized(cacheLock) { cachedEntries }
+
     fun load(context: Context): List<Entry> {
-        val file = File(context.filesDir, FILE_NAME)
-        val raw = runCatching { if (file.isFile) file.readText() else "" }.getOrDefault("")
-        return raw.split(Regex("(?m)^${Regex.escape(SEPARATOR)}$"))
-            .mapNotNull(::parse)
-            .distinctBy { it.id }
+        val file = File(context.applicationContext.filesDir, FILE_NAME)
+        val exists = file.isFile
+        val stamp = if (exists) file.lastModified() else 0L
+        val size = if (exists) file.length() else 0L
+        synchronized(cacheLock) {
+            val hit = cachedEntries
+            if (hit != null && cachedExists == exists && cachedStamp == stamp && cachedSize == size) {
+                return hit
+            }
+        }
+        val parsed = if (!exists) {
+            emptyList()
+        } else {
+            val raw = runCatching { file.readText() }.getOrDefault("")
+            SEPARATOR_RE.split(raw)
+                .mapNotNull(::parse)
+                .distinctBy { it.id }
+        }
+        synchronized(cacheLock) {
+            cachedEntries = parsed
+            cachedExists = exists
+            cachedStamp = stamp
+            cachedSize = size
+        }
+        return parsed
     }
 
     /** Save a new profile unless the exact config is already present; return the stored entry. */
@@ -49,17 +78,25 @@ object CustomExitConfigs {
     }
 
     fun saveAll(context: Context, entries: List<Entry>) {
-        val text = entries.filter { it.id.isNotBlank() && it.config.isNotBlank() }
+        val normalized = entries.filter { it.id.isNotBlank() && it.config.isNotBlank() }
             .distinctBy { it.id }
-            .joinToString("\n$SEPARATOR\n", transform = ::render)
+        val text = normalized.joinToString("\n$SEPARATOR\n", transform = ::render)
+        val dir = context.applicationContext.filesDir
+        val target = File(dir, FILE_NAME)
         runCatching {
-            val target = File(context.filesDir, FILE_NAME)
-            val temporary = File(context.filesDir, "$FILE_NAME.tmp")
+            val temporary = File(dir, "$FILE_NAME.tmp")
             temporary.writeText(text)
             if (!temporary.renameTo(target)) {
                 target.writeText(text)
                 temporary.delete()
             }
+        }
+        val exists = target.isFile
+        synchronized(cacheLock) {
+            cachedEntries = normalized
+            cachedExists = exists
+            cachedStamp = if (exists) target.lastModified() else 0L
+            cachedSize = if (exists) target.length() else 0L
         }
     }
 

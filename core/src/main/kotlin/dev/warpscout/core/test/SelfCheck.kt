@@ -431,8 +431,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("бета: обход DPI в туннеле — YouTube и X напрямую с приёмом (1.10.49-beta3)") {
             DpiRelayChecks { name, ok, detail -> check(name, ok, detail) }.run()
         }
-        section("раздача в LAN / по Wi-Fi (SOCKS5 + HTTP/PAC, QR, маршруты без локальных подсетей)") {
+        section("прокси в LAN / по Wi-Fi (SOCKS5 + HTTP/PAC, QR, маршруты без локальных подсетей)") {
             LanProxyChecks { name, ok, detail -> check(name, ok, detail) }.run()
+        }
+        section("выход Opera VPN (1.10.51.2-opera-draft)") {
+            OperaChecks { name, ok, detail -> check(name, ok, detail) }.run()
         }
         section("бета: стратегии DPI как у ByeDPI — свои, фейк, Discord, план по группам сайтов (1.10.49-beta4)") {
             DpiStrategyChecks { name, ok, detail -> check(name, ok, detail) }.run()
@@ -997,6 +1000,47 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             ServiceSettings.fromJson(ServiceSettings(autoStartAfterManualStop = true).toJson())?.autoStartAfterManualStop, true)
         expect("автоподъём: старый снимок не включает запуск после ручной остановки",
             ServiceSettings.fromJson("{}")?.autoStartAfterManualStop, false)
+        run {
+            // Разбивка по приложениям (AppSplit) — чистая логика applyAppSplit: режимы, свои выходы,
+            // спутники и защита исключений без зависимости от состояния устройства.
+            val self = "dev.warpscout.app"
+            val split = dev.warpscout.core.state.AppSplit::plan
+            expect(
+                "исключения: режим «кроме выбранных» исключает выбранных",
+                split(ServiceSettings.APPS_EXCEPT, listOf("a.b", "c.d"), self, emptyList()).disallowed,
+                listOf("a.b", "c.d"),
+            )
+            expect(
+                "исключения: приложение со своим выходом остаётся в туннеле",
+                split(ServiceSettings.APPS_EXCEPT, listOf("a.b", "x.y"), self, listOf("x.y")).disallowed,
+                listOf("a.b"),
+            )
+            expect(
+                "исключения: само приложение не исключается",
+                split(ServiceSettings.APPS_EXCEPT, listOf(self, "a.b"), self, emptyList()).disallowed,
+                listOf("a.b"),
+            )
+            expect(
+                "исключения: пустой список — исключать нечего",
+                split(ServiceSettings.APPS_EXCEPT, emptyList(), self, emptyList()).disallowed,
+                emptyList<String>(),
+            )
+            expect(
+                "только выбранные: выбранные + со своими выходами + спутники + само приложение",
+                split(ServiceSettings.APPS_ONLY, listOf("a.b"), self, listOf("x.y"), listOf("g.app")).allowed,
+                listOf("a.b", "x.y", "g.app", self),
+            )
+            expect(
+                "только выбранные: пустой список — ограничений нет",
+                split(ServiceSettings.APPS_ONLY, emptyList(), self, emptyList()).allowed,
+                emptyList<String>(),
+            )
+            expect(
+                "все: ограничений нет",
+                split(ServiceSettings.APPS_ALL, listOf("a.b", "c.d"), self, listOf("x.y")),
+                dev.warpscout.core.state.AppSplit.Plan(emptyList(), emptyList()),
+            )
+        }
         // Свои выходы приложений (1.10.52.13): «pkg|c|uuid» в настройках → слоты активных выходов.
         run {
             val plan = dev.warpscout.core.tunnel.CustomExitPlan.of(

@@ -45,7 +45,14 @@ object AppExit {
      */
     const val ALL_PACKAGES = "*"
 
-    fun isCustom(rule: Int): Boolean = rule >= CUSTOM_BASE
+    /**
+     * Выход Opera VPN (1.10.51.2-opera-draft): отдельное правило в 4-битном диапазоне (`RULE_BITS = 4`).
+     * В хранилище пишется как «pkg|o» (отдельно от числовых правил и custom uuid). Всегда строгий:
+     * при неготовом или упавшем Opera пакеты придерживаются, а не сваливаются в WARP.
+     */
+    const val OPERA = 14
+
+    fun isCustom(rule: Int): Boolean = rule in CUSTOM_BASE until OPERA
 
     /** Слот своего выхода по правилу (0-based); рукав диспетчера — 2 + слот. */
     fun customSlot(rule: Int): Int = rule - CUSTOM_BASE
@@ -99,12 +106,38 @@ object AppExit {
         .toSortedMap()
         .map { (pkg, uuid) -> encodeCustom(pkg, uuid) }
 
+    // ---- Выход Opera VPN: «pkg|o» в том же строковом наборе (старые сборки пропускают).
+
+    fun encodeOpera(pkg: String): String = "$pkg|o"
+
+    fun decodeOpera(line: String): String? {
+        val pkg = line.substringBefore('|').trim()
+        val rest = line.substringAfter('|', "").trim()
+        if (pkg.isEmpty() || rest != "o") return null
+        return pkg
+    }
+
+    fun decodeAllOpera(lines: Collection<String>): Set<String> {
+        val out = LinkedHashSet<String>()
+        lines.forEach { line -> decodeOpera(line)?.let { out.add(it) } }
+        return out
+    }
+
+    fun encodeAllOpera(pkgs: Collection<String>): List<String> = pkgs
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .sorted()
+        .map { encodeOpera(it) }
+
     /**
      * Общий uid у нескольких пакетов: «второй выход» сильнее «WARP», «WARP» сильнее «Само».
      * Свои выходы между собой не сравнимы (maxOf взял бы больший слот) — для общего uid действует
      * первое встреченное своё правило; это редкая конфигурация, и журнал её покажет.
      */
     fun stronger(a: Int, b: Int): Int = when {
+        a == OPERA -> OPERA
+        b == OPERA -> OPERA
         isCustom(a) -> a
         isCustom(b) -> b
         else -> maxOf(a, b)
@@ -224,15 +257,18 @@ class AppExitTable(
      * профиль держит пакеты при обрыве, второй выход отпускает в WARP (как у обычных правил).
      */
     private val defaultRule: Int = AppExit.AUTO,
+    /** Рукав диспетчера для выхода Opera VPN (>= 2); −1 — Opera в этой сессии не поднят. */
+    private val operaLane: Int = -1,
 ) {
     private val rules: Map<Int, Int> = rules.filterValues {
-        it == AppExit.WARP || it == AppExit.SECOND || AppExit.isCustom(it)
+        it == AppExit.WARP || it == AppExit.SECOND || AppExit.isCustom(it) || (it == AppExit.OPERA && operaLane > 0)
     }
     private val anyWarp = this.rules.values.any { it == AppExit.WARP } ||
         defaultRule == AppExit.WARP || defaultRule == AppExit.SECOND || AppExit.isCustom(defaultRule)
     private val anySecond = this.rules.values.any { it == AppExit.SECOND } ||
         defaultRule == AppExit.WARP || defaultRule == AppExit.SECOND || AppExit.isCustom(defaultRule)
     private val anyCustom = this.rules.values.any { AppExit.isCustom(it) } || AppExit.isCustom(defaultRule)
+    private val anyOpera = this.rules.values.any { it == AppExit.OPERA } || defaultRule == AppExit.OPERA
 
     /**
      * Автоматический аварийный переход (см. AppAuto): uid → [AppExit.SECOND] или
@@ -300,6 +336,8 @@ class AppExitTable(
      */
     var lastStrictExit: String = "второй выход"
         private set
+
+    private var lastStrictUid: Int = -1
 
     /**
      * Во второй выход по правилу приложения: uid → [пакетов, байт] (с 1.10.44-beta1). Только то, что
@@ -383,6 +421,11 @@ class AppExitTable(
     var movedToCustom: Long = 0L
         private set
 
+    /** Пакетов, ушедших в выход Opera VPN по правилу приложения. */
+    @Volatile
+    var movedToOpera: Long = 0L
+        private set
+
     /**
      * Android не называет владельцев совсем: первые [FAIL_LIMIT] запросов подряд без ответа. Тогда
      * дальше не спрашиваем — каждый вопрос стоит вызова системы, а толку нет; в журнале — строка.
@@ -416,6 +459,7 @@ class AppExitTable(
                 laneOf(defaultRule)
             }
         }
+        lastStrictUid = -1
         // Без определения владельца адресное правило не должно случайно отправить не-браузерное
         // приложение во второй выход: безопасный запасной путь — основной WARP.
         if (disabled) return if (defaultLane >= 0) defaultLane else if (restrictAddressRouting && base == 1) 0 else base
@@ -424,8 +468,8 @@ class AppExitTable(
             lingerSecond = false
             lingerWarp = false
         }
-        val need = (base == 1 && (anyWarp || autoWarp || lingerWarp || restrictAddressRouting || anyCustom)) ||
-            (base == 0 && (anySecond || autoSecond || lingerSecond || anyCustom))
+        val need = (base == 1 && (anyWarp || autoWarp || lingerWarp || restrictAddressRouting || anyCustom || anyOpera)) ||
+            (base == 0 && (anySecond || autoSecond || lingerSecond || anyCustom || anyOpera))
         if (!need) return base
         if (len < 1 || len > p.size) return base
         return try {
@@ -497,6 +541,23 @@ class AppExitTable(
                     1
                 }
 
+                AppExit.OPERA -> {
+                    if (operaLane > 0) {
+                        movedToOpera++
+                        lastStrict = true
+                        lastStrictExit = "Opera VPN"
+                        lastStrictUid = uid
+                        if (uid >= 0) {
+                            val n = perUid.getOrPut(uid) { LongArray(2) }
+                            n[0]++
+                            n[1] += len.toLong()
+                        }
+                        operaLane
+                    } else {
+                        addressBase
+                    }
+                }
+
                 else -> {
                     // Свой выход (1.10.52.13): рукав = 2 + слот; всегда строгий — при лежащем
                     // профиле приложение ждёт, а не едет в WARP с чужим регионом.
@@ -504,6 +565,7 @@ class AppExitTable(
                         movedToCustom++
                         lastStrict = true
                         lastStrictExit = customNames.getOrNull(AppExit.customSlot(rule)) ?: "свой выход"
+                        lastStrictUid = uid
                         if (uid >= 0) {
                             val n = perUid.getOrPut(uid) { LongArray(2) }
                             n[0]++
@@ -556,6 +618,9 @@ class AppExitTable(
             val name = names[uid] ?: "uid $uid"
             log(
                 when {
+                    effective == AppExit.OPERA ->
+                        "выход по приложениям: $name — через «Opera VPN» (так выбрано, только TCP; " +
+                            "QUIC/UDP блокируются, DNS через WARP): при сбое пакеты придерживаются, в WARP не уходят"
                     AppExit.isCustom(effective) -> {
                         val exit = customNames.getOrNull(AppExit.customSlot(effective)) ?: "свой выход"
                         "выход по приложениям: $name — целиком через «$exit» (так выбрано): " +
@@ -574,8 +639,12 @@ class AppExitTable(
     /** Правило и uid в одном числе — так таблица соединений помнит и то и другое без лишних объектов. */
     private fun encode(uid: Int, rule: Int): Int = ((uid + 1) shl RULE_BITS) or (rule and RULE_MASK)
 
-    /** Названия приложений «только второй выход» — для строки журнала диспетчера. */
-    fun strictNames(): String = strict.mapNotNull { names[it] }.distinct().sorted().joinToString(", ").ifBlank { "TikTok" }
+    /** Названия приложений со строгим выходом — для строки журнала диспетчера. */
+    fun strictNames(): String {
+        val u = lastStrictUid
+        if (u >= 0) return names[u] ?: "uid $u"
+        return strict.mapNotNull { names[it] }.distinct().sorted().joinToString(", ").ifBlank { "TikTok" }
+    }
 
     /** Правило приложения, выбранное человеком ([AppExit.WARP] / [AppExit.SECOND]); нет — [AppExit.AUTO]. */
     fun manualRuleOf(uid: Int): Int = rules[uid] ?: AppExit.AUTO
@@ -626,6 +695,7 @@ class AppExitTable(
             "дольше всего ${maxLookupNanos / 1000} мкс; пакетов через второй выход по правилу $movedToSecond, " +
             "через WARP по правилу $movedToWarp" +
             (if (movedToCustom > 0) ", в свои выходы по правилу $movedToCustom" else "") +
+            (if (movedToOpera > 0) ", в Opera VPN по правилу $movedToOpera" else "") +
             (if (auto.isNotEmpty()) "; автовыбор: правил ${auto.size}" else "") +
             secondUsageText(false).let { if (it.isEmpty()) "" else "; в выходы по правилам (вверх): $it" } +
             if (disabled) " — выключено: Android не отвечает" else ""

@@ -824,7 +824,9 @@ class Prefs(private val context: Context) {
     var browserPackages: Set<String>
         get() = sp.getStringSet("browserPackages", emptySet()).orEmpty()
         set(v) {
-            sp.edit().putStringSet("browserPackages", v.toSet()).apply()
+            val next = v.toSet()
+            if (next == browserPackages) return
+            sp.edit().putStringSet("browserPackages", next).apply()
             pushToService()
         }
 
@@ -878,15 +880,29 @@ class Prefs(private val context: Context) {
      * числовые правила (свои строки должен передать [appExitsCustom]).
      */
     var appExits: Map<String, Int>
-        get() = dev.warpscout.core.tunnel.AppExit.decodeAll(sp.getStringSet("appExits", emptySet()).orEmpty())
+        get() {
+            val lines = sp.getStringSet("appExits", emptySet()).orEmpty()
+            val rules = dev.warpscout.core.tunnel.AppExit.decodeAll(lines).toMutableMap()
+            dev.warpscout.core.tunnel.AppExit.decodeAllOpera(lines).forEach { pkg ->
+                rules[pkg] = dev.warpscout.core.tunnel.AppExit.OPERA
+            }
+            return rules
+        }
         set(v) {
-            // Свои выходы сохраняем: сеттер вызывается из интерфейса при смене WARP/Второй выход —
-            // назначенные профили терять нельзя.
-            val custom = appExitsCustom
+            // Свои выходы сохраняем: сеттер вызывается из интерфейса при смене WARP/Второй выход/Opera —
+            // назначенные профили терять нельзя. Свою строку снимаем, если приложению теперь назначено
+            // другое правило (Opera/WARP/Второй) — иначе две строки спорят при чтении.
+            val custom = appExitsCustom.filterKeys {
+                v[it] != dev.warpscout.core.tunnel.AppExit.OPERA &&
+                    v[it] != dev.warpscout.core.tunnel.AppExit.WARP &&
+                    v[it] != dev.warpscout.core.tunnel.AppExit.SECOND
+            }
+            val opera = v.filterValues { it == dev.warpscout.core.tunnel.AppExit.OPERA }.keys
             sp.edit().putStringSet(
                 "appExits",
                 (dev.warpscout.core.tunnel.AppExit.encodeAll(v) +
-                    dev.warpscout.core.tunnel.AppExit.encodeAllCustom(custom)).toSet()
+                    dev.warpscout.core.tunnel.AppExit.encodeAllCustom(custom) +
+                    dev.warpscout.core.tunnel.AppExit.encodeAllOpera(opera)).toSet()
             ).apply()
             pushToService()
         }
@@ -896,11 +912,62 @@ class Prefs(private val context: Context) {
         get() = dev.warpscout.core.tunnel.AppExit.decodeAllCustom(sp.getStringSet("appExits", emptySet()).orEmpty())
         set(v) {
             val numeric = appExits
+            // Назначение приложения своему выходу снимает его строку Opera (и наоборот в сеттере appExits).
+            val opera = appExitsOpera.filter { it !in v }
             sp.edit().putStringSet(
                 "appExits",
                 (dev.warpscout.core.tunnel.AppExit.encodeAll(numeric) +
-                    dev.warpscout.core.tunnel.AppExit.encodeAllCustom(v)).toSet()
+                    dev.warpscout.core.tunnel.AppExit.encodeAllCustom(v) +
+                    dev.warpscout.core.tunnel.AppExit.encodeAllOpera(opera)).toSet()
             ).apply()
+            pushToService()
+        }
+
+    /** Пакеты приложений, назначенных на выход Opera VPN («pkg|o» в том же наборе). */
+    val appExitsOpera: Set<String>
+        get() = dev.warpscout.core.tunnel.AppExit.decodeAllOpera(sp.getStringSet("appExits", emptySet()).orEmpty())
+
+    /** Включён отдельный выход Opera VPN (в черновой сборке Opera включён по умолчанию; сеть не трогает, пока нет назначенных приложений). */
+    var operaEnabled: Boolean
+        get() = sp.getBoolean("operaEnabled", true)
+        set(v) {
+            sp.edit().putBoolean("operaEnabled", v).apply()
+            pushToService()
+        }
+
+    /** Регион выхода Opera VPN: EU / AM / AS. */
+    var operaRegion: String
+        get() = dev.warpscout.core.opera.OperaApi.normalizeRegion(sp.getString("operaRegion", "EU"))
+        set(v) {
+            sp.edit().putString("operaRegion", dev.warpscout.core.opera.OperaApi.normalizeRegion(v)).apply()
+            pushToService()
+        }
+
+    /** Подключаться к API и прокси Opera через WARP (true) или напрямую через protect() (false). */
+    var operaViaWarp: Boolean
+        get() = sp.getBoolean("operaViaWarp", true)
+        set(v) {
+            sp.edit().putBoolean("operaViaWarp", v).apply()
+            pushToService()
+        }
+
+    /** Необязательный внешний SNI для прямого подключения к прокси Opera (пусто = автоподбор). */
+    var operaFakeSni: String
+        get() = sp.getString("operaFakeSni", "").orEmpty().trim()
+        set(v) {
+            val clean = v.trim()
+            if (clean == operaFakeSni) return
+            sp.edit().putString("operaFakeSni", clean).apply()
+            pushToService()
+        }
+
+    /** Необязательный внешний прокси (`socks5://...` или `http://...`) для прямого подключения к Opera. */
+    var operaUpstreamProxy: String
+        get() = sp.getString("operaUpstreamProxy", "").orEmpty().trim()
+        set(v) {
+            val clean = v.trim()
+            if (clean == operaUpstreamProxy) return
+            sp.edit().putString("operaUpstreamProxy", clean).apply()
             pushToService()
         }
 
@@ -1010,16 +1077,23 @@ class Prefs(private val context: Context) {
     }
 
     /**
-     * Правила, которые действуют сейчас: второй выход включён и Android 10+ (раньше система не
+     * Правила, которые действуют сейчас: второй выход/Opera включены и Android 10+ (раньше система не
      * говорит VPN, чьё соединение). Выключили второй выход — правила хранятся, но не действуют: иначе
-     * приложение со «Вторым выходом» шло бы через туннель, а кнопки в его строке не видно.
+     * приложение со «Вторым выходом» шло бы через туннель, а кнопки в его строке не видно. Правила
+     * Opera действуют только при включённом Opera-выходе.
      */
     fun appExitsActive(): Map<String, Int> =
-        if (secondExitOn && android.os.Build.VERSION.SDK_INT >= 29) appExits else emptyMap()
+        if (secondExitOn && android.os.Build.VERSION.SDK_INT >= 29) {
+            appExits.filterValues { it != dev.warpscout.core.tunnel.AppExit.OPERA || operaEnabled }
+        } else emptyMap()
 
     /** Приложения с выходом «Второй выход» — целиком через второй выход. */
     fun secondExitApps(): Set<String> =
         appExitsActive().filterValues { it == dev.warpscout.core.tunnel.AppExit.SECOND }.keys
+
+    /** Приложения с выходом «Opera VPN» (только при включённом Opera и Android 10+). */
+    fun operaExitApps(): Set<String> =
+        if (operaEnabled && android.os.Build.VERSION.SDK_INT >= 29) appExitsOpera else emptySet()
 
     /**
      * Отмеченные BLOCK-списки. С 1.10.51-beta4-10 пустой выбор — это именно «ничего», а не повод
@@ -1496,7 +1570,7 @@ class Prefs(private val context: Context) {
      * Чьи сети нужны маршрутам: выбранные приложения в режиме «только выбранные» и (с 1.10.39)
      * приложения с выходом «Второй выход» в любом режиме — они идут через туннель целиком.
      */
-    fun appsForNets(): Set<String> = (if (appsMode == APPS_ONLY) appsSelected else emptySet()) + secondExitApps()
+    fun appsForNets(): Set<String> = (if (appsMode == APPS_ONLY) appsSelected else emptySet()) + secondExitApps() + operaExitApps()
 
     /** Списки сервисов этих приложений. */
     fun appNetsLists(): List<String> = dev.warpscout.core.lists.AppServices.listsFor(appsForNets())
@@ -1557,11 +1631,25 @@ class Prefs(private val context: Context) {
      * но соединения к серверам в российских сетях — кешам CDN у операторов, которые подсказывает DNS через
      * московскую площадку WARP, — шли мимо туннеля, с российского адреса оператора.
      */
+    /**
+     * Полный захват в режиме «только выбранные», когда есть приложения на «Opera VPN»: чтобы их
+     * адреса не из списков не утекали мимо tun и попали в диспетчер Opera.
+     */
+    fun operaWholeActive(): Boolean {
+        if (appsMode != APPS_ONLY || !operaEnabled || android.os.Build.VERSION.SDK_INT < 29) return false
+        if (operaExitApps().isEmpty()) return false
+        val browser = runCatching { browserSitesWanted() }.getOrDefault(false)
+        return routesMode == 1 || routesMode == 2 || routesMode == 3 || browser
+    }
+
     fun secondWholeActive(): Boolean {
         if (appsMode != APPS_ONLY || !secondExitOn || android.os.Build.VERSION.SDK_INT < 29) return false
         val autoCandidate = appsSelected.any { pkg ->
             val rule = appExits[pkg]
-            if (rule == dev.warpscout.core.tunnel.AppExit.WARP || rule == dev.warpscout.core.tunnel.AppExit.SECOND) {
+            if (rule == dev.warpscout.core.tunnel.AppExit.WARP ||
+                rule == dev.warpscout.core.tunnel.AppExit.SECOND ||
+                rule == dev.warpscout.core.tunnel.AppExit.OPERA
+            ) {
                 false
             } else {
                 val service = dev.warpscout.core.lists.AppServices.serviceOf(pkg)?.title
@@ -1634,7 +1722,9 @@ class Prefs(private val context: Context) {
         // после чего сервис отправит его напрямую во второй WireGuard data plane.
         if (primaryProton && ProtonFree.isProton(secondProtonConf)) return "0.0.0.0/0, ::/0"
         // Полный захват выбранных приложений включается автоматически, когда нужен для второго выхода.
-        if (runCatching { secondWholeActive() }.getOrDefault(false)) return onlyUsable("0.0.0.0/0, ::/0")
+        if (runCatching { secondWholeActive() }.getOrDefault(false) ||
+            runCatching { operaWholeActive() }.getOrDefault(false)
+        ) return onlyUsable("0.0.0.0/0, ::/0")
         val parts = routeParts()
         return onlyUsable(parts.all())
     }
@@ -1724,6 +1814,10 @@ class Prefs(private val context: Context) {
                 "${secondWholeTitles()} — они идут целиком; у остальных выбранных $rest идут через WARP, " +
                 "а не мимо туннеля"
         }
+        if (runCatching { operaWholeActive() }.getOrDefault(false)) {
+            return "весь трафик выбранных приложений вместо «${routesModeName()}»: назначен выход Opera VPN " +
+                "(${operaExitApps().size} прил.) — они целиком попадают в туннель (без утечки мимо)"
+        }
         val parts = routeParts()
         val split = dev.warpscout.core.config.SplitRoutes
         val name = routesModeName()
@@ -1790,7 +1884,12 @@ class Prefs(private val context: Context) {
         if (pushing) return
         pushing = true
         try {
-            dev.warpscout.app.status.ServiceSettingsStore.write(context, serviceSettings())
+            val snapshot = serviceSettings()
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                dev.warpscout.app.status.ServiceSettingsStore.writeAsync(context, snapshot)
+            } else {
+                dev.warpscout.app.status.ServiceSettingsStore.write(context, snapshot)
+            }
         } finally {
             pushing = false
         }
@@ -1883,6 +1982,12 @@ class Prefs(private val context: Context) {
                 LANG_EN -> "en"
                 else -> ""
             },
+            operaEnabled = operaEnabled && !primaryProtonNow,
+            operaRegion = operaRegion,
+            operaViaWarp = operaViaWarp,
+            operaApps = if (primaryProtonNow || !operaEnabled) emptyList() else appExitsOpera.sorted(),
+            operaFakeSni = operaFakeSni,
+            operaUpstreamProxy = operaUpstreamProxy,
             lanProxyEnabled = lanProxyEnabled,
             lanProxySocksPort = lanProxySocksPort,
             lanProxyHttpPort = lanProxyHttpPort,

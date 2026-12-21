@@ -1457,6 +1457,12 @@
 
                 <View style="@style/SettingsGroupDivider" />
 
+                <!-- 5. Отдельный выход Opera VPN (вынесен в layout_opera_section.xml из-за лимита 255 параметров ViewBinding). -->
+                <include
+                    layout="@layout/layout_opera_section"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content" />
+
                 <TextView
                     android:id="@+id/textRoutesState"
                     android:layout_width="match_parent"

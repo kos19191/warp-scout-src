@@ -1005,10 +1005,13 @@
     <string name="app_exit_auto">Auto</string>
     <string name="app_exit_warp">WARP</string>
     <string name="app_exit_second">Second exit</string>
+    <string name="app_exit_opera">Opera VPN</string>
     <string name="app_exit_menu_auto">Auto</string>
     <string name="app_exit_menu_auto_tg">Auto</string>
     <string name="app_exit_menu_warp">WARP</string>
     <string name="app_exit_menu_second">Second exit</string>
+    <string name="app_exit_menu_opera">Opera VPN (%1$s)</string>
+    <string name="app_exit_menu_opera_off">Opera VPN (off)</string>
     <!-- 1.10.52.13: app entirely via a "My configs" profile -->
     <string name="app_exit_custom_missing">Custom exit (profile deleted)</string>
     <string name="app_exit_custom_limit">At most %1$d custom exits are active. This profile is already assigned to other apps — you can add it here too; a new active one appears once a slot frees up.</string>
@@ -1494,4 +1497,28 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
     <string name="lan_ago_min">%1$dm ago</string>
     <string name="lan_ago_hr">%1$dh ago</string>
     <string name="lan_share_footer_hint">Both devices must be on the same Wi-Fi network or connected to your hotspot. TCP only (no UDP/QUIC). Standard Wi-Fi QR codes on Android cannot carry proxy settings — configure the proxy manually, via PAC, or scan a QR code above. Client counters live in RAM only and clear when the tunnel stops.</string>
+    <string name="group_opera_title">Opera VPN</string>
+    <string name="group_opera_summary">Separate per-app exit · TCP only · Android 10+</string>
+    <string name="opera_enable">Enable Opera VPN exit</string>
+    <string name="opera_region_label">Opera VPN region</string>
+    <string name="opera_region_eu">Europe (EU)</string>
+    <string name="opera_region_am">Americas (AM)</string>
+    <string name="opera_region_as">Asia (AS)</string>
+    <string name="opera_via_warp">Connect to Opera through WARP (ISP sees only WARP; turn off to connect directly)</string>
+    <string name="opera_fake_sni_hint">Custom SNI (optional, e.g. max.ru; blank = auto)</string>
+    <string name="opera_proxy_hint">Upstream proxy (socks5://… or http://…, blank = direct)</string>
+    <string name="btn_opera_check">Check Opera</string>
+    <string name="opera_state_off">Off. Assigned apps follow the default rule.</string>
+    <string name="opera_state_unsupported">Per-app exit selection requires Android 10 or newer.</string>
+    <string name="opera_state_idle">No apps assigned · Opera is not contacted. Pick \"Opera VPN\" in the app list above or in Tunneling.</string>
+    <string name="opera_state_waiting_tunnel">Assigned apps: %1$d · starts when the tunnel connects (region %2$s, %3$s).</string>
+    <string name="opera_state_starting">Connecting Opera VPN (%1$s, %2$s)… Assigned app traffic is held.</string>
+    <string name="opera_state_up">Working · %1$s (%2$s)</string>
+    <string name="opera_state_failed">Failed: %1$s. Assigned app traffic is held (no fallback to WARP).</string>
+    <string name="opera_state_check_failed_live">Check failed: %1$s. Live exit (%2$s) is still running.</string>
+    <string name="opera_via_label_warp">via WARP</string>
+    <string name="opera_via_label_direct">direct</string>
+    <string name="opera_hint">TCP only: QUIC (UDP 443) is rejected, other UDP is dropped, DNS stays on WARP. If Opera is down, assigned apps never fall back to WARP. Pick \"Opera VPN\" next to an app in Tunneling.</string>
+    <string name="dirty_opera">Opera VPN exit</string>
+    <string name="route_sub_opera">via Opera VPN (%1$s, TCP only)</string>
 </resources>

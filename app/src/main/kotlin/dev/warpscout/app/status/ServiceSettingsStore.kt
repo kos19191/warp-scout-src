@@ -20,24 +20,45 @@ object ServiceSettingsStore {
     private const val TAG = "WarpScout/settings"
 
     private @Volatile var lastWritten: String? = null
+    private val writeLock = Any()
+    private val writeSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private var lastAppliedSeq = 0L
+    private val writeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "warpscout-settings-io").apply { isDaemon = true }
+    }
 
     fun file(context: Context): File = File(context.applicationContext.filesDir, FILE)
 
     /** Записать снимок настроек (только из процесса интерфейса). */
     fun write(context: Context, settings: ServiceSettings) {
-        val json = settings.toJson()
-        if (json == lastWritten) return
-        val target = file(context)
-        runCatching {
-            target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, target.name + ".tmp")
-            tmp.writeText(json)
-            if (!tmp.renameTo(target)) {
-                target.delete()
-                if (!tmp.renameTo(target)) tmp.copyTo(target, overwrite = true)
-            }
-            lastWritten = json
-        }.onFailure { Log.w(TAG, "настройки сервиса не записаны: ${it.message}") }
+        writeAt(context.applicationContext, settings, writeSeq.incrementAndGet())
+    }
+
+    /** Записать снимок настроек в фоне без блокировки главного потока, сохраняя порядок вызовов. */
+    fun writeAsync(context: Context, settings: ServiceSettings) {
+        val app = context.applicationContext
+        val seq = writeSeq.incrementAndGet()
+        writeExecutor.execute { writeAt(app, settings, seq) }
+    }
+
+    private fun writeAt(app: Context, settings: ServiceSettings, seq: Long) {
+        synchronized(writeLock) {
+            if (seq < lastAppliedSeq) return
+            lastAppliedSeq = seq
+            val json = settings.toJson()
+            if (json == lastWritten) return
+            val target = file(app)
+            runCatching {
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, target.name + ".tmp")
+                tmp.writeText(json)
+                if (!tmp.renameTo(target)) {
+                    target.delete()
+                    if (!tmp.renameTo(target)) tmp.copyTo(target, overwrite = true)
+                }
+                lastWritten = json
+            }.onFailure { Log.w(TAG, "настройки сервиса не записаны: ${it.message}") }
+        }
     }
 
     /** Прочитать снимок (сервис читает его заново на каждой попытке подъёма). */

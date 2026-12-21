@@ -181,6 +181,29 @@ object TunnelState {
             publishNow(urgent = false)
         }
 
+    /** Состояние выхода Opera VPN (`TunnelStatus.OPERA_*`). */
+    @Volatile
+    var opera: Int = TunnelStatus.OPERA_OFF
+        private set
+    @Volatile
+    var operaPeer: String = ""
+        private set
+    @Volatile
+    var operaError: String = ""
+        private set
+    @Volatile
+    var operaCheckAt: Long = 0L
+        private set
+
+    fun setOpera(state: Int, peer: String = "", error: String = "", at: Long = System.currentTimeMillis()) {
+        if (opera == state && operaPeer == peer && operaError == error && at == operaCheckAt) return
+        opera = state
+        operaPeer = peer
+        operaError = error
+        operaCheckAt = at
+        publishNow(urgent = true)
+    }
+
     /**
      * Итог проверки связи через туннель (см. `TunnelStatus.linkWeb` и соседние поля). Пишется
      * одним вызовом [setLink], чтобы снимок не ушёл с половиной полей от прошлой проверки.
@@ -368,6 +391,10 @@ object TunnelState {
         dataCheckAt = dataCheckAt,
         second = second,
         secondPeer = secondPeer,
+        opera = opera,
+        operaPeer = operaPeer,
+        operaError = operaError,
+        operaCheckAt = operaCheckAt,
         tgMedia = tgMedia,
         tgMediaKbps = tgMediaKbps,
         tgMediaAt = tgMediaAt,
@@ -410,6 +437,7 @@ object TunnelState {
             dataCheckAt = snapshot.dataCheckAt
             second = snapshot.second
             secondPeer = snapshot.secondPeer
+            setOpera(snapshot.opera, snapshot.operaPeer, snapshot.operaError, snapshot.operaCheckAt)
             setTgMedia(snapshot.tgMediaAt, snapshot.tgMedia, snapshot.tgMediaKbps)
             tgSecond = snapshot.tgSecond
             setTgAsk(snapshot.tgAskAt, snapshot.tgAsk)

@@ -97,6 +97,9 @@ object Updater {
     data class Direct(val uri: Uri, val name: String, val size: Long, val verified: Boolean?)
 
     fun check(currentVersion: String, buildRev: String): Check {
+        // Изолированная черновая сборка Opera ставится рядом (свой applicationId) и не должна
+        // предлагать скачивать основной публичный релиз поверх/дублём.
+        if (currentVersion.contains("-opera-draft")) return Check.Latest(currentVersion)
         // Бета (с 1.10.44-beta1) — отдельное приложение: ей предлагаются только беты, обычные версии — нет.
         if (BuildConfig.BETA) return checkBeta(currentVersion, buildRev)
         val viaApi = runCatching { latestFromApi() }

@@ -132,6 +132,14 @@ data class TunnelStatus(
      * автопоиск Proton Free): «NL-FREE#12». Пусто — свой сервер из конфига.
      */
     val secondPeer: String = "",
+    /** Выход Opera VPN в этой сессии: [OPERA_OFF], [OPERA_STARTING], [OPERA_UP], [OPERA_FAILED]. */
+    val opera: Int = OPERA_OFF,
+    /** Краткая подпись активного выхода Opera (регион / страна / задержка; без секретов). */
+    val operaPeer: String = "",
+    /** Короткая причина ошибки Opera при [OPERA_FAILED] (без секретов). */
+    val operaError: String = "",
+    /** Время последнего обновления/проверки состояния Opera (0 — не проверяли). */
+    val operaCheckAt: Long = 0L,
     /**
      * Проверка медиа Telegram (с 1.10.34, см. TelegramMedia): небольшая загрузка с серверов Telegram
      * с отметками времени — видно, идут ли данные ровно, а не только открывается ли соединение.
@@ -197,6 +205,10 @@ data class TunnelStatus(
         "dataCheckAt" to JsonVal.num(dataCheckAt),
         "second" to JsonVal.num(second),
         "secondPeer" to JsonVal.str(secondPeer),
+        "opera" to JsonVal.num(opera),
+        "operaPeer" to JsonVal.str(operaPeer),
+        "operaError" to JsonVal.str(operaError),
+        "operaCheckAt" to JsonVal.num(operaCheckAt),
         "tgMedia" to JsonVal.num(tgMedia),
         "tgMediaKbps" to JsonVal.num(tgMediaKbps),
         "tgMediaAt" to JsonVal.num(tgMediaAt),
@@ -267,6 +279,15 @@ data class TunnelStatus(
         /** Второй выход в этой сессии не включён (или туннеля нет). */
         const val SECOND_OFF = 0
 
+        /** Выход Opera VPN выключен или нет назначенных приложений. */
+        const val OPERA_OFF = 0
+        /** Opera VPN подключается (ждёт WARP / API / проверку прокси). */
+        const val OPERA_STARTING = 1
+        /** Opera VPN прошёл проверку CONNECT и принимает TCP-трафик. */
+        const val OPERA_UP = 2
+        /** Opera VPN не поднялся: трафик назначенных приложений придерживается (fail-closed). */
+        const val OPERA_FAILED = 3
+
         /** Второй выход поднимается (ждёт основной туннель или рукопожатие своего сервера). */
         const val SECOND_STARTING = 1
 
@@ -316,6 +337,10 @@ data class TunnelStatus(
                 dataCheckAt = obj.lng("dataCheckAt"),
                 second = obj.lng("second").toInt(),
                 secondPeer = obj.str("secondPeer").orEmpty(),
+                opera = obj.lng("opera").toInt(),
+                operaPeer = obj.str("operaPeer").orEmpty(),
+                operaError = obj.str("operaError").orEmpty(),
+                operaCheckAt = obj.lng("operaCheckAt"),
                 // Нет полей (снимок от прежней версии) — медиа не проверяли, Telegram через WARP.
                 tgMedia = obj.lng("tgMedia").toInt(),
                 tgMediaKbps = if (obj.fields.containsKey("tgMediaKbps")) obj.lng("tgMediaKbps").toInt() else -1,
@@ -510,6 +535,18 @@ data class ServiceSettings(
     val lanTunnelSites: String = "",
     /** Ручной список сайтов второго выхода. */
     val lanSecondDomains: String = "",
+    /** Включён отдельный выход Opera VPN для выбранных приложений. */
+    val operaEnabled: Boolean = false,
+    /** Регион выхода Opera VPN: EU / AM / AS. */
+    val operaRegion: String = "EU",
+    /** Подключаться к API и прокси Opera через WARP (true) или напрямую через protect() (false). */
+    val operaViaWarp: Boolean = true,
+    /** Пакеты приложений, назначенных на выход Opera VPN (отсортированы). */
+    val operaApps: List<String> = emptyList(),
+    /** Необязательный внешний SNI для прямого подключения к прокси Opera (пусто = автоподбор). */
+    val operaFakeSni: String = "",
+    /** Необязательный внешний прокси (`socks5://...` или `http://...`) для прямого подключения к Opera. */
+    val operaUpstreamProxy: String = "",
 ) {
 
 
@@ -594,6 +631,12 @@ data class ServiceSettings(
         "lanSecondIds" to JsonVal.arr(lanSecondIds.map { JsonVal.str(it) }),
         "lanTunnelSites" to JsonVal.str(lanTunnelSites),
         "lanSecondDomains" to JsonVal.str(lanSecondDomains),
+        "operaEnabled" to JsonVal.bool(operaEnabled),
+        "operaRegion" to JsonVal.str(operaRegion),
+        "operaViaWarp" to JsonVal.bool(operaViaWarp),
+        "operaApps" to JsonVal.arr(operaApps.map { JsonVal.str(it) }),
+        "operaFakeSni" to JsonVal.str(operaFakeSni),
+        "operaUpstreamProxy" to JsonVal.str(operaUpstreamProxy),
     ).render()
 
     companion object {
@@ -686,6 +729,12 @@ data class ServiceSettings(
                 lanSecondIds = strings(obj, "lanSecondIds"),
                 lanTunnelSites = obj.str("lanTunnelSites").orEmpty(),
                 lanSecondDomains = obj.str("lanSecondDomains").orEmpty(),
+                operaEnabled = obj.bool("operaEnabled") ?: false,
+                operaRegion = dev.warpscout.core.opera.OperaApi.normalizeRegion(obj.str("operaRegion")),
+                operaViaWarp = obj.bool("operaViaWarp") ?: true,
+                operaApps = strings(obj, "operaApps"),
+                operaFakeSni = obj.str("operaFakeSni")?.trim().orEmpty(),
+                operaUpstreamProxy = obj.str("operaUpstreamProxy")?.trim().orEmpty(),
             )
         }
     }

@@ -133,6 +133,9 @@ interface TunnelController {
 
     /** Сбросить счётчики подключённых устройств LAN-прокси в оперативной памяти. */
     fun resetLanProxyStats() {}
+
+    /** Проверить подключение к выходу Opera VPN (через WARP или напрямую по текущей настройке). */
+    fun requestOperaCheck() {}
 }
 
 class UnsupportedTunnelController : TunnelController {

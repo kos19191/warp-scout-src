@@ -534,6 +534,45 @@ class WarpVpnService : VpnService() {
     private val customWorkers = HashMap<Int, Thread>()
     private val customInner = HashMap<Int, InnerUdpChannel>()
 
+    /** Выход Opera VPN этой сессии (1.10.51.2-opera-draft): под замком [life]. */
+    private var operaRelay: dev.warpscout.core.opera.OperaTcpRelay? = null
+    private var operaWorker: Thread? = null
+    private val operaWake = Object()
+    private val operaCheckGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val operaControlSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    private val operaSessions = java.util.concurrent.ConcurrentHashMap<String, dev.warpscout.core.opera.OperaSession>()
+    @Volatile
+    private var operaForeignSession: dev.warpscout.core.opera.OperaSession? = null
+    private val operaCachedApiIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val operaCacheLoaded = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val operaCacheLock = Any()
+    private val operaPrewarmStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val operaPrewarmCooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val opera502ByLogin = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Long>>()
+    private val operaLiveReady = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var operaLiveRegion: String = ""
+    @Volatile
+    private var operaLiveViaWarp: Boolean = true
+    @Volatile
+    private var operaLivePeerLabel: String = ""
+    @Volatile
+    private var operaDirectApiTrickId: String? = null
+    @Volatile
+    private var operaDirectProxyProfileId: String? = null
+    private val operaDirectApiByNet = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val operaDirectProxyByNet = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile
+    private var operaWarpApiTrickId: String? = null
+    @Volatile
+    private var operaWarpProfileId: String? = null
+    @Volatile
+    private var operaWarpSecondSite: String = ""
+    @Volatile
+    private var operaFullTunnel: Boolean = true
+    @Volatile
+    private var operaRoutesCache: ExitRouter? = null
+
     /**
      * Диспетчер со вторым выходом. С 1.10.49-beta3 диспетчер бывает и с одним выходом — ради обхода DPI
      * (см. dpiSetup); всё, что про второй выход (Telegram, автовыбор, адреса), смотрит только сюда.
@@ -885,6 +924,10 @@ class WarpVpnService : VpnService() {
         }
         if (intent?.action == ACTION_LAN_PROXY_RESET) {
             handleLanProxyReset(startId)
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_OPERA_CHECK) {
+            handleOperaCheck(startId)
             return START_NOT_STICKY
         }
         // Ответ на вопрос про Telegram (с 1.10.36): кнопка уведомления или окно на экране. Приходит
@@ -1330,6 +1373,14 @@ class WarpVpnService : VpnService() {
                 "свои выходы приложений: ${customExits.joinToString(", ") { "«${it.name}»" }} — поднимаю вместе с туннелем"
             )
         }
+        val operaApps: List<String> = if (primaryProton || quietSession) emptyList()
+        else operaAppsNow(settingsNow)
+        if (operaApps.isNotEmpty()) {
+            val viaLabel = if (settingsNow.operaViaWarp) "через WARP" else "напрямую"
+            TunnelDebug.stage(
+                "Opera VPN: назначено ${operaApps.size} прил. (регион ${settingsNow.operaRegion}, $viaLabel; только TCP, строгий режим без возврата в WARP)"
+            )
+        }
         tgFixed = telegramFixed(exitRules)
         val tgWanted = when (tgFixed) {
             AppExit.SECOND -> secondCfg != null && !quietSession
@@ -1348,6 +1399,7 @@ class WarpVpnService : VpnService() {
         TunnelState.tgSecond = tgViaSecond
         appAutoUidRules = emptyMap()
         siteSaid = ""
+        operaWarpSecondSite = ""
         tgFarSaid = false
         // Говорим и про выключенный второй выход: иначе «две цепочки рукопожатий в журнале»
         // невозможно объяснить, не заглядывая в настройки.
@@ -1361,6 +1413,27 @@ class WarpVpnService : VpnService() {
         }
 
         val builder = builderFor(cfg)
+        val operaExtraCidrs = if (operaApps.isNotEmpty() && settingsNow.operaViaWarp && !isFullTunnel(cfg) && !primaryProton) {
+            loadCachedOperaCidrs()
+        } else {
+            emptyList()
+        }
+        operaFullTunnel = isFullTunnel(cfg)
+        operaRoutesCache = if (operaFullTunnel) null else runCatching {
+            ExitRouter.of(SplitRoutes.prefixesOf(cfg.allowedIps) + operaExtraCidrs)
+        }.getOrNull()
+        if (operaApps.isNotEmpty() && settingsNow.operaViaWarp && !isFullTunnel(cfg) && !primaryProton) {
+            operaExtraCidrs.forEach { cidr ->
+                val host = cidr.substringBefore('/').trim()
+                val bits = cidr.substringAfter('/', "").trim().toIntOrNull()
+                if (host.isNotEmpty() && bits != null) runCatching { builder.addRoute(host, bits) }
+            }
+            TunnelDebug.stage(
+                "Opera VPN: включены частичные маршруты — для полной работы через WARP выберите " +
+                    "«Весь трафик» или «Только выбранные приложения»" +
+                    (if (operaExtraCidrs.isNotEmpty()) " (добавлено ${operaExtraCidrs.size} сохранённых адресов Opera)" else "")
+            )
+        }
         if (multiExit && !isFullTunnel(cfg) && !primaryProton) {
             // В split-режиме подсети второго выхода должны попадать в tun, иначе они уйдут мимо.
             // При «весь трафик» они и так в tun: тысячи лишних маршрутов не добавляем (с 1.10.31
@@ -1444,15 +1517,26 @@ class WarpVpnService : VpnService() {
         // Обход DPI в туннеле (с 1.10.49-beta3): YouTube, X и (с beta4) Discord напрямую с приёмом, если
         // «Проверить DPI» на этой сети нашла, что приём помогает, или человек выбрал стратегию сам. Ему нужен диспетчер tun — и без второго выхода (с одним
         // выходом). Обходить нечего — ровно прежний путь.
-        val dpiOn = if (quietSession || primaryProton) null else runCatching { dpiSetup(exitRules) }
+        val dpiOn = if (quietSession || primaryProton) null else runCatching { dpiSetup(exitRules, operaApps.toSet()) }
             .onFailure { TunnelDebug.problem("обход DPI: не включился (${it.javaClass.simpleName}: ${it.message?.take(80)})") }
             .getOrNull()
+        val operaLane: PacketQueueIn? = if (operaApps.isNotEmpty() && !primaryProton && !quietSession) {
+            PacketQueueIn("Opera VPN").apply { paused = true }
+        } else {
+            null
+        }
+        var operaLaneIndex = -1
         val lanes = when {
             // Очереди своих выходов — за вторым (рукав = 2 + слот, см. AppExit.customSlot).
-            secondReady || customExits.isNotEmpty() -> buildList {
+            // Очередь Opera VPN — после своих выходов, стартует на паузе (fail-closed до проверки CONNECT).
+            secondReady || customExits.isNotEmpty() || operaLane != null -> buildList {
                 add(PacketQueueIn("основной"))
                 add(if (secondReady) PacketQueueIn("второй") else PacketQueueIn("второго нет").apply { paused = true })
                 customExits.sortedBy { it.slot }.forEach { add(it.lane) }
+                if (operaLane != null) {
+                    operaLaneIndex = size
+                    add(operaLane)
+                }
             }
             primaryProton -> listOf(
                 PacketQueueIn("основной"),
@@ -1544,9 +1628,10 @@ class WarpVpnService : VpnService() {
         }
         if (splitter != null) {
             splitter.secondFailClosed = primaryProton
-            if ((secondReady || customExits.isNotEmpty()) && !primaryProton) {
+            if ((secondReady || customExits.isNotEmpty() || operaLaneIndex > 0) && !primaryProton) {
                 // Выход по приложениям (с 1.10.39): правило приложения перекрывает решение по адресу.
                 // Свои выходы (с 1.10.52.13): пакет → слот активного профиля (рукав = 2 + слот).
+                // Opera VPN (1.10.51.2-opera-draft): отдельный строгий рукав [operaLaneIndex].
                 val customRules = HashMap<String, Int>()
                 val customNames = ArrayList<String>()
                 customExits.sortedBy { it.slot }.forEach { exit ->
@@ -1558,8 +1643,14 @@ class WarpVpnService : VpnService() {
                     assigned.forEach { (pkg, uuid) -> if (uuid == exit.id) customRules[pkg] = exit.slot }
                 }
                 splitter.appExits = runCatching {
-                    buildAppExits(exitRules, auto = !quietSession && serviceSettings().appAuto,
-                        customRules = customRules, customNames = customNames)
+                    buildAppExits(
+                        exitRules,
+                        auto = !quietSession && secondReady && serviceSettings().appAuto,
+                        customRules = customRules,
+                        customNames = customNames,
+                        operaApps = operaApps,
+                        operaLane = operaLaneIndex,
+                    )
                 }
                     .onFailure { TunnelDebug.stage("выход по приложениям: не включился (${it.javaClass.simpleName}) — у всех «Само»") }
                     .getOrNull()
@@ -2092,6 +2183,41 @@ class WarpVpnService : VpnService() {
                 }
             }
             if (!ownsCustom) customExits.forEach { runCatching { it.lane.close() } }
+        }
+
+        // Отдельный выход Opera VPN (1.10.51.2-opera-draft): стартует только если есть назначенные
+        // приложения; пока CONNECT-проверка не прошла, очередь [operaLane] стоит на паузе (fail-closed).
+        if (operaLane != null && splitter != null) {
+            val fullTun = isFullTunnel(cfg)
+            val operaRoutes = if (fullTun) null else runCatching {
+                ExitRouter.of(SplitRoutes.prefixesOf(cfg.allowedIps) + operaExtraCidrs)
+            }.getOrNull()
+            val tOpera = Thread({
+                runOperaExit(
+                    lane = operaLane,
+                    tunOut = tunOut,
+                    splitter = splitter,
+                    region = settingsNow.operaRegion,
+                    viaWarp = settingsNow.operaViaWarp,
+                    fullTunnel = fullTun,
+                    tunRoutes = operaRoutes,
+                    handshake = handshake,
+                    tunMtu = cfg.mtu.coerceIn(576, 1420),
+                    alive = { alive() },
+                )
+            }, "warpscout-opera").apply { isDaemon = true }
+            val ownsOpera = synchronized(life) {
+                if (alive()) {
+                    operaWorker = tOpera
+                    tOpera.start()
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!ownsOpera) runCatching { operaLane.close() }
+        } else if (!quietSession) {
+            TunnelState.setOpera(TunnelStatus.OPERA_OFF, "", "")
         }
 
         // Handshake ждём НЕ здесь (мы и так на отдельном потоке, а главному потоку делать нечего):
@@ -3069,6 +3195,8 @@ class WarpVpnService : VpnService() {
         auto: Boolean = false,
         customRules: Map<String, Int> = emptyMap(),
         customNames: List<String> = emptyList(),
+        operaApps: List<String> = emptyList(),
+        operaLane: Int = -1,
     ): AppExitTable? {
         val settings = serviceSettings()
         // Сам WilyScout — в адресной области (beta4-10.31): проверку второго выхода
@@ -3077,7 +3205,7 @@ class WarpVpnService : VpnService() {
         // «ушло через WARP — свой сервер его не принял», хотя второй выход работал (журнал 07.12).
         val addressScopedPackages = (settings.addressScopedApps + packageName).distinct()
         val restrictAddressRouting = settings.addressScopedRouting
-        if (rules.isEmpty() && customRules.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
+        if (rules.isEmpty() && customRules.isEmpty() && operaApps.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting) return null
         // «Весь трафик через выбранный выход» (этап 1): ключ «*» в правилах — умолчание для всех
         // приложений без своего правила (и для пакетов без владельца). Строгость — по типу выхода.
         // Владелец соединения умолчанию не нужен, поэтому работает и на Android < 10.
@@ -3106,7 +3234,7 @@ class WarpVpnService : VpnService() {
                 defaultRule = defaultRule,
             )
         }
-        if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || customRules.isNotEmpty() || auto)) {
+        if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || customRules.isNotEmpty() || operaApps.isNotEmpty() || auto)) {
             TunnelDebug.stage(
                 if (rules.isEmpty()) "автовыбор выхода: нужен Android 10 или новее — выключен"
                 else "выход по приложениям: нужен Android 10 или новее — ручные правила недоступны"
@@ -3137,6 +3265,25 @@ class WarpVpnService : VpnService() {
         }
         // Свои выходы приложений (с 1.10.52.13): пакет → слот активного профиля. Правило строгое
         // всегда (иначе при лежащем профиле приложение молча ушло бы в WARP с чужим регионом).
+        if (Build.VERSION.SDK_INT >= 29 && operaLane > 0) {
+            operaApps.forEach { pkg ->
+                val info = resolveAppInfo(pkg)
+                if (info == null) {
+                    missing += pkg
+                    return@forEach
+                }
+                byUid[info.uid] = AppExit.stronger(byUid[info.uid] ?: AppExit.AUTO, AppExit.OPERA)
+                names[info.uid] = info.label
+                val companions = runCatching {
+                    dev.warpscout.core.lists.AppServices.serviceOf(pkg)?.companions.orEmpty()
+                }.getOrDefault(emptyList())
+                companions.forEach comp@{ c ->
+                    val ci = resolveAppInfo(c.pkg) ?: return@comp
+                    byUid[ci.uid] = AppExit.stronger(byUid[ci.uid] ?: AppExit.AUTO, AppExit.OPERA)
+                    names.putIfAbsent(ci.uid, c.title)
+                }
+            }
+        }
         customRules.forEach { (pkg, slot) ->
             if (pkg == AppExit.ALL_PACKAGES) return@forEach
             val info = resolveAppInfo(pkg) ?: return@forEach
@@ -3166,6 +3313,7 @@ class WarpVpnService : VpnService() {
             TunnelDebug.stage(
                 "выход по приложениям: " + byUid.entries.joinToString(", ") { (uid, rule) ->
                     "${names[uid]} — " + when {
+                        rule == AppExit.OPERA -> "Opera VPN"
                         AppExit.isCustom(rule) -> "«" + (customNames.getOrNull(AppExit.customSlot(rule)) ?: "свой выход") + "»"
                         rule == AppExit.SECOND -> "второй выход"
                         else -> "WARP"
@@ -3190,6 +3338,7 @@ class WarpVpnService : VpnService() {
             addressScopedUids = addressScopedUids,
             restrictAddressRouting = restrictAddressRouting,
             customNames = customNames,
+            operaLane = operaLane,
             defaultRule = defaultRule,
         )
     }
@@ -3234,7 +3383,7 @@ class WarpVpnService : VpnService() {
      * известные пакеты сервисов, которые стоят на телефоне.
      */
     private fun appAutoTargets(settings: ServiceSettings): Map<String, Map<Int, String>> {
-        val manual = AppExit.decodeAll(settings.appExits).keys
+        val manual = AppExit.decodeAll(settings.appExits).keys + operaAppsNow(settings)
         val pkgs: Collection<String> = when (settings.appsMode) {
             ServiceSettings.APPS_ONLY -> settings.appsSelected
             else -> AppServices.SERVICES.flatMap { it.packages }
@@ -4778,7 +4927,7 @@ class WarpVpnService : VpnService() {
      * Нужен ли обход в этой сессии. null — нет: выключен, Android старше 10 (владельца соединения система
      * называет с 10-го), на этой сети проверка не нашла, что обходить, или нужных приложений нет.
      */
-    private fun dpiSetup(exitRules: Map<String, Int>): DpiSetup? {
+    private fun dpiSetup(exitRules: Map<String, Int>, operaApps: Set<String> = emptySet()): DpiSetup? {
         val settings = serviceSettings()
         val (plan, net) = dpiPlanNow(settings)
         val label = dev.warpscout.app.DpiCheck.labelOf(this, net)
@@ -4815,7 +4964,7 @@ class WarpVpnService : VpnService() {
                     packageManager.getApplicationInfo(pkg, 0)
                 }.getOrNull() ?: continue
                 val title = runCatching { packageManager.getApplicationLabel(info).toString() }.getOrDefault(pkg)
-                if (exitRules[pkg] == AppExit.SECOND) {
+                if (exitRules[pkg] == AppExit.SECOND || pkg in operaApps) {
                     if (covered) second += title
                     continue
                 }
@@ -6008,9 +6157,11 @@ class WarpVpnService : VpnService() {
      */
     private fun applyAppSplit(builder: Builder) {
         val settings = serviceSettings()
+        // Основной Proton меняет маршрут (весь трафик — напрямую в Proton), но не состав захвата:
+        // «кроме выбранных» / «только выбранные» действуют и при нём. Раньше здесь был ранний
+        // return — исключения молча отключались, и исключённые приложения попадали в туннель.
         if (settings.primaryProton) {
-            TunnelDebug.stage("приложения: основной Proton — весь трафик телефона включён в прямой выход")
-            return
+            TunnelDebug.stage("приложения: основной Proton — маршрут всего телефона; разбивка по приложениям применяется как обычно")
         }
         val selected = settings.appsSelected.filter { it != packageName }
         when (settings.appsMode) {
@@ -6018,30 +6169,41 @@ class WarpVpnService : VpnService() {
                 if (selected.isEmpty()) {
                     TunnelDebug.stage("приложения: режим «только выбранные», но список пуст — идут все")
                 } else {
-                    selected.forEach { pkg ->
+                    // Спутники выбранных (с 1.10.37, см. AppServices.companionsFor): Gemini на Android —
+                    // оболочка, запросы к Google и проверку страны делает приложение Google. Без него
+                    // в туннеле Gemini писал «Эта страна не поддерживается» (23.11): запросы шли мимо
+                    // туннеля, с российского адреса оператора. Нет на телефоне — так и говорим.
+                    val joined = runCatching { AppServices.companionsFor(selected + operaAppsNow(settings)) }.getOrDefault(emptyList())
+                    val plan = dev.warpscout.core.state.AppSplit.plan(
+                        settings.appsMode,
+                        selected,
+                        packageName,
+                        // Приложения, назначенные на Opera, тоже идут через туннель (рукав Opera внутри него).
+                        appExitRules().keys + operaAppsNow(settings),
+                        joined.map { it.companion.pkg },
+                    )
+                    val failed = HashSet<String>()
+                    plan.allowed.forEach { pkg ->
                         runCatching { builder.addAllowedApplication(pkg) }.onFailure {
+                            failed.add(pkg)
                             TunnelDebug.stage("приложения: не удалось добавить $pkg в VPN — приложение недоступно в этом профиле или системе")
                         }
                     }
                     // Приложения со своим выходом (с 1.10.39) идут через туннель, даже если галочку с
                     // них сняли в другом режиме: выбранный выход значит «через туннель».
-                    val withExit = appExitRules().keys.filter { it != packageName && it !in selected }
-                    val addedExit = withExit.filter { runCatching { builder.addAllowedApplication(it) }.isSuccess }
+                    val selSet = selected.toSet()
+                    val companionPkgs = joined.map { it.companion.pkg }.toSet()
+                    val addedExit = plan.allowed.filter {
+                        it !in selSet && it !in companionPkgs && it != packageName && it !in failed
+                    }
                     if (addedExit.isNotEmpty()) {
                         TunnelDebug.stage("приложения: со своим выходом — ещё ${addedExit.size} (${addedExit.joinToString(", ")})")
                     }
-                    // Спутники выбранных (с 1.10.37, см. AppServices.companionsFor): Gemini на Android —
-                    // оболочка, запросы к Google и проверку страны делает приложение Google. Без него
-                    // в туннеле Gemini писал «Эта страна не поддерживается» (23.11): запросы шли мимо
-                    // туннеля, с российского адреса оператора. Нет на телефоне — так и говорим.
-                    val joined = runCatching { AppServices.companionsFor(selected) }.getOrDefault(emptyList())
-                    val (added, absent) = joined.partition {
-                        runCatching { builder.addAllowedApplication(it.companion.pkg) }.isSuccess
-                    }
+                    val added = joined.filter { it.companion.pkg !in failed }
+                    val absent = joined.filter { it.companion.pkg in failed }
                     // Сам WarpScout — тоже в туннель: иначе проверка связи и замер скорости шли
                     // мимо него и показывали скорость обычного интернета, а не туннеля, через
-                    // который идут выбранные приложения.
-                    runCatching { builder.addAllowedApplication(packageName) }
+                    // который идут выбранные приложения (список plan.allowed включает его).
                     TunnelDebug.stage(
                         "приложения: только выбранные (${selected.size}) и сам WilyScout — для проверок" +
                             added.joinToString("") { "; с ними приложение ${it.companion.title} — внутри него работает ${it.service}" }
@@ -6056,14 +6218,28 @@ class WarpVpnService : VpnService() {
             }
 
             dev.warpscout.core.state.ServiceSettings.APPS_EXCEPT -> {
-                // Приложение со своим выходом (с 1.10.39) из туннеля не исключаем.
-                val withExit = appExitRules().keys
-                val excluded = selected.filter { it !in withExit }
-                if (excluded.isEmpty()) {
+                // Приложение со своим выходом (с 1.10.39) из туннеля не исключаем — план считает это.
+                val plan = dev.warpscout.core.state.AppSplit.plan(
+                    settings.appsMode, selected, packageName,
+                    // Как и со своими выходами: приложения Opera из туннеля не исключаем — рукав внутри него.
+                    appExitRules().keys + operaAppsNow(settings),
+                )
+                if (plan.disallowed.isEmpty()) {
                     TunnelDebug.stage("приложения: все через туннель (исключений нет)")
                 } else {
-                    excluded.forEach { runCatching { builder.addDisallowedApplication(it) } }
-                    TunnelDebug.stage("приложения: все, кроме выбранных (${excluded.size})")
+                    // Отказ addDisallowedApplication раньше глотался молча: приложение оставалось
+                    // в туннеле, хотя человек видел его «исключённым». Теперь отказ виден в журнале.
+                    var failedCount = 0
+                    plan.disallowed.forEach { pkg ->
+                        runCatching { builder.addDisallowedApplication(pkg) }.onFailure {
+                            failedCount++
+                            TunnelDebug.stage("приложения: не удалось исключить $pkg из VPN — приложение недоступно в этом профиле; оно осталось в туннеле")
+                        }
+                    }
+                    TunnelDebug.stage(
+                        "приложения: все, кроме выбранных (${plan.disallowed.size})" +
+                            if (failedCount > 0) " — не исключено: $failedCount (см. строки выше)" else ""
+                    )
                 }
             }
 
@@ -6397,6 +6573,3166 @@ class WarpVpnService : VpnService() {
      * [handover] (с 1.10.50-beta1) — сразу будет новая попытка: tun не закрываем, а откладываем до нового
      * (см. parkTun), чтобы сеть VPN для приложений не пропадала на время переподключения.
      */
+    // ------------------------------------------------ отдельный выход Opera VPN (1.10.51.2-opera-draft)
+
+    private fun operaAppsNow(settings: dev.warpscout.core.state.ServiceSettings): List<String> {
+        if (settings.primaryProton || !settings.operaEnabled || Build.VERSION.SDK_INT < 29) return emptyList()
+        return settings.operaApps.map { it.trim() }.filter { it.isNotEmpty() && it != packageName }.distinct().sorted()
+    }
+
+    private fun wakeOpera() {
+        synchronized(operaWake) { operaWake.notifyAll() }
+    }
+
+    private fun waitOpera(ms: Long, alive: () -> Boolean) {
+        val until = System.currentTimeMillis() + ms
+        synchronized(operaWake) {
+            while (alive() && !Thread.currentThread().isInterrupted) {
+                val rem = until - System.currentTimeMillis()
+                if (rem <= 0L) break
+                try {
+                    operaWake.wait(minOf(rem, 5_000L))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
+    }
+
+    private class OperaDirectProfile(val id: String, val sniOverride: String?, val trick: DpiTrick)
+
+    private class OperaDirectChoice(
+        val session: dev.warpscout.core.opera.OperaSession,
+        val probe: dev.warpscout.core.opera.OperaProbeResult,
+        val profile: OperaDirectProfile,
+        val effectiveRegion: String,
+        val viaProxyLabel: String = "",
+        val upstreamProxy: dev.warpscout.core.opera.OperaUpstreamProxy? = null,
+        val liveProxies: List<dev.warpscout.core.opera.OperaProxy> = emptyList(),
+    )
+
+    private class OperaWarpSessionResult(
+        val session: dev.warpscout.core.opera.OperaSession,
+        val usedLane: Int,
+        val usedApiTrick: DpiTrick?,
+    )
+
+    private class OperaWarpChoice(
+        val session: dev.warpscout.core.opera.OperaSession,
+        val probe: dev.warpscout.core.opera.OperaProbeResult,
+        val lane: Int,
+        val profile: OperaDirectProfile,
+        val apiTrick: DpiTrick?,
+        val viaLabel: String = "",
+    )
+
+    private class OperaTcpProbeResult(
+        val rtts: LinkedHashMap<Pair<String, Int>, Int>,
+        private val sockets: java.util.concurrent.ConcurrentHashMap<Pair<String, Int>, java.util.concurrent.atomic.AtomicReference<Pair<Socket, Long>?>>,
+        private val parentBucket: MutableSet<Socket>?,
+        private val closed: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
+    ) {
+        fun claim(ep: Pair<String, Int>, maxAgeMs: Long = 15_000L): Socket? {
+            if (closed.get()) return null
+            val entry = sockets.remove(ep)?.getAndSet(null) ?: return null
+            val s = entry.first
+            parentBucket?.remove(s)
+            if (maxAgeMs > 0L && System.currentTimeMillis() - entry.second > maxAgeMs) {
+                runCatching { s.close() }
+                return null
+            }
+            return s
+        }
+
+        fun closeUnused() {
+            closed.set(true)
+            val it = sockets.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next().value.getAndSet(null)
+                it.remove()
+                if (entry != null) {
+                    parentBucket?.remove(entry.first)
+                    runCatching { entry.first.close() }
+                }
+            }
+        }
+    }
+
+    private val operaCheckSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+
+    private fun recordOpera502(login: String?, ip: String, port: Int) {
+        val key = login?.takeIf { it.isNotEmpty() } ?: return
+        val m = opera502ByLogin.computeIfAbsent(key) { java.util.concurrent.ConcurrentHashMap() }
+        m["$ip:$port"] = System.currentTimeMillis() + 30L * 60L * 1000L
+    }
+
+    private fun clearOpera502(login: String?, ip: String, port: Int) {
+        val key = login?.takeIf { it.isNotEmpty() } ?: return
+        opera502ByLogin[key]?.remove("$ip:$port")
+    }
+
+    private fun recentOpera502Set(login: String?): Set<String> {
+        val key = login?.takeIf { it.isNotEmpty() } ?: return emptySet()
+        val m = opera502ByLogin[key] ?: return emptySet()
+        val now = System.currentTimeMillis()
+        val out = HashSet<String>()
+        val it = m.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (now < e.value) out.add(e.key) else it.remove()
+        }
+        return out
+    }
+
+    private fun isLowTtlOperaTrick(t: DpiTrick): Boolean =
+        t.strategy.defTtl > 0 || t.id.contains("disorder") || t.id.contains("chop") || t.id.contains("fake")
+
+    private fun operaCacheFile(): java.io.File = java.io.File(filesDir, "opera-cache.json")
+
+    private fun operaNetKey(): String = runCatching {
+        memoryNetKind().trim().take(48)
+    }.getOrDefault("")
+
+    private fun currentDirectApiTrickId(): String? {
+        val net = operaNetKey()
+        return (if (net.isNotEmpty()) operaDirectApiByNet[net] else null) ?: operaDirectApiTrickId
+    }
+
+    private fun currentDirectProxyProfileId(): String? {
+        val net = operaNetKey()
+        return (if (net.isNotEmpty()) operaDirectProxyByNet[net] else null) ?: operaDirectProxyProfileId
+    }
+
+    private fun rememberDirectApiTrick(id: String) {
+        val clean = id.trim().take(64)
+        if (clean.isEmpty()) return
+        val net = operaNetKey()
+        val prevGlobal = operaDirectApiTrickId
+        val prevNet = if (net.isNotEmpty()) operaDirectApiByNet[net] else null
+        operaDirectApiTrickId = clean
+        if (net.isNotEmpty()) {
+            if (operaDirectApiByNet.size >= 16 && !operaDirectApiByNet.containsKey(net)) {
+                operaDirectApiByNet.keys.firstOrNull()?.let { operaDirectApiByNet.remove(it) }
+            }
+            operaDirectApiByNet[net] = clean
+        }
+        if (prevGlobal != clean || (net.isNotEmpty() && prevNet != clean)) {
+            persistOperaCache()
+        }
+    }
+
+    private fun rememberDirectProxyProfile(id: String) {
+        val clean = id.trim().take(64)
+        if (clean.isEmpty()) return
+        val net = operaNetKey()
+        val prevGlobal = operaDirectProxyProfileId
+        val prevNet = if (net.isNotEmpty()) operaDirectProxyByNet[net] else null
+        operaDirectProxyProfileId = clean
+        if (net.isNotEmpty()) {
+            if (operaDirectProxyByNet.size >= 16 && !operaDirectProxyByNet.containsKey(net)) {
+                operaDirectProxyByNet.keys.firstOrNull()?.let { operaDirectProxyByNet.remove(it) }
+            }
+            operaDirectProxyByNet[net] = clean
+        }
+        if (prevGlobal != clean || (net.isNotEmpty() && prevNet != clean)) {
+            persistOperaCache()
+        }
+    }
+
+    private fun rememberWarpProfile(id: String?) {
+        val clean = id?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
+        if (operaWarpProfileId != clean) {
+            operaWarpProfileId = clean
+            persistOperaCache()
+        }
+    }
+
+    private fun rememberWarpApiTrick(id: String?) {
+        val clean = id?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
+        if (operaWarpApiTrickId != clean) {
+            operaWarpApiTrickId = clean
+            persistOperaCache()
+        }
+    }
+
+    private fun resolveDpiTrickById(id: String?): DpiTrick? {
+        val clean = id?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        return DpiTrick.byId(clean) ?: userOperaDpiTrick()?.takeIf { it.id == clean }
+    }
+
+    private fun ensureOperaCacheLoaded() {
+        if (!operaCacheLoaded.compareAndSet(false, true)) return
+        synchronized(operaCacheLock) {
+            runCatching {
+                val f = operaCacheFile()
+                if (!f.exists() || f.length() <= 0L || f.length() > 512 * 1024L) return@runCatching
+                val obj = dev.warpscout.core.json.parseJson(f.readText(Charsets.UTF_8)) as? dev.warpscout.core.json.JsonVal.Obj
+                    ?: return@runCatching
+                val sessions = obj.obj("sessions")?.fields.orEmpty()
+                for ((k, v) in sessions) {
+                    val so = v as? dev.warpscout.core.json.JsonVal.Obj ?: continue
+                    val parsed = dev.warpscout.core.opera.OperaSession.fromJsonObj(so) ?: continue
+                    if (parsed.proxies.isNotEmpty()) {
+                        operaSessions.putIfAbsent(dev.warpscout.core.opera.OperaApi.normalizeRegion(k), parsed)
+                    }
+                }
+                val apiIps = obj.arr("apiIps")?.items.orEmpty()
+                for (item in apiIps) {
+                    val ip = (item as? dev.warpscout.core.json.JsonVal.Str)?.v?.trim().orEmpty()
+                    if (ip.count { it == '.' } == 3 && ip.all { it in '0'..'9' || it == '.' }) {
+                        operaCachedApiIps.add(ip)
+                    }
+                }
+                obj.str("directApiTrick")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }?.let {
+                    if (operaDirectApiTrickId == null) operaDirectApiTrickId = it
+                }
+                obj.str("directProxyProfile")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }?.let {
+                    if (operaDirectProxyProfileId == null) operaDirectProxyProfileId = it
+                }
+                obj.str("warpApiTrick")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }?.let {
+                    if (operaWarpApiTrickId == null) operaWarpApiTrickId = it
+                }
+                obj.str("warpProfile")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }?.let {
+                    if (operaWarpProfileId == null) operaWarpProfileId = it
+                }
+                obj.obj("foreignSession")?.let { fs ->
+                    dev.warpscout.core.opera.OperaSession.fromJsonObj(fs)?.let {
+                        if (operaForeignSession == null) operaForeignSession = it
+                    }
+                }
+                for ((k, v) in obj.obj("directApiByNet")?.fields.orEmpty()) {
+                    val s = (v as? dev.warpscout.core.json.JsonVal.Str)?.v?.trim().orEmpty()
+                    if (k.isNotEmpty() && k.length <= 48 && s.isNotEmpty() && s.length <= 64 && operaDirectApiByNet.size < 16) {
+                        operaDirectApiByNet.putIfAbsent(k, s)
+                    }
+                }
+                for ((k, v) in obj.obj("directProxyByNet")?.fields.orEmpty()) {
+                    val s = (v as? dev.warpscout.core.json.JsonVal.Str)?.v?.trim().orEmpty()
+                    if (k.isNotEmpty() && k.length <= 48 && s.isNotEmpty() && s.length <= 64 && operaDirectProxyByNet.size < 16) {
+                        operaDirectProxyByNet.putIfAbsent(k, s)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistOperaCache() {
+        synchronized(operaCacheLock) {
+            runCatching {
+                val sessMap = LinkedHashMap<String, dev.warpscout.core.json.JsonVal>()
+                for ((reg, sess) in operaSessions) {
+                    sessMap[reg] = sess.toJsonObj()
+                }
+                val fields = LinkedHashMap<String, dev.warpscout.core.json.JsonVal>()
+                fields["v"] = dev.warpscout.core.json.JsonVal.num(1)
+                fields["sessions"] = dev.warpscout.core.json.JsonVal.obj(sessMap)
+                operaForeignSession?.let { fields["foreignSession"] = it.toJsonObj() }
+                fields["apiIps"] = dev.warpscout.core.json.JsonVal.arr(
+                    operaCachedApiIps.sorted().take(24).map { dev.warpscout.core.json.JsonVal.str(it) },
+                )
+                operaDirectApiTrickId?.let { fields["directApiTrick"] = dev.warpscout.core.json.JsonVal.str(it) }
+                operaDirectProxyProfileId?.let { fields["directProxyProfile"] = dev.warpscout.core.json.JsonVal.str(it) }
+                operaWarpApiTrickId?.let { fields["warpApiTrick"] = dev.warpscout.core.json.JsonVal.str(it) }
+                operaWarpProfileId?.let { fields["warpProfile"] = dev.warpscout.core.json.JsonVal.str(it) }
+                if (operaDirectApiByNet.isNotEmpty()) {
+                    val m = LinkedHashMap<String, dev.warpscout.core.json.JsonVal>()
+                    for ((k, v) in operaDirectApiByNet.entries.take(16)) m[k] = dev.warpscout.core.json.JsonVal.str(v)
+                    fields["directApiByNet"] = dev.warpscout.core.json.JsonVal.obj(m)
+                }
+                if (operaDirectProxyByNet.isNotEmpty()) {
+                    val m = LinkedHashMap<String, dev.warpscout.core.json.JsonVal>()
+                    for ((k, v) in operaDirectProxyByNet.entries.take(16)) m[k] = dev.warpscout.core.json.JsonVal.str(v)
+                    fields["directProxyByNet"] = dev.warpscout.core.json.JsonVal.obj(m)
+                }
+                val root = dev.warpscout.core.json.JsonVal.obj(fields).render()
+                val target = operaCacheFile()
+                val tmp = java.io.File(target.parentFile, target.name + ".tmp")
+                tmp.writeText(root, Charsets.UTF_8)
+                runCatching {
+                    tmp.setReadable(false, false)
+                    tmp.setReadable(true, true)
+                    tmp.setWritable(false, false)
+                    tmp.setWritable(true, true)
+                }
+                if (!tmp.renameTo(target)) {
+                    target.writeText(root, Charsets.UTF_8)
+                    runCatching {
+                        target.setReadable(false, false)
+                        target.setReadable(true, true)
+                    }
+                    runCatching { tmp.delete() }
+                }
+            }
+        }
+    }
+
+    private fun getCachedOperaSession(region: String): dev.warpscout.core.opera.OperaSession? {
+        ensureOperaCacheLoaded()
+        return operaSessions[dev.warpscout.core.opera.OperaApi.normalizeRegion(region)]
+    }
+
+    private fun putCachedOperaSession(session: dev.warpscout.core.opera.OperaSession): dev.warpscout.core.opera.OperaSession {
+        ensureOperaCacheLoaded()
+        val reg = dev.warpscout.core.opera.OperaApi.normalizeRegion(session.region)
+        val prev = operaSessions[reg]
+        val map = LinkedHashMap<String, dev.warpscout.core.opera.OperaProxy>()
+        for (p in session.proxies) {
+            if (map.size < 12) map.putIfAbsent("${p.ip}:${p.port}", p)
+        }
+        if (prev != null) {
+            for (p in prev.proxies) {
+                if (map.size < 12) map.putIfAbsent("${p.ip}:${p.port}", p)
+            }
+        }
+        val stored = session.copy(region = reg, proxies = ArrayList(map.values))
+        operaSessions[reg] = stored
+        persistOperaCache()
+        return stored
+    }
+
+    private fun prewarmOtherOperaRegionsAsync(
+        baseSession: dev.warpscout.core.opera.OperaSession,
+        dialer: dev.warpscout.core.opera.OperaDialer,
+        foreignLane: Boolean = false,
+    ) {
+        ensureOperaCacheLoaded()
+        val now = System.currentTimeMillis()
+        val needed = dev.warpscout.core.opera.OperaApi.REGIONS.filter { reg ->
+            val until = operaPrewarmCooldownUntil[reg] ?: 0L
+            if (now < until) return@filter false
+            val c = operaSessions[reg]
+            if (reg == baseSession.region) {
+                (c?.proxies?.size ?: 0) < 4
+            } else {
+                c == null || c.proxies.size < 4 || now - c.refreshedAtMs > 60L * 60L * 1000L
+            }
+        }
+        val curForeign = operaForeignSession
+        val foreignCooldown = operaPrewarmCooldownUntil["_foreign"] ?: 0L
+        val needForeign = foreignLane && now >= foreignCooldown &&
+            (curForeign == null || now - curForeign.refreshedAtMs > 3L * 60L * 60L * 1000L)
+        if (needed.isEmpty() && !needForeign) return
+        if (!operaPrewarmStarted.compareAndSet(false, true)) return
+        // Ставим отсутствующие регионы раньше, текущий регион — последним.
+        val ordered = needed.sortedBy { reg ->
+            val sz = operaSessions[reg]?.proxies?.size ?: 0
+            (if (reg == baseSession.region) 100 else 0) + sz
+        }
+        Thread({
+            try {
+                val api = dev.warpscout.core.opera.OperaApi(dialer = dialer, timeoutMs = 8_000, log = {})
+                if (needForeign) {
+                    runCatching { Thread.sleep(1_200L) }
+                    val fRes = runCatching { api.connect(baseSession.region, attempts = 1, discoverRepeat = 2) }
+                    val f = fRes.getOrNull()
+                    if (f != null) {
+                        operaForeignSession = f
+                        operaPrewarmCooldownUntil.remove("_foreign")
+                        persistOperaCache()
+                        val geo = f.passwordCountryHint()
+                        val geoTag = if (geo.isNotEmpty()) "geo=$geo, " else ""
+                        TunnelDebug.stage("Opera VPN: запасная зарубежная сессия сохранена ($geoTag${f.region}:${f.proxies.size})")
+                    } else {
+                        operaPrewarmCooldownUntil["_foreign"] = System.currentTimeMillis() + 10L * 60L * 1000L
+                    }
+                }
+                val updated = LinkedHashMap<String, Int>()
+                val failed = LinkedHashMap<String, String>()
+                val rateLimited = HashSet<String>()
+                fun tryOne(reg: String, pauseMs: Long): Boolean {
+                    runCatching { Thread.sleep(pauseMs) }
+                    return try {
+                        val list = api.discoverRegion(baseSession, reg, repeat = 3)
+                        if (list.isNotEmpty()) {
+                            // Для текущего региона оставляем проверенный прокси впереди запасных IP.
+                            val combined = if (reg == baseSession.region) baseSession.proxies + list else list
+                            val stored = putCachedOperaSession(baseSession.copy(region = reg, proxies = combined))
+                            saveCachedOperaCidrs(stored.proxies.map { it.ip })
+                            operaPrewarmCooldownUntil.remove(reg)
+                            updated[reg] = stored.proxies.size
+                            failed.remove(reg)
+                            true
+                        } else {
+                            failed[reg] = "пусто"
+                            false
+                        }
+                    } catch (e: Exception) {
+                        val tag = compactDirectErr(e)
+                        failed[reg] = tag
+                        if (e is dev.warpscout.core.opera.OperaApiException && e.code == 801L) {
+                            rateLimited.add(reg)
+                            if (operaSessions[reg]?.proxies?.isNotEmpty() == true) {
+                                operaPrewarmCooldownUntil[reg] = System.currentTimeMillis() + 10L * 60L * 1000L
+                            }
+                        }
+                        false
+                    }
+                }
+                val retry = ArrayList<String>()
+                for (reg in ordered) {
+                    if (!tryOne(reg, 1_800L) && reg !in rateLimited) retry.add(reg)
+                }
+                if (retry.isNotEmpty()) {
+                    for (reg in retry) {
+                        tryOne(reg, 4_000L)
+                    }
+                }
+                if (updated.isNotEmpty() || failed.isNotEmpty()) {
+                    val parts = ArrayList<String>()
+                    for ((reg, cnt) in updated) parts.add("$reg:$cnt")
+                    for ((reg, err) in failed) parts.add("$reg:нет($err)")
+                    TunnelDebug.stage("Opera VPN: запасные IP регионов на диске (${parts.joinToString(", ")})")
+                }
+            } finally {
+                operaPrewarmStarted.set(false)
+            }
+        }, "warpscout-opera-prewarm").apply { isDaemon = true; start() }
+    }
+
+    private fun closeSocketSet(set: MutableSet<Socket>) {
+        val it = set.iterator()
+        while (it.hasNext()) {
+            val s = it.next()
+            it.remove()
+            runCatching { s.close() }
+        }
+    }
+
+    private fun cancelOperaCheck(): Long {
+        val gen = operaCheckGen.incrementAndGet()
+        closeSocketSet(operaCheckSockets)
+        return gen
+    }
+
+    private fun cancelOperaControl(): Long {
+        val gen = cancelOperaCheck()
+        closeSocketSet(operaControlSockets)
+        return gen
+    }
+
+    private fun openDirectRawSocket(vpnActive: Boolean): Socket =
+        if (vpnActive) protectedTcp() else Socket().apply { tcpNoDelay = true }
+
+    private fun probeOperaTcpWithSockets(
+        endpoints: List<Pair<String, Int>>,
+        vpnActive: () -> Boolean,
+        timeoutMs: Int,
+        alive: () -> Boolean,
+        keepOpen: Boolean = false,
+        maxKept: Int = 4,
+        socketBucket: MutableSet<Socket>? = null,
+    ): OperaTcpProbeResult {
+        val uniq = endpoints.distinct()
+        val out = LinkedHashMap<Pair<String, Int>, Int>()
+        val kept = java.util.concurrent.ConcurrentHashMap<Pair<String, Int>, java.util.concurrent.atomic.AtomicReference<Pair<Socket, Long>?>>()
+        val closedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        if (uniq.isEmpty() || !alive()) return OperaTcpProbeResult(out, kept, socketBucket, closedFlag)
+        val rtts = java.util.concurrent.ConcurrentHashMap<Pair<String, Int>, Int>()
+        val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+        val keptCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val launchSeq = java.util.concurrent.atomic.AtomicInteger(0)
+        val threads = minOf(uniq.size, 10)
+        val exec = java.util.concurrent.Executors.newFixedThreadPool(threads) { r ->
+            Thread(r, "warpscout-opera-tcp").apply { isDaemon = true }
+        }
+        val latch = CountDownLatch(uniq.size)
+        val isVpn = vpnActive()
+        for (ep in uniq) {
+            exec.execute {
+                var s: Socket? = null
+                var handedOff = false
+                try {
+                    val launchIdx = launchSeq.getAndIncrement()
+                    if (launchIdx in 1 until threads) {
+                        runCatching { Thread.sleep(launchIdx * 25L) }
+                    }
+                    if (!alive()) return@execute
+                    val sock = openDirectRawSocket(isVpn)
+                    s = sock
+                    inFlight.add(sock)
+                    socketBucket?.add(sock)
+                    val t0 = System.nanoTime()
+                    sock.connect(InetSocketAddress(ep.first, ep.second), timeoutMs)
+                    val ms = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
+                    val openedAtMs = System.currentTimeMillis()
+                    rtts[ep] = ms
+                    if (keepOpen && alive() && !closedFlag.get() && keptCount.incrementAndGet() <= maxKept) {
+                        inFlight.remove(sock)
+                        val prev = kept.putIfAbsent(ep, java.util.concurrent.atomic.AtomicReference(sock to openedAtMs))
+                        if (prev == null && alive() && !closedFlag.get()) {
+                            handedOff = true
+                        } else if (prev == null) {
+                            kept.remove(ep)?.getAndSet(null)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Unreachable / timed out.
+                } finally {
+                    val sock = s
+                    if (sock != null) {
+                        inFlight.remove(sock)
+                        if (!handedOff) {
+                            socketBucket?.remove(sock)
+                            runCatching { sock.close() }
+                        }
+                    }
+                    latch.countDown()
+                }
+            }
+        }
+        val rounds = ((uniq.size + threads - 1) / threads).coerceIn(1, 3)
+        val deadline = System.currentTimeMillis() + minOf(timeoutMs.toLong() * rounds + 700L, 6_500L)
+        while (latch.count > 0L && alive() && System.currentTimeMillis() < deadline) {
+            try {
+                latch.await(100L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        for (sock in inFlight) {
+            socketBucket?.remove(sock)
+            runCatching { sock.close() }
+        }
+        inFlight.clear()
+        exec.shutdownNow()
+        for ((ep, ms) in rtts.entries.sortedBy { it.value }) {
+            out[ep] = ms
+        }
+        val res = OperaTcpProbeResult(out, kept, socketBucket, closedFlag)
+        if (!alive()) res.closeUnused()
+        return res
+    }
+
+    private class RaceOutcome<T, R>(
+        val winner: Pair<T, R>?,
+        val errors: List<Pair<T, Exception>>,
+        val abortedBy: Exception? = null,
+    )
+
+    private fun <T, R> raceOperaBatch(
+        items: List<T>,
+        timeoutMs: Int,
+        alive: () -> Boolean,
+        shouldAbortBatch: (Exception) -> Boolean = { false },
+        staggerMs: Long = 0L,
+        action: (T, MutableSet<Socket>) -> R,
+    ): RaceOutcome<T, R> {
+        if (items.isEmpty() || !alive()) return RaceOutcome(null, emptyList())
+        val winner = java.util.concurrent.atomic.AtomicReference<Pair<T, R>?>(null)
+        val aborted = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+        val errors = java.util.concurrent.ConcurrentHashMap<Int, Pair<T, Exception>>()
+        val buckets = Array(items.size) { java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>() }
+        val done = CountDownLatch(1)
+        val remaining = java.util.concurrent.atomic.AtomicInteger(items.size)
+        val exec = java.util.concurrent.Executors.newFixedThreadPool(items.size) { r ->
+            Thread(r, "warpscout-opera-race").apply { isDaemon = true }
+        }
+        for ((idx, item) in items.withIndex()) {
+            exec.execute {
+                val myBucket = buckets[idx]
+                try {
+                    if (staggerMs > 0L && idx > 0) {
+                        val until = System.currentTimeMillis() + staggerMs * idx
+                        while (true) {
+                            if (!alive() || winner.get() != null || aborted.get() != null) return@execute
+                            val rem = until - System.currentTimeMillis()
+                            if (rem <= 0L) break
+                            try {
+                                Thread.sleep(minOf(40L, rem))
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                return@execute
+                            }
+                        }
+                    }
+                    if (!alive() || winner.get() != null || aborted.get() != null) return@execute
+                    val res = action(item, myBucket)
+                    if (winner.compareAndSet(null, item to res)) {
+                        for (j in buckets.indices) if (j != idx) closeSocketSet(buckets[j])
+                        done.countDown()
+                    }
+                } catch (e: Exception) {
+                    if (winner.get() == null) {
+                        errors[idx] = item to e
+                        if (shouldAbortBatch(e) && aborted.compareAndSet(null, e)) {
+                            for (j in buckets.indices) if (j != idx) closeSocketSet(buckets[j])
+                            done.countDown()
+                        }
+                    }
+                } finally {
+                    closeSocketSet(myBucket)
+                    if (remaining.decrementAndGet() == 0) done.countDown()
+                }
+            }
+        }
+        val deadline = System.currentTimeMillis() + timeoutMs + staggerMs * items.size + 2_500L
+        while (done.count > 0L && alive() && System.currentTimeMillis() < deadline) {
+            try {
+                done.await(100L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        for (b in buckets) closeSocketSet(b)
+        exec.shutdownNow()
+        val orderedErrors = errors.entries.sortedBy { it.key }.map { it.value }
+        return RaceOutcome(winner.get(), orderedErrors, aborted.get())
+    }
+
+    private fun userOperaDpiTrick(): DpiTrick? {
+        val s = serviceSettings()
+        if (!s.dpiBypass) return null
+        return when (s.dpiStrategy) {
+            dev.warpscout.core.dpi.DpiPlan.AUTO, dev.warpscout.core.dpi.DpiPlan.OFF -> null
+            DpiTrick.CUSTOM_ID -> DpiTrick.custom(s.dpiCustom)
+            else -> DpiTrick.byId(s.dpiStrategy)
+        }?.takeIf { !it.strategy.isPlain }
+    }
+
+    private fun operaDirectApiTricks(): List<DpiTrick> {
+        val all = ArrayList<DpiTrick>(12)
+        val cachedId = currentDirectApiTrickId()
+        val userTrick = userOperaDpiTrick()
+        val pool = listOfNotNull(
+            userTrick,
+            DpiTrick.TLSREC,
+            DpiTrick.DISORDER_TLSREC,
+            DpiTrick.CHOP,
+            DpiTrick.SPLIT,
+            DpiTrick.SPLIT_DISORDER,
+            DpiTrick.TLSREC_OOB,
+            DpiTrick.FAKE3,
+            DpiTrick.FAKE5,
+            DpiTrick.FAKE8,
+            DpiTrick.PLAIN,
+        )
+        if (cachedId != null) {
+            pool.firstOrNull { it.id == cachedId }?.let { all.add(it) }
+        }
+        for (t in pool) {
+            if (all.none { it.id == t.id }) all.add(t)
+        }
+        return all
+    }
+
+    private fun operaDirectProxyProfiles(customSni: String): List<OperaDirectProfile> {
+        // Все профили сохраняют строгую проверку цепочки X.509 и имени *.sec-tunnel.com;
+        // меняется только внешний SNI / разрез первого ClientHello (как в opera-proxy).
+        val out = ArrayList<OperaDirectProfile>(38)
+        fun add(p: OperaDirectProfile) {
+            if (out.none { it.id == p.id }) out.add(p)
+        }
+        val cleanCustom = customSni.trim().removePrefix("https://").removePrefix("http://").substringBefore('/').trim()
+        if (cleanCustom.isNotEmpty() && dev.warpscout.core.opera.OperaTls.isValidHostname(cleanCustom)) {
+            add(OperaDirectProfile("sni:$cleanCustom", cleanCustom, DpiTrick.PLAIN))
+            add(OperaDirectProfile("sni:$cleanCustom+chop", cleanCustom, DpiTrick.CHOP))
+            add(OperaDirectProfile("sni:$cleanCustom+tlsrec", cleanCustom, DpiTrick.TLSREC))
+            add(OperaDirectProfile("sni:$cleanCustom+disorder", cleanCustom, DpiTrick.DISORDER_TLSREC))
+        }
+        val base = ArrayList<OperaDirectProfile>(34)
+        // Сначала чистые fakeSNI и tlsrec без TTL-трюков (быстрее и не шлют TTL=1 в роутер/ТСПУ).
+        base.add(OperaDirectProfile("sni:ya.ru", "ya.ru", DpiTrick.PLAIN))
+        base.add(OperaDirectProfile("sni:max.ru", "max.ru", DpiTrick.PLAIN))
+        base.add(OperaDirectProfile("nosni", "", DpiTrick.PLAIN))
+        base.add(OperaDirectProfile("sni:vk.com", "vk.com", DpiTrick.PLAIN))
+        base.add(OperaDirectProfile("sni:ya.ru+tlsrec", "ya.ru", DpiTrick.TLSREC))
+        base.add(OperaDirectProfile("sni:max.ru+tlsrec", "max.ru", DpiTrick.TLSREC))
+        base.add(OperaDirectProfile("nosni+tlsrec", "", DpiTrick.TLSREC))
+        base.add(OperaDirectProfile("sni:vk.com+tlsrec", "vk.com", DpiTrick.TLSREC))
+        base.add(OperaDirectProfile("sni:ya.ru+chop", "ya.ru", DpiTrick.CHOP))
+        base.add(OperaDirectProfile("sni:max.ru+chop", "max.ru", DpiTrick.CHOP))
+        base.add(OperaDirectProfile("nosni+chop", "", DpiTrick.CHOP))
+        base.add(OperaDirectProfile("sni:vk.com+chop", "vk.com", DpiTrick.CHOP))
+        base.add(OperaDirectProfile("sni:ya.ru+disorder", "ya.ru", DpiTrick.DISORDER_TLSREC))
+        base.add(OperaDirectProfile("nosni+disorder", "", DpiTrick.DISORDER_TLSREC))
+        base.add(OperaDirectProfile("disorder+tlsrec", null, DpiTrick.DISORDER_TLSREC))
+        base.add(OperaDirectProfile("sni:ya.ru+fake5", "ya.ru", DpiTrick.FAKE5))
+        base.add(OperaDirectProfile("nosni+fake5", "", DpiTrick.FAKE5))
+        // Дополнительные домены из белых списков.
+        for (sni in listOf("gosuslugi.ru", "yastatic.net", "ok.ru", "ozon.ru", "2gis.ru", "userapi.com")) {
+            base.add(OperaDirectProfile("sni:$sni", sni, DpiTrick.PLAIN))
+        }
+        // Чистый DPI-обход с реальным SNI (*.sec-tunnel.com).
+        userOperaDpiTrick()?.let { base.add(OperaDirectProfile("user:${it.id}", null, it)) }
+        base.add(OperaDirectProfile("chop", null, DpiTrick.CHOP))
+        base.add(OperaDirectProfile("tlsrec", null, DpiTrick.TLSREC))
+        base.add(OperaDirectProfile("disorder+tlsrec", null, DpiTrick.DISORDER_TLSREC))
+        base.add(OperaDirectProfile("split", null, DpiTrick.SPLIT))
+        base.add(OperaDirectProfile("split+disorder", null, DpiTrick.SPLIT_DISORDER))
+        base.add(OperaDirectProfile("tlsrec+oob", null, DpiTrick.TLSREC_OOB))
+        base.add(OperaDirectProfile("fake3", null, DpiTrick.FAKE3))
+        base.add(OperaDirectProfile("fake5", null, DpiTrick.FAKE5))
+        base.add(OperaDirectProfile("fake8", null, DpiTrick.FAKE8))
+        base.add(OperaDirectProfile("plain", null, DpiTrick.PLAIN))
+
+        val cachedId = currentDirectProxyProfileId()
+        if (cleanCustom.isEmpty() && cachedId != null) {
+            val cachedProf = base.firstOrNull { it.id == cachedId }
+            if (cachedProf != null) {
+                if (isLowTtlOperaTrick(cachedProf.trick)) {
+                    // Не закрепляем disorder/chop/fake поверх быстрых plain-профилей: проверяем ya.ru/max.ru первыми.
+                    base.firstOrNull { it.id == "sni:ya.ru" }?.let { add(it) }
+                    base.firstOrNull { it.id == "sni:max.ru" }?.let { add(it) }
+                }
+                add(cachedProf)
+            }
+        }
+        for (p in base) add(p)
+        return out
+    }
+
+    private fun operaWarpApiTricks(): List<DpiTrick> {
+        // Внутри WARP сначала идут приёмы без подмены TTL (работают в WireGuard без лишних потерь).
+        val pool = listOf(
+            DpiTrick.TLSREC,
+            DpiTrick.SPLIT,
+            DpiTrick.CHOP,
+            DpiTrick.DISORDER_TLSREC,
+            DpiTrick.SPLIT_DISORDER,
+            DpiTrick.TLSREC_OOB,
+        )
+        val out = ArrayList<DpiTrick>(pool.size)
+        val cached = operaWarpApiTrickId
+        if (cached != null) {
+            pool.firstOrNull { it.id == cached }?.let { out.add(it) }
+        }
+        for (t in pool) if (out.none { it.id == t.id }) out.add(t)
+        return out
+    }
+
+    private fun operaWarpBypassProfiles(customSni: String): List<OperaDirectProfile> {
+        val out = ArrayList<OperaDirectProfile>(18)
+        fun add(p: OperaDirectProfile) {
+            if (out.none { it.id == p.id }) out.add(p)
+        }
+        val cleanCustom = customSni.trim().removePrefix("https://").removePrefix("http://").substringBefore('/').trim()
+        if (cleanCustom.isNotEmpty() && dev.warpscout.core.opera.OperaTls.isValidHostname(cleanCustom)) {
+            add(OperaDirectProfile("sni:$cleanCustom", cleanCustom, DpiTrick.PLAIN))
+            add(OperaDirectProfile("sni:$cleanCustom+tlsrec", cleanCustom, DpiTrick.TLSREC))
+            add(OperaDirectProfile("sni:$cleanCustom+chop", cleanCustom, DpiTrick.CHOP))
+        }
+        val base = listOf(
+            OperaDirectProfile("sni:ya.ru", "ya.ru", DpiTrick.PLAIN),
+            OperaDirectProfile("sni:max.ru", "max.ru", DpiTrick.PLAIN),
+            OperaDirectProfile("nosni", "", DpiTrick.PLAIN),
+            OperaDirectProfile("sni:vk.com", "vk.com", DpiTrick.PLAIN),
+            OperaDirectProfile("sni:ya.ru+tlsrec", "ya.ru", DpiTrick.TLSREC),
+            OperaDirectProfile("sni:max.ru+tlsrec", "max.ru", DpiTrick.TLSREC),
+            OperaDirectProfile("nosni+tlsrec", "", DpiTrick.TLSREC),
+            OperaDirectProfile("tlsrec", null, DpiTrick.TLSREC),
+            OperaDirectProfile("split", null, DpiTrick.SPLIT),
+            OperaDirectProfile("sni:ya.ru+chop", "ya.ru", DpiTrick.CHOP),
+            OperaDirectProfile("sni:max.ru+chop", "max.ru", DpiTrick.CHOP),
+            OperaDirectProfile("nosni+chop", "", DpiTrick.CHOP),
+            OperaDirectProfile("chop", null, DpiTrick.CHOP),
+            OperaDirectProfile("disorder+tlsrec", null, DpiTrick.DISORDER_TLSREC),
+        )
+        val cached = operaWarpProfileId
+        if (cleanCustom.isEmpty() && cached != null && cached != "plain") {
+            base.firstOrNull { it.id == cached }?.let { add(it) }
+        }
+        for (p in base) add(p)
+        return out
+    }
+
+    private fun compactDirectErr(e: Exception): String {
+        when (e) {
+            is dev.warpscout.core.opera.OperaConnectException -> return "HTTP-${e.statusCode}"
+            is dev.warpscout.core.opera.OperaAuthException -> return "407"
+            is dev.warpscout.core.opera.OperaApiException -> return "API-${e.code}"
+        }
+        val m = shortOperaError(e, maxLen = 100).lowercase(java.util.Locale.US)
+        return when {
+            "failed to connect" in m || "connect timed out" in m || "enetunreach" in m || "ehostunreach" in m || "network is unreachable" in m -> "tcp-drop"
+            "timed out" in m || "timeout" in m -> "timeout"
+            "reset by peer" in m || "econnreset" in m -> "RST"
+            "refused" in m || "econnrefused" in m -> "refused"
+            "closed" in m || "eof" in m -> "EOF"
+            "trust anchor" in m || "cert" in m || "handshake" in m || "ssl" in m -> "TLS"
+            "801" in m -> "API-801"
+            "407" in m -> "407"
+            else -> shortOperaError(e, maxLen = 36)
+        }
+    }
+
+    private fun formatOperaProfileBreakdown(
+        entries: List<Pair<String, String>>,
+        unsupported: List<String> = emptyList(),
+    ): String {
+        if (entries.isEmpty() && unsupported.isEmpty()) return "нет ответа"
+        val counts = LinkedHashMap<String, Int>()
+        for ((_, err) in entries) counts[err] = (counts[err] ?: 0) + 1
+        val header = counts.entries.joinToString(", ") { "${it.key}=${it.value}" }
+        val detail = entries.joinToString(", ") { "${it.first}:${it.second}" }
+        val unsup = if (unsupported.isNotEmpty()) "; неподд.: ${unsupported.distinct().joinToString(",")}" else ""
+        return if (entries.size > 3 && header.isNotEmpty()) "$header | $detail$unsup" else "$detail$unsup"
+    }
+
+    private fun isWarpRussianExit(): Boolean = ExitSite.isRussian(siteSaid)
+
+    private fun canUseSecondExitForOpera(splitter: TunDispatcher?): Boolean =
+        splitter != null && splitter.multiLane && TunnelState.second == TunnelStatus.SECOND_UP
+
+    private fun isOutsideTunnelRoutes(e: Throwable): Boolean =
+        e.message?.contains("вне маршрутов туннеля") == true
+
+    private fun obtainWarpOperaSession(
+        region: String,
+        cachedSession: dev.warpscout.core.opera.OperaSession?,
+        allowCachedRefresh: Boolean,
+        splitter: TunDispatcher?,
+        fullTunnel: Boolean,
+        tunRoutes: ExitRouter?,
+        vpnActive: () -> Boolean,
+        socketBucket: MutableSet<Socket>,
+        preferredLane: Int = 0,
+        alive: () -> Boolean,
+    ): OperaWarpSessionResult {
+        val reg = dev.warpscout.core.opera.OperaApi.normalizeRegion(region)
+        fun curSite(): String = siteSaid
+        fun ruExitNow(): Boolean = isWarpRussianExit()
+        fun siteNoteNow(): String = if (ruExitNow()) " (${ExitSite.describe(curSite())})" else ""
+        fun hasSecondNow(): Boolean = canUseSecondExitForOpera(splitter)
+        val base = cachedSession?.takeIf { allowCachedRefresh && it.region == reg }
+
+        fun callApi(
+            dialer: dev.warpscout.core.opera.OperaDialer,
+            apiHost: String,
+            timeoutMs: Int,
+            attempts: Int,
+            logLines: Boolean,
+        ): dev.warpscout.core.opera.OperaSession {
+            val api = dev.warpscout.core.opera.OperaApi(
+                dialer = dialer,
+                apiHost = apiHost,
+                timeoutMs = timeoutMs,
+                log = { if (logLines && alive()) TunnelDebug.stage(it) },
+            )
+            return if (base != null) {
+                api.refreshOrConnect(base, reg, attempts = attempts, discoverRepeat = 3, isAlive = alive)
+            } else {
+                api.connect(reg, attempts = attempts, retryDelayMs = 800L, discoverRepeat = 3, isAlive = alive)
+            }
+        }
+
+        fun trySecondLane(): OperaWarpSessionResult? {
+            if (!hasSecondNow() || !alive()) return null
+            return try {
+                val d = operaDialer(
+                    viaWarp = true,
+                    splitter = splitter,
+                    fullTunnel = fullTunnel,
+                    tunRoutes = tunRoutes,
+                    vpnActive = vpnActive,
+                    socketBucket = socketBucket,
+                    lane = 1,
+                )
+                val got = callApi(d, dev.warpscout.core.opera.OperaApi.API_HOST, timeoutMs = 10_000, attempts = 2, logLines = true)
+                OperaWarpSessionResult(got, usedLane = 1, usedApiTrick = null)
+            } catch (e: Exception) {
+                if (isOutsideTunnelRoutes(e)) throw e
+                TunnelDebug.stage("Opera VPN: API через ${secondLabel()} не ответил (${shortOperaError(e, 100)})")
+                null
+            }
+        }
+
+        if (preferredLane == 1 && hasSecondNow()) {
+            trySecondLane()?.let { return it }
+        }
+
+        var lastErr: Exception? = null
+        var sawApi801 = false
+
+        // 1. Если WARP выходит в РФ и уже есть запомненный DPI-приём для API — проверим его сразу.
+        val rememberedTrick = if (ruExitNow()) resolveDpiTrickById(operaWarpApiTrickId)?.takeIf { !it.strategy.isPlain } else null
+        if (rememberedTrick != null && alive()) {
+            try {
+                val d = operaDialer(
+                    viaWarp = true,
+                    splitter = splitter,
+                    fullTunnel = fullTunnel,
+                    tunRoutes = tunRoutes,
+                    vpnActive = vpnActive,
+                    trick = rememberedTrick,
+                    socketBucket = socketBucket,
+                    lane = 0,
+                )
+                val got = callApi(d, dev.warpscout.core.opera.OperaApi.API_HOST, timeoutMs = 5_000, attempts = 1, logLines = false)
+                return OperaWarpSessionResult(got, usedLane = 0, usedApiTrick = rememberedTrick)
+            } catch (e: Exception) {
+                if (isOutsideTunnelRoutes(e)) throw e
+                if (e is dev.warpscout.core.opera.OperaApiException && e.code == 801L) sawApi801 = true
+                lastErr = e
+            }
+        }
+
+        // 2. Обычный TLS через WARP (рукав 0).
+        if (!sawApi801 && alive()) {
+            val ruPlain = ruExitNow()
+            try {
+                val d = operaDialer(
+                    viaWarp = true,
+                    splitter = splitter,
+                    fullTunnel = fullTunnel,
+                    tunRoutes = tunRoutes,
+                    vpnActive = vpnActive,
+                    socketBucket = socketBucket,
+                    lane = 0,
+                )
+                val got = callApi(
+                    d,
+                    dev.warpscout.core.opera.OperaApi.API_HOST,
+                    timeoutMs = if (ruPlain) 5_000 else 12_000,
+                    attempts = if (ruPlain) 1 else 2,
+                    logLines = !ruPlain,
+                )
+                if (!ruExitNow()) rememberWarpApiTrick(null)
+                return OperaWarpSessionResult(got, usedLane = 0, usedApiTrick = null)
+            } catch (e: Exception) {
+                if (isOutsideTunnelRoutes(e)) throw e
+                if (e is dev.warpscout.core.opera.OperaApiException && e.code == 801L) sawApi801 = true
+                lastErr = e
+            }
+        }
+
+        // 3. Обход DPI для API внутри WARP (если выход через РФ / обычный TLS не прошёл).
+        if (!sawApi801 && alive()) {
+            TunnelDebug.stage("Opera VPN (через WARP${siteNoteNow()}): API не ответил (${lastErr?.let { shortOperaError(it, 90) } ?: "таймаут"}) — пробую обход DPI внутри WARP")
+            val tricks = operaWarpApiTricks().filter { it.id != rememberedTrick?.id }
+            val apiErrs = ArrayList<Pair<String, String>>()
+            val apiUnsup = ArrayList<String>()
+            for (apiHost in dev.warpscout.core.opera.OperaApi.ALT_API_HOSTS) {
+                for (batch in tricks.chunked(3)) {
+                    if (!alive()) throw java.io.IOException("отменено")
+                    val outcome = raceOperaBatch(
+                        items = batch,
+                        timeoutMs = 5_000,
+                        alive = alive,
+                        shouldAbortBatch = { it is dev.warpscout.core.opera.OperaApiException && it.code == 801L },
+                        staggerMs = 80L,
+                    ) { trick, bkt ->
+                        val d = operaDialer(
+                            viaWarp = true,
+                            splitter = splitter,
+                            fullTunnel = fullTunnel,
+                            tunRoutes = tunRoutes,
+                            vpnActive = vpnActive,
+                            trick = trick,
+                            socketBucket = bkt,
+                            lane = 0,
+                        )
+                        callApi(d, apiHost, timeoutMs = 5_000, attempts = 1, logLines = false)
+                    }
+                    val win = outcome.winner
+                    if (win != null) {
+                        rememberWarpApiTrick(win.first.id)
+                        TunnelDebug.stage("Opera VPN (через WARP${siteNoteNow()}): API $apiHost ответил (${win.first.id}, серверов: ${win.second.proxies.size})")
+                        return OperaWarpSessionResult(win.second, usedLane = 0, usedApiTrick = win.first)
+                    }
+                    if (outcome.abortedBy is dev.warpscout.core.opera.OperaApiException) {
+                        sawApi801 = true
+                        lastErr = outcome.abortedBy
+                        break
+                    }
+                    for ((t, e) in outcome.errors) {
+                        if (e is dev.warpscout.core.dpi.TrickSender.Unsupported) apiUnsup.add(t.id)
+                        else apiErrs.add(t.id to compactDirectErr(e))
+                    }
+                }
+                if (sawApi801 || hasSecondNow()) break
+            }
+            if (apiErrs.isNotEmpty()) {
+                TunnelDebug.stage("Opera VPN (через WARP${siteNoteNow()}): API с обходом DPI не ответил (${formatOperaProfileBreakdown(apiErrs, apiUnsup)})")
+            }
+        }
+
+        // 4. Запасной путь через второй выход (Proton/WG, рукав 1), если он поднят.
+        if (preferredLane != 1 && hasSecondNow() && alive()) {
+            TunnelDebug.stage("Opera VPN: WARP${siteNoteNow()} не пускает к API — пробую через ${secondLabel()}")
+            trySecondLane()?.let { return it }
+        }
+
+        throw lastErr ?: java.io.IOException("API Opera через WARP${siteNoteNow()} не ответил")
+    }
+
+    private fun obtainWarpOperaSessionAndProxy(
+        region: String,
+        cachedSession: dev.warpscout.core.opera.OperaSession?,
+        forceRefresh: Boolean,
+        splitter: TunDispatcher?,
+        fullTunnel: Boolean,
+        tunRoutes: ExitRouter?,
+        vpnActive: () -> Boolean,
+        socketBucket: MutableSet<Socket>,
+        alive: () -> Boolean,
+    ): OperaWarpChoice {
+        ensureOperaCacheLoaded()
+        val reg = dev.warpscout.core.opera.OperaApi.normalizeRegion(region)
+        fun curSite(): String = siteSaid
+        fun ruExitNow(): Boolean = isWarpRussianExit()
+        fun siteNoteNow(): String = if (ruExitNow()) " (${ExitSite.describe(curSite())})" else ""
+        fun hasSecondNow(): Boolean = canUseSecondExitForOpera(splitter)
+        fun preferSecondNow(): Boolean {
+            val s = curSite()
+            return ExitSite.isRussian(s) && hasSecondNow() && s.isNotEmpty() && operaWarpSecondSite == s && operaWarpProfileId == null
+        }
+        val customSni = serviceSettings().operaFakeSni.trim()
+        val plainProfile = OperaDirectProfile("plain", null, DpiTrick.PLAIN)
+        val now = System.currentTimeMillis()
+        val freshCutoff = dev.warpscout.core.opera.OperaApi.REFRESH_INTERVAL_MS - 300_000L
+
+        var usedCache = false
+        var apiLane = 0
+        var apiTrick: DpiTrick? = null
+        var session: dev.warpscout.core.opera.OperaSession = if (
+            !forceRefresh &&
+            cachedSession != null &&
+            cachedSession.region == reg &&
+            cachedSession.proxies.isNotEmpty() &&
+            now - cachedSession.refreshedAtMs < freshCutoff
+        ) {
+            usedCache = true
+            cachedSession
+        } else {
+            val prefLane = if (preferSecondNow()) 1 else 0
+            try {
+                val res = obtainWarpOperaSession(
+                    region = reg,
+                    cachedSession = cachedSession,
+                    allowCachedRefresh = !forceRefresh,
+                    splitter = splitter,
+                    fullTunnel = fullTunnel,
+                    tunRoutes = tunRoutes,
+                    vpnActive = vpnActive,
+                    socketBucket = socketBucket,
+                    preferredLane = prefLane,
+                    alive = alive,
+                )
+                apiLane = res.usedLane
+                apiTrick = res.usedApiTrick
+                putCachedOperaSession(res.session)
+            } catch (e: Exception) {
+                if (isOutsideTunnelRoutes(e) || cachedSession == null || cachedSession.proxies.isEmpty()) throw e
+                TunnelDebug.stage("Opera VPN (через WARP${siteNoteNow()}): API не ответил (${shortOperaError(e, 90)}), проверяю сохранённые IP (${cachedSession.proxies.size})")
+                usedCache = true
+                cachedSession
+            }
+        }
+        saveCachedOperaCidrs(session.proxies.map { it.ip })
+
+        fun probeSecondLane(cur: dev.warpscout.core.opera.OperaSession): OperaWarpChoice? {
+            if (!hasSecondNow() || !alive()) return null
+            val lbl = secondLabel()
+            val d = operaDialer(
+                viaWarp = true,
+                splitter = splitter,
+                fullTunnel = fullTunnel,
+                tunRoutes = tunRoutes,
+                vpnActive = vpnActive,
+                socketBucket = socketBucket,
+                lane = 1,
+                isAlive = alive,
+            )
+            return try {
+                val p = dev.warpscout.core.opera.OperaProxyClient.probeFirstWorking(
+                    session = cur,
+                    dialer = d,
+                    maxCandidates = 4,
+                    timeoutMs = 10_000,
+                    log = { if (alive()) TunnelDebug.stage(it) },
+                    isAlive = alive,
+                )
+                val s = curSite()
+                if (ExitSite.isRussian(s) && s.isNotEmpty()) operaWarpSecondSite = s
+                OperaWarpChoice(cur, p, lane = 1, profile = plainProfile, apiTrick = null, viaLabel = lbl)
+            } catch (_: dev.warpscout.core.opera.OperaAuthException) {
+                if (!alive()) return null
+                TunnelDebug.stage("Opera VPN: учётные данные устарели (407) — регистрирую заново через $lbl")
+                val freshApi = dev.warpscout.core.opera.OperaApi(dialer = d, timeoutMs = 10_000, log = { if (alive()) TunnelDebug.stage(it) })
+                val fresh = putCachedOperaSession(freshApi.connect(reg, attempts = 2, discoverRepeat = 3, isAlive = alive))
+                saveCachedOperaCidrs(fresh.proxies.map { it.ip })
+                val p = dev.warpscout.core.opera.OperaProxyClient.probeFirstWorking(
+                    session = fresh,
+                    dialer = d,
+                    maxCandidates = 4,
+                    timeoutMs = 10_000,
+                    log = { if (alive()) TunnelDebug.stage(it) },
+                    isAlive = alive,
+                )
+                val s = curSite()
+                if (ExitSite.isRussian(s) && s.isNotEmpty()) operaWarpSecondSite = s
+                OperaWarpChoice(fresh, p, lane = 1, profile = plainProfile, apiTrick = null, viaLabel = lbl)
+            } catch (e: Exception) {
+                if (!alive() || isOutsideTunnelRoutes(e)) {
+                    if (isOutsideTunnelRoutes(e)) throw e
+                    return null
+                }
+                TunnelDebug.stage("Opera VPN: через $lbl прокси не ответил (${shortOperaError(e, 110)})")
+                null
+            }
+        }
+
+        fun sessionSecondKey(s: dev.warpscout.core.opera.OperaSession): String =
+            "${s.login}:${s.password}:${s.proxies.firstOrNull()?.endpointLabel().orEmpty()}"
+
+        // Если в этой сессии WARP уже выходил в РФ и обход SNI/DPI не помог, сразу пробуем второй выход.
+        if (preferSecondNow()) {
+            TunnelDebug.stage("Opera VPN: WARP${siteNoteNow()} ранее резал Opera — пробую через ${secondLabel()}")
+            probeSecondLane(session)?.let { return it }
+            operaWarpSecondSite = ""
+        }
+
+        val bypassProfiles = operaWarpBypassProfiles(customSni)
+        val testedProxyKeys = HashSet<String>()
+        var authRetried = false
+        var refreshedAfterFail = !usedCache
+        var triedSecondSessionKey = ""
+        var lastBypassBreakdown = ""
+        var lastPlainErr: Exception? = null
+
+        while (true) {
+            val active = session
+            val candidates = active.proxies.filter { "${it.ip}:${it.port}" !in testedProxyKeys }
+            if (candidates.isEmpty()) break
+
+            // 1. Если WARP в РФ и запомнен рабочий обход прокси — пробуем его первым на быстром тайм-ауте.
+            val savedId = if (ruExitNow()) operaWarpProfileId else null
+            val savedProf = if (savedId != null && savedId != "plain") bypassProfiles.firstOrNull { it.id == savedId } else null
+            if (savedProf != null && alive()) {
+                val first = candidates.first()
+                try {
+                    val d = operaDialer(
+                        viaWarp = true,
+                        splitter = splitter,
+                        fullTunnel = fullTunnel,
+                        tunRoutes = tunRoutes,
+                        vpnActive = vpnActive,
+                        trick = savedProf.trick,
+                        socketBucket = socketBucket,
+                        lane = 0,
+                    )
+                    val p = dev.warpscout.core.opera.OperaProxyClient.probe(
+                        proxy = first,
+                        session = active,
+                        dialer = d,
+                        timeoutMs = 5_000,
+                        sniOverride = savedProf.sniOverride,
+                    )
+                    operaWarpSecondSite = ""
+                    return OperaWarpChoice(active, p, lane = 0, profile = savedProf, apiTrick = apiTrick)
+                } catch (_: dev.warpscout.core.opera.OperaAuthException) {
+                    if (!authRetried && alive()) {
+                        authRetried = true
+                        refreshedAfterFail = true
+                        val res = obtainWarpOperaSession(reg, active, allowCachedRefresh = false, splitter, fullTunnel, tunRoutes, vpnActive, socketBucket, preferredLane = 0, alive = alive)
+                        session = putCachedOperaSession(res.session)
+                        apiLane = res.usedLane
+                        apiTrick = res.usedApiTrick
+                        testedProxyKeys.clear()
+                        continue
+                    }
+                } catch (e: Exception) {
+                    if (isOutsideTunnelRoutes(e)) throw e
+                }
+            }
+
+            // 2. Обычный TLS через WARP (рукав 0). Если API уже пришлось брать через второй выход в РФ — не тратим 5 с на plain.
+            var plainAuth407 = false
+            var plainSawTransportErr = false
+            var plainSawConnectErr = false
+            val ruBeforePlain = ruExitNow()
+            if (alive() && !(apiLane == 1 && ruBeforePlain && hasSecondNow())) {
+                val plainDialer = operaDialer(
+                    viaWarp = true,
+                    splitter = splitter,
+                    fullTunnel = fullTunnel,
+                    tunRoutes = tunRoutes,
+                    vpnActive = vpnActive,
+                    socketBucket = socketBucket,
+                    lane = 0,
+                    isAlive = alive,
+                )
+                try {
+                    val plainSession = active.copy(proxies = candidates)
+                    val p = dev.warpscout.core.opera.OperaProxyClient.probeFirstWorking(
+                        session = plainSession,
+                        dialer = plainDialer,
+                        maxCandidates = if (ruBeforePlain) 1 else 4,
+                        timeoutMs = if (ruBeforePlain) 5_000 else 8_000,
+                        log = { if (alive()) TunnelDebug.stage(it) },
+                        isAlive = alive,
+                        shouldStopAfterFailure = { idx, err ->
+                            idx >= 0 && ruExitNow() && err !is dev.warpscout.core.opera.OperaConnectException
+                        },
+                        onCandidateError = { _, err ->
+                            if (err is dev.warpscout.core.opera.OperaConnectException) plainSawConnectErr = true
+                            else plainSawTransportErr = true
+                        },
+                    )
+                    if (!ruExitNow()) rememberWarpProfile(null)
+                    operaWarpSecondSite = ""
+                    return OperaWarpChoice(active, p, lane = 0, profile = plainProfile, apiTrick = apiTrick)
+                } catch (_: dev.warpscout.core.opera.OperaAuthException) {
+                    plainAuth407 = true
+                } catch (e: Exception) {
+                    if (!alive()) throw java.io.IOException("отменено")
+                    if (isOutsideTunnelRoutes(e)) throw e
+                    lastPlainErr = e
+                }
+            }
+            if (!alive()) throw java.io.IOException("отменено")
+
+            if (plainAuth407) {
+                if (!authRetried && alive()) {
+                    authRetried = true
+                    refreshedAfterFail = true
+                    TunnelDebug.stage("Opera VPN: учётные данные устарели (407) — регистрирую заново")
+                    val res = obtainWarpOperaSession(reg, active, allowCachedRefresh = false, splitter, fullTunnel, tunRoutes, vpnActive, socketBucket, preferredLane = apiLane, alive = alive)
+                    session = putCachedOperaSession(res.session)
+                    apiLane = res.usedLane
+                    apiTrick = res.usedApiTrick
+                    testedProxyKeys.clear()
+                    continue
+                }
+                throw java.io.IOException("прокси Opera отклонил авторизацию (407)")
+            }
+
+            if (!alive()) throw java.io.IOException("отменено")
+            // 3. Обход SNI/DPI внутри WARP (рукав 0). При РФ-выходе и готовом втором выходе делаем короткий прогон (6 профилей на 1 IP),
+            // чтобы не терять ~35 с перед быстрым переключением на второй выход.
+            // Если все ошибки были HTTP CONNECT (например 502) — TLS уже прошёл, обход SNI не нужен.
+            val ruStep3 = ruExitNow()
+            val secStep3 = hasSecondNow()
+            val quickBypass = apiLane == 1 && ruStep3 && secStep3
+            val fastBypass = ruStep3 && secStep3 && !quickBypass
+            val errNote = lastPlainErr?.let { shortOperaError(it, 110) } ?: "API недоступен через WARP"
+            val plainConnectOnly = plainSawConnectErr && !plainSawTransportErr &&
+                (lastPlainErr as? dev.warpscout.core.opera.OperaConnectException)?.statusCode != 421
+            val errs = ArrayList<Pair<String, String>>()
+            val unsup = ArrayList<String>()
+            var bypassAuth407 = false
+            var loggedConnectErr = false
+            val maxProxies = if (quickBypass || fastBypass) 1 else 2
+            val bypassCandidates = if (plainConnectOnly) {
+                TunnelDebug.stage("Opera VPN (через WARP${siteNoteNow()}): прокси прошли TLS, но отклонили CONNECT ($errNote) — обход SNI не нужен")
+                for (pr in candidates.take(4)) testedProxyKeys.add("${pr.ip}:${pr.port}")
+                emptyList()
+            } else {
+                TunnelDebug.stage("Opera VPN (через WARP${siteNoteNow()}): обычный TLS не прошёл ($errNote) — пробую обход SNI/DPI внутри WARP")
+                candidates.take(maxProxies)
+            }
+            for ((idx, proxy) in bypassCandidates.withIndex()) {
+                if (!alive()) throw java.io.IOException("отменено")
+                if (idx > 0 && ruExitNow() && hasSecondNow()) break
+                testedProxyKeys.add("${proxy.ip}:${proxy.port}")
+                val profs = when {
+                    quickBypass -> bypassProfiles.take(3)
+                    fastBypass -> bypassProfiles.take(6)
+                    idx == 0 -> bypassProfiles
+                    else -> bypassProfiles.take(6)
+                }
+                for (batch in profs.chunked(3)) {
+                    if (!alive()) throw java.io.IOException("отменено")
+                    val outcome = raceOperaBatch(
+                        items = batch,
+                        timeoutMs = 4_800,
+                        alive = alive,
+                        shouldAbortBatch = { it is dev.warpscout.core.opera.OperaAuthException },
+                        staggerMs = 80L,
+                    ) { prof, bkt ->
+                        val d = operaDialer(
+                            viaWarp = true,
+                            splitter = splitter,
+                            fullTunnel = fullTunnel,
+                            tunRoutes = tunRoutes,
+                            vpnActive = vpnActive,
+                            trick = prof.trick,
+                            socketBucket = bkt,
+                            lane = 0,
+                            isAlive = alive,
+                        )
+                        dev.warpscout.core.opera.OperaProxyClient.probe(
+                            proxy = proxy,
+                            session = active,
+                            dialer = d,
+                            timeoutMs = 4_800,
+                            sniOverride = prof.sniOverride,
+                            isAlive = alive,
+                        )
+                    }
+                    val win = outcome.winner
+                    if (win != null) {
+                        rememberWarpProfile(win.first.id)
+                        operaWarpSecondSite = ""
+                        return OperaWarpChoice(active, win.second, lane = 0, profile = win.first, apiTrick = apiTrick)
+                    }
+                    if (outcome.abortedBy is dev.warpscout.core.opera.OperaAuthException) {
+                        bypassAuth407 = true
+                        break
+                    }
+                    for ((p, e) in outcome.errors) {
+                        if (!loggedConnectErr && e is dev.warpscout.core.opera.OperaConnectException) {
+                            loggedConnectErr = true
+                            TunnelDebug.stage("Opera VPN (через WARP${siteNoteNow()}): ${proxy.endpointLabel()} прошёл TLS (${p.id}), но отклонил CONNECT: ${shortOperaError(e, 160)}")
+                        }
+                        if (idx == 0) {
+                            if (e is dev.warpscout.core.dpi.TrickSender.Unsupported) unsup.add(p.id)
+                            else errs.add(p.id to compactDirectErr(e))
+                        }
+                    }
+                }
+                if (bypassAuth407) break
+            }
+
+            if (bypassAuth407 && !authRetried && alive()) {
+                authRetried = true
+                refreshedAfterFail = true
+                TunnelDebug.stage("Opera VPN: учётные данные устарели (407) — регистрирую заново")
+                val res = obtainWarpOperaSession(reg, active, allowCachedRefresh = false, splitter, fullTunnel, tunRoutes, vpnActive, socketBucket, preferredLane = apiLane, alive = alive)
+                session = putCachedOperaSession(res.session)
+                apiLane = res.usedLane
+                apiTrick = res.usedApiTrick
+                testedProxyKeys.clear()
+                continue
+            }
+
+            if (!alive()) throw java.io.IOException("отменено")
+            if (errs.isNotEmpty() || unsup.isNotEmpty()) {
+                lastBypassBreakdown = formatOperaProfileBreakdown(errs, unsup)
+                TunnelDebug.stage("Opera VPN (через WARP${siteNoteNow()}): обход SNI/DPI внутри WARP не помог ($lastBypassBreakdown)")
+            }
+
+            // 4. Если WARP выходит в РФ и второй выход уже поднят — сразу пробуем второй выход до обновления API через РФ-WARP.
+            if (ruExitNow() && hasSecondNow() && alive()) {
+                val sk = sessionSecondKey(session)
+                if (sk != triedSecondSessionKey) {
+                    triedSecondSessionKey = sk
+                    TunnelDebug.stage("Opera VPN: WARP${siteNoteNow()} режет Opera — пробую через ${secondLabel()}")
+                    probeSecondLane(session)?.let {
+                        if (operaWarpProfileId != null) rememberWarpProfile(null)
+                        return it
+                    }
+                }
+            }
+
+            // Если сессия была из кэша — принудительно обновляем список IP (discover) и проверяем новые.
+            if (!refreshedAfterFail && alive()) {
+                refreshedAfterFail = true
+                TunnelDebug.stage("Opera VPN (через WARP${siteNoteNow()}): кэшированный IP не ответил — обновляю список серверов")
+                val prefApiLane = if (ruExitNow() && hasSecondNow()) 1 else 0
+                val freshRes = runCatching {
+                    obtainWarpOperaSession(reg, active, allowCachedRefresh = true, splitter, fullTunnel, tunRoutes, vpnActive, socketBucket, preferredLane = prefApiLane, alive = alive)
+                }.getOrNull()
+                if (freshRes != null) {
+                    session = putCachedOperaSession(freshRes.session)
+                    apiLane = freshRes.usedLane
+                    apiTrick = freshRes.usedApiTrick
+                    saveCachedOperaCidrs(session.proxies.map { it.ip })
+                    // Если даже API ушёл через второй выход — сразу пробуем второй выход без повторного круга по WARP.
+                    if (apiLane == 1 && hasSecondNow()) break
+                    val hasNew = session.proxies.any { "${it.ip}:${it.port}" !in testedProxyKeys }
+                    if (hasNew) continue
+                }
+            }
+            break
+        }
+
+        // 5. Запасной путь через второй выход (Proton/WG, рукав 1), если он поднят.
+        if (hasSecondNow() && alive()) {
+            val sk = sessionSecondKey(session)
+            if (sk != triedSecondSessionKey) {
+                triedSecondSessionKey = sk
+                TunnelDebug.stage("Opera VPN: WARP${siteNoteNow()} режет Opera — пробую через ${secondLabel()}")
+                probeSecondLane(session)?.let {
+                    if (ruExitNow() && operaWarpProfileId != null) rememberWarpProfile(null)
+                    return it
+                }
+            }
+        }
+
+        val ruFinal = ruExitNow()
+        val secFinal = hasSecondNow()
+        val detail = lastBypassBreakdown.ifEmpty { lastPlainErr?.let { shortOperaError(it, 180) } ?: "нет ответа" }
+        val hint = if (ruFinal && !secFinal) {
+            " — смените точку WARP на зарубежную, включите второй выход или попробуйте «напрямую»"
+        } else if (ruFinal) {
+            " — выход WARP в РФ и второй выход не пропустили Opera"
+        } else {
+            ""
+        }
+        throw java.io.IOException("через WARP${siteNoteNow()} серверы Opera не ответили ($detail)$hint")
+    }
+
+    private fun obtainDirectOperaSessionAndProxy(
+        region: String,
+        cachedSession: dev.warpscout.core.opera.OperaSession?,
+        forceRefresh: Boolean,
+        splitter: TunDispatcher?,
+        fullTunnel: Boolean,
+        tunRoutes: ExitRouter?,
+        vpnActive: () -> Boolean,
+        warpReady: () -> Boolean,
+        socketBucket: MutableSet<Socket>,
+        alive: () -> Boolean,
+    ): OperaDirectChoice {
+        ensureOperaCacheLoaded()
+        val reg = dev.warpscout.core.opera.OperaApi.normalizeRegion(region)
+        val settings = serviceSettings()
+        val customSni = settings.operaFakeSni.trim()
+        val rawProxy = settings.operaUpstreamProxy.trim()
+        val upstreamProxy = if (rawProxy.isNotEmpty()) {
+            dev.warpscout.core.opera.OperaUpstreamProxy.parse(rawProxy)
+                ?: throw java.io.IOException("неверный формат внешнего прокси — укажите socks5://хост:порт или http://хост:порт")
+        } else {
+            null
+        }
+        val now = System.currentTimeMillis()
+        val freshCutoff = dev.warpscout.core.opera.OperaApi.REFRESH_INTERVAL_MS - 300_000L
+
+        // Режим через внешний прокси (ByeDPI 127.0.0.1:1080 или релей с «белым» IP).
+        if (upstreamProxy != null) {
+            val label = upstreamProxy.redactedLabel()
+            TunnelDebug.stage("Opera VPN: подключаюсь напрямую через внешний прокси $label ($reg)")
+            val pDialer = operaDialer(
+                viaWarp = false,
+                splitter = splitter,
+                fullTunnel = fullTunnel,
+                tunRoutes = tunRoutes,
+                vpnActive = vpnActive,
+                socketBucket = socketBucket,
+                upstreamProxy = upstreamProxy,
+            )
+            var session: dev.warpscout.core.opera.OperaSession? = cachedSession?.takeIf {
+                !forceRefresh && it.region == reg && it.proxies.isNotEmpty() && now - it.refreshedAtMs < freshCutoff
+            }
+            val api = dev.warpscout.core.opera.OperaApi(dialer = pDialer, timeoutMs = 8_000, log = { if (alive()) TunnelDebug.stage(it) })
+            if (session == null) {
+                session = putCachedOperaSession(api.refreshOrConnect(cachedSession, reg, attempts = 2, discoverRepeat = 3, isAlive = alive))
+            }
+            val sniCandidates = buildList {
+                if (customSni.isNotEmpty() && dev.warpscout.core.opera.OperaTls.isValidHostname(customSni)) {
+                    add(OperaDirectProfile("sni:$customSni", customSni, DpiTrick.PLAIN))
+                }
+                add(OperaDirectProfile("plain", null, DpiTrick.PLAIN))
+                add(OperaDirectProfile("nosni", "", DpiTrick.PLAIN))
+            }
+            var lastErr: Exception? = null
+            var retried = false
+            while (true) {
+                val active = session!!
+                for (prof in sniCandidates) {
+                    if (!alive()) throw java.io.IOException("отменено")
+                    try {
+                        val probe = dev.warpscout.core.opera.OperaProxyClient.probeFirstWorking(
+                            session = active,
+                            dialer = pDialer,
+                            maxCandidates = 3,
+                            timeoutMs = 8_000,
+                            sniOverride = prof.sniOverride,
+                            log = { if (alive()) TunnelDebug.stage(it) },
+                            isAlive = alive,
+                        )
+                        return OperaDirectChoice(active, probe, prof, reg, viaProxyLabel = label, upstreamProxy = upstreamProxy)
+                    } catch (_: dev.warpscout.core.opera.OperaAuthException) {
+                        if (!retried && alive()) {
+                            retried = true
+                            session = putCachedOperaSession(api.connect(reg, attempts = 2, discoverRepeat = 3, isAlive = alive))
+                            lastErr = null
+                            break
+                        }
+                        throw java.io.IOException("прокси Opera отклонил авторизацию (407)")
+                    } catch (e: Exception) {
+                        lastErr = e
+                    }
+                }
+                if (lastErr == null && retried) continue
+                throw java.io.IOException("через $label не удалось подключиться к Opera (${lastErr?.let { shortOperaError(it, 150) } ?: "нет ответа"})")
+            }
+        }
+
+        var lastFetchedRawEndpoints: Set<Pair<String, Int>> = emptySet()
+
+        fun fetchSessionViaWarp(allowCachedRefresh: Boolean, targetRegion: String, reason: String): dev.warpscout.core.opera.OperaSession? {
+            if (!alive() || !warpReady()) return null
+            TunnelDebug.stage("Opera VPN (напрямую): $reason — беру список серверов через WARP, сам прокси проверю напрямую")
+            return runCatching {
+                val base = getCachedOperaSession(targetRegion) ?: cachedSession?.takeIf { it.region == targetRegion }
+                val res = obtainWarpOperaSession(
+                    region = targetRegion,
+                    cachedSession = base,
+                    allowCachedRefresh = allowCachedRefresh,
+                    splitter = splitter,
+                    fullTunnel = fullTunnel,
+                    tunRoutes = tunRoutes,
+                    vpnActive = vpnActive,
+                    socketBucket = socketBucket,
+                    preferredLane = 0,
+                    alive = alive,
+                )
+                lastFetchedRawEndpoints = res.session.proxies.flatMap { p ->
+                    p.allPorts.ifEmpty { listOf(p.port) }.map { p.ip to it }
+                }.toSet()
+                val stored = putCachedOperaSession(res.session)
+                prewarmOtherOperaRegionsAsync(
+                    stored,
+                    operaDialer(
+                        viaWarp = true,
+                        splitter = splitter,
+                        fullTunnel = fullTunnel,
+                        tunRoutes = tunRoutes,
+                        vpnActive = vpnActive,
+                        trick = if (res.usedLane == 0) res.usedApiTrick else null,
+                        lane = res.usedLane,
+                    ),
+                    foreignLane = res.usedLane == 1,
+                )
+                stored
+            }.getOrNull()
+        }
+
+        fun fetchSession(
+            allowCachedRefresh: Boolean,
+            targetRegion: String,
+            allowStaleFallback: Boolean,
+            discoverOtherRegions: Boolean = false,
+        ): dev.warpscout.core.opera.OperaSession {
+            lastFetchedRawEndpoints = emptySet()
+            // Шаг 1: резолвим IPv4 API (api2.sec-tunnel.com; запасной api.sec-tunnel.com — только если api2 пуст)
+            // и добавляем кэш с диска (GeoDNS может давать разные /24).
+            val apiTargets = ArrayList<Pair<String, Inet4Address>>()
+            val seenIp = HashSet<String>()
+            for (apiHost in dev.warpscout.core.opera.OperaApi.ALT_API_HOSTS) {
+                val addrs = resolveOperaHosts(apiHost, direct = true, vpnActive = vpnActive())
+                for (a in addrs) {
+                    val txt = a.hostAddress.orEmpty()
+                    if (txt.isNotEmpty() && seenIp.add(txt)) {
+                        apiTargets.add(apiHost to a)
+                    }
+                }
+                if (apiTargets.isNotEmpty()) break
+            }
+            for (ip in operaCachedApiIps) {
+                if (seenIp.add(ip)) {
+                    val a = runCatching { InetAddress.getByName(ip) as? Inet4Address }.getOrNull() ?: continue
+                    apiTargets.add(dev.warpscout.core.opera.OperaApi.API_HOST to a)
+                }
+            }
+            val apiEndpoints = apiTargets.map { it.second.hostAddress!! to 443 }
+            val apiTcp = probeOperaTcpWithSockets(
+                endpoints = apiEndpoints,
+                vpnActive = vpnActive,
+                timeoutMs = 2_500,
+                alive = alive,
+                keepOpen = true,
+                maxKept = 2,
+                socketBucket = socketBucket,
+            )
+            var lastApiSummary = if (apiEndpoints.isEmpty()) "DNS не разрешил API" else "все IP API молчат по TCP"
+            var sawApi801 = false
+            var reachableCount = 0
+            try {
+                val reachableApi = apiTcp.rtts.entries.mapNotNull { (ep, rtt) ->
+                    val pair = apiTargets.firstOrNull { it.second.hostAddress == ep.first } ?: return@mapNotNull null
+                    Triple(pair.first, pair.second, rtt)
+                }
+                reachableCount = reachableApi.size
+                val deadApi = apiEndpoints.filter { it !in apiTcp.rtts }.map { it.first }
+                val okStr = reachableApi.joinToString(", ") { "${it.second.hostAddress} ${it.third} мс" }.ifEmpty { "нет" }
+                val deadStr = if (deadApi.isNotEmpty()) "; молчат: ${deadApi.take(6).joinToString(", ")}" else ""
+                if (alive()) TunnelDebug.stage("Opera VPN (напрямую): API TCP ${reachableApi.size}/${apiEndpoints.size} ($okStr$deadStr)")
+
+                val tricks = operaDirectApiTricks()
+                val rememberedApiId = currentDirectApiTrickId()
+                val batches = ArrayList<List<DpiTrick>>()
+                if (rememberedApiId != null && tricks.isNotEmpty()) {
+                    batches.add(listOf(tricks.first()))
+                    batches.addAll(tricks.drop(1).chunked(3))
+                } else {
+                    batches.addAll(tricks.chunked(3))
+                }
+
+                for ((apiHost, apiAddr, _) in reachableApi.take(2)) {
+                    if (!alive()) throw java.io.IOException("отменено")
+                    val apiIp = apiAddr.hostAddress!!
+                    val errNotes = ArrayList<Pair<String, String>>()
+                    val unsupNotes = ArrayList<String>()
+                    for (batch in batches) {
+                        if (!alive()) throw java.io.IOException("отменено")
+                        val outcome = raceOperaBatch(
+                            items = batch,
+                            timeoutMs = 4_500,
+                            alive = alive,
+                            shouldAbortBatch = { it is dev.warpscout.core.opera.OperaApiException && it.code == 801L },
+                            staggerMs = 80L,
+                        ) { trick, bkt ->
+                            val d = operaDialer(
+                                viaWarp = false,
+                                splitter = splitter,
+                                fullTunnel = fullTunnel,
+                                tunRoutes = tunRoutes,
+                                vpnActive = vpnActive,
+                                trick = trick,
+                                socketBucket = bkt,
+                                fixedAddr = apiAddr,
+                                preOpened = { apiTcp.claim(apiIp to 443) },
+                                isAlive = alive,
+                            )
+                            val api = dev.warpscout.core.opera.OperaApi(dialer = d, apiHost = apiHost, timeoutMs = 4_500, log = {})
+                            val base = getCachedOperaSession(targetRegion) ?: cachedSession?.takeIf { it.region == targetRegion }
+                            if (allowCachedRefresh && base != null) {
+                                api.refreshOrConnect(base, targetRegion, attempts = 1, discoverRepeat = 3, isAlive = alive)
+                            } else {
+                                api.connect(targetRegion, attempts = 1, retryDelayMs = 300L, discoverRepeat = 3, isAlive = alive)
+                            }
+                        }
+                        val win = outcome.winner
+                        if (win != null) {
+                            rememberDirectApiTrick(win.first.id)
+                            val rawEps = LinkedHashSet<Pair<String, Int>>()
+                            fun addRaw(list: List<dev.warpscout.core.opera.OperaProxy>) {
+                                for (p in list) {
+                                    for (pt in p.allPorts.ifEmpty { listOf(p.port) }) rawEps.add(p.ip to pt)
+                                }
+                            }
+                            addRaw(win.second.proxies)
+                            val stored = putCachedOperaSession(win.second)
+                            val ipSample = win.second.proxies.take(6).joinToString(", ") { it.ip }
+                            val ipPart = if (ipSample.isNotEmpty()) " [$ipSample]" else ""
+                            val geo = win.second.passwordCountryHint()
+                            val geoPart = if (geo.isNotEmpty()) ", geo=$geo" else ""
+                            val extraParts = ArrayList<String>()
+                            if (discoverOtherRegions && alive()) {
+                                val extraDialer = operaDialer(
+                                    viaWarp = false,
+                                    splitter = splitter,
+                                    fullTunnel = fullTunnel,
+                                    tunRoutes = tunRoutes,
+                                    vpnActive = vpnActive,
+                                    trick = win.first,
+                                    socketBucket = socketBucket,
+                                    fixedAddr = apiAddr,
+                                    isAlive = alive,
+                                )
+                                val extraApi = dev.warpscout.core.opera.OperaApi(dialer = extraDialer, apiHost = apiHost, timeoutMs = 4_500, log = {})
+                                for (otherReg in dev.warpscout.core.opera.OperaApi.REGIONS) {
+                                    if (otherReg == targetRegion || !alive()) continue
+                                    runCatching { Thread.sleep(350L) }
+                                    if (!alive()) break
+                                    try {
+                                        val list = extraApi.discoverRegion(win.second, otherReg, repeat = 1)
+                                        if (list.isNotEmpty()) {
+                                            addRaw(list)
+                                            putCachedOperaSession(win.second.copy(region = otherReg, proxies = list))
+                                            saveCachedOperaCidrs(list.map { it.ip })
+                                            extraParts.add("$otherReg:[${list.take(4).joinToString(", ") { it.ip }}]")
+                                        }
+                                    } catch (e: Exception) {
+                                        if (e is dev.warpscout.core.opera.OperaApiException && e.code == 801L) break
+                                    }
+                                }
+                            }
+                            lastFetchedRawEndpoints = rawEps
+                            val extraNote = if (extraParts.isNotEmpty()) "; также ${extraParts.joinToString(", ")}" else ""
+                            if (alive()) {
+                                TunnelDebug.stage("Opera VPN (напрямую): API $apiHost ($apiIp) ответил (${win.first.id}$geoPart, серверов: ${win.second.proxies.size}$ipPart, в кэше: ${stored.proxies.size}$extraNote)")
+                            }
+                            return stored
+                        }
+                        if (outcome.abortedBy is dev.warpscout.core.opera.OperaApiException) {
+                            sawApi801 = true
+                            errNotes.add("api" to "API-801")
+                            break
+                        }
+                        for ((t, e) in outcome.errors) {
+                            if (e is dev.warpscout.core.dpi.TrickSender.Unsupported) unsupNotes.add(t.id)
+                            else errNotes.add(t.id to compactDirectErr(e))
+                        }
+                    }
+                    if (errNotes.isNotEmpty() || unsupNotes.isNotEmpty()) {
+                        lastApiSummary = "$apiIp: ${formatOperaProfileBreakdown(errNotes, unsupNotes)}"
+                    }
+                    if (sawApi801) break
+                }
+            } finally {
+                apiTcp.closeUnused()
+            }
+
+            if (!alive()) throw java.io.IOException("отменено")
+            val viaWarpSession = fetchSessionViaWarp(allowCachedRefresh, targetRegion, "API напрямую не ответил ($lastApiSummary)")
+            if (viaWarpSession != null) return viaWarpSession
+
+            if (allowStaleFallback) {
+                val stale = cachedSession?.takeIf { it.proxies.isNotEmpty() }
+                    ?: getCachedOperaSession(targetRegion)?.takeIf { it.proxies.isNotEmpty() }
+                    ?: operaSessions.values.firstOrNull { it.proxies.isNotEmpty() }
+                if (stale != null) {
+                    TunnelDebug.stage("Opera VPN (напрямую): API не ответил ($lastApiSummary), пробую сохранённые IP с диска (${stale.region}: ${stale.proxies.size})")
+                    return stale
+                }
+            }
+            val hint = if (reachableCount == 0) {
+                "блокировка по IP на сети"
+            } else if (sawApi801) {
+                "временный лимит API Opera (801), повторите через минуту"
+            } else {
+                "DPI режет TLS к API"
+            }
+            throw java.io.IOException("API Opera напрямую не ответил ($lastApiSummary; $hint) — включите WARP или укажите внешний прокси")
+        }
+
+        var fetchedFreshThisRun = false
+        var session: dev.warpscout.core.opera.OperaSession? = cachedSession?.takeIf {
+            !forceRefresh && it.region == reg && it.proxies.isNotEmpty() && now - it.refreshedAtMs < freshCutoff
+        }
+        if (session == null) {
+            fetchedFreshThisRun = true
+            session = fetchSession(
+                allowCachedRefresh = !forceRefresh,
+                targetRegion = reg,
+                allowStaleFallback = true,
+                discoverOtherRegions = true,
+            )
+        }
+        saveCachedOperaCidrs(session.proxies.map { it.ip })
+
+        fun expandEndpoints(s: dev.warpscout.core.opera.OperaSession): List<dev.warpscout.core.opera.OperaProxy> {
+            val out = LinkedHashMap<String, dev.warpscout.core.opera.OperaProxy>()
+            for (p in s.proxies) {
+                for (port in p.allPorts.ifEmpty { listOf(p.port) }) {
+                    val wp = p.withPort(port)
+                    out.putIfAbsent("${wp.ip}:${wp.port}", wp)
+                }
+            }
+            return ArrayList(out.values)
+        }
+
+        val testedEndpoints = HashSet<Pair<String, Int>>()
+        val tlsDeadEndpoints = HashSet<Pair<String, Int>>()
+        val connectErrEndpoints = LinkedHashSet<Pair<String, Int>>()
+        var foreignTriedAndFailed = false
+        var bestTlsErr: java.io.IOException? = null
+        var bestConnectErr: java.io.IOException? = null
+        var prevConnectErr: java.io.IOException? = null
+        var sawConnectErr: dev.warpscout.core.opera.OperaConnectException? = null
+        var lastWorkingTlsProfileId: String? = null
+        var freshRetestAfterConnectErr = false
+        var firstSeenEp = ""
+        var authRetried = false
+        var effectiveRegion = reg
+        var sweepStartMs = System.currentTimeMillis()
+        var tcpSweepRetried = false
+
+        fun reopenFreshEndpoints(hasConnect: Boolean) {
+            testedEndpoints.removeAll(lastFetchedRawEndpoints)
+            if (hasConnect) {
+                connectErrEndpoints.firstOrNull { it !in tlsDeadEndpoints }?.let { testedEndpoints.remove(it) }
+            }
+            testedEndpoints.addAll(tlsDeadEndpoints)
+            tcpSweepRetried = false
+        }
+
+        fun tryPlainProfile(
+            proxy: dev.warpscout.core.opera.OperaProxy,
+            sess: dev.warpscout.core.opera.OperaSession,
+            winProf: OperaDirectProfile,
+            winProbe: dev.warpscout.core.opera.OperaProbeResult,
+        ): Pair<OperaDirectProfile, dev.warpscout.core.opera.OperaProbeResult> {
+            if (!alive() || winProf.sniOverride == null || !isLowTtlOperaTrick(winProf.trick)) {
+                return winProf to winProbe
+            }
+            val plainId = if (winProf.sniOverride.isEmpty()) "nosni" else "sni:${winProf.sniOverride}"
+            val plainProf = OperaDirectProfile(plainId, winProf.sniOverride, DpiTrick.PLAIN)
+            for (attempt in 0 until 2) {
+                if (!alive()) break
+                try {
+                    val d = operaDialer(
+                        viaWarp = false,
+                        splitter = splitter,
+                        fullTunnel = fullTunnel,
+                        tunRoutes = tunRoutes,
+                        vpnActive = vpnActive,
+                        trick = DpiTrick.PLAIN,
+                        socketBucket = socketBucket,
+                        isAlive = alive,
+                    )
+                    val p = dev.warpscout.core.opera.OperaProxyClient.probe(
+                        proxy = proxy,
+                        session = sess,
+                        dialer = d,
+                        timeoutMs = 3_200,
+                        sniOverride = plainProf.sniOverride,
+                        isAlive = alive,
+                    )
+                    TunnelDebug.stage("Opera VPN (напрямую): понижаю ${winProf.id} -> ${plainProf.id} (без TTL-трюков)")
+                    return plainProf to p
+                } catch (e: Exception) {
+                    if (!alive() || !dev.warpscout.core.opera.OperaUpstreamPool.isTransientTcpConnectError(e)) break
+                    runCatching { Thread.sleep(120L) }
+                }
+            }
+            return winProf to winProbe
+        }
+
+        fun buildLiveProxies(
+            winner: dev.warpscout.core.opera.OperaProxy,
+            finalSession: dev.warpscout.core.opera.OperaSession,
+            tcpRtts: Map<Pair<String, Int>, Int>,
+        ): List<dev.warpscout.core.opera.OperaProxy> {
+            val bad502 = recentOpera502Set(finalSession.login)
+            val others = finalSession.proxies.filter { p ->
+                (p.ip != winner.ip || p.port != winner.port) &&
+                    "${p.ip}:${p.port}" !in bad502 &&
+                    (p.ip to p.port) !in tlsDeadEndpoints
+            }
+            val reach = others.filter { (it.ip to it.port) in tcpRtts }
+                .sortedBy { tcpRtts[it.ip to it.port] ?: Int.MAX_VALUE }
+            val rest = others.filter { (it.ip to it.port) !in tcpRtts }
+            return listOf(winner) + reach + rest
+        }
+
+        while (true) {
+            val active = session!!
+            val primaryReg = if (freshRetestAfterConnectErr) active.region else reg
+            // Собираем все непроверенные IP по ВСЕМ регионам (приоритетный регион — первый) и проверяем их одним параллельным TCP-залпом.
+            val regionOrder = buildList {
+                add(primaryReg)
+                if (reg != primaryReg) add(reg)
+                for (r in dev.warpscout.core.opera.OperaApi.REGIONS) if (r != primaryReg && r != reg) add(r)
+            }
+            val allCandidates = ArrayList<Triple<String, dev.warpscout.core.opera.OperaSession, dev.warpscout.core.opera.OperaProxy>>()
+            val seenEp = HashSet<Pair<String, Int>>(testedEndpoints)
+            for (r in regionOrder) {
+                val cs = if (r == active.region) active else getCachedOperaSession(r) ?: continue
+                for (p in expandEndpoints(cs)) {
+                    val key = p.ip to p.port
+                    if (seenEp.add(key)) {
+                        allCandidates.add(Triple(r, cs, p))
+                    }
+                }
+            }
+            if (firstSeenEp.isEmpty()) {
+                firstSeenEp = allCandidates.firstOrNull()?.third?.endpointLabel() ?: reg
+            }
+            if (allCandidates.isEmpty()) {
+                if (!fetchedFreshThisRun && alive()) {
+                    fetchedFreshThisRun = true
+                    val hasConnect = sawConnectErr != null
+                    val target = if (hasConnect) effectiveRegion else reg
+                    TunnelDebug.stage("Opera VPN (напрямую): кэшированные IP $target исчерпаны — запрашиваю свежий список через API")
+                    val fresh = runCatching {
+                        fetchSession(allowCachedRefresh = !hasConnect, targetRegion = target, allowStaleFallback = false, discoverOtherRegions = true)
+                    }.getOrNull()
+                    if (fresh != null) {
+                        if (hasConnect) {
+                            prevConnectErr = bestConnectErr
+                            bestConnectErr = null
+                            bestTlsErr = null
+                            sawConnectErr = null
+                            freshRetestAfterConnectErr = true
+                            sweepStartMs = System.currentTimeMillis()
+                        }
+                        reopenFreshEndpoints(hasConnect)
+                        session = fresh
+                        saveCachedOperaCidrs(fresh.proxies.map { it.ip })
+                        continue
+                    }
+                }
+                (bestConnectErr ?: prevConnectErr ?: bestTlsErr)?.let { throw it }
+                throw java.io.IOException("все IP Opera молчат по TCP (0/${testedEndpoints.size}, напр. $firstSeenEp) — блокировка по IP на сети; используйте «через WARP» или внешний прокси")
+            }
+
+            val tcpRes = probeOperaTcpWithSockets(
+                endpoints = allCandidates.map { it.third.ip to it.third.port },
+                vpnActive = vpnActive,
+                timeoutMs = 2_000,
+                alive = alive,
+                keepOpen = true,
+                maxKept = 6,
+                socketBucket = socketBucket,
+            )
+            for (c in allCandidates) testedEndpoints.add(c.third.ip to c.third.port)
+
+            try {
+                if (!alive()) throw java.io.IOException("отменено")
+                val primaryCands = allCandidates.filter { it.first == primaryReg }
+                val primaryReachable = tcpRes.rtts.entries.mapNotNull { (ep, rtt) ->
+                    val hit = primaryCands.firstOrNull { it.third.ip == ep.first && it.third.port == ep.second } ?: return@mapNotNull null
+                    Triple(hit.first, hit.third, rtt)
+                }
+                val fallbackReachable = tcpRes.rtts.entries.mapNotNull { (ep, rtt) ->
+                    val hit = allCandidates.firstOrNull { it.first != primaryReg && it.third.ip == ep.first && it.third.port == ep.second } ?: return@mapNotNull null
+                    Triple(hit.first, hit.third, rtt)
+                }
+                val deadSample = allCandidates
+                    .filter { (it.third.ip to it.third.port) !in tcpRes.rtts }
+                    .map { it.third.endpointLabel() }
+                    .take(8)
+                    .joinToString(", ")
+
+                if (primaryReachable.isEmpty() && fallbackReachable.isEmpty()) {
+                    if (!tcpSweepRetried && alive()) {
+                        tcpSweepRetried = true
+                        for (c in allCandidates) testedEndpoints.remove(c.third.ip to c.third.port)
+                        TunnelDebug.stage("Opera VPN (напрямую): TCP-проверка 0/${allCandidates.size} — повторяю через 0.6 с")
+                        runCatching { Thread.sleep(600L) }
+                        if (alive()) continue
+                    }
+                    TunnelDebug.stage("Opera VPN (напрямую): TCP-проверка 0/${allCandidates.size} доступны (молчат: $deadSample)")
+                    if (!fetchedFreshThisRun && alive()) {
+                        fetchedFreshThisRun = true
+                        TunnelDebug.stage("Opera VPN (напрямую): кэшированные IP молчат — пробую получить свежие через API")
+                        val fresh = runCatching {
+                            fetchSession(allowCachedRefresh = true, targetRegion = primaryReg, allowStaleFallback = false, discoverOtherRegions = true)
+                        }.getOrNull()
+                        if (fresh != null) {
+                            reopenFreshEndpoints(hasConnect = false)
+                            session = fresh
+                            saveCachedOperaCidrs(fresh.proxies.map { it.ip })
+                            continue
+                        }
+                    }
+                    (bestConnectErr ?: prevConnectErr ?: bestTlsErr)?.let { throw it }
+                    throw java.io.IOException("все IP Opera молчат по TCP (0/${testedEndpoints.size}, напр. $firstSeenEp) — блокировка по IP на сети; используйте «через WARP» или внешний прокси")
+                }
+
+                val reachableRaw = if (primaryReachable.isNotEmpty()) {
+                    effectiveRegion = primaryReg
+                    val okStr = primaryReachable.joinToString(", ") { "${it.second.endpointLabel()} ${it.third} мс" }
+                    val fbStr = if (fallbackReachable.isNotEmpty()) {
+                        val fbList = fallbackReachable.take(4).joinToString(", ") { "${it.first}:${it.second.endpointLabel()} ${it.third} мс" }
+                        "; запасные (${fallbackReachable.size}): $fbList"
+                    } else ""
+                    val deadStr = if (deadSample.isNotEmpty()) "; молчат: $deadSample" else ""
+                    TunnelDebug.stage("Opera VPN (напрямую): TCP-проверка $primaryReg ${primaryReachable.size}/${primaryCands.size} (всего ${allCandidates.size}: $okStr$fbStr$deadStr)")
+                    primaryReachable + fallbackReachable
+                } else {
+                    effectiveRegion = fallbackReachable.first().first
+                    val okStr = fallbackReachable.joinToString(", ") { "${it.second.endpointLabel()} ${it.third} мс" }
+                    val deadStr = if (deadSample.isNotEmpty()) "; молчат: $deadSample" else ""
+                    TunnelDebug.stage("Opera VPN (напрямую): $primaryReg молчит по TCP (0/${primaryCands.size}), запасной $effectiveRegion ответил ($okStr$deadStr)")
+                    fallbackReachable
+                }
+                // Свежие IP, только что выданные API, пробуем раньше ранее давших HTTP 502 (вкл. кэш 502 для текущего токена).
+                val known502 = recentOpera502Set(active.login)
+                fun isBad502(p: dev.warpscout.core.opera.OperaProxy): Boolean =
+                    (p.ip to p.port) in connectErrEndpoints || "${p.ip}:${p.port}" in known502
+                val reachable = if (lastFetchedRawEndpoints.isNotEmpty() || connectErrEndpoints.isNotEmpty() || known502.isNotEmpty()) {
+                    val freshFirst = reachableRaw.filter { (it.second.ip to it.second.port) in lastFetchedRawEndpoints && !isBad502(it.second) }
+                    val other = reachableRaw.filter { (it.second.ip to it.second.port) !in lastFetchedRawEndpoints && !isBad502(it.second) }
+                    val prev502 = reachableRaw.filter { isBad502(it.second) }
+                    freshFirst + other + prev502
+                } else {
+                    reachableRaw
+                }
+
+                // Шаг 3: на доступных по TCP прокси перебираем профили SNI + DPI (строгая проверка TLS сохраняется).
+                val profiles = operaDirectProxyProfiles(customSni)
+                val prioritizeFirst = customSni.isNotEmpty() || currentDirectProxyProfileId() != null
+                val seenSubnets = HashSet<String>()
+                var sawAuth407 = false
+                val maxIps = 6
+                val cappedReachable = reachable.take(maxIps)
+
+                for ((ipIdx, item) in cappedReachable.withIndex()) {
+                    if (!alive()) throw java.io.IOException("отменено")
+                    val (proxyReg, proxy, _) = item
+                    val elapsed = System.currentTimeMillis() - sweepStartMs
+                    if (ipIdx > 0 && elapsed > 80_000L) break
+                    val subnet = proxy.ip.substringBeforeLast('.', proxy.ip)
+                    val isNewSubnet = seenSubnets.add(subnet)
+                    val baseProfiles = when {
+                        freshRetestAfterConnectErr -> profiles.take(10)
+                        ipIdx == 0 || (isNewSubnet && elapsed < 40_000L) -> profiles
+                        else -> profiles.take(12)
+                    }
+                    val profilesForIp = lastWorkingTlsProfileId?.let { wid ->
+                        val hit = profiles.firstOrNull { it.id == wid }
+                        if (hit != null && baseProfiles.firstOrNull()?.id != wid) {
+                            listOf(hit) + baseProfiles.filter { it.id != wid }
+                        } else {
+                            baseProfiles
+                        }
+                    } ?: baseProfiles
+                    val regBase = getCachedOperaSession(proxyReg) ?: active
+                    val workingSession = regBase.copy(
+                        region = proxyReg,
+                        email = active.email,
+                        subscriberPassword = active.subscriberPassword,
+                        deviceHash = active.deviceHash,
+                        assignedDeviceId = active.assignedDeviceId,
+                        login = active.login,
+                        password = active.password,
+                    )
+
+                    val ipErrs = ArrayList<Pair<String, String>>(profilesForIp.size)
+                    val ipUnsup = ArrayList<String>()
+                    var ipConnectErr: dev.warpscout.core.opera.OperaConnectException? = null
+                    var ipConnectProf: OperaDirectProfile? = null
+                    val ipStartMs = System.currentTimeMillis()
+                    var ipTimeouts = 0
+                    var ipTcpDrops = 0
+                    var earlyAborted = false
+                    var cursor = 0
+                    var batchSize = 3
+                    var usedSingleFirst = false
+                    while (cursor < profilesForIp.size) {
+                        if (!alive()) throw java.io.IOException("отменено")
+                        val take = if (!usedSingleFirst && ((prioritizeFirst && ipIdx == 0) || lastWorkingTlsProfileId != null)) {
+                            usedSingleFirst = true
+                            1
+                        } else {
+                            batchSize
+                        }
+                        val batch = profilesForIp.subList(cursor, minOf(cursor + take, profilesForIp.size))
+                        cursor += batch.size
+                        val outcome = raceOperaBatch(
+                            items = batch,
+                            timeoutMs = 4_500,
+                            alive = alive,
+                            shouldAbortBatch = {
+                                it is dev.warpscout.core.opera.OperaAuthException ||
+                                    (it is dev.warpscout.core.opera.OperaConnectException && it.statusCode != 421)
+                            },
+                            staggerMs = 80L,
+                        ) { profile, bkt ->
+                            val d = operaDialer(
+                                viaWarp = false,
+                                splitter = splitter,
+                                fullTunnel = fullTunnel,
+                                tunRoutes = tunRoutes,
+                                vpnActive = vpnActive,
+                                trick = profile.trick,
+                                socketBucket = bkt,
+                                preOpened = { tcpRes.claim(proxy.ip to proxy.port) },
+                                isAlive = alive,
+                            )
+                            dev.warpscout.core.opera.OperaProxyClient.probe(
+                                proxy = proxy,
+                                session = workingSession,
+                                dialer = d,
+                                timeoutMs = 4_500,
+                                sniOverride = profile.sniOverride,
+                                isAlive = alive,
+                            )
+                        }
+                        val win = outcome.winner
+                        if (win != null) {
+                            val (finalProf, finalProbe) = tryPlainProfile(proxy, workingSession, win.first, win.second)
+                            rememberDirectProxyProfile(finalProf.id)
+                            clearOpera502(workingSession.login, proxy.ip, proxy.port)
+                            val ordered = listOf(proxy) + workingSession.proxies.filter { it.ip != proxy.ip || it.port != proxy.port }
+                            val finalSession = putCachedOperaSession(workingSession.copy(region = proxyReg, proxies = ordered))
+                            val live = buildLiveProxies(proxy, finalSession, tcpRes.rtts)
+                            return OperaDirectChoice(finalSession, finalProbe, finalProf, proxyReg, liveProxies = live)
+                        }
+                        if (outcome.abortedBy is dev.warpscout.core.opera.OperaAuthException ||
+                            outcome.errors.any { it.second is dev.warpscout.core.opera.OperaAuthException }
+                        ) {
+                            sawAuth407 = true
+                            break
+                        }
+                        var tcpDrops = 0
+                        var batchConnect: Pair<OperaDirectProfile, dev.warpscout.core.opera.OperaConnectException>? = null
+                        for ((prof, e) in outcome.errors) {
+                            if (e is dev.warpscout.core.dpi.TrickSender.Unsupported) {
+                                ipUnsup.add(prof.id)
+                            } else {
+                                if (batchConnect == null && e is dev.warpscout.core.opera.OperaConnectException) {
+                                    batchConnect = prof to e
+                                }
+                                val tag = compactDirectErr(e)
+                                if (tag == "tcp-drop") {
+                                    tcpDrops++
+                                    ipTcpDrops++
+                                } else if (tag == "timeout") {
+                                    ipTimeouts++
+                                }
+                                ipErrs.add(prof.id to tag)
+                            }
+                        }
+                        if (batchConnect != null) {
+                            val (cProf, ce) = batchConnect
+                            lastWorkingTlsProfileId = cProf.id
+                            if (ipConnectErr == null) {
+                                ipConnectErr = ce
+                                ipConnectProf = cProf
+                            }
+                            // TLS и обход DPI уже сработали — не тратим десятки секунд на остальные профили этого же IP.
+                            if (ce.statusCode != 421) break
+                        }
+                        // Если 14–16 разных профилей (вкл. SNI-перебор и disorder) или ≥26 с дали только timeout/tcp-drop
+                        // без единого ответа TLS/HTTP — адрес почти наверняка режется целиком по IP:443.
+                        if (ipConnectErr == null && cursor < profilesForIp.size && ipErrs.size >= 14 &&
+                            (ipErrs.size >= 16 || System.currentTimeMillis() - ipStartMs >= 26_000L) &&
+                            ipTimeouts >= 4 && ipTimeouts + ipTcpDrops == ipErrs.size
+                        ) {
+                            earlyAborted = true
+                            break
+                        }
+                        // Если на одном IP 2+ из 3 соединений упали на TCP SYN — снижаем залп до 2.
+                        if (batch.size >= 3 && tcpDrops >= 2) {
+                            batchSize = 2
+                        }
+                    }
+                    if (!alive()) throw java.io.IOException("отменено")
+                    if (sawAuth407) {
+                        effectiveRegion = proxyReg
+                        break
+                    }
+                    val ce = ipConnectErr
+                    if (ce != null) {
+                        connectErrEndpoints.add(proxy.ip to proxy.port)
+                        if (ce.statusCode == 502) recordOpera502(workingSession.login, proxy.ip, proxy.port)
+                        if (sawConnectErr == null) sawConnectErr = ce
+                        val cProf = ipConnectProf
+                        var foreignNote = ""
+                        if (ce.statusCode == 502 && !foreignTriedAndFailed && cProf != null && alive()) {
+                            val f = operaForeignSession?.takeIf {
+                                it.login.isNotEmpty() && it.password.isNotEmpty() &&
+                                    it.login != workingSession.login &&
+                                    System.currentTimeMillis() - it.refreshedAtMs < dev.warpscout.core.opera.OperaApi.REFRESH_INTERVAL_MS
+                            }
+                            if (f != null) {
+                                val fGeo = f.passwordCountryHint()
+                                val fGeoPrefix = if (fGeo.isNotEmpty()) "geo=$fGeo, " else ""
+                                val fSess = workingSession.copy(
+                                    email = f.email,
+                                    subscriberPassword = f.subscriberPassword,
+                                    deviceHash = f.deviceHash,
+                                    assignedDeviceId = f.assignedDeviceId,
+                                    login = f.login,
+                                    password = f.password,
+                                    refreshedAtMs = f.refreshedAtMs,
+                                )
+                                try {
+                                    val fd = operaDialer(
+                                        viaWarp = false,
+                                        splitter = splitter,
+                                        fullTunnel = fullTunnel,
+                                        tunRoutes = tunRoutes,
+                                        vpnActive = vpnActive,
+                                        trick = cProf.trick,
+                                        socketBucket = socketBucket,
+                                        isAlive = alive,
+                                    )
+                                    val fProbe = dev.warpscout.core.opera.OperaProxyClient.probe(
+                                        proxy = proxy,
+                                        session = fSess,
+                                        dialer = fd,
+                                        timeoutMs = 4_500,
+                                        sniOverride = cProf.sniOverride,
+                                        isAlive = alive,
+                                    )
+                                    val (finalProf, finalProbe) = tryPlainProfile(proxy, fSess, cProf, fProbe)
+                                    rememberDirectProxyProfile(finalProf.id)
+                                    clearOpera502(fSess.login, proxy.ip, proxy.port)
+                                    TunnelDebug.stage("Opera VPN (напрямую): ${proxy.endpointLabel()} прошёл с зарубежной сессией ($fGeoPrefix${finalProf.id})")
+                                    val ordered = listOf(proxy) + fSess.proxies.filter { it.ip != proxy.ip || it.port != proxy.port }
+                                    val finalSession = putCachedOperaSession(fSess.copy(region = proxyReg, proxies = ordered))
+                                    val live = buildLiveProxies(proxy, finalSession, tcpRes.rtts)
+                                    return OperaDirectChoice(finalSession, finalProbe, finalProf, proxyReg, liveProxies = live)
+                                } catch (fe: dev.warpscout.core.opera.OperaConnectException) {
+                                    if (!alive()) throw java.io.IOException("отменено")
+                                    if (fe.statusCode == 502) recordOpera502(fSess.login, proxy.ip, proxy.port)
+                                    foreignTriedAndFailed = true
+                                    val fGeoParen = if (fGeo.isNotEmpty()) " (geo=$fGeo)" else ""
+                                    foreignNote = "; с зарубежной сессией$fGeoParen тоже HTTP ${fe.statusCode}"
+                                } catch (_: Exception) {
+                                    if (!alive()) throw java.io.IOException("отменено")
+                                }
+                            }
+                        }
+                        val msg = shortOperaError(ce, 160)
+                        val profLbl = cProf?.id ?: "?"
+                        val geo = workingSession.passwordCountryHint()
+                        val geoTag = if (geo.isNotEmpty()) ", geo=$geo" else ""
+                        val nextHint = if (ipIdx + 1 < cappedReachable.size) " — перехожу к следующему IP" else ""
+                        TunnelDebug.stage("Opera VPN (напрямую): ${proxy.endpointLabel()} прошёл TLS ($profLbl$geoTag), но прокси отклонил CONNECT: $msg$foreignNote$nextHint")
+                        if (bestConnectErr == null) {
+                            bestConnectErr = java.io.IOException("прокси ${proxy.endpointLabel()} прошёл TLS ($profLbl$geoTag), но ответил HTTP ${ce.statusCode} ($msg$foreignNote) — используйте «через WARP» или внешний прокси")
+                        }
+                    } else {
+                        if (ipErrs.size >= 12) tlsDeadEndpoints.add(proxy.ip to proxy.port)
+                        val breakdown = formatOperaProfileBreakdown(ipErrs, ipUnsup)
+                        val abortNote = if (earlyAborted) "; ранний выход — IP:443 режется целиком" else ""
+                        TunnelDebug.stage("Opera VPN (напрямую): ${proxy.endpointLabel()} открыл TCP, но $cursor/${profilesForIp.size} профилей TLS/SNI/DPI не прошли ($breakdown$abortNote)")
+                        if (bestTlsErr == null) {
+                            bestTlsErr = java.io.IOException("прокси ${proxy.endpointLabel()} отвечает по TCP, но TLS/SNI режется ($breakdown) — используйте «через WARP» или внешний прокси")
+                        }
+                    }
+                }
+
+                if (sawAuth407 && !authRetried && alive()) {
+                    authRetried = true
+                    fetchedFreshThisRun = true
+                    testedEndpoints.clear()
+                    testedEndpoints.addAll(tlsDeadEndpoints)
+                    bestTlsErr = null
+                    prevConnectErr = bestConnectErr
+                    bestConnectErr = null
+                    sawConnectErr = null
+                    sweepStartMs = System.currentTimeMillis()
+                    TunnelDebug.stage("Opera VPN (напрямую): учётные данные устарели (407) — обновляю")
+                    session = fetchSession(allowCachedRefresh = false, targetRegion = effectiveRegion, allowStaleFallback = false, discoverOtherRegions = true)
+                    saveCachedOperaCidrs(session!!.proxies.map { it.ip })
+                    continue
+                }
+            } finally {
+                tcpRes.closeUnused()
+            }
+
+            if (!fetchedFreshThisRun && alive()) {
+                fetchedFreshThisRun = true
+                val ce = sawConnectErr
+                if (ce != null) {
+                    TunnelDebug.stage("Opera VPN (напрямую): прокси прошли TLS, но отклонили CONNECT (HTTP ${ce.statusCode}) — регистрирую свежую сессию напрямую через API ($effectiveRegion)")
+                    val fresh = runCatching {
+                        fetchSession(allowCachedRefresh = false, targetRegion = effectiveRegion, allowStaleFallback = false, discoverOtherRegions = true)
+                    }.getOrNull()
+                    if (fresh != null) {
+                        prevConnectErr = bestConnectErr
+                        bestConnectErr = null
+                        bestTlsErr = null
+                        sawConnectErr = null
+                        freshRetestAfterConnectErr = true
+                        reopenFreshEndpoints(hasConnect = true)
+                        sweepStartMs = System.currentTimeMillis()
+                        session = fresh
+                        saveCachedOperaCidrs(fresh.proxies.map { it.ip })
+                        continue
+                    }
+                } else {
+                    TunnelDebug.stage("Opera VPN (напрямую): текущие кэшированные IP не прошли TLS — пробую получить свежие через API")
+                    val fresh = runCatching {
+                        fetchSession(allowCachedRefresh = true, targetRegion = primaryReg, allowStaleFallback = false, discoverOtherRegions = true)
+                    }.getOrNull()
+                    if (fresh != null) {
+                        reopenFreshEndpoints(hasConnect = false)
+                        session = fresh
+                        saveCachedOperaCidrs(fresh.proxies.map { it.ip })
+                        continue
+                    }
+                }
+            }
+
+            throw bestConnectErr ?: prevConnectErr ?: bestTlsErr ?: java.io.IOException("все IP Opera молчат по TCP (0/${testedEndpoints.size}, напр. $firstSeenEp) — блокировка по IP на сети; используйте «через WARP» или внешний прокси")
+        }
+    }
+
+    private fun runOperaExit(
+        lane: PacketQueueIn,
+        tunOut: OutputStream,
+        splitter: TunDispatcher,
+        region: String,
+        viaWarp: Boolean,
+        fullTunnel: Boolean,
+        tunRoutes: ExitRouter?,
+        handshake: CountDownLatch,
+        tunMtu: Int = 1280,
+        alive: () -> Boolean,
+    ) {
+        cancelOperaControl()
+        ensureOperaCacheLoaded()
+        operaLiveReady.set(false)
+        operaLiveRegion = region
+        operaLiveViaWarp = viaWarp
+        operaLivePeerLabel = ""
+        val authRefreshNeeded = java.util.concurrent.atomic.AtomicBoolean(false)
+        val vpnActiveFn: () -> Boolean = { synchronized(life) { tun != null } }
+        val dataDialer = operaDialer(viaWarp, splitter, fullTunnel, tunRoutes, vpnActive = vpnActiveFn)
+        val dialBudgetMs = if (viaWarp) 12_000 else 14_000
+        lateinit var relay: dev.warpscout.core.opera.OperaTcpRelay
+        lateinit var pool: dev.warpscout.core.opera.OperaUpstreamPool
+        pool = dev.warpscout.core.opera.OperaUpstreamPool(
+            dialer = dataDialer,
+            connectTimeoutMs = dialBudgetMs,
+            failThreshold = 5,
+            onAuthExpired = {
+                authRefreshNeeded.set(true)
+                wakeOpera()
+            },
+            onAllFailed = {
+                operaLiveReady.set(false)
+                operaLivePeerLabel = ""
+                lane.paused = true
+                runCatching { relay.resetFlows() }
+                TunnelState.setOpera(TunnelStatus.OPERA_FAILED, "", "серверы не отвечают")
+                wakeOpera()
+            },
+            log = { if (alive()) TunnelDebug.stage(it) },
+            onProxy502 = { s, p -> recordOpera502(s.login, p.ip, p.port) },
+        )
+        relay = dev.warpscout.core.opera.OperaTcpRelay(
+            tunOut = tunOut,
+            isReady = { !lane.paused && pool.isReady() },
+            openTunnel = { host, port, timeoutMs -> pool.openTunnel(host, port, timeoutMs) },
+            connectTimeoutMs = dialBudgetMs,
+            maxFlows = if (viaWarp) 96 else 64,
+            allowBareIpv6 = false,
+            log = { if (alive()) TunnelDebug.stage(it) },
+            mtu = tunMtu,
+            openTunnelEx = { host, port, timeoutMs, flowAlive -> pool.openTunnel(host, port, timeoutMs, isAlive = flowAlive) },
+        )
+        fun applyDialPolicy(directPacing: Boolean) {
+            if (directPacing) {
+                // Прямой режим: ограничиваем залп TCP SYN и повторяем короткий connect (2.2 с),
+                // чтобы всплески Chrome/Telegram не упирались в ENETUNREACH / SYN-лимит сети на 77.111.244.0/22.
+                pool.setDialPolicy(
+                    maxConcurrentDials = 4,
+                    minDialGapMs = 70L,
+                    maxDialGapMs = 220L,
+                    connectAttempts = 4,
+                    tcpConnectTimeoutMs = 2_200,
+                    failBurstWindowMs = 1_500L,
+                    maxTcpWraps = 1,
+                    onRetry = { relay.dialRetries.incrementAndGet() },
+                )
+            } else {
+                pool.setDialPolicy()
+            }
+        }
+        val laneView = lane.view()
+        val rxThread = Thread({ relay.runLoop(laneView) }, "warpscout-opera-rx").apply { isDaemon = true }
+        val registered = synchronized(life) {
+            if (alive()) {
+                operaRelay = relay
+                true
+            } else {
+                false
+            }
+        }
+        if (!registered) {
+            runCatching { laneView.close() }
+            runCatching { relay.stop() }
+            return
+        }
+        rxThread.start()
+
+        val backoffs = longArrayOf(3_000L, 6_000L, 15_000L, 30_000L, 60_000L, 180_000L)
+        var failCount = 0
+        try {
+            TunnelState.setOpera(TunnelStatus.OPERA_STARTING, "", "")
+            if (viaWarp) {
+                while (alive() && !Thread.currentThread().isInterrupted) {
+                    val ready = try {
+                        handshake.await(500L, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
+                    }
+                    if (ready) break
+                }
+                if (!alive()) return
+            }
+
+            while (alive() && !Thread.currentThread().isInterrupted) {
+                try {
+                    if (TunnelState.opera != TunnelStatus.OPERA_UP) {
+                        TunnelState.setOpera(TunnelStatus.OPERA_STARTING, "", "")
+                    }
+                    val cached = getCachedOperaSession(region)
+                    val session: dev.warpscout.core.opera.OperaSession
+                    val probe: dev.warpscout.core.opera.OperaProbeResult
+                    val effectiveRegion: String
+                    val modeTag: String
+                    var activeWarpLane = 0
+                    var activeWarpProfile = OperaDirectProfile("plain", null, DpiTrick.PLAIN)
+                    var prewarmDialer: dev.warpscout.core.opera.OperaDialer? = null
+                    var liveProxies: List<dev.warpscout.core.opera.OperaProxy> = emptyList()
+                    val warpReadyFn: () -> Boolean = {
+                        handshake.count == 0L || runCatching { handshake.await(1_500L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+                    }
+                    if (viaWarp) {
+                        val choice = obtainWarpOperaSessionAndProxy(
+                            region = region,
+                            cachedSession = cached,
+                            forceRefresh = authRefreshNeeded.get() || failCount > 0,
+                            splitter = splitter,
+                            fullTunnel = fullTunnel,
+                            tunRoutes = tunRoutes,
+                            vpnActive = vpnActiveFn,
+                            socketBucket = operaControlSockets,
+                            alive = alive,
+                        )
+                        session = choice.session
+                        probe = choice.probe
+                        effectiveRegion = session.region
+                        activeWarpLane = choice.lane
+                        activeWarpProfile = choice.profile
+                        val chosenDataDialer = operaDialer(
+                            viaWarp = true,
+                            splitter = splitter,
+                            fullTunnel = fullTunnel,
+                            tunRoutes = tunRoutes,
+                            vpnActive = vpnActiveFn,
+                            trick = if (choice.lane == 0) choice.profile.trick else null,
+                            lane = choice.lane,
+                        )
+                        pool.setTransport(chosenDataDialer, if (choice.lane == 0) choice.profile.sniOverride else null)
+                        applyDialPolicy(directPacing = false)
+                        prewarmDialer = operaDialer(
+                            viaWarp = true,
+                            splitter = splitter,
+                            fullTunnel = fullTunnel,
+                            tunRoutes = tunRoutes,
+                            vpnActive = vpnActiveFn,
+                            trick = if (choice.lane == 0) choice.apiTrick else null,
+                            lane = choice.lane,
+                        )
+                        modeTag = when {
+                            choice.lane == 1 && choice.viaLabel.isNotEmpty() -> ", через ${choice.viaLabel}"
+                            choice.lane == 1 -> ", через второй выход"
+                            choice.profile.id != "plain" -> ", через WARP · ${choice.profile.id}"
+                            else -> ""
+                        }
+                    } else {
+                        val choice = obtainDirectOperaSessionAndProxy(
+                            region = region,
+                            cachedSession = cached,
+                            forceRefresh = authRefreshNeeded.get(),
+                            splitter = splitter,
+                            fullTunnel = fullTunnel,
+                            tunRoutes = tunRoutes,
+                            vpnActive = vpnActiveFn,
+                            warpReady = warpReadyFn,
+                            socketBucket = operaControlSockets,
+                            alive = alive,
+                        )
+                        session = choice.session
+                        probe = choice.probe
+                        effectiveRegion = choice.effectiveRegion
+                        liveProxies = choice.liveProxies
+                        val chosenDataDialer = operaDialer(
+                            viaWarp = false,
+                            splitter = splitter,
+                            fullTunnel = fullTunnel,
+                            tunRoutes = tunRoutes,
+                            vpnActive = vpnActiveFn,
+                            trick = if (choice.upstreamProxy == null) choice.profile.trick else null,
+                            upstreamProxy = choice.upstreamProxy,
+                        )
+                        pool.setTransport(chosenDataDialer, choice.profile.sniOverride)
+                        applyDialPolicy(directPacing = choice.upstreamProxy == null)
+                        prewarmDialer = if (choice.upstreamProxy != null) {
+                            chosenDataDialer
+                        } else {
+                            operaDialer(
+                                viaWarp = false,
+                                splitter = splitter,
+                                fullTunnel = fullTunnel,
+                                tunRoutes = tunRoutes,
+                                vpnActive = vpnActiveFn,
+                                trick = resolveDpiTrickById(currentDirectApiTrickId()),
+                            )
+                        }
+                        modeTag = if (choice.viaProxyLabel.isNotEmpty()) {
+                            ", через ${choice.viaProxyLabel} · ${choice.profile.id}"
+                        } else {
+                            ", напрямую · ${choice.profile.id}"
+                        }
+                    }
+
+                    val storedSession = putCachedOperaSession(session)
+                    if (prewarmDialer != null) {
+                        prewarmOtherOperaRegionsAsync(storedSession, prewarmDialer, foreignLane = viaWarp && activeWarpLane == 1)
+                    }
+                    authRefreshNeeded.set(false)
+                    failCount = 0
+                    val poolSession = if (liveProxies.isNotEmpty()) {
+                        storedSession.copy(proxies = liveProxies)
+                    } else {
+                        storedSession
+                    }
+                    val idx = poolSession.proxies.indexOfFirst { it.ip == probe.proxy.ip && it.port == probe.proxy.port }.coerceAtLeast(0)
+                    pool.setSession(poolSession, idx)
+                    lane.paused = false
+                    val baseLabel = probe.label(effectiveRegion)
+                    val peerLabel = if (effectiveRegion != region) "$baseLabel (вместо $region)" else baseLabel
+                    operaLivePeerLabel = peerLabel
+                    operaLiveReady.set(true)
+                    TunnelState.setOpera(TunnelStatus.OPERA_UP, peerLabel, "")
+                    val poolNote = if (!viaWarp) ", пул ${poolSession.proxies.size}" else ""
+                    TunnelDebug.ok("Opera VPN: работает ($peerLabel$modeTag, ${probe.proxy.tlsServerName} / ${probe.proxy.ip}$poolNote)")
+
+                    // Держим сессию, периодически (~4 ч) обновляя пароль без обрыва активных потоков.
+                    var activeSession = storedSession
+                    while (alive() && !Thread.currentThread().isInterrupted && pool.isReady() && !authRefreshNeeded.get()) {
+                        val age = System.currentTimeMillis() - activeSession.refreshedAtMs
+                        if (age >= dev.warpscout.core.opera.OperaApi.REFRESH_INTERVAL_MS) {
+                            try {
+                                val next = if (viaWarp) {
+                                    val res = obtainWarpOperaSession(
+                                        region = effectiveRegion,
+                                        cachedSession = activeSession,
+                                        allowCachedRefresh = true,
+                                        splitter = splitter,
+                                        fullTunnel = fullTunnel,
+                                        tunRoutes = tunRoutes,
+                                        vpnActive = vpnActiveFn,
+                                        socketBucket = operaControlSockets,
+                                        preferredLane = activeWarpLane,
+                                        alive = alive,
+                                    )
+                                    if (res.usedLane != activeWarpLane) {
+                                        activeWarpLane = res.usedLane
+                                        if (res.usedLane == 1) {
+                                            activeWarpProfile = OperaDirectProfile("plain", null, DpiTrick.PLAIN)
+                                        }
+                                        val nd = operaDialer(
+                                            viaWarp = true,
+                                            splitter = splitter,
+                                            fullTunnel = fullTunnel,
+                                            tunRoutes = tunRoutes,
+                                            vpnActive = vpnActiveFn,
+                                            trick = if (activeWarpLane == 0) activeWarpProfile.trick else null,
+                                            lane = activeWarpLane,
+                                        )
+                                        pool.setTransport(nd, if (activeWarpLane == 0) activeWarpProfile.sniOverride else null)
+                                    }
+                                    res.session
+                                } else {
+                                    val c = obtainDirectOperaSessionAndProxy(
+                                        region = effectiveRegion,
+                                        cachedSession = activeSession,
+                                        forceRefresh = true,
+                                        splitter = splitter,
+                                        fullTunnel = fullTunnel,
+                                        tunRoutes = tunRoutes,
+                                        vpnActive = vpnActiveFn,
+                                        warpReady = warpReadyFn,
+                                        socketBucket = operaControlSockets,
+                                        alive = alive,
+                                    )
+                                    val nd = operaDialer(
+                                        viaWarp = false,
+                                        splitter = splitter,
+                                        fullTunnel = fullTunnel,
+                                        tunRoutes = tunRoutes,
+                                        vpnActive = vpnActiveFn,
+                                        trick = if (c.upstreamProxy == null) c.profile.trick else null,
+                                        upstreamProxy = c.upstreamProxy,
+                                    )
+                                    pool.setTransport(nd, c.profile.sniOverride)
+                                    applyDialPolicy(directPacing = c.upstreamProxy == null)
+                                    if (c.liveProxies.isNotEmpty()) c.session.copy(proxies = c.liveProxies) else c.session
+                                }
+                                val storedNext = putCachedOperaSession(next)
+                                activeSession = storedNext
+                                saveCachedOperaCidrs(storedNext.proxies.map { it.ip })
+                                pool.setSession(if (!viaWarp && next.proxies.isNotEmpty()) storedNext.copy(proxies = next.proxies) else storedNext, 0)
+                                TunnelDebug.stage("Opera VPN: пароль прокси обновлён (${storedNext.proxies.size} серверов)")
+                            } catch (e: Exception) {
+                                TunnelDebug.problem("Opera VPN: не удалось планово обновить пароль (${shortOperaError(e)})")
+                                waitOpera(60_000L, alive)
+                            }
+                            continue
+                        }
+                        val waitMs = minOf(60_000L, dev.warpscout.core.opera.OperaApi.REFRESH_INTERVAL_MS - age)
+                        synchronized(operaWake) {
+                            if (alive() && pool.isReady() && !authRefreshNeeded.get()) {
+                                try {
+                                    operaWake.wait(waitMs.coerceAtLeast(1_000L))
+                                } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    return
+                                }
+                            }
+                        }
+                    }
+
+                    if (!alive()) break
+                    if (authRefreshNeeded.get()) {
+                        // Немедленное обновление после 407: пробуем без паузы, при сбое — пауза и повтор.
+                        try {
+                            val next = if (viaWarp) {
+                                val res = obtainWarpOperaSession(
+                                    region = effectiveRegion,
+                                    cachedSession = activeSession,
+                                    allowCachedRefresh = true,
+                                    splitter = splitter,
+                                    fullTunnel = fullTunnel,
+                                    tunRoutes = tunRoutes,
+                                    vpnActive = vpnActiveFn,
+                                    socketBucket = operaControlSockets,
+                                    preferredLane = activeWarpLane,
+                                    alive = alive,
+                                )
+                                if (res.usedLane != activeWarpLane) {
+                                    activeWarpLane = res.usedLane
+                                    if (res.usedLane == 1) {
+                                        activeWarpProfile = OperaDirectProfile("plain", null, DpiTrick.PLAIN)
+                                    }
+                                    val nd = operaDialer(
+                                        viaWarp = true,
+                                        splitter = splitter,
+                                        fullTunnel = fullTunnel,
+                                        tunRoutes = tunRoutes,
+                                        vpnActive = vpnActiveFn,
+                                        trick = if (activeWarpLane == 0) activeWarpProfile.trick else null,
+                                        lane = activeWarpLane,
+                                    )
+                                    pool.setTransport(nd, if (activeWarpLane == 0) activeWarpProfile.sniOverride else null)
+                                }
+                                res.session
+                            } else {
+                                val c = obtainDirectOperaSessionAndProxy(
+                                    region = effectiveRegion,
+                                    cachedSession = activeSession,
+                                    forceRefresh = true,
+                                    splitter = splitter,
+                                    fullTunnel = fullTunnel,
+                                    tunRoutes = tunRoutes,
+                                    vpnActive = vpnActiveFn,
+                                    warpReady = warpReadyFn,
+                                    socketBucket = operaControlSockets,
+                                    alive = alive,
+                                )
+                                val nd = operaDialer(
+                                    viaWarp = false,
+                                    splitter = splitter,
+                                    fullTunnel = fullTunnel,
+                                    tunRoutes = tunRoutes,
+                                    vpnActive = vpnActiveFn,
+                                    trick = if (c.upstreamProxy == null) c.profile.trick else null,
+                                    upstreamProxy = c.upstreamProxy,
+                                )
+                                pool.setTransport(nd, c.profile.sniOverride)
+                                applyDialPolicy(directPacing = c.upstreamProxy == null)
+                                if (c.liveProxies.isNotEmpty()) c.session.copy(proxies = c.liveProxies) else c.session
+                            }
+                            val storedNext = putCachedOperaSession(next)
+                            saveCachedOperaCidrs(storedNext.proxies.map { it.ip })
+                            pool.setSession(if (!viaWarp && next.proxies.isNotEmpty()) storedNext.copy(proxies = next.proxies) else storedNext, 0)
+                            authRefreshNeeded.set(false)
+                            TunnelDebug.ok("Opera VPN: пароль обновлён после 407")
+                            continue
+                        } catch (e: Exception) {
+                            TunnelDebug.problem("Opera VPN: обновление после 407 не удалось (${shortOperaError(e)})")
+                            operaLiveReady.set(false)
+                            operaLivePeerLabel = ""
+                            lane.paused = true
+                            pool.setSession(null)
+                            relay.resetFlows()
+                            TunnelState.setOpera(TunnelStatus.OPERA_FAILED, "", shortOperaError(e))
+                        }
+                    }
+                    if (!pool.isReady()) {
+                        failCount++
+                        val delay = backoffs[(failCount - 1).coerceIn(0, backoffs.lastIndex)]
+                        waitOpera(delay, alive)
+                    }
+                } catch (e: Exception) {
+                    if (!alive()) break
+                    operaLiveReady.set(false)
+                    operaLivePeerLabel = ""
+                    lane.paused = true
+                    pool.setSession(null)
+                    relay.resetFlows()
+                    val reasonUi = shortOperaError(e, maxLen = 140)
+                    val reasonLog = shortOperaError(e, maxLen = 700)
+                    TunnelState.setOpera(TunnelStatus.OPERA_FAILED, "", reasonUi)
+                    TunnelDebug.problem("Opera VPN: $reasonLog — трафик назначенных приложений придержан (в WARP не идёт)")
+                    failCount++
+                    val delay = backoffs[(failCount - 1).coerceIn(0, backoffs.lastIndex)]
+                    waitOpera(delay, alive)
+                }
+            }
+        } finally {
+            operaLiveReady.set(false)
+            operaLivePeerLabel = ""
+            lane.paused = true
+            pool.setSession(null)
+            runCatching { laneView.close() }
+            runCatching { relay.stop() }
+            runCatching { rxThread.interrupt() }
+            synchronized(life) { if (operaRelay === relay) operaRelay = null }
+        }
+    }
+
+    private fun handleOperaCheck(startId: Int) {
+        val settings = serviceSettings()
+        val region = settings.operaRegion
+        val viaWarp = settings.operaViaWarp
+        val tunnelUp = plane != null && worker?.isAlive == true && TunnelState.up
+        val hasWorker = synchronized(life) { operaWorker?.isAlive == true }
+        val liveReady = hasWorker && operaLiveReady.get()
+        val sameAsLive = region == operaLiveRegion && viaWarp == operaLiveViaWarp
+        // Не дублируем поток, только если сам runOperaExit прямо сейчас подключается к тем же параметрам.
+        // Если же предыдущая ручная проверка другого режима завершилась ошибкой, всегда запускаем новую!
+        if (hasWorker && !liveReady && sameAsLive) {
+            wakeOpera()
+            if (TunnelState.opera == TunnelStatus.OPERA_STARTING) {
+                TunnelDebug.stage("проверка Opera VPN: подключение ($region, ${if (viaWarp) "через WARP" else "напрямую"}) уже идёт")
+                return
+            }
+        }
+        if (viaWarp && !tunnelUp) {
+            val livePeer = if (liveReady && !sameAsLive) operaLivePeerLabel else ""
+            TunnelState.setOpera(
+                TunnelStatus.OPERA_FAILED,
+                livePeer,
+                "включите основной туннель (или отключите «через WARP»)",
+            )
+            TunnelDebug.stage("проверка Opera VPN: основной туннель выключен — включите туннель или снимите «через WARP»")
+            idleStop(startId)
+            return
+        }
+        val gen = cancelOperaCheck()
+        val isCurrent: () -> Boolean = { operaCheckGen.get() == gen }
+        Thread({
+            try {
+                if (!isCurrent()) return@Thread
+                val netLabel = runCatching { (underlyingNetwork() ?: findNonVpnNetwork())?.let { describeNetwork(it) } }.getOrNull().orEmpty()
+                val netPart = if (netLabel.isNotEmpty()) ", сеть: $netLabel" else ""
+                TunnelDebug.stage("проверка Opera VPN: запускаю ($region, ${if (viaWarp) "через WARP" else "напрямую"}$netPart)")
+                ensureOperaCacheLoaded()
+                TunnelState.setOpera(TunnelStatus.OPERA_STARTING, "", "")
+                val disp = synchronized(life) { dispatcher }
+                val vpnActiveFn: () -> Boolean = { synchronized(life) { tun != null } }
+                val session: dev.warpscout.core.opera.OperaSession
+                val probe: dev.warpscout.core.opera.OperaProbeResult
+                val effectiveRegion: String
+                val modeTag: String
+                val prewarmDialer: dev.warpscout.core.opera.OperaDialer
+                var prewarmForeign = false
+                if (viaWarp) {
+                    val choice = obtainWarpOperaSessionAndProxy(
+                        region = region,
+                        cachedSession = getCachedOperaSession(region),
+                        forceRefresh = true,
+                        splitter = disp,
+                        fullTunnel = operaFullTunnel,
+                        tunRoutes = operaRoutesCache,
+                        vpnActive = vpnActiveFn,
+                        socketBucket = operaCheckSockets,
+                        alive = isCurrent,
+                    )
+                    session = choice.session
+                    probe = choice.probe
+                    effectiveRegion = session.region
+                    prewarmDialer = operaDialer(
+                        viaWarp = true,
+                        splitter = disp,
+                        fullTunnel = operaFullTunnel,
+                        tunRoutes = operaRoutesCache,
+                        vpnActive = vpnActiveFn,
+                        trick = if (choice.lane == 0) choice.apiTrick else null,
+                        lane = choice.lane,
+                    )
+                    prewarmForeign = choice.lane == 1
+                    modeTag = when {
+                        choice.lane == 1 && choice.viaLabel.isNotEmpty() -> ", через ${choice.viaLabel}"
+                        choice.lane == 1 -> ", через второй выход"
+                        choice.profile.id != "plain" -> ", через WARP · ${choice.profile.id}"
+                        else -> ""
+                    }
+                } else {
+                    val choice = obtainDirectOperaSessionAndProxy(
+                        region = region,
+                        cachedSession = getCachedOperaSession(region),
+                        forceRefresh = false,
+                        splitter = disp,
+                        fullTunnel = operaFullTunnel,
+                        tunRoutes = operaRoutesCache,
+                        vpnActive = vpnActiveFn,
+                        warpReady = {
+                            plane != null && worker?.isAlive == true && TunnelState.up && disp != null
+                        },
+                        socketBucket = operaCheckSockets,
+                        alive = isCurrent,
+                    )
+                    session = choice.session
+                    probe = choice.probe
+                    effectiveRegion = choice.effectiveRegion
+                    prewarmDialer = operaDialer(
+                        viaWarp = false,
+                        splitter = disp,
+                        fullTunnel = operaFullTunnel,
+                        tunRoutes = operaRoutesCache,
+                        vpnActive = vpnActiveFn,
+                        trick = if (choice.upstreamProxy == null) resolveDpiTrickById(currentDirectApiTrickId()) else null,
+                        upstreamProxy = choice.upstreamProxy,
+                    )
+                    modeTag = if (choice.viaProxyLabel.isNotEmpty()) {
+                        ", через ${choice.viaProxyLabel} · ${choice.profile.id}"
+                    } else {
+                        ", напрямую · ${choice.profile.id}"
+                    }
+                }
+                if (!isCurrent()) return@Thread
+                val storedSession = putCachedOperaSession(session)
+                prewarmOtherOperaRegionsAsync(storedSession, prewarmDialer, foreignLane = prewarmForeign)
+                val baseLabel = probe.label(effectiveRegion)
+                val label = if (effectiveRegion != region) "$baseLabel (вместо $region)" else baseLabel
+                if (sameAsLive && hasWorker && operaLiveReady.get()) {
+                    operaLivePeerLabel = label
+                }
+                TunnelState.setOpera(TunnelStatus.OPERA_UP, label, "")
+                TunnelDebug.ok("проверка Opera VPN: работает ($label$modeTag, ${probe.proxy.tlsServerName} / ${probe.proxy.ip})")
+                if (hasWorker && !operaLiveReady.get() && sameAsLive) {
+                    wakeOpera()
+                }
+            } catch (e: Exception) {
+                if (!isCurrent()) return@Thread
+                val reasonUi = shortOperaError(e, maxLen = 140)
+                val reasonLog = shortOperaError(e, maxLen = 700)
+                val liveNow = synchronized(life) { operaWorker?.isAlive == true } && operaLiveReady.get()
+                val livePeer = if (liveNow && !sameAsLive) operaLivePeerLabel else ""
+                val liveNote = if (livePeer.isNotEmpty()) {
+                    " (рабочий выход $livePeer ${if (operaLiveViaWarp) "через WARP" else "напрямую"} продолжает работать)"
+                } else ""
+                TunnelState.setOpera(TunnelStatus.OPERA_FAILED, livePeer, reasonUi)
+                TunnelDebug.problem("проверка Opera VPN: $reasonLog$liveNote")
+            } finally {
+                val stillRunning = plane != null && worker?.isAlive == true && (TunnelState.up || TunnelState.busy || TunnelState.wanted)
+                if (!stillRunning && isCurrent()) idleStop(startId)
+            }
+        }, "warpscout-opera-check").apply { isDaemon = true; start() }
+    }
+
+    private fun operaDialer(
+        viaWarp: Boolean,
+        splitter: TunDispatcher?,
+        fullTunnel: Boolean,
+        tunRoutes: ExitRouter?,
+        vpnActive: () -> Boolean,
+        trick: DpiTrick? = null,
+        socketBucket: MutableSet<Socket>? = null,
+        fixedAddr: InetAddress? = null,
+        upstreamProxy: dev.warpscout.core.opera.OperaUpstreamProxy? = null,
+        lane: Int = 0,
+        preOpened: (() -> Socket?)? = null,
+        isAlive: (() -> Boolean)? = null,
+    ): dev.warpscout.core.opera.OperaDialer = dev.warpscout.core.opera.OperaDialer { host, port, timeoutMs ->
+        fun checkAliveOrClose(sock: Socket? = null) {
+            if (isAlive != null && !isAlive()) {
+                if (sock != null) {
+                    socketBucket?.remove(sock)
+                    runCatching { sock.close() }
+                }
+                throw java.io.IOException("отменено")
+            }
+        }
+        checkAliveOrClose()
+        if (!viaWarp && upstreamProxy != null) {
+            val pAddr = resolveOperaHost(upstreamProxy.host, direct = true, vpnActive = vpnActive())
+            val s = openDirectRawSocket(vpnActive())
+            socketBucket?.add(s)
+            checkAliveOrClose(s)
+            try {
+                s.connect(InetSocketAddress(pAddr, upstreamProxy.port), timeoutMs)
+                upstreamProxy.handshake(s, host, port, timeoutMs)
+                s.soTimeout = 0
+                return@OperaDialer dev.warpscout.core.opera.OperaDialedSocket(s) {
+                    socketBucket?.remove(s)
+                }
+            } catch (e: java.io.IOException) {
+                socketBucket?.remove(s)
+                runCatching { s.close() }
+                throw e
+            }
+        }
+        val addr = fixedAddr ?: resolveOperaHost(host, direct = !viaWarp, vpnActive = vpnActive())
+        val ipText = addr.hostAddress.orEmpty()
+        if (viaWarp) {
+            if (!fullTunnel && tunRoutes != null && tunRoutes.route(addr.address) != 1) {
+                if (isPublicOperaIp(addr)) saveCachedOperaCidrs(listOfNotNull(addr.hostAddress))
+                throw java.io.IOException("адрес Opera вне маршрутов туннеля — включите «Весь трафик» / «Только выбранные» или переподключите")
+            }
+            val s = Socket()
+            s.tcpNoDelay = true
+            socketBucket?.add(s)
+            checkAliveOrClose(s)
+            s.bind(InetSocketAddress(0))
+            val localPort = s.localPort
+            val pinned = splitter != null && splitter.multiLane
+            if (pinned) splitter!!.pinAddr(localPort, addr, port, lane)
+            try {
+                s.connect(InetSocketAddress(addr, port), timeoutMs)
+                val outSock = if (trick != null && !trick.strategy.isPlain) {
+                    dev.warpscout.core.opera.OperaTls.wrapFirstClientHello(
+                        raw = s,
+                        trick = trick,
+                        ttl = dev.warpscout.app.DpiCheck.AndroidTtl,
+                        fake = null,
+                    )
+                } else {
+                    s
+                }
+                dev.warpscout.core.opera.OperaDialedSocket(outSock) {
+                    socketBucket?.remove(s)
+                    if (outSock !== s) runCatching { s.close() }
+                    if (pinned) splitter!!.unpinAddr(localPort, addr, port)
+                }
+            } catch (e: java.io.IOException) {
+                socketBucket?.remove(s)
+                runCatching { s.close() }
+                if (pinned) runCatching { splitter!!.unpinAddr(localPort, addr, port) }
+                throw e
+            }
+        } else {
+            val claimed = preOpened?.invoke()
+            val reuse = claimed?.takeIf {
+                !it.isClosed && it.isConnected && !it.isInputShutdown && !it.isOutputShutdown &&
+                    it.inetAddress?.hostAddress == ipText && it.port == port
+            }
+            if (claimed != null && reuse == null) runCatching { claimed.close() }
+            val s = reuse ?: openDirectRawSocket(vpnActive())
+            if (reuse != null) runCatching { s.tcpNoDelay = true }
+            socketBucket?.add(s)
+            checkAliveOrClose(s)
+            try {
+                if (reuse == null) {
+                    try {
+                        s.connect(InetSocketAddress(addr, port), timeoutMs)
+                    } catch (ce: java.net.SocketTimeoutException) {
+                        val cm = ce.message?.trim().orEmpty()
+                        val tagged = if (cm.contains("failed to connect", ignoreCase = true) || cm.contains("connect timed out", ignoreCase = true)) {
+                            cm
+                        } else {
+                            "failed to connect: ${cm.ifEmpty { "timeout" }}"
+                        }
+                        throw java.net.SocketTimeoutException(tagged).apply { initCause(ce) }
+                    }
+                }
+                val outSock = if (trick != null && !trick.strategy.isPlain) {
+                    dev.warpscout.core.opera.OperaTls.wrapFirstClientHello(
+                        raw = s,
+                        trick = trick,
+                        ttl = dev.warpscout.app.DpiCheck.AndroidTtl,
+                        fake = dev.warpscout.app.DpiCheck.fakeSender(this),
+                    )
+                } else {
+                    s
+                }
+                dev.warpscout.core.opera.OperaDialedSocket(outSock) {
+                    socketBucket?.remove(s)
+                    if (outSock !== s) runCatching { s.close() }
+                }
+            } catch (e: java.io.IOException) {
+                socketBucket?.remove(s)
+                runCatching { s.close() }
+                val m = e.message?.trim().orEmpty()
+                if (ipText.isNotEmpty() && !m.contains(ipText)) {
+                    if (e is java.net.SocketTimeoutException) {
+                        throw java.net.SocketTimeoutException("($ipText:$port) ${m.ifEmpty { "timeout" }}").apply { initCause(e) }
+                    }
+                    throw java.io.IOException("($ipText:$port) ${m.ifEmpty { e.javaClass.simpleName }}", e)
+                }
+                throw e
+            }
+        }
+    }
+
+    private fun isPublicOperaIp(addr: InetAddress): Boolean =
+        !addr.isAnyLocalAddress && !addr.isLoopbackAddress && !addr.isSiteLocalAddress && !addr.isLinkLocalAddress
+
+    private fun resolveOperaHost(host: String, direct: Boolean, vpnActive: Boolean = false): InetAddress {
+        val clean = host.trim()
+        // Числовой IPv4/IPv6 литерал не требует DNS-запроса (поддерживает и 127.0.0.1 для ByeDPI).
+        if (clean.contains(':') || clean.all { it in '0'..'9' || it == '.' }) {
+            return InetAddress.getByName(clean)
+        }
+        val many = resolveOperaHosts(clean, direct = direct, vpnActive = vpnActive)
+        if (many.isNotEmpty()) return many.first()
+        val raw = if (direct && !vpnActive) {
+            findNonVpnNetwork()?.let { runCatching { it.getAllByName(clean) }.getOrNull() }
+                ?: runCatching { InetAddress.getAllByName(clean) }.getOrNull()
+        } else {
+            runCatching { InetAddress.getAllByName(clean) }.getOrNull()
+        }
+        val picked = raw?.firstOrNull { it is Inet4Address } ?: raw?.firstOrNull()
+            ?: throw java.net.UnknownHostException(clean)
+        if (isPublicOperaIp(picked)) {
+            picked.hostAddress?.let { saveCachedOperaCidrs(listOf(it)) }
+        }
+        return picked
+    }
+
+    private fun resolveOperaHosts(host: String, direct: Boolean, vpnActive: Boolean = false): List<Inet4Address> {
+        val clean = host.trim()
+        val out = LinkedHashMap<String, Inet4Address>()
+        fun addAll(items: Iterable<InetAddress>?) {
+            if (items == null) return
+            for (a in items) {
+                if (a is Inet4Address && isPublicOperaIp(a)) {
+                    val txt = a.hostAddress ?: continue
+                    out.putIfAbsent(txt, a)
+                }
+            }
+        }
+        if (clean.all { it in '0'..'9' || it == '.' }) {
+            runCatching { InetAddress.getByName(clean) }.getOrNull()?.let { addAll(listOf(it)) }
+            return ArrayList(out.values)
+        }
+        if (direct && !vpnActive) {
+            val nonVpn = findNonVpnNetwork()
+            // DoH в приоритете: защищает от DNS-подмены провайдера на сторонние публичные IP-заглушки
+            // и не тратит время на системный DNS, если DoH уже вернул рабочие IPv4.
+            addAll(resolveOperaDohAll(clean, nonVpn))
+            if (out.isEmpty() && nonVpn != null) {
+                addAll(runCatching { nonVpn.getAllByName(clean) }.getOrNull()?.asIterable())
+            }
+            if (out.isEmpty()) {
+                addAll(runCatching { InetAddress.getAllByName(clean) }.getOrNull()?.asIterable())
+            }
+        } else {
+            // Когда туннель WARP активен, системный резолвер идёт через Cloudflare DNS внутри туннеля.
+            addAll(runCatching { InetAddress.getAllByName(clean) }.getOrNull()?.asIterable())
+            if (direct) {
+                addAll(findNonVpnNetwork()?.let { runCatching { it.getAllByName(clean) }.getOrNull()?.asIterable() })
+            }
+        }
+        if (out.isNotEmpty()) {
+            saveCachedOperaCidrs(out.keys.toList())
+            if (clean in dev.warpscout.core.opera.OperaApi.ALT_API_HOSTS) {
+                var added = false
+                for (ip in out.keys) if (operaCachedApiIps.add(ip)) added = true
+                if (added) persistOperaCache()
+            }
+        }
+        return ArrayList(out.values)
+    }
+
+    private fun resolveOperaDohAll(host: String, nonVpn: android.net.Network?): List<Inet4Address> {
+        val enc = runCatching { java.net.URLEncoder.encode(host, "UTF-8") }.getOrNull() ?: return emptyList()
+        val urls = listOf(
+            "https://1.1.1.1/dns-query?name=$enc&type=A",
+            "https://1.0.0.1/dns-query?name=$enc&type=A",
+            "https://8.8.8.8/resolve?name=$enc&type=A",
+            "https://dns.quad9.net:5053/dns-query?name=$enc&type=A",
+            "https://dns.adguard-dns.com/resolve?name=$enc&type=A",
+        )
+        val winner = java.util.concurrent.atomic.AtomicReference<List<Inet4Address>?>(null)
+        val conns = java.util.concurrent.ConcurrentHashMap.newKeySet<java.net.HttpURLConnection>()
+        val done = CountDownLatch(1)
+        val remaining = java.util.concurrent.atomic.AtomicInteger(urls.size)
+        val exec = java.util.concurrent.Executors.newFixedThreadPool(urls.size) { r ->
+            Thread(r, "warpscout-opera-doh").apply { isDaemon = true }
+        }
+        try {
+            for (u in urls) {
+                exec.execute {
+                    var c: java.net.HttpURLConnection? = null
+                    try {
+                        if (winner.get() != null) return@execute
+                        val url = java.net.URL(u)
+                        val conn = if (nonVpn != null) nonVpn.openConnection(url) else url.openConnection()
+                        val hc = conn as java.net.HttpURLConnection
+                        c = hc
+                        conns.add(hc)
+                        hc.connectTimeout = 2_000
+                        hc.readTimeout = 2_000
+                        hc.setRequestProperty("Accept", "application/dns-json")
+                        if (hc.responseCode != 200) return@execute
+                        val body = hc.inputStream.bufferedReader().use { it.readText() }
+                        val obj = dev.warpscout.core.json.parseJson(body) as? dev.warpscout.core.json.JsonVal.Obj
+                            ?: return@execute
+                        val list = ArrayList<Inet4Address>()
+                        for (a in obj.arr("Answer")?.items.orEmpty()) {
+                            val ao = a as? dev.warpscout.core.json.JsonVal.Obj ?: continue
+                            val t = ao.num("type")?.toInt()
+                            if (t != null && t != 1) continue
+                            val data = ao.str("data")?.trim().orEmpty()
+                            if (data.isEmpty() || !data.all { it in '0'..'9' || it == '.' }) continue
+                            val ip = InetAddress.getByName(data) as? Inet4Address ?: continue
+                            if (isPublicOperaIp(ip)) list.add(ip)
+                        }
+                        if (list.isNotEmpty() && winner.compareAndSet(null, list)) {
+                            done.countDown()
+                        }
+                    } catch (_: Throwable) {
+                        // Ignore failing/blocked DoH resolver.
+                    } finally {
+                        c?.let {
+                            conns.remove(it)
+                            runCatching { it.disconnect() }
+                        }
+                        if (remaining.decrementAndGet() == 0) done.countDown()
+                    }
+                }
+            }
+            val deadline = System.currentTimeMillis() + 2_400L
+            while (done.count > 0L && !Thread.currentThread().isInterrupted && System.currentTimeMillis() < deadline) {
+                try {
+                    done.await(100L, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        } finally {
+            for (hc in conns) {
+                conns.remove(hc)
+                runCatching { hc.disconnect() }
+            }
+            exec.shutdownNow()
+        }
+        return winner.get().orEmpty()
+    }
+
+    private fun findNonVpnNetwork(): android.net.Network? = runCatching {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return@runCatching null
+        @Suppress("DEPRECATION")
+        val all = cm.allNetworks
+        var fallback: android.net.Network? = null
+        for (net in all) {
+            val caps = cm.getNetworkCapabilities(net) ?: continue
+            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+            if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return@runCatching net
+            if (fallback == null) fallback = net
+        }
+        fallback
+    }.getOrNull()
+
+    private fun operaRoutesFile(): java.io.File = java.io.File(filesDir, "opera-routes.txt")
+
+    private fun loadCachedOperaCidrs(): List<String> = runCatching {
+        val f = operaRoutesFile()
+        if (!f.exists()) return@runCatching emptyList()
+        f.readLines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it.contains('/') }
+            .distinct()
+            .take(36)
+    }.getOrDefault(emptyList())
+
+    private fun saveCachedOperaCidrs(ips: List<String>) {
+        runCatching {
+            val incoming = ips.mapNotNull { raw ->
+                val ip = raw.trim().substringBefore('%')
+                when {
+                    ip.contains(':') && ip.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' } -> "$ip/128"
+                    ip.count { it == '.' } == 3 && ip.all { it in '0'..'9' || it == '.' } -> "$ip/32"
+                    else -> null
+                }
+            }
+            if (incoming.isEmpty()) return
+            val merged = (incoming + loadCachedOperaCidrs()).distinct().take(36)
+            val f = operaRoutesFile()
+            val tmp = java.io.File(filesDir, "opera-routes.txt.tmp")
+            tmp.writeText(merged.joinToString("\n"))
+            if (!tmp.renameTo(f)) {
+                f.writeText(merged.joinToString("\n"))
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun shortOperaError(e: Throwable, maxLen: Int = 140): String {
+        val msg = e.message?.trim().orEmpty()
+        return when {
+            msg.isEmpty() -> e.javaClass.simpleName
+            msg.length > maxLen -> msg.take(maxLen) + "…"
+            else -> msg
+        }
+    }
+
     private fun closeAll(handover: Boolean = false) {
         runCatching { sentryThread?.interrupt() }
         sentryThread = null
@@ -6409,6 +9745,8 @@ class WarpVpnService : VpnService() {
         var cw: List<Thread> = emptyList()
         var cr: List<dev.warpscout.core.tunnel.TcpExitRelay> = emptyList()
         var oldXray: dev.warpscout.app.XrayRuntime.Session? = null
+        var opRelay: dev.warpscout.core.opera.OperaTcpRelay? = null
+        var opWorker: Thread? = null
         var p: DataPlane? = null
         var w: Thread? = null
         var s: DatagramSocket? = null
@@ -6441,6 +9779,10 @@ class WarpVpnService : VpnService() {
             customWorkers.clear()
             customInner.clear()
             customInnerRef.set(emptyMap())
+            opRelay = operaRelay
+            operaRelay = null
+            opWorker = operaWorker
+            operaWorker = null
             p = plane
             plane = null
             w = worker
@@ -6460,11 +9802,11 @@ class WarpVpnService : VpnService() {
         }
         // Сколько стоил выход по приложениям в этой сессии (с 1.10.39) — строка в журнал.
         d?.appExits?.let { table -> if (table.lookups > 0) runCatching { TunnelDebug.stage(table.summary()) } }
-        // Пакеты «только второй выход» (TikTok, с 1.10.44-beta1), придержанные без второго выхода.
+        // Пакеты строгих выходов («только второй выход», свои выходы, Opera VPN), придержанные при сбое.
         d?.let { disp ->
             if (disp.strictHeld > 0) {
                 runCatching {
-                    TunnelDebug.stage("второй выход не работал — пакетов «только второй выход» придержано: ${disp.strictHeld} (в WARP не пускал)")
+                    TunnelDebug.stage("строгий выход не работал — пакетов придержано: ${disp.strictHeld} (в WARP не пускал)")
                 }
             }
         }
@@ -6489,6 +9831,19 @@ class WarpVpnService : VpnService() {
         // Ту же паузу используют и свои выходы.
         w2?.let { if (it !== Thread.currentThread()) runCatching { it.interrupt(); it.join(500) } }
         cw.forEach { t2 -> if (t2 !== Thread.currentThread()) runCatching { t2.interrupt(); t2.join(500) } }
+        // Выход Opera VPN: останавливаем релей и поток вместе с сессией, логируем итог.
+        opRelay?.let { r ->
+            if (r.opened.get() > 0 || r.quicBlocked.get() > 0 || r.udpDropped.get() > 0 || r.blockedNotReady.get() > 0) {
+                runCatching { TunnelDebug.stage(r.summary()) }
+            }
+            runCatching { r.stop() }
+        }
+        cancelOperaControl()
+        wakeOpera()
+        opWorker?.let { tw -> if (tw !== Thread.currentThread()) runCatching { tw.interrupt(); tw.join(500) } }
+        if (TunnelState.opera != TunnelStatus.OPERA_OFF) {
+            TunnelState.setOpera(TunnelStatus.OPERA_OFF, "", "")
+        }
         runCatching { p?.stop() }
         // Поток закрыт → читающий его цикл выйдет сам; join только из чужого потока.
         w?.let { if (it !== Thread.currentThread()) runCatching { it.join(1000) } }
@@ -8572,6 +11927,7 @@ class WarpVpnService : VpnService() {
 
         /** План обхода DPI или его переключатель поменялись (с 1.10.49-beta3, см. handleDpiReload). */
         const val ACTION_DPI_RELOAD = "dev.warpscout.app.tunnel.DPI_RELOAD"
+        const val ACTION_OPERA_CHECK = "dev.warpscout.app.tunnel.OPERA_CHECK"
 
         /** Ответ на вопрос про Telegram (с 1.10.36, см. handleTelegramAnswer): «Переключить» / «Оставить». */
         const val ACTION_TG_SWITCH = "dev.warpscout.app.tunnel.TG_SWITCH"
@@ -8775,6 +12131,13 @@ class WarpVpnService : VpnService() {
                 context.startService(Intent(context, WarpVpnService::class.java).apply {
                     action = if (switch) ACTION_TG_SWITCH else ACTION_TG_STAY
                 })
+            }
+        }
+
+        /** Запустить проверку выхода Opera VPN (через WARP или напрямую по текущей настройке). */
+        fun requestOperaCheck(context: Context) {
+            runCatching {
+                context.startService(Intent(context, WarpVpnService::class.java).apply { action = ACTION_OPERA_CHECK })
             }
         }
 

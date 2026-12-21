@@ -18,6 +18,8 @@ class SettingsAccordion(
     private val stateText: (open: Boolean) -> String,
 ) {
 
+    var onToggle: ((key: String, open: Boolean) -> Unit)? = null
+
     private class Group(val key: String, val head: View, val body: View, val arrow: View)
 
     private val groups = LinkedHashMap<String, Group>()
@@ -63,7 +65,10 @@ class SettingsAccordion(
         val now = prefs.settingsOpen
         val next = if (open) now + key else now - key
         if (next != now) prefs.settingsOpen = next
-        groups[key]?.let { render(it, open, animate = true) }
+        groups[key]?.let {
+            render(it, open, animate = true)
+            onToggle?.invoke(key, open)
+        }
     }
 
     private fun render(group: Group, open: Boolean, animate: Boolean) {

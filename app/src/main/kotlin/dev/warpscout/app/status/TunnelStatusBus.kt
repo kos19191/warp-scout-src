@@ -108,7 +108,7 @@ object TunnelStatusBus {
         val app = context.applicationContext
         if (installed.compareAndSet(false, true)) {
             val receiver = object : BroadcastReceiver() {
-                override fun onReceive(receiverContext: Context?, intent: Intent?) = applySnapshot(app, read(app))
+                override fun onReceive(receiverContext: Context?, intent: Intent?) = scheduleReread(app, force = true)
             }
             val filter = IntentFilter(ACTION_STATUS)
             runCatching {
@@ -155,14 +155,19 @@ object TunnelStatusBus {
         val status = current
         if (!status.up && !status.busy && !status.wanted) return status
         val now = System.currentTimeMillis()
+        val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
         // Снимок записан раньше, чем загрузился телефон или установилась текущая версия: его
         // писатель почти наверняка мёртв — и перезагрузка, и обновление убивают процесс сервиса.
         // Тогда процесс проверяем сразу, не дожидаясь, пока снимок устареет. Подтверждение всё
         // равно нужно: настенные часы могли сдвинуться, и одному времени верить нельзя.
-        val bornDead = diedWith(context, status.updatedAt)
+        val bornDead = if (onMain && installedAt < 0L) DEATH_NONE else diedWith(context, status.updatedAt)
         val fresh = status.updatedAt > 0 && now - status.updatedAt < STALE_MS
         if (fresh && !verify && bornDead == DEATH_NONE) return status
         if (!verify && now - lastLivenessAt < LIVENESS_THROTTLE_MS) return current
+        if (onMain) {
+            scheduleLivenessCheck(context, status.updatedAt, bornDead, now)
+            return status
+        }
         lastLivenessAt = now
         if (serviceProcessRunning(context) == false) {
             // Сервиса нет, а снимок говорит «работает»: процесс закрыло обновление, перезагрузка
@@ -227,10 +232,31 @@ object TunnelStatusBus {
         Thread(r, "warpscout-status-reread").apply { isDaemon = true }
     }
     private val rereadScheduled = AtomicBoolean(false)
+    private val livenessScheduled = AtomicBoolean(false)
 
     /** Когда в последний раз уходили читать файл: защита от дождя перечитываний. */
     @Volatile
     private var lastRereadAt = 0L
+
+    /** Проверка активности процесса сервиса в фоне (без IPC getRunningServices на главном потоке). */
+    private fun scheduleLivenessCheck(context: Context, expectedUpdatedAt: Long, bornDeadHint: Int, now: Long) {
+        if (!livenessScheduled.compareAndSet(false, true)) return
+        lastLivenessAt = now
+        val app = context.applicationContext
+        rereadExecutor.execute {
+            try {
+                val live = current
+                if (!live.up && !live.busy && !live.wanted) return@execute
+                if (live.updatedAt != expectedUpdatedAt) return@execute
+                val bornDead = if (bornDeadHint != DEATH_NONE) bornDeadHint else diedWith(app, live.updatedAt)
+                if (serviceProcessRunning(app) == false) {
+                    markDead(app, live, if (bornDead != DEATH_NONE) bornDead else DEATH_KILLED, System.currentTimeMillis())
+                }
+            } finally {
+                livenessScheduled.set(false)
+            }
+        }
+    }
 
     /**
      * Запланировать перечитывание снимка в фоне. Без [force] — не чаще раза в
@@ -244,6 +270,7 @@ object TunnelStatusBus {
         val app = context.applicationContext
         rereadExecutor.execute {
             try {
+                if (installedAt < 0L) diedWith(app, System.currentTimeMillis())
                 val disk = read(app)
                 val cur = current
                 if (disk != null && (force || disk.updatedAt != cur.updatedAt)) applySnapshot(app, disk)
