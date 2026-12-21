@@ -1138,27 +1138,27 @@ class OperaChecks(private val check: (String, Boolean, String) -> Unit) {
         // Решения проверки (как в оригинальном обработчике): FAIL → REUSE → START_NEW.
         ok(
             "opera check: прямой режим без туннеля — новая проверка, не ошибка",
-            R.decideCheck(viaWarp = false, tunnelUp = false, sameParams = false) == R.CheckAction.START_NEW,
+            R.decideCheck(viaWarp = false, tunnelUp = false, sameParams = false) == dev.warpscout.core.opera.OperaRoute.CheckAction.START_NEW,
         )
         ok(
             "opera check: WARP без туннеля — честная ошибка, не прямой запуск",
-            R.decideCheck(viaWarp = true, tunnelUp = false, sameParams = false) == R.CheckAction.FAIL_TUNNEL_DOWN,
+            R.decideCheck(viaWarp = true, tunnelUp = false, sameParams = false) == dev.warpscout.core.opera.OperaRoute.CheckAction.FAIL_TUNNEL_DOWN,
         )
         ok(
             "opera check: тот же режим при живом туннеле — reuse (live докрутит сам)",
-            R.decideCheck(viaWarp = true, tunnelUp = true, sameParams = true) == R.CheckAction.REUSE_RUNNING,
+            R.decideCheck(viaWarp = true, tunnelUp = true, sameParams = true) == dev.warpscout.core.opera.OperaRoute.CheckAction.REUSE_RUNNING,
         )
         ok(
             "opera check: тот же режим и после прошлой неудачи — reuse, ретраи у live-потока",
-            R.decideCheck(viaWarp = true, tunnelUp = true, sameParams = true) == R.CheckAction.REUSE_RUNNING,
+            R.decideCheck(viaWarp = true, tunnelUp = true, sameParams = true) == dev.warpscout.core.opera.OperaRoute.CheckAction.REUSE_RUNNING,
         )
         ok(
             "opera check: смена ползунка — новая проверка, не переиспользовать старую сессию",
-            R.decideCheck(viaWarp = false, tunnelUp = true, sameParams = false) == R.CheckAction.START_NEW,
+            R.decideCheck(viaWarp = false, tunnelUp = true, sameParams = false) == dev.warpscout.core.opera.OperaRoute.CheckAction.START_NEW,
         )
         ok(
             "opera check: желаем WARP, а живёт прямой режим — новая проверка",
-            R.decideCheck(viaWarp = true, tunnelUp = true, sameParams = false) == R.CheckAction.START_NEW,
+            R.decideCheck(viaWarp = true, tunnelUp = true, sameParams = false) == dev.warpscout.core.opera.OperaRoute.CheckAction.START_NEW,
         )
         ok("opera check: разбудить live только теми же параметрами", R.shouldWakeLive(true, false, true) && !R.shouldWakeLive(true, false, false) && !R.shouldWakeLive(false, false, true))
     }
