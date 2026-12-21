@@ -1936,9 +1936,14 @@ class Prefs(private val context: Context) {
             secondExitOn = secondExitOn || primaryProtonNow,
             secondConf = effectiveSecondConf,
             secondCidrs = if (primaryProtonNow) "0.0.0.0/0, ::/0" else secondCidrs,
-            appsMode = if (primaryProtonNow) ServiceSettings.APPS_ALL else appsMode,
-            appsSelected = if (primaryProtonNow) emptyList() else appsSelected.toList().sorted(),
-            strictIsolation = strictIsolation && !primaryProtonNow,
+            // Разбивка по приложениям и строгая изоляция при основном Proton сохраняются как
+            // выбраны (см. applyAppSplit): Proton меняет маршрут (весь трафик напрямую в него),
+            // но не состав захвата — «кроме выбранных» / «только выбранные» действуют, и строгая
+            // проверка исключённых имеет что проверять. Раньше здесь режим принудительно
+            // сбрасывался в «все», и переключатель при Proton был включён, а проверки не было.
+            appsMode = appsMode,
+            appsSelected = appsSelected.toList().sorted(),
+            strictIsolation = strictIsolation,
             primaryProton = primaryProtonNow,
             failover = failoverQueue,
             backup = backupEndpoint,

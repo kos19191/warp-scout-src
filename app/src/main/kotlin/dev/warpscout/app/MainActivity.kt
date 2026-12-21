@@ -2030,6 +2030,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         } else applyMode(false)
     }
 
+    // Строгая изоляция исключённых приложений: view без id (по тегу — см. activity_main.xml),
+    // поля, чтобы подпись состояния обновлялась из updateAppsState без повторного поиска.
+    private var strictSwitch: com.google.android.material.materialswitch.MaterialSwitch? = null
+    private var strictNote: android.widget.TextView? = null
+
     private fun setupApps() {
         refreshInstalledApps()
         // Режим приложений — явная кнопка с меню (с 1.10.52.10): строка Spinner с маленькой
@@ -2055,10 +2060,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         if (switchStrictIsolation == null || textStrictIsolationNote == null) {
             TunnelDebug.stage("строгая изоляция исключённых приложений: переключатель не найден в макете (тег) — блок пропущен")
         } else {
+            strictSwitch = switchStrictIsolation
+            strictNote = textStrictIsolationNote
             switchStrictIsolation.isChecked = prefs.strictIsolation
             if (android.os.Build.VERSION.SDK_INT < 29) {
                 switchStrictIsolation.isEnabled = false
-                textStrictIsolationNote.text = getString(R.string.strict_isolation_unsupported)
             }
             switchStrictIsolation.setOnCheckedChangeListener { _, checked ->
                 if (checked == prefs.strictIsolation) return@setOnCheckedChangeListener
@@ -2067,7 +2073,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                     "строгая изоляция исключённых приложений: " + if (checked) "включена" else "выключена"
                 )
                 markSettingsDirty(getString(R.string.dirty_apps_mode))
+                updateStrictIsolationNote()
             }
+            updateStrictIsolationNote()
         }
         binding.checkAppsSystem.setOnCheckedChangeListener { _, _ ->
             legacyAppSearchPending?.let { binding.editAppSearch.removeCallbacks(it) }
@@ -2998,11 +3006,44 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         return if (names.size > 8) getString(R.string.apps_more_summary, head, names.size - 8) else head
     }
 
+    /**
+     * Подпись под переключателем строгой изоляции: положение переключателя — это НЕ проверка.
+     * Показываем фактическое состояние текущей сессии (`TunnelStatus.STRICT_*`): работает /
+     * не запущена / недоступна — иначе пользователь не узнает, что проверки в этой сессии нет.
+     */
+    private fun updateStrictIsolationNote() {
+        val note = strictNote ?: return
+        val sw = strictSwitch ?: return
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            note.text = getString(R.string.strict_isolation_unsupported)
+            return
+        }
+        sw.isEnabled = true
+        if (!prefs.strictIsolation) {
+            note.text = getString(R.string.strict_isolation_note)
+            return
+        }
+        val snap = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
+        val state = snap?.strictState ?: TunnelStatus.STRICT_OFF
+        val up = tunnel.supported && tunnel.isUp
+        note.text = when {
+            state == TunnelStatus.STRICT_OK -> getString(R.string.strict_isolation_running)
+            state == TunnelStatus.STRICT_UNAVAILABLE -> getString(R.string.strict_isolation_unavailable)
+            state == TunnelStatus.STRICT_NOT_RUN -> getString(R.string.strict_isolation_not_running)
+            // Переключатель включён, но проверять нечего — не пугаем «переподключите».
+            prefs.appsMode == Prefs.APPS_ALL || prefs.appsSelected.isEmpty() ->
+                getString(R.string.strict_isolation_no_exclusions)
+            up -> getString(R.string.strict_isolation_reconnect)
+            else -> getString(R.string.strict_isolation_pending)
+        }
+    }
+
     private fun updateAppsState() {
         if (appsRefreshBatching) {
             appsRefreshPendingState = true
             return
         }
+        updateStrictIsolationNote()
         // Список нужен только там, где есть что выбирать. В режиме «все приложения» он
         // ничего не переключает, но занимает пол-экрана и выглядит как рабочая настройка —
         // поэтому прячем его целиком: поиск, «системные», сам список.
@@ -5440,6 +5481,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
         val listener: (TunnelStatus) -> Unit = {
             runOnUiThread {
                 updateOperaState()
+                // Состояние строгой изоляции меняется сервисом при старте/остановке сессии —
+                // подпись под переключателем должна это показывать, а не ждать правки настроек.
+                updateStrictIsolationNote()
                 if (uiReady() && TunnelStatusBus.death != TunnelStatusBus.DEATH_NONE) {
                     runCatching {
                         updateConnStatus()

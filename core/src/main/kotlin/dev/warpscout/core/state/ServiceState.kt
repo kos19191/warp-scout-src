@@ -148,6 +148,13 @@ data class TunnelStatus(
      */
     val operaVia: Int = OPERA_VIA_UNKNOWN,
     /**
+     * Фактическое состояние строгой изоляции исключённых приложений в текущей сессии
+     * (см. `StrictIsolation`, константы `STRICT_*`): OFF — выключена/сессии нет, OK — работает,
+     * NOT_RUN — включена, но проверка для сессии не создана, UNAVAILABLE — система перестала
+     * называть владельцев соединений. Это факт сессии, а НЕ положение переключателя.
+     */
+    val strictState: Int = STRICT_OFF,
+    /**
      * Проверка медиа Telegram (с 1.10.34, см. TelegramMedia): небольшая загрузка с серверов Telegram
      * с отметками времени — видно, идут ли данные ровно, а не только открывается ли соединение.
      * Значения — TelegramMedia.UNKNOWN / OK / SLOW / STALL / FAIL / NOT_TELEGRAM.
@@ -217,6 +224,7 @@ data class TunnelStatus(
         "operaError" to JsonVal.str(operaError),
         "operaCheckAt" to JsonVal.num(operaCheckAt),
         "operaVia" to JsonVal.num(operaVia),
+        "strictState" to JsonVal.num(strictState),
         "tgMedia" to JsonVal.num(tgMedia),
         "tgMediaKbps" to JsonVal.num(tgMediaKbps),
         "tgMediaAt" to JsonVal.num(tgMediaAt),
@@ -308,6 +316,17 @@ data class TunnelStatus(
         const val OPERA_VIA_PROXY = 3
         const val OPERA_VIA_SECOND = 4
 
+        /**
+         * Состояние строгой изоляции в сессии ([TunnelStatus.strictState]): OFF — выключена или
+         * сессии нет; OK — таблица с проверкой стоит в диспетчере; NOT_RUN — включена, но для
+         * этой сессии проверку создать не удалось; UNAVAILABLE — система не называет владельцев
+         * соединений, проверка фактически не работает (соединения пропускаются).
+         */
+        const val STRICT_OFF = 0
+        const val STRICT_OK = 1
+        const val STRICT_NOT_RUN = 2
+        const val STRICT_UNAVAILABLE = 3
+
         /** Второй выход поднимается (ждёт основной туннель или рукопожатие своего сервера). */
         const val SECOND_STARTING = 1
 
@@ -363,6 +382,8 @@ data class TunnelStatus(
                 operaCheckAt = obj.lng("operaCheckAt"),
                 // Снимок без поля (прежняя версия) — маршрут неизвестен, ложной тревоги не поднимаем.
                 operaVia = obj.lng("operaVia").toInt().let { if (it in OPERA_VIA_UNKNOWN..OPERA_VIA_SECOND) it else OPERA_VIA_UNKNOWN },
+                // Снимок без поля — строгой изоляции в старой версии не было (OFF, ложной тревоги нет).
+                strictState = obj.lng("strictState").toInt().let { if (it in STRICT_OFF..STRICT_UNAVAILABLE) it else STRICT_OFF },
                 // Нет полей (снимок от прежней версии) — медиа не проверяли, Telegram через WARP.
                 tgMedia = obj.lng("tgMedia").toInt(),
                 tgMediaKbps = if (obj.fields.containsKey("tgMediaKbps")) obj.lng("tgMediaKbps").toInt() else -1,

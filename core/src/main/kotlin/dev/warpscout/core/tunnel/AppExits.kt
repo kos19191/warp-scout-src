@@ -268,7 +268,21 @@ class AppExitTable(
     private val isolation: StrictIsolation? = null,
     /** uid → пакеты этого uid (для [StrictIsolation.verdict]); null/пусто — владелец неизвестен. */
     private val packagesOf: (Int) -> Array<String>? = { null },
+    /**
+     * Таблица построена РАДИ ОДНОЙ строгой изоляции (шлюз `StrictIsolation.wanted`, обычный WARP
+     * или основной Proton — без второго/custom/Opera-выхода): правил и адресных ограничений в ней
+     * нет, для остальных пакетов она прозрачна (decide возвращает base). Нужно, чтобы позже
+     * таблицу можно было заменить на полную (например, при установке автоправил).
+     */
+    val isolationOnly: Boolean = false,
+    /**
+     * Система перестала называть владельцев соединений (см. [strictUnavailable]) — один раз на
+     * сессию, для экрана: «проверка включена, но фактически не работает».
+     */
+    private val onStrictUnavailable: (() -> Unit)? = null,
 ) {
+    /** В этой таблице есть строгая изоляция — состояние сессии для экрана (STRICT_OK). */
+    val hasIsolation: Boolean get() = isolation != null
     private val rules: Map<Int, Int> = rules.filterValues {
         it == AppExit.WARP || it == AppExit.SECOND || AppExit.isCustom(it) || (it == AppExit.OPERA && operaLane > 0)
     }
@@ -493,6 +507,7 @@ class AppExitTable(
             if (!strictSaidUnavailable) {
                 strictSaidUnavailable = true
                 log("строгая изоляция: система не называет владельцев соединений — проверка не работает, соединения пропускаются")
+                onStrictUnavailable?.invoke()
             }
             return StrictIsolation.Verdict.UNKNOWN
         }
@@ -557,10 +572,12 @@ class AppExitTable(
             strictMisses++
             if (strictMisses >= FAIL_LIMIT && strictMisses == strictLookups) {
                 strictUnavailable = true
+                strictSaidUnavailable = true
                 log(
                     "строгая изоляция не работает: Android не называет владельцев соединений " +
                         "($strictMisses запросов без ответа) — соединения пропускаются"
                 )
+                onStrictUnavailable?.invoke()
                 StrictIsolation.Verdict.UNKNOWN
             } else {
                 strictUnknownFlows++

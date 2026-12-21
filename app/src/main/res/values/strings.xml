@@ -26,6 +26,12 @@
     <string name="strict_isolation_switch">Строгая проверка исключённых приложений</string>
     <string name="strict_isolation_note">Если приложение из списка исключений всё же попадёт в туннель (после обновления или сбоя системы), его новые соединения блокируются. Нужен Android 10+; когда система не называет владельца соединения, оно пропускается.</string>
     <string name="strict_isolation_unsupported">Для строгой проверки нужен Android 10 или новее.</string>
+    <string name="strict_isolation_running">Проверка работает: новые соединения исключённых приложений блокируются, если они попали в туннель.</string>
+    <string name="strict_isolation_not_running">Проверка не запущена: в этой сессии её создать не удалось. Переподключите туннель и посмотрите журнал.</string>
+    <string name="strict_isolation_unavailable">Проверка недоступна: система перестала называть владельцев соединений — соединения пропускаются.</string>
+    <string name="strict_isolation_pending">Проверка включена — применится при подключении туннеля.</string>
+    <string name="strict_isolation_reconnect">Проверка включена, но в этой сессии не запущена — переподключите туннель.</string>
+    <string name="strict_isolation_no_exclusions">Исключений нет — проверять нечего.</string>
     <string name="apps_more">…и ещё %1$d — уточните поиск</string>
     <string name="section_resource_results">Доступность</string>
     <string name="services_hint">Как проверяется: ChatGPT — по стране, которую видит сайт (через WARP это обычно ваша же страна, и тогда ChatGPT откажет, даже если остальное открывается); Telegram — подключением к его серверам; остальные — загрузкой страницы. Что выбрать для проверки — вкладка «Подбор», раздел «Что проверять».</string>

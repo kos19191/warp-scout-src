@@ -204,6 +204,21 @@ object TunnelState {
         private set
 
     /**
+     * Фактическое состояние строгой изоляции в сессии (`TunnelStatus.STRICT_*`, см. `StrictIsolation`).
+     * Пишется сервисом: OK — проверка стоит в диспетчере, NOT_RUN — включена, но не создана,
+     * UNAVAILABLE — система не называет владельцев, OFF — выключена/сессии нет.
+     */
+    @Volatile
+    var strictState: Int = TunnelStatus.STRICT_OFF
+        private set
+
+    fun setStrictState(state: Int) {
+        if (strictState == state) return
+        strictState = state
+        publishNow(urgent = true)
+    }
+
+    /**
      * @param via код фактически активного маршрута; null — маршрут не трогаем (текущая
      *   активная сессия остаётся прежней: проверка, завершившаяся ошибкой при живом выходе,
      *   не сбивает код работающего маршрута).
@@ -417,6 +432,7 @@ object TunnelState {
         operaError = operaError,
         operaCheckAt = operaCheckAt,
         operaVia = operaVia,
+        strictState = strictState,
         tgMedia = tgMedia,
         tgMediaKbps = tgMediaKbps,
         tgMediaAt = tgMediaAt,
@@ -460,6 +476,7 @@ object TunnelState {
             second = snapshot.second
             secondPeer = snapshot.secondPeer
             setOpera(snapshot.opera, snapshot.operaPeer, snapshot.operaError, snapshot.operaCheckAt, via = snapshot.operaVia)
+            setStrictState(snapshot.strictState)
             setTgMedia(snapshot.tgMediaAt, snapshot.tgMedia, snapshot.tgMediaKbps)
             tgSecond = snapshot.tgSecond
             setTgAsk(snapshot.tgAskAt, snapshot.tgAsk)

@@ -26,6 +26,12 @@
     <string name="strict_isolation_switch">Strict check of excluded apps</string>
     <string name="strict_isolation_note">If an app from the exclusion list still ends up in the tunnel (after an update or a system glitch), its new connections are blocked. Requires Android 10+; when the system does not name the connection owner, the connection is let through.</string>
     <string name="strict_isolation_unsupported">Strict check requires Android 10 or newer.</string>
+    <string name="strict_isolation_running">Strict check is running: new connections of excepted apps are blocked if they reach the tunnel.</string>
+    <string name="strict_isolation_not_running">Strict check did not start: it could not be created for this session. Reconnect the tunnel and see the log.</string>
+    <string name="strict_isolation_unavailable">Strict check unavailable: the system no longer names connection owners — connections pass through.</string>
+    <string name="strict_isolation_pending">Strict check is on — it will apply when the tunnel connects.</string>
+    <string name="strict_isolation_reconnect">Strict check is on, but it did not start in this session — reconnect the tunnel.</string>
+    <string name="strict_isolation_no_exclusions">No exclusions — there is nothing to check.</string>
     <string name="apps_more">…and %1$d more — refine your search</string>
     <string name="section_resource_results">Availability</string>
     <string name="services_hint">How checks work: ChatGPT — by the country the site sees (via WARP it is usually your own country, and then ChatGPT refuses even if everything else opens); Telegram — by connecting to its servers; the rest — by loading the page. What to check — the \"Finder\" tab, \"What to check\" section.</string>

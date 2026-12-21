@@ -5259,6 +5259,33 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         return p
     }
 
+    /** Пакеты по одному на чтение — как настоящий TUN (ByteArrayInputStream отдал бы всё разом). */
+    private fun packetStream(packets: List<ByteArray>): java.io.InputStream = object : java.io.InputStream() {
+        private var index = 0
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (index >= packets.size) return -1
+            val p = packets[index]
+            if (len < p.size) return -1
+            System.arraycopy(p, 0, b, off, p.size)
+            index++
+            return p.size
+        }
+    }
+
+    /** Сколько пакетов лежит в рукаве: после run() очередь закрыта — чтение кончается на -1. */
+    private fun drainLane(q: dev.warpscout.core.tunnel.PacketQueueIn): Int {
+        val v = q.view()
+        val b = ByteArray(4096)
+        var n = 0
+        while (v.read(b) >= 0) n++
+        return n
+    }
+
     /** Политика строгой изоляции: проверяем решения и интеграцию с таблицей — без реального VPN. */
     private fun strictIsolationChecks() {
         val except = dev.warpscout.core.tunnel.StrictIsolation(
@@ -5348,6 +5375,150 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         expect("изоляция: в журнале диспетчера строка про блокировку",
             dispLogs.any { "строгая изоляция" in it }, true)
         lanes.forEach { it.close() }
+
+        // ——— Четыре сценария включённой изоляции по путям сессии (задание): гейт и таблицы —
+        // те же формулы, что в шлюзе сервиса (StrictIsolation.wanted / buildAppExits). ———
+        // Гейт: нужна ли таблица ради одной изоляции — правда в лоб для каждого пути сессии.
+        expect("гейт: обычный WARP + изоляция включена — таблица нужна",
+            dev.warpscout.core.tunnel.StrictIsolation.wanted(true, dev.warpscout.core.state.ServiceSettings.APPS_EXCEPT, 29), true)
+        expect("гейт: основной Proton + изоляция включена — таблица нужна (тот же гейт)",
+            dev.warpscout.core.tunnel.StrictIsolation.wanted(true, dev.warpscout.core.state.ServiceSettings.APPS_ONLY, 29), true)
+        expect("гейт: изоляция выключена — таблица ради неё не нужна",
+            dev.warpscout.core.tunnel.StrictIsolation.wanted(false, dev.warpscout.core.state.ServiceSettings.APPS_EXCEPT, 29), false)
+        expect("гейт: режим «все приложения» — исключений нет, таблица не нужна",
+            dev.warpscout.core.tunnel.StrictIsolation.wanted(true, dev.warpscout.core.state.ServiceSettings.APPS_ALL, 29), false)
+        expect("гейт: Android 9 — владельцев система не называет",
+            dev.warpscout.core.tunnel.StrictIsolation.wanted(true, dev.warpscout.core.state.ServiceSettings.APPS_EXCEPT, 28), false)
+
+        // Владелец соединения по порту источника (в тесте вместо getConnectionOwnerUid).
+        val sportOwner = { _: Int, local: java.net.InetSocketAddress, _: java.net.InetSocketAddress ->
+            when (local.port) {
+                40100 -> 1001 // com.blocked — исключено
+                40200 -> 1002 // com.allowed — обычное
+                40300 -> 1004 // uid без названных пакетов (UNKNOWN = пропуск)
+                else -> 1005 // правила нет
+            }
+        }
+        fun synTo(sport: Int) = tcpSyn4("172.16.0.2", "203.0.113.9", 41000).also { PacketMath.put16(it, 20, sport) }
+
+        // 1) Обычный WARP без второго/custom/Opera-выхода: таблица строится ради одной изоляции
+        //    (isolationOnly) и не меняет маршрут остальных пакетов.
+        val s1Table = dev.warpscout.core.tunnel.AppExitTable(
+            rules = emptyMap(),
+            owner = sportOwner,
+            isolation = except,
+            packagesOf = ::pkgs,
+            isolationOnly = true,
+        )
+        expect("сценарий 1 (обычный WARP): таблица изоляционная и содержит проверку",
+            s1Table.isolationOnly && s1Table.hasIsolation, true)
+        val s1x = synTo(40100)
+        expect("сценарий 1: пакет исключённого — LANE_DROP",
+            s1Table.decide(s1x, s1x.size, 0), dev.warpscout.core.tunnel.AppExitTable.LANE_DROP)
+        val s1n = synTo(40200)
+        expect("сценарий 1: обычный пакет — в базовый рукав (маршрут не тронут)",
+            s1Table.decide(s1n, s1n.size, 0), 0)
+        val s1dnsX = udp4("172.16.0.2", 40100, "8.8.8.8", 53, ByteArray(4))
+        expect("сценарий 1: DNS исключённого — блокируется (строго раньше порта 53)",
+            s1Table.decide(s1dnsX, s1dnsX.size, 0), dev.warpscout.core.tunnel.AppExitTable.LANE_DROP)
+        val s1dnsN = udp4("172.16.0.2", 40200, "8.8.8.8", 53, ByteArray(4))
+        expect("сценарий 1: DNS обычного приложения — в базовый рукав (через WARP)",
+            s1Table.decide(s1dnsN, s1dnsN.size, 0), 0)
+        // Диспетчер (интеграция): исключённый не отдан ни одному рукаву, обычный — в lane0.
+        val s1Lanes = List(2) { dev.warpscout.core.tunnel.PacketQueueIn("s1lane$it") }
+        val s1Logs = ArrayList<String>()
+        val s1Disp = dev.warpscout.core.tunnel.TunDispatcher(
+            packetStream(listOf(synTo(40100), synTo(40200))),
+            ExitRouter.EMPTY,
+            s1Lanes,
+        ) { s1Logs += it }
+        s1Disp.appExits = s1Table
+        s1Disp.run()
+        expect("сценарий 1 (диспетчер): заблокированный пакет не дошёл ни до одного рукава",
+            s1Disp.strictDropped, 1L)
+        expect("сценарий 1 (диспетчер): обычный пакет — ровно в lane0", drainLane(s1Lanes[0]), 1)
+        expect("сценарий 1 (диспетчер): lane1 пуст", drainLane(s1Lanes[1]), 0)
+        expect("сценарий 1 (диспетчер): в журнале строка про блокировку",
+            s1Logs.any { "строгая изоляция" in it }, true)
+        s1Lanes.forEach { it.close() }
+
+        // 2) Основной Proton: гейт тот же (таблица создаётся), а маршрут обычных пакетов не тронут —
+        //    base=1 (рукав Proton) остаётся, исключённый блокируется.
+        val s2Table = dev.warpscout.core.tunnel.AppExitTable(
+            rules = emptyMap(),
+            owner = sportOwner,
+            isolation = except,
+            packagesOf = ::pkgs,
+            isolationOnly = true,
+        )
+        val s2n = synTo(40200)
+        expect("сценарий 2 (Proton): обычный пакет остаётся в рукаве Proton (base=1)",
+            s2Table.decide(s2n, s2n.size, 1), 1)
+        val s2x = synTo(40100)
+        expect("сценарий 2 (Proton): исключённый — LANE_DROP",
+            s2Table.decide(s2x, s2x.size, 1), dev.warpscout.core.tunnel.AppExitTable.LANE_DROP)
+        val s2dns = udp4("172.16.0.2", 40200, "8.8.8.8", 53, ByteArray(4))
+        expect("сценарий 2 (Proton): DNS обычного — base=1 (маршрут не тронут)",
+            s2Table.decide(s2dns, s2dns.size, 1), 1)
+
+        // 3) Второй/custom/Opera-выход в сессии: обычная таблица — правила и изоляция вместе.
+        val s3Table = dev.warpscout.core.tunnel.AppExitTable(
+            rules = mapOf(1004 to dev.warpscout.core.tunnel.AppExit.OPERA),
+            owner = sportOwner,
+            isolation = except,
+            packagesOf = ::pkgs,
+            operaLane = 2,
+        )
+        val s3o = synTo(40300)
+        expect("сценарий 3: приложение с правилом Opera — в рукав Opera",
+            s3Table.decide(s3o, s3o.size, 0), 2)
+        val s3n = synTo(40000)
+        expect("сценарий 3: приложение без правила — в базовый рукав",
+            s3Table.decide(s3n, s3n.size, 0), 0)
+        val s3x = synTo(40100)
+        expect("сценарий 3: исключённый — LANE_DROP (изоляция раньше правил выхода)",
+            s3Table.decide(s3x, s3x.size, 0), dev.warpscout.core.tunnel.AppExitTable.LANE_DROP)
+        val s3dns = udp4("172.16.0.2", 40300, "8.8.8.8", 53, ByteArray(4))
+        expect("сценарий 3: DNS приложения Opera — в базовый рукав (через WARP, не в Opera)",
+            s3Table.decide(s3dns, s3dns.size, 0), 0)
+        // Диспетчер (интеграция): свои рукава — своим, исключённый — никуда.
+        val s3Lanes = List(3) { dev.warpscout.core.tunnel.PacketQueueIn("s3lane$it") }
+        val s3Logs = ArrayList<String>()
+        val s3Disp = dev.warpscout.core.tunnel.TunDispatcher(
+            packetStream(listOf(synTo(40100), synTo(40300), synTo(40000))),
+            ExitRouter.EMPTY,
+            s3Lanes,
+        ) { s3Logs += it }
+        s3Disp.appExits = s3Table
+        s3Disp.run()
+        expect("сценарий 3 (диспетчер): заблокированный пакет не дошёл ни до одного рукава",
+            s3Disp.strictDropped, 1L)
+        expect("сценарий 3 (диспетчер): без правила — lane0", drainLane(s3Lanes[0]), 1)
+        expect("сценарий 3 (диспетчер): lane1 пуст", drainLane(s3Lanes[1]), 0)
+        expect("сценарий 3 (диспетчер): с правилом Opera — lane2", drainLane(s3Lanes[2]), 1)
+        expect("сценарий 3 (диспетчер): в журнале строка про блокировку",
+            s3Logs.any { "строгая изоляция" in it }, true)
+        s3Lanes.forEach { it.close() }
+
+        // 4) Настройка выключена (таблицы с проверкой нет) и владелец не определён — не блокируем.
+        val s4Off = dev.warpscout.core.tunnel.AppExitTable(
+            rules = emptyMap(),
+            owner = sportOwner,
+            isolation = null,
+        )
+        val s4x = synTo(40100)
+        expect("сценарий 4 (выключена): пакет исключённого приложения идёт обычным порядком",
+            s4Off.decide(s4x, s4x.size, 0), 0)
+        val s4NoOwner = dev.warpscout.core.tunnel.AppExitTable(
+            rules = emptyMap(),
+            owner = { _, _, _ -> -1 },
+            isolation = except,
+            packagesOf = ::pkgs,
+        )
+        expect("сценарий 4 (владелец не назван системой): UNKNOWN — не блокируем",
+            s4NoOwner.decide(s4x, s4x.size, 0), 0)
+        expect("сценарий 4 (владелец не назван): счётчик блокировок не растёт",
+            s4NoOwner.strictBlockedFlows, 0L)
     }
 
     private fun ip4Ok(p: ByteArray): Boolean = PacketMath.fold(PacketMath.sum(p, 0, 20)) == 0xFFFF

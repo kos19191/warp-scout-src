@@ -1629,7 +1629,17 @@ class WarpVpnService : VpnService() {
         }
         if (splitter != null) {
             splitter.secondFailClosed = primaryProton
-            if ((secondReady || customExits.isNotEmpty() || operaLaneIndex > 0) && !primaryProton) {
+            // Обычная причина держать таблицу выхода — второй/custom/Opera-выход (и не при основном
+            // Proton). Строгая изоляция — независимая причина (см. StrictIsolation.wanted): раньше
+            // шлюз её не знал — переключатель мог быть включён, а таблица не создавалась и проверки
+            // не было: ни при обычном WARP без второго выхода, ни при основном Proton.
+            val wantNormal = (secondReady || customExits.isNotEmpty() || operaLaneIndex > 0) && !primaryProton
+            val wantStrict = dev.warpscout.core.tunnel.StrictIsolation.wanted(
+                settingsNow.strictIsolation, settingsNow.appsMode, Build.VERSION.SDK_INT,
+            )
+            var strictTable: AppExitTable? = null
+            var strictFailed = false
+            if (wantNormal) {
                 // Выход по приложениям (с 1.10.39): правило приложения перекрывает решение по адресу.
                 // Свои выходы (с 1.10.52.13): пакет → слот активного профиля (рукав = 2 + слот).
                 // Opera VPN (1.10.51.2-opera-draft): отдельный строгий рукав [operaLaneIndex].
@@ -1643,7 +1653,7 @@ class WarpVpnService : VpnService() {
                 customExits.forEach { exit ->
                     assigned.forEach { (pkg, uuid) -> if (uuid == exit.id) customRules[pkg] = exit.slot }
                 }
-                splitter.appExits = runCatching {
+                val table = runCatching {
                     buildAppExits(
                         exitRules,
                         auto = !quietSession && secondReady && serviceSettings().appAuto,
@@ -1653,13 +1663,43 @@ class WarpVpnService : VpnService() {
                         operaLane = operaLaneIndex,
                     )
                 }
-                    .onFailure { TunnelDebug.stage("выход по приложениям: не включился (${it.javaClass.simpleName}) — у всех «Само»") }
+                    .onFailure {
+                        strictFailed = wantStrict
+                        TunnelDebug.stage("выход по приложениям: не включился (${it.javaClass.simpleName}) — у всех «Само»")
+                    }
                     .getOrNull()
-            } else if (!primaryProton && exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
-                // Диспетчер только ради обхода DPI: второго выхода нет — как и без диспетчера, всё через WARP
-                // (таблицы выхода нет, и «только второй выход» ничего не придерживает).
-                TunnelDebug.stage("выход по приложениям: второго выхода в этой сессии нет — приложения с «Второй выход» идут через WARP")
+                splitter.appExits = table
+                strictTable = table
+            } else {
+                if (!primaryProton && exitRules.values.any { it == AppExit.SECOND } && !quietSession) {
+                    // Диспетчер только ради обхода DPI: второго выхода нет — как и без диспетчера, всё через WARP
+                    // (таблицы выхода нет, и «только второй выход» ничего не придерживает).
+                    TunnelDebug.stage("выход по приложениям: второго выхода в этой сессии нет — приложения с «Второй выход» идут через WARP")
+                }
+                if (wantStrict) {
+                    // Таблица ради одной строгой изоляции: правил и адресных ограничений в ней нет,
+                    // для остальных пакетов она прозрачна (decide возвращает base) — маршрутность
+                    // сессии не меняется, меняется только то, что соединения исключённых проверяются.
+                    val table = runCatching {
+                        buildAppExits(emptyMap(), isolationOnly = true)
+                    }
+                        .onFailure {
+                            strictFailed = true
+                            TunnelDebug.stage("строгая изоляция исключённых приложений: не включилась (${it.javaClass.simpleName}) — соединения не проверяются")
+                        }
+                        .getOrNull()
+                    splitter.appExits = table
+                    strictTable = table
+                }
             }
+            // Что фактически стоит в диспетчере — на экран («работает» / «не запущена» / OFF).
+            TunnelState.setStrictState(
+                when {
+                    strictFailed -> TunnelStatus.STRICT_NOT_RUN
+                    strictTable != null && strictTable.hasIsolation -> TunnelStatus.STRICT_OK
+                    else -> TunnelStatus.STRICT_OFF
+                }
+            )
             if (dpiOn != null) {
                 splitter.tap = runCatching { buildDpiRelay(dpiOn, tunOut, splitter, cfg.mtu, secondV6 = secondPlan?.nat?.v6 == true) }
                     .onFailure { TunnelDebug.problem("обход DPI: не включился (${it.javaClass.simpleName}: ${it.message?.take(80)})") }
@@ -3198,22 +3238,28 @@ class WarpVpnService : VpnService() {
         customNames: List<String> = emptyList(),
         operaApps: List<String> = emptyList(),
         operaLane: Int = -1,
+        /**
+         * Строим таблицу РАДИ ОДНОЙ строгой изоляции (шлюз `StrictIsolation.wanted` — обычный WARP
+         * без второго/custom/Opera-выхода или основной Proton): правил нет, адресные ограничения
+         * не применяются, для остальных пакетов таблица прозрачна.
+         */
+        isolationOnly: Boolean = false,
     ): AppExitTable? {
         val settings = serviceSettings()
         // Сам WilyScout — в адресной области (beta4-10.31): проверку второго выхода
         // (chatgpt.com/cdn-cgi/trace) делает он сам, а адресный выход применялся только к браузерам
         // и приложениям списков. Из-за этого проверка всегда уходила через WARP и честно писала
         // «ушло через WARP — свой сервер его не принял», хотя второй выход работал (журнал 07.12).
-        val addressScopedPackages = (settings.addressScopedApps + packageName).distinct()
-        val restrictAddressRouting = settings.addressScopedRouting
+        // В isolationOnly адресные ограничения не читаем: их и так не было, пока таблицы не было.
+        val addressScopedPackages = if (isolationOnly) emptyList()
+            else (settings.addressScopedApps + packageName).distinct()
+        val restrictAddressRouting = if (isolationOnly) false else settings.addressScopedRouting
         // Строгая изоляция исключённых приложений (см. StrictIsolation; переключатель, по умолчанию
         // выкл). План считаем тем же, что addAllowed/addDisallowed в applyAppSplit, — ядерные правила
         // и пакетный контроль должны говорить об одном и том же. Android < 10 владельца система не
         // называет — объект не создаётся, проверка не работает и не притворяется, что работает.
         val isolation: StrictIsolation? = if (
-            settings.strictIsolation &&
-            settings.appsMode != ServiceSettings.APPS_ALL &&
-            Build.VERSION.SDK_INT >= 29
+            dev.warpscout.core.tunnel.StrictIsolation.wanted(settings.strictIsolation, settings.appsMode, Build.VERSION.SDK_INT)
         ) {
             val sel = settings.appsSelected.filter { it != packageName }
             val exitPkgs = appExitRules().keys + operaAppsNow(settings)
@@ -3237,6 +3283,9 @@ class WarpVpnService : VpnService() {
         } else {
             null
         }
+        // isolationOnly: единственный смысл этой таблицы — проверка; план пуст (режим без
+        // исключений, ничего не выбрано) — строить нечего, таблицы нет (как и до включения).
+        if (isolationOnly && isolation == null) return null
         if (rules.isEmpty() && customRules.isEmpty() && operaApps.isEmpty() && !auto && addressScopedPackages.isEmpty() && !restrictAddressRouting && isolation == null) return null
         // «Весь трафик через выбранный выход» (этап 1): ключ «*» в правилах — умолчание для всех
         // приложений без своего правила (и для пакетов без владельца). Строгость — по типу выхода.
@@ -3266,6 +3315,8 @@ class WarpVpnService : VpnService() {
                 defaultRule = defaultRule,
                 isolation = isolation,
                 packagesOf = { uid -> runCatching { packageManager.getPackagesForUid(uid) }.getOrNull() },
+                isolationOnly = isolationOnly,
+                onStrictUnavailable = { runCatching { TunnelState.setStrictState(TunnelStatus.STRICT_UNAVAILABLE) } },
             )
         }
         if (Build.VERSION.SDK_INT < 29 && (rules.isNotEmpty() || customRules.isNotEmpty() || operaApps.isNotEmpty() || auto)) {
@@ -3390,6 +3441,8 @@ class WarpVpnService : VpnService() {
             defaultRule = defaultRule,
             isolation = isolation,
             packagesOf = { uid -> runCatching { packageManager.getPackagesForUid(uid) }.getOrNull() },
+            isolationOnly = isolationOnly,
+            onStrictUnavailable = { runCatching { TunnelState.setStrictState(TunnelStatus.STRICT_UNAVAILABLE) } },
         )
     }
 
@@ -3525,10 +3578,34 @@ class WarpVpnService : VpnService() {
         val settings = serviceSettings()
         if (site.isNotEmpty()) appAutoLastSite = site
         val d = secondDispatcher
-        if (settings.appAuto && d != null && d.appExits == null && Build.VERSION.SDK_INT >= 29) {
+        val currentTable = d?.appExits
+        val strictWantedNow = dev.warpscout.core.tunnel.StrictIsolation.wanted(
+            settings.strictIsolation, settings.appsMode, Build.VERSION.SDK_INT,
+        )
+        if (settings.appAuto && d != null && Build.VERSION.SDK_INT >= 29 &&
+            (currentTable == null || currentTable.isolationOnly)
+        ) {
             // Включили, когда туннель уже шёл (а ручных правил нет): таблицы выхода по приложениям в
             // этой сессии нет — ставим её сейчас, на лету; без автоправил она ничего не меняет.
-            d.appExits = runCatching { buildAppExits(appExitRules(), auto = true) }.getOrNull()
+            // Таблицу «ради одной строгой изоляции» (isolationOnly) заменяем полной: автоправила
+            // важнее, изоляция в полной таблице считается так же (см. buildAppExits); при отказе
+            // прежнюю таблицу не выбрасываем — иначе проверка молча пропала бы.
+            var rebuildFailed = false
+            val table = runCatching { buildAppExits(appExitRules(), auto = true) }
+                .onFailure {
+                    rebuildFailed = true
+                    TunnelDebug.stage("автовыбор выхода: таблица не построилась (${it.javaClass.simpleName}) — остаётся прежняя")
+                }
+                .getOrNull()
+            if (table != null) d.appExits = table
+            val effective = table ?: d.appExits
+            TunnelState.setStrictState(
+                when {
+                    effective?.hasIsolation == true -> TunnelStatus.STRICT_OK
+                    rebuildFailed && strictWantedNow -> TunnelStatus.STRICT_NOT_RUN
+                    else -> TunnelStatus.STRICT_OFF
+                }
+            )
         }
         val table = d?.appExits
         if (!settings.appAuto) {
@@ -9789,6 +9866,9 @@ class WarpVpnService : VpnService() {
     }
 
     private fun closeAll(handover: Boolean = false) {
+        // Сессии нет — и строгой изоляции в ней нет (экран увидит OFF и напишет «применится
+        // при подключении», пока переключатель включён).
+        runCatching { TunnelState.setStrictState(TunnelStatus.STRICT_OFF) }
         runCatching { sentryThread?.interrupt() }
         sentryThread = null
         sentryOff = false

@@ -77,4 +77,22 @@ class StrictIsolation(
         ServiceSettings.APPS_EXCEPT -> "кроме выбранных: ${excluded.size} пакетов"
         else -> "режим без исключений"
     }
+
+    companion object {
+        /**
+         * Нужна ли таблица выхода в этой сессии РАДИ ОДНОЙ строгой изоляции — независимо от того,
+         * есть ли второй/custom/Opera-выходы (обычный WARP) или включён основной Proton.
+         *
+         * Это та самая причина, которой раньше не было в шлюзе `buildAppExits`: переключатель
+         * мог быть включён, но таблица не создавалась и проверки не было. Единственное место,
+         * где считается «проверка возможна» до построения плана; сам план — в `AppSplit.plan`
+         * (пустой план — объект не создаётся, см. `buildAppExits`).
+         *
+         * @param strictEnabled настройка `ServiceSettings.strictIsolation`
+         * @param appsMode режим захвата: при [ServiceSettings.APPS_ALL] исключений нет — нечего проверять
+         * @param sdkInt версия Android: владелец соединения система называет с Android 10 (API 29)
+         */
+        fun wanted(strictEnabled: Boolean, appsMode: Int, sdkInt: Int): Boolean =
+            strictEnabled && appsMode != ServiceSettings.APPS_ALL && sdkInt >= 29
+    }
 }
