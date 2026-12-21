@@ -1004,7 +1004,14 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             // Разбивка по приложениям (AppSplit) — чистая логика applyAppSplit: режимы, свои выходы,
             // спутники и защита исключений без зависимости от состояния устройства.
             val self = "dev.warpscout.app"
-            val split = dev.warpscout.core.state.AppSplit::plan
+            // Локальная обёртка: у ссылки на функцию с параметром по умолчанию нет значений по умолчанию.
+            fun split(
+                mode: Int,
+                selected: Collection<String>,
+                selfPkg: String,
+                exits: Collection<String>,
+                comp: Collection<String> = emptyList(),
+            ) = dev.warpscout.core.state.AppSplit.plan(mode, selected, selfPkg, exits, comp)
             expect(
                 "исключения: режим «кроме выбранных» исключает выбранных",
                 split(ServiceSettings.APPS_EXCEPT, listOf("a.b", "c.d"), self, emptyList()).disallowed,
