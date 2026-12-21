@@ -5647,7 +5647,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             dev.warpscout.core.tunnel.SessionLanes.MULTI)
         expect("диспетчер: нужен всем, кроме DIRECT",
             dev.warpscout.core.tunnel.SessionLanes.dispatcherNeeded(false, false, false, true) &&
-                !dev.warpscout.core.tunnel.SessionLanes.dispatcherNeeded(false, false, false, false))
+                !dev.warpscout.core.tunnel.SessionLanes.dispatcherNeeded(false, false, false, false),
+            true)
         // Из режима — лист, из листа — диспетчер: тот же порядок, что в сервисе; внутри —
         // таблица isolationOnly (как её строит гейт) и пакеты через созданный диспетчер.
         val lanesStrict = when (modeStrict) {
@@ -5673,7 +5674,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             }
         }
         expect("диспетчер: обычный пакет в рукав, исключённый — мимо",
-            leftStrict.size == 1 && PacketMath.u16(leftStrict[0].second, 20) == 40200)
+            leftStrict.size == 1 && PacketMath.u16(leftStrict[0].second, 20) == 40200,
+            true)
         expect("диспетчер: строгих блокировок ровно столько, сколько исключённых пакетов",
             dispStrict.strictDropped, 1L)
     }
