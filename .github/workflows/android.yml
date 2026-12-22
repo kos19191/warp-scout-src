@@ -28,7 +28,7 @@ permissions:
 jobs:
   core:
     name: "Ядро: самопроверка + интеграция с фейковым эндпоинтом"
-    if: github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft')
+    if: github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft' && github.event.inputs.release_tag != 'stable521-draft')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -161,7 +161,7 @@ jobs:
 
   apk:
     name: "APK (scout + tunnel)"
-    if: github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft')
+    if: github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft' && github.event.inputs.release_tag != 'stable521-draft')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -284,7 +284,7 @@ jobs:
   release:
     name: "APK → GitHub Release"
     needs: apk
-    if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true')) && (github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft'))
+    if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true')) && (github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft' && github.event.inputs.release_tag != 'stable521-draft'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -420,3 +420,11 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/opera-lan-draft.yml
+
+  stable521_release:
+    name: "Build and draft-publish stable 1.10.52.1"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag == 'stable521-draft'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/stable521-release.yml

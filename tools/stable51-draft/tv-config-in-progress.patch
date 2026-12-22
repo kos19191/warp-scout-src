@@ -1,0 +1,146 @@
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index beabe8e..0a79411 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -151,6 +151,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     /** Панель «Туннели»: идёт построение, ждёт перестроения и когда строилась последний раз. */
+     private var embeddedPanelBusy = false
+     private var embeddedPanelDirty = false
++    private var tvConfigDialog: androidx.appcompat.app.AlertDialog? = null
+     private var embeddedPanelHasPendingEdits: (() -> Boolean)? = null
+     private var embeddedPanelBuiltAt = 0L
+     private var embeddedPanelChoice: TunnelChoice? = null
+@@ -4310,7 +4311,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             selectSecondProfile(1)
+         }
+         binding.root.findViewWithTag<View>("btnSecondOwnProfile")?.setOnClickListener {
+-            selectSecondProfile(0)
++            if (isTvDevice() && prefs.secondOwnConf.isBlank()) openSecondConfPicker()
++            else selectSecondProfile(0)
+         }
+         binding.root.findViewWithTag<View>("btnPrimaryWarp")?.setOnClickListener { setPrimaryProton(false) }
+         binding.root.findViewWithTag<View>("btnPrimaryProton")?.setOnClickListener { setPrimaryProton(true) }
+@@ -5626,7 +5628,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             it.isChecked = !prefs.secondExitOn
+         }
+         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondOwnProfile")?.let {
+-            it.isEnabled = own
++            it.isEnabled = own || isTvDevice()
+             it.isChecked = prefs.secondExitOn && prefs.secondProfile == 0 && own
+         }
+         binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnSecondProtonProfile")?.let {
+@@ -9339,7 +9341,77 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         if (!opened) toast(getString(R.string.proton_site_fail))
+     }
+ 
++    /** Android TV devices do not all provide a usable system document picker. */
++    private fun showTvConfigEntry(custom: Boolean) {
++        val input = android.widget.EditText(this).apply {
++            tag = "tvServerConfigInput"
++            hint = getString(R.string.custom_exit_config_hint)
++            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
++            minLines = 3
++            maxLines = 8
++            isFocusableInTouchMode = true
++        }
++        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.second_profile_own)
++            .setView(input)
++            .setPositiveButton(R.string.config_edit_save_own, null)
++            .setNeutralButton(R.string.btn_second_file, null)
++            .setNegativeButton(android.R.string.cancel, null)
++            .create()
++        tvConfigDialog = dialog
++        var continued = false
++        dialog.setOnDismissListener {
++            tvConfigDialog = null
++            if (!continued) {
++                if (!custom) secondConfApplyNow = false
++                if (custom && reopenBackupSheetAfterCustomPick) {
++                    reopenBackupSheetAfterCustomPick = false
++                    runCatching { showBackupSheet() }
++                }
++            }
++        }
++        dialog.setOnShowListener {
++            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
++                val raw = input.text?.toString()?.replace("\r\n", "\n")?.trim().orEmpty()
++                if (raw.isEmpty() || raw.toByteArray(Charsets.UTF_8).size > 64 * 1024) {
++                    input.error = getString(R.string.custom_exit_invalid)
++                    return@setOnClickListener
++                }
++                val decoded = if (dev.warpscout.core.config.AmneziaKey.looksLike(raw)) amneziaKeyToConf(raw, "TV") else raw
++                if (decoded == null || runCatching { WgConf.toWarpConfig("свой", decoded) }.getOrNull() == null ||
++                    (custom && ProtonFree.isProton(decoded))) {
++                    input.error = getString(R.string.custom_exit_invalid)
++                    return@setOnClickListener
++                }
++                continued = true
++                dialog.dismiss()
++                if (custom) {
++                    addCustomExitText(decoded)
++                    runCatching { renderShortlist() }
++                    if (reopenBackupSheetAfterCustomPick) {
++                        reopenBackupSheetAfterCustomPick = false
++                        runCatching { showBackupSheet() }
++                    }
++                } else loadSecondConfText(decoded)
++            }
++            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
++                continued = true
++                dialog.dismiss()
++                if (custom) launchCustomExitPicker() else launchSecondConfPicker()
++            }
++        }
++        dialog.show()
++    }
++
+     private fun openSecondConfPicker() {
++        if (isTvDevice()) {
++            showTvConfigEntry(custom = false)
++            return
++        }
++        launchSecondConfPicker()
++    }
++
++    private fun launchSecondConfPicker() {
+         // Тип у .conf в «Загрузках» бывает любой (text/plain, application/octet-stream) — показываем все.
+         runCatching { pickSecondConf.launch(arrayOf("*/*")) }.onFailure { t ->
+             secondConfApplyNow = false
+@@ -9374,6 +9446,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+ 
+     /** Добавить ещё один собственный профиль в «Резервные» без переключения активного выхода. */
+     private fun addCustomExitFromSheet() {
++        if (isTvDevice()) {
++            showTvConfigEntry(custom = true)
++            return
++        }
++        launchCustomExitPicker()
++    }
++
++    private fun launchCustomExitPicker() {
+         runCatching { pickCustomExitConf.launch(arrayOf("*/*")) }.onFailure { t ->
+             TunnelDebug.error("свой конфиг: окно выбора не открылось — " + SafeMode.describe(t))
+             banner(getString(R.string.custom_exit_pick_fail, SafeMode.describe(t)), error = true)
+@@ -9401,6 +9481,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             return
+         }
+         val source = String(bytes, Charsets.UTF_8).replace("\uFEFF", "").replace("\r\n", "\n").trim()
++        addCustomExitText(source)
++    }
++
++    private fun addCustomExitText(source: String) {
+         val config = if (dev.warpscout.core.config.AmneziaKey.looksLike(source)) {
+             amneziaKeyToConf(source, "в свои конфиги") ?: return
+         } else source
+@@ -9431,6 +9515,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             return
+         }
+         val fileText = String(bytes, Charsets.UTF_8).replace("\uFEFF", "").replace("\r\n", "\n").trim()
++        loadSecondConfText(fileText)
++    }
++
++    private fun loadSecondConfText(fileText: String) {
+         // В файле может лежать ключ AmneziaVPN «vpn://…» (с 1.10.49-beta1) — берём конфиг из него.
+         val text = if (dev.warpscout.core.config.AmneziaKey.looksLike(fileText)) {
+             amneziaKeyToConf(fileText, "из файла") ?: return

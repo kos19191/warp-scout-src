@@ -1,0 +1,518 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 71c46637..eae07b11 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,8 +16,8 @@ android {
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 276
+-        versionName = "1.10.52.0"
++        versionCode = 277
++        versionName = "1.10.52.1"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+diff --git a/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt b/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
+index cbe59578..31c4eb0e 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
+@@ -279,6 +279,22 @@ object NetworkDiagnostics {
+             "UDP-проба ${if (detector.udpCloudflareOk) "получила ответ" else "молчит"}; " +
+             "CAPTCHA-признак ${if (detector.captchaGate) "есть" else "не замечен"}."
+         lines += detector.notes
++        // Честный вердикт «белые списки Рунета», когда все три группы сигналов согласуются:
++        // контрольные «свои» сайты живы, обычные зарубежные HTTPS-проверки мертвы и все
++        // endpoint-пробы (иностранный TCP 443 и UDP-проба Cloudflare) молчат.
++        val regularOk = cidrTargets.zip(results)
++            .filter { (target, _) -> target.group == "Обычные контрольные сайты" }
++            .count { (_, result) -> result.ok }
++        val verdict = dev.warpscout.core.tune.WhitelistDetector.runetVerdict(
++            controlsAlive = detector.tcpWhitelistOk,
++            mainChecksAlive = regularOk > 0,
++            endpointsAlive = (if (detector.tcpForeignOk) 1 else 0) + (if (detector.udpCloudflareOk) 1 else 0),
++            endpointsTotal = 2
++        )
++        if (verdict != null) {
++            lines += ""
++            lines += verdict
++        }
+         lines += "Это эвристика, не доказательство фильтрации. Молчание UDP-пробы не доказывает блокировку; итог сверяйте с реальным WG-подбором."
+         return lines
+     }
+diff --git a/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt b/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt
+index ca6b3d7f..7ad0bb7f 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt
+@@ -1,7 +1,9 @@
+ package dev.warpscout.core.keys
+ 
+ import dev.warpscout.core.crypto.Crypto
++import dev.warpscout.core.json.JsonVal
+ import dev.warpscout.core.json.parseFlatObject
++import dev.warpscout.core.json.parseJson
+ import dev.warpscout.core.model.WarpAccount
+ import dev.warpscout.core.net.HttpClient
+ import java.io.File
+@@ -17,9 +19,18 @@ import java.io.File
+ data class KeySourceConfig(
+     val mirrors: List<String> = MIRRORS,
+     val timeoutMs: Int = 3500,
+-    val requireIpv6: Boolean = false
++    val requireIpv6: Boolean = false,
++    /** Прямая регистрация у Cloudflare — основной путь; false только для точечных тестов. */
++    val useDirect: Boolean = true,
++    val directUrl: String = DIRECT_URL
+ ) {
+     companion object {
++        /** Прямая регистрация: официальный API Cloudflare WARP (ключ не покидает устройство). */
++        const val DIRECT_URL = "https://api.cloudflareclient.com/v0a4005/reg"
++
++        /** User-Agent, с которым работают публичные генераторы; официальный API его принимает. */
++        const val DIRECT_USER_AGENT = "insomnia/13.0.2"
++
+         /** Те же эндпоинты, что в script.js генератора. */
+         val MIRRORS = listOf(
+             "https://warp-workers.warp-api.cfd",
+@@ -65,9 +76,19 @@ class KeySource(
+ 
+     class AllMirrorsFailed(msg: String) : RuntimeException(msg)
+ 
+-    /** Свежий аккаунт с первого ответившего зеркала. */
++    /**
++     * Свежий аккаунт: сначала прямая регистрация у Cloudflare (X25519-пара создаётся
++     * на устройстве, приватный ключ не уходит ни к зеркалам), потом — зеркала генератора.
++     */
+     fun fetchFresh(): WarpAccount {
+         val errors = StringBuilder()
++        if (config.useDirect) {
++            try {
++                return fetchDirect()
++            } catch (e: Exception) {
++                errors.append("direct → ${e.message?.take(80) ?: e.javaClass.simpleName}; ")
++            }
++        }
+         for (mirror in config.mirrors) {
+             try {
+                 val resp = http.get(mirror, mapOf(KeySourceConfig.HEADER to KeySourceConfig.HEADER_VALUE))
+@@ -86,7 +107,39 @@ class KeySource(
+                 errors.append("$mirror → ${e.javaClass.simpleName}; ")
+             }
+         }
+-        throw AllMirrorsFailed("ни одно зеркало не ответило: $errors")
++        throw AllMirrorsFailed("ни прямая регистрация, ни зеркала не ответили: $errors")
++    }
++
++    /**
++     * Прямая регистрация POST [KeySourceConfig.directUrl]: X25519-пара генерируется на
++     * устройстве через [Crypto.generateKeyPair], приватный ключ никуда не отправляется —
++     * в уходящем теле только публичный ключ. Из ответа берём пира, адреса, резервные байты
++     * (client_id) и предложенные endpoints; аккаунт кладём в кеш в плоском формате.
++     */
++    private fun fetchDirect(): WarpAccount {
++        val keyPair = Crypto.generateKeyPair()
++        val body = JsonVal.obj(
++            linkedMapOf(
++                "install_id" to JsonVal.str(""),
++                "fcm_token" to JsonVal.str(""),
++                "tos" to JsonVal.str(java.time.Instant.now().toString()),
++                "type" to JsonVal.str("Android"),
++                "model" to JsonVal.str("PC"),
++                "locale" to JsonVal.str("en_US"),
++                "warp_enabled" to JsonVal.bool(true),
++                "key" to JsonVal.str(keyPair.publicBase64)
++            )
++        ).render()
++        val resp = http.post(
++            config.directUrl,
++            body,
++            mapOf("Content-Type" to "application/json", "User-Agent" to KeySourceConfig.DIRECT_USER_AGENT)
++        )
++        if (resp.status !in 200..299) throw IllegalStateException("HTTP ${resp.status}")
++        val acc = parseDirectAccount(resp.body, keyPair.private)
++            ?: throw IllegalStateException("ответ не распознан")
++        store.save(accountToJson(acc))
++        return acc
+     }
+ 
+     /**
+@@ -104,7 +157,7 @@ class KeySource(
+     fun cached(): WarpAccount? = store.load()?.let { parseAccount(it, "cache") }
+ 
+     companion object {
+-        /** Разбор профиля: {privKey, peer_pub, client_ipv4, client_ipv6, optional masque_endpoint}. */
++        /** Разбор профиля: {privKey, peer_pub, client_ipv4, client_ipv6, optional masque_endpoint, reserved, endpoints}. */
+         fun parseAccount(json: String, source: String): WarpAccount? {
+             val flat = parseFlatObject(json)
+             val priv = flat["privKey"] ?: return null
+@@ -112,16 +165,107 @@ class KeySource(
+             if (priv.isBlank() || peer.isBlank()) return null
+             // Для WARP/AWG это Curve25519-ключи (32 байта). Для MASQUE приходят EC-ключи (длиннее) —
+             // их тоже принимаем, но профиль тогда обязан быть MASQUE.
++            val reserved = flat["reserved"]?.split(',')
++                ?.mapNotNull { it.trim().toIntOrNull() }
++                ?.takeIf { it.size == 3 && it.all { b -> b in 0..255 } }
++            val offered = flat["endpoints"]?.split(',')
++                ?.map { it.trim() }
++                ?.filter { it.isNotEmpty() }
++                ?: emptyList()
+             return WarpAccount(
+                 privateB64 = priv.trim(),
+                 peerPublicB64 = peer.trim(),
+                 ipv4 = flat["client_ipv4"]?.trim() ?: "172.16.0.2",
+                 ipv6 = flat["client_ipv6"]?.trim(),
+                 source = source,
+-                masqueEndpoint = flat["masque_endpoint"]?.trim()?.takeIf(::isCloudflareMasqueEndpoint)
++                masqueEndpoint = flat["masque_endpoint"]?.trim()?.takeIf(::isCloudflareMasqueEndpoint),
++                reserved = reserved,
++                offeredEndpoints = offered
++            )
++        }
++
++        /**
++         * Ответ POST /reg: config.peers[0].public_key, config.interface.addresses,
++         * config.client_id (три резервных байта) и peers[0].endpoint (адреса × порты).
++         * null — формат не распознан, вызывающий идёт дальше по запасным путям.
++         */
++        fun parseDirectAccount(json: String, privateB64: String): WarpAccount? {
++            val root = runCatching { parseJson(json) }.getOrNull() as? JsonVal.Obj ?: return null
++            val cfg = root.obj("config") ?: return null
++            val peer = cfg.arr("peers")?.items?.firstOrNull() as? JsonVal.Obj ?: return null
++            val peerPub = peer.str("public_key")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
++            val addresses = cfg.obj("interface")?.obj("addresses")
++            val v4 = addresses?.str("v4")?.trim()?.takeIf { it.isNotEmpty() } ?: "172.16.0.2"
++            val v6 = addresses?.str("v6")?.trim()?.takeIf { it.isNotEmpty() }
++            val reserved = cfg.str("client_id")?.let { decodeReserved(it) }
++            return WarpAccount(
++                privateB64 = privateB64,
++                peerPublicB64 = peerPub,
++                ipv4 = v4,
++                ipv6 = v6,
++                source = "direct",
++                reserved = reserved,
++                offeredEndpoints = offeredEndpoints(peer.obj("endpoint"))
++            )
++        }
++
++        /** Плоский JSON для кеша — ровно тот формат, который читает [parseAccount]. */
++        fun accountToJson(acc: WarpAccount): String {
++            val fields = linkedMapOf(
++                "privKey" to JsonVal.str(acc.privateB64),
++                "peer_pub" to JsonVal.str(acc.peerPublicB64),
++                "client_ipv4" to JsonVal.str(acc.ipv4)
+             )
++            acc.ipv6?.let { fields["client_ipv6"] = JsonVal.str(it) }
++            acc.masqueEndpoint?.let { fields["masque_endpoint"] = JsonVal.str(it) }
++            acc.reserved?.takeIf { it.size == 3 }?.let { fields["reserved"] = JsonVal.str(it.joinToString(",")) }
++            if (acc.offeredEndpoints.isNotEmpty()) {
++                fields["endpoints"] = JsonVal.str(acc.offeredEndpoints.joinToString(","))
++            }
++            return JsonVal.obj(fields).render()
+         }
+ 
++        /** client_id из ответа (base64) → три резервных байта; битое или не 3 байта — null. */
++        fun decodeReserved(clientId: String): List<Int>? = runCatching {
++            Crypto.unBase64(clientId).takeIf { it.size == 3 }?.map { b -> b.toInt() and 0xFF }
++        }.getOrNull()
++
++        /**
++         * Endpoints из ответа регистрации: адреса v4/v6 × порты из peers[0].endpoint.ports —
++         * тот же приём, что offeredEndpoints() в публичных генераторах: официальные адреса
++         * Cloudflare для этого аккаунта идут первыми в очередь скана.
++         */
++        fun offeredEndpoints(endpoint: JsonVal.Obj?): List<String> {
++            val obj = endpoint ?: return emptyList()
++            val ports = obj.arr("ports")?.items
++                ?.mapNotNull { (it as? JsonVal.Num)?.v?.toInt() }
++                ?.filter { it in 1..65535 }
++                ?.distinct()
++                ?.takeIf { it.isNotEmpty() }
++                ?: listOf(2408)
++            val hosts = listOfNotNull(hostOf(obj.str("v4")), hostOf(obj.str("v6")))
++            return hosts.flatMap { host -> ports.map { port -> withPort(host, port) } }
++        }
++
++        /** "162.159.192.4:0" → "162.159.192.4"; "[2606:…]:0" → "[2606:…]"; голый адрес — как есть. */
++        private fun hostOf(raw: String?): String? {
++            val s = raw?.trim().orEmpty()
++            if (s.isEmpty()) return null
++            if (s.startsWith("[")) {
++                val close = s.indexOf(']')
++                return if (close > 0) s.substring(0, close + 1) else null
++            }
++            val sep = s.lastIndexOf(':')
++            if (sep > 0 && !s.substring(0, sep).contains(':') && s.substring(sep + 1).all { it.isDigit() }) {
++                return s.substring(0, sep)
++            }
++            return s
++        }
++
++        /** Хост с портом; голый IPv6 получает скобки — иначе порт не отличить от последнего октета. */
++        private fun withPort(host: String, port: Int): String =
++            if (host.contains(':') && !host.startsWith("[")) "[$host]:$port" else "$host:$port"
++
+         private fun isCloudflareMasqueEndpoint(value: String): Boolean {
+             val parts = value.split('.')
+             if (parts.size != 4) return false
+diff --git a/core/src/main/kotlin/dev/warpscout/core/model/Model.kt b/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
+index 1eee0b0c..94a743b5 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
+@@ -253,7 +253,11 @@ data class WarpAccount(
+     val ipv6: String? = null,
+     val source: String = "manual",
+     /** Cloudflare MASQUE peer IPv4 from the enrollment response; null for older/manual profiles. */
+-    val masqueEndpoint: String? = null
++    val masqueEndpoint: String? = null,
++    /** Три резервных байта из client_id при прямой регистрации; WireGuard-стеку не нужны, сохраняются с аккаунтом. */
++    val reserved: List<Int>? = null,
++    /** Endpoints, предложенные Cloudflare при прямой регистрации: идут первыми в очередь скана. */
++    val offeredEndpoints: List<String> = emptyList()
+ )
+ 
+ /** Готовая конфигурация, которую можно положить в Amnezia. */
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/EndpointPool.kt b/core/src/main/kotlin/dev/warpscout/core/net/EndpointPool.kt
+index 87bc7ce0..0696ac4a 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/net/EndpointPool.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/net/EndpointPool.kt
+@@ -15,7 +15,7 @@ object WarpDefaults {
+ 
+     /** Подсети AWG/WireGuard (Cloudflare). '*' заменяется на октет из [octetRange]. */
+     val AWG_SUBNETS = listOf(
+-        "162.159.192.", "162.159.195.",
++        "162.159.192.", "162.159.193.", "162.159.195.",
+         "8.6.112.", "8.34.70.", "8.34.146.", "8.35.211.", "8.39.125.", "8.39.204.", "8.39.214.", "8.47.69.",
+         "188.114.96.", "188.114.97.", "188.114.98.", "188.114.99."
+     )
+@@ -23,14 +23,15 @@ object WarpDefaults {
+     /** Имена хостов, которые тоже стоит пробовать. */
+     val AWG_HOSTNAMES = listOf("engage.cloudflareclient.com")
+ 
+-    /** Только с включённым Zero Trust (162.159.193.1–10). */
+-    val ZERO_TRUST_SUBNETS = listOf("162.159.193.")
+-
+-    /** Порты AWG из документации (54 шт.). */
++    /**
++     * Порты AWG из документации и расширенного списка endpoint'ов (59 шт., с 1.10.52.1).
++     * 1843/2371 — из списка официальных endpoint'ов; 4443/8095/8443 там же числятся
++     * и для MASQUE, но на них отвечает и обычный WireGuard.
++     */
+     val AWG_PORTS = listOf(
+         500, 854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946, 955, 968,
+-        987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1701, 2408, 2506, 3138, 3476, 3581, 3854,
+-        4177, 4198, 4233, 4500, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854, 8886
++        987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1701, 1843, 2371, 2408, 2506, 3138, 3476, 3581, 3854,
++        4177, 4198, 4233, 4443, 4500, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8095, 8319, 8443, 8742, 8854, 8886
+     )
+ 
+     /**
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
+index 3b258731..4ded84f2 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
+@@ -70,6 +70,51 @@ class HttpClient(
+             runCatching { conn.disconnect() }
+         }
+     }
++
++    /**
++     * POST JSON: [body] уходит как есть (валидный JSON с любыми переводами строк),
++     * [headers] переопределяет значения по умолчанию — тип содержимого и User-Agent.
++     * Коды 4xx/5xx не бросают: их читает вызывающий, как и в [get].
++     */
++    fun post(url: String, body: String, headers: Map<String, String> = emptyMap()): Response {
++        val t0 = System.nanoTime()
++        val proxyAddr = proxy?.takeIf { it.configured }?.let { java.net.InetSocketAddress(it.host, it.port) }
++        val urlConn = if (proxyAddr != null) URI(url).toURL().openConnection(java.net.Proxy(java.net.Proxy.Type.SOCKS, proxyAddr))
++            else URI(url).toURL().openConnection()
++        val conn = (urlConn as HttpURLConnection).apply {
++            this.connectTimeout = timeoutMs
++            readTimeout = timeoutMs
++            this.instanceFollowRedirects = followRedirects
++            requestMethod = "POST"
++            doOutput = true
++            setRequestProperty("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36")
++            setRequestProperty("Accept", "*/*")
++            setRequestProperty("Content-Type", "application/json")
++            for ((k, v) in headers) setRequestProperty(k, v)
++        }
++        try {
++            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
++            val status = conn.responseCode
++            val stream = runCatching { conn.inputStream }.getOrElse { conn.errorStream }
++            val sb = StringBuilder()
++            if (stream != null) {
++                stream.use { input ->
++                    val buf = ByteArray(8 * 1024)
++                    while (true) {
++                        val n = input.read(buf)
++                        if (n < 0) break
++                        sb.append(String(buf, 0, n, Charsets.UTF_8))
++                    }
++                }
++            }
++            val respHeaders = conn.headerFields.entries
++                .filter { it.key != null }
++                .associate { (k, v) -> k.lowercase() to v.joinToString(" ") }
++            return Response(status, sb.toString(), sb.length, (System.nanoTime() - t0) / 1_000_000, respHeaders)
++        } finally {
++            runCatching { conn.disconnect() }
++        }
++    }
+ }
+ 
+ /** Простой DNS-over-HTTPS клиент (JSON API Cloudflare/Google). */
+diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+index 57fc0187..fc9d78da 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+@@ -393,6 +393,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         section("перепроверка отложенных шумов: лимиты, запреты, отмена (1.10.52.0)") {
+             deferredRetryChecks()
+         }
++        section("прямая регистрация WARP, данные пула и вердикт белых списков (1.10.52.1)") {
++            stage521Checks()
++        }
+         section("браузер — только к нужным сайтам, поддомены второго выхода (1.10.35)") {
+             appServicesChecks()
+             tunnelRoutesChecks()
+@@ -2975,6 +2978,70 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+ 
+     // ------------------------------------------------------------ endpoint pool
+ 
++    /** Этап 1.10.52.1: прямая регистрация WARP, данные пула, честный вердикт белых списков. */
++    private fun stage521Checks() {
++        // Пул: подсеть 162.159.193.0/24 и расширенный список портов — ровно то, что вошло в 1.10.52.1.
++        check(
++            "52.1: подсеть 162.159.193.0/24 в обычном пуле",
++            "162.159.193." in dev.warpscout.core.net.WarpDefaults.AWG_SUBNETS
++        )
++        check(
++            "52.1: расширенные порты на месте",
++            listOf(1843, 2371, 4443, 8095, 8443).all { it in dev.warpscout.core.net.WarpDefaults.AWG_PORTS }
++        )
++        // Разбор ответа прямой регистрации: пир, адреса, client_id → reserved, endpoints адрес×порт.
++        val fixture = """{"config":{"client_id":"AQID","interface":{"addresses":{"v4":"172.16.0.3","v6":"2606:4700:110::abcd"}},"peers":[{"public_key":"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=","endpoint":{"v4":"162.159.192.4:0","v6":"[2606:4700:d0::a29f:c004]:0","ports":[500,1701,2408,4500]}}]}}"""
++        val acc = KeySource.parseDirectAccount(fixture, "cHJpdC1rZXk=")
++        expect("52.1: direct — ipv4", acc?.ipv4, "172.16.0.3")
++        expect("52.1: direct — ipv6", acc?.ipv6, "2606:4700:110::abcd")
++        expect("52.1: direct — пир", acc?.peerPublicB64, "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=")
++        expect("52.1: direct — источник", acc?.source, "direct")
++        expect("52.1: direct — reserved из client_id", acc?.reserved, listOf(1, 2, 3))
++        val offered = acc?.offeredEndpoints ?: emptyList()
++        check(
++            "52.1: direct — endpoints адрес×порт (4 v4 + 4 v6)",
++            offered.contains("162.159.192.4:500") &&
++                offered.contains("162.159.192.4:4500") &&
++                offered.contains("[2606:4700:d0::a29f:c004]:500") &&
++                offered.contains("[2606:4700:d0::a29f:c004]:4500") &&
++                offered.size == 8,
++            "получено: $offered"
++        )
++        // Кеш: плоский JSON обратно читается вместе с endpoints/reserved.
++        val roundTrip = acc?.let { KeySource.parseAccount(KeySource.accountToJson(it), "cache") }
++        expect("52.1: кеш round-trip — reserved", roundTrip?.reserved, listOf(1, 2, 3))
++        expect("52.1: кеш round-trip — endpoints", roundTrip?.offeredEndpoints, offered)
++        expect("52.1: кеш round-trip — пир", roundTrip?.peerPublicB64, acc?.peerPublicB64)
++        // Битый ответ не выдаёт аккаунт — вызывающий уходит по запасным путям.
++        expect("52.1: direct — битый JSON → null", KeySource.parseDirectAccount("{не json", "x"), null)
++        expect("52.1: direct — ответ без пира → null", KeySource.parseDirectAccount("""{"config":{}}""", "x"), null)
++        // Вердикт «белые списки Рунета»: только когда все три группы сигналов согласуются.
++        val verdict = dev.warpscout.core.tune.WhitelistDetector.runetVerdict(
++            controlsAlive = true, mainChecksAlive = false, endpointsAlive = 0, endpointsTotal = 120
++        )
++        check(
++            "52.1: вердикт — честное сообщение",
++            verdict != null && verdict.contains("белые списки"),
++            verdict ?: "null"
++        )
++        check(
++            "52.1: вердикт — живые endpoints снимают его",
++            dev.warpscout.core.tune.WhitelistDetector.runetVerdict(true, false, 3, 120) == null
++        )
++        check(
++            "52.1: вердикт — живые зарубежные проверки снимают",
++            dev.warpscout.core.tune.WhitelistDetector.runetVerdict(true, true, 0, 120) == null
++        )
++        check(
++            "52.1: вердикт — мёртвый контроль не даёт вердикта",
++            dev.warpscout.core.tune.WhitelistDetector.runetVerdict(false, false, 0, 120) == null
++        )
++        check(
++            "52.1: вердикт — без проверенных endpoints вердикта нет",
++            dev.warpscout.core.tune.WhitelistDetector.runetVerdict(true, false, 0, 0) == null
++        )
++    }
++
+     private fun endpointPool() {
+         val a = EndpointPool.build(EndpointSpec(seed = 1))
+         val b = EndpointPool.build(EndpointSpec(seed = 1))
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
+index a05ca147..20080e8d 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
+@@ -649,7 +649,13 @@ class AutoTuner(
+     }
+ 
+     // Прежняя очередь — в пул первой: её точек могут не быть в выборке пула.
+-    val endpoints = (spec.priority.filter { !it.host.contains(':') } + EndpointPool.build(endpointSpec)).distinct()
++    // Endpoints, предложенные Cloudflare при прямой регистрации, идут перед прежней очередью —
++    // кроме явного списка пользователя: там авторитетен только его список.
++    val offered = if (endpointSpec.mode == PoolMode.EXPLICIT) emptyList()
++        else account.offeredEndpoints
++            .mapNotNull { EndpointPool.parseOne(it).firstOrNull() }
++            .filter { !it.host.contains(':') }
++    val endpoints = (offered + spec.priority.filter { !it.host.contains(':') } + EndpointPool.build(endpointSpec)).distinct()
+     progress.log("Ключи: ${account.source}; кандидатов: ${endpoints.size}")
+ 
+     // --- фаза 1: быстрый скан -------------------------------------------------------
+@@ -729,6 +735,17 @@ class AutoTuner(
+         val evidence = WhitelistDetector.summarizeWireGuardScan(coarse)
+         notes += evidence
+         progress.log("whitelist: $evidence")
++        // Честный вердикт «белые списки Рунета»: контроль жив, зарубежные проверки и скан мертвы.
++        val verdict = WhitelistDetector.runetVerdict(
++            controlsAlive = whitelistResult.tcpWhitelistOk,
++            mainChecksAlive = whitelistResult.tcpForeignOk,
++            endpointsAlive = coarse.count { it.bestVerdict in wgAliveVerdicts },
++            endpointsTotal = coarse.size
++        )
++        if (verdict != null) {
++            notes += verdict
++            progress.log("whitelist: $verdict")
++        }
+     }
+     if (whitelistMode) {
+         notes += "TLS-проверка MASQUE подтверждает только доступность TCP; реальный WG-handshake через TCP не подтверждён"
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/WhitelistDetector.kt b/core/src/main/kotlin/dev/warpscout/core/tune/WhitelistDetector.kt
+index 69e13602..deee8237 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tune/WhitelistDetector.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/WhitelistDetector.kt
+@@ -209,6 +209,27 @@ object WhitelistDetector {
+         }
+     }
+ 
++    /**
++     * Честный вердикт «белые списки Рунета»: три группы сигналов должны согласоваться —
++     * контрольные «свои» сайты живы, основные зарубежные проверки мертвы и ни один
++     * проверенный WARP-endpoint не ответил. Возвращает сообщение или null, если картинка
++     * вердикта не подтверждается (данные противоречат или проверок не было).
++     */
++    fun runetVerdict(
++        controlsAlive: Boolean,
++        mainChecksAlive: Boolean,
++        endpointsAlive: Int,
++        endpointsTotal: Int
++    ): String? {
++        if (!controlsAlive || mainChecksAlive) return null
++        if (endpointsTotal <= 0 || endpointsAlive > 0) return null
++        return "Похоже на белые списки Рунета: контрольные сайты открываются, а зарубежные " +
++            "проверки и WARP-эндпоинты не отвечают ($endpointsAlive из $endpointsTotal живых). " +
++            "Это согласуется с фильтрацией по белому списку, но не доказывает её — так бывает " +
++            "и при временных проблемах с зарубежными маршрутами. Проверьте с другой сетью или " +
++            "у другого оператора."
++    }
++
+     /** Проверяем список хостов по TCP. Возвращает пары (хост, прошёл, заметка). */
+     private data class TcpProbeResult(
+         val hosts: List<Triple<String, Boolean, String?>>,

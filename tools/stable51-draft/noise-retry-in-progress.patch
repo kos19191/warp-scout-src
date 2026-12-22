@@ -1,0 +1,288 @@
+diff --git a/app/src/main/kotlin/dev/warpscout/app/Engine.kt b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
+index 5abab68..459e40c 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/Engine.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
+@@ -232,7 +232,7 @@ class Engine(private val context: Context) {
+         val netKey = runCatching { NetIdentity.currentKey(context) }.getOrDefault("")
+         val frozenHere = if (netKey.isBlank()) emptySet() else NoiseMemory.frozen(context, netKey)
+         if (frozenHere.isNotEmpty()) {
+-            sink.log("на этой сети замерзает шум: ${frozenHere.joinToString(", ")} — подбор его пропустит")
++            sink.log("на этой сети шум отложен по памяти: ${frozenHere.joinToString(", ")} — сначала проверяю остальные; при нулевом результате перепроверю отложенные")
+         }
+         val excludedJunk = withProxy.excludeJunk + frozenHere
+         // Если в настройках был отмечен только замерзающий шум (например, один «none»), не даём
+@@ -269,8 +269,9 @@ class Engine(private val context: Context) {
+         val withCache = withProxy.copy(
+             junkProfiles = effectiveJunkProfiles,
+             // When IPv6 scanning is requested, a quick cached IPv4 result must not skip it.
+-            cachedStart = if (withProxy.endpointSpec.includeIpv6) null else TuningCache.cachedStart(context, effectiveJunkProfiles),
++            cachedStart = if (withProxy.endpointSpec.includeIpv6 || withProxy.recheckDeferredOnSuccess) null else TuningCache.cachedStart(context, effectiveJunkProfiles),
+             excludeJunk = excludedJunk,
++            deferredJunkProfiles = withProxy.junkProfiles.filter { it.name in frozenHere && it.name !in withProxy.excludeJunk },
+             seekAbroad = seekAbroad
+         )
+         val result = try {
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index 0a79411..fba64c4 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -3946,7 +3946,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         scanActivityText = getString(if (mode == Engine.SCAN_MOBILE) R.string.simple_act_mobile else R.string.simple_act_start)
+         if (mode == Engine.SCAN_MOBILE) banner(getString(R.string.scan_mobile_started))
+         updateSimple()
+-        engine.start(prefs.tuningSpec(), manualConfig(), sink(), mode = mode) { result, error ->
++        val scanSpec = prefs.tuningSpec().let { spec ->
++            spec.copy(recheckDeferredOnSuccess = source == "кнопка «Подобрать»" &&
++                spec.endpointSpec.mode == dev.warpscout.core.net.PoolMode.FULL)
++        }
++        engine.start(scanSpec, manualConfig(), sink(), mode = mode) { result, error ->
+             autoConnectAfterScan = false
+             // Итог — на тот экран, что сейчас на виду: подбор переживает поворот и возврат в
+             // приложение, а экран, который его запускал, к этому времени мог быть уже закрыт.
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/Probers.kt b/core/src/main/kotlin/dev/warpscout/core/net/Probers.kt
+index 18d7a2c..83489ce 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/net/Probers.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/net/Probers.kt
+@@ -130,7 +130,8 @@ class WgProber(private val settings: NetSettings) {
+         peerPublic: ByteArray,
+         junk: JunkProfile? = null,
+         dataProbe: Boolean = false,
+-        askSite: Boolean = false
++        askSite: Boolean = false,
++        timeoutBudgetMs: Long? = null
+     ): WgProbeResult {
+         val samples = ArrayList<ProbeSample>()
+         val replyTypes = mutableListOf<Int>()
+@@ -173,6 +174,11 @@ class WgProber(private val settings: NetSettings) {
+             )
+         }
+ 
++        val deadlineTimer = timeoutBudgetMs?.let { ms ->
++            java.util.Timer("wg-probe-deadline", true).also { timer ->
++                timer.schedule(object : java.util.TimerTask() { override fun run() { socket.close() } }, ms.coerceAtLeast(1))
++            }
++        }
+         try {
+             for (attempt in 0 until settings.attempts) {
+                 val initiation = Wg.buildInitiation(localPriv, localPub, peerPublic, Crypto.random.nextInt())
+@@ -268,6 +274,7 @@ class WgProber(private val settings: NetSettings) {
+                 }
+             }
+         } finally {
++            deadlineTimer?.cancel()
+             runCatching { socket.close() }
+         }
+ 
+@@ -308,7 +315,8 @@ class WgProber(private val settings: NetSettings) {
+         account: WarpAccount,
+         peerPublic: ByteArray,
+         junk: JunkProfile? = null,
+-        sustainMs: Int = SUSTAIN_DEFAULT_MS
++        sustainMs: Int = SUSTAIN_DEFAULT_MS,
++        timeoutBudgetMs: Long? = null
+     ): ProbeSample {
+         val name = junk?.name ?: "none"
+         val address = try {
+@@ -330,6 +338,11 @@ class WgProber(private val settings: NetSettings) {
+         } catch (e: Exception) {
+             return ProbeSample(endpoint, Verdict.ERROR, profile = name, note = "сокет: ${e.message}")
+         }
++        val deadlineTimer = timeoutBudgetMs?.let { ms ->
++            java.util.Timer("wg-sustain-deadline", true).also { timer ->
++                timer.schedule(object : java.util.TimerTask() { override fun run() { socket.close() } }, ms.coerceAtLeast(1))
++            }
++        }
+         try {
+             var lastVerdict = Verdict.UDP_SILENT
+             var lastNote = "нет ответа"
+@@ -381,6 +394,7 @@ class WgProber(private val settings: NetSettings) {
+             }
+             return ProbeSample(endpoint, lastVerdict, null, 0, name, note = lastNote)
+         } finally {
++            deadlineTimer?.cancel()
+             runCatching { socket.close() }
+         }
+     }
+diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+index 1a4902c..d8dd851 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+@@ -56,6 +56,7 @@ import dev.warpscout.core.tune.TuningPriority
+ import dev.warpscout.core.tune.Weights
+ import dev.warpscout.core.wg.Wg
+ import dev.warpscout.core.tune.NoiseBook
++import dev.warpscout.core.tune.DeferredNoiseRetry
+ import dev.warpscout.core.tunnel.DataGate
+ import dev.warpscout.core.lists.SiteList
+ import dev.warpscout.core.lists.ProtonFree
+@@ -3004,6 +3005,29 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         fun ev(noise: String, kind: Char, ep: String, ago: Long = 60_000L, n: String = net) =
+             NoiseBook.Event(n, noise, kind, ep, now - ago)
+ 
++        check("отложенный шум: при нулевом результате повторяем", DeferredNoiseRetry.shouldRetry(false, false, 2, false))
++        check("отложенный шум: полный ручной подбор повторяет после успеха", DeferredNoiseRetry.shouldRetry(true, true, 2, false))
++        check("отложенный шум: обычный успех без лишних проб", !DeferredNoiseRetry.shouldRetry(true, false, 2, false))
++        check("отложенный шум: отмена запрещает повтор", !DeferredNoiseRetry.shouldRetry(false, true, 2, true))
++        var clock = 0L
++        val attempted = mutableListOf<String>()
++        val retry = DeferredNoiseRetry.run(listOf("tls-fixed", "chrome"), listOf("a:500", "b:443", "c:4500"), { clock }, { false }) { profile, ep, _ ->
++            attempted += "$profile@$ep"
++            clock += 1000
++            if (profile == "tls-fixed" && ep == "c:4500") profile else null
++        }
++        expect("отложенный шум: ограниченное число повторов", retry.checked, 6)
++        check("отложенный шум: разные адреса и порты", attempted.distinct().size == 6)
++        check("отложенный шум: успешный профиль возвращён", retry.successes == listOf("tls-fixed"))
++        val afterRecovery = listOf(ev("tls-fixed", NoiseBook.TUNER, "", ago = 60_000), ev("tls-fixed", NoiseBook.WORKED, "c:4500", ago = 1_000))
++        check("отложенный шум: успешная передача снимает заморозку", "tls-fixed" !in NoiseBook.frozen(afterRecovery, net, now))
++        clock = 0
++        val bounded = DeferredNoiseRetry.run(listOf("a", "b"), listOf("1", "2", "3"), { clock }, { false }) { _, _, _ ->
++            clock += DeferredNoiseRetry.BUDGET_MS
++            null as String?
++        }
++        check("отложенный шум: не зацикливается при таймауте", bounded.checked == 1 && bounded.timedOut)
++
+         val plainFroze = listOf(ev("none", NoiseBook.FROZE, "8.39.204.10:4500"))
+         check("шум: «пошли и встали» без шума — сразу замерзающий", "none" in NoiseBook.frozen(plainFroze, net, now))
+         expect("шум: замена «none» — «как Chrome» (с 1.10.40)", NoiseBook.replacement(plainFroze, net, "none", order, now), "chrome:apteka.ru")
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
+index 6260929..a55d3fd 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
+@@ -116,6 +116,9 @@ data class TuningSpec(
+      * проверяет вовсе. Список ведёт приложение по прошлым подборам и подключениям (NoiseMemory).
+      */
+     val excludeJunk: Set<String> = emptySet(),
++    /** Profiles deferred by network memory, not user exclusions. */
++    val deferredJunkProfiles: List<JunkProfile> = emptyList(),
++    val recheckDeferredOnSuccess: Boolean = false,
+     /**
+      * Сколько лучших точек проверить долгой пробой данных (см. [WgProber.probeSustained]): идут
+      * ли данные и через полторы секунды. 0 — не проверять.
+@@ -236,6 +239,8 @@ class AutoTuner(
+             return runHeuristicOnly(spec, progress, started, notes, account)
+         }
+         val peerPublic = Crypto.unBase64(account.peerPublicB64)
++        fun recheck(result: TuningResult): TuningResult =
++            retryDeferred(spec, result, account, peerPublic, progress)
+ 
+         // --- P0: необязательная предварительная диагностика белых списков ------------
+         // При выключенном переключателе этот этап вообще пропускается — как в 1.10.50.
+@@ -288,7 +293,7 @@ class AutoTuner(
+                 val quickSite = quick.report.candidates.firstOrNull { it.config.endpoint == quick.best?.endpoint }?.site
+                 val quickExcluded = dev.warpscout.core.net.ExitSite.isExcluded(quickSite, spec.excludedSites)
+                 val wantAbroad = spec.seekAbroad && dev.warpscout.core.net.ExitSite.isRussian(quickSite)
+-                if (confirmed && usable.size >= QUICK_MIN_POINTS && !wantAbroad && !quickExcluded) return quick
++                if (confirmed && usable.size >= QUICK_MIN_POINTS && !wantAbroad && !quickExcluded) return recheck(quick)
+                 // Остановили во время быстрого старта — полный подбор не начинаем. Раньше он
+                 // начинался именно здесь: быстрая проверка «не подтвердилась» (её прервали), и
+                 // «Остановить подбор» запускало полный скан пула вместо остановки.
+@@ -316,11 +321,65 @@ class AutoTuner(
+                 } else {
+                     spec
+                 }
+-                return tuneWith(nextSpec, progress, started, notes, account, peerPublic, whitelistMode, whitelist)
++                return recheck(tuneWith(nextSpec, progress, started, notes, account, peerPublic, whitelistMode, whitelist))
+             }
+         }
+ 
+-        return tuneWith(spec, progress, started, notes, account, peerPublic, whitelistMode, whitelist)
++        return recheck(tuneWith(spec, progress, started, notes, account, peerPublic, whitelistMode, whitelist))
++    }
++
++    private fun retryDeferred(
++        spec: TuningSpec, original: TuningResult, account: dev.warpscout.core.model.WarpAccount,
++        peerPublic: ByteArray, progress: ProgressSink
++    ): TuningResult {
++        val deferred = spec.deferredJunkProfiles.distinctBy { it.name }
++        if (!DeferredNoiseRetry.shouldRetry(original.best != null, spec.recheckDeferredOnSuccess, deferred.size, progress.isCancelled())) return original
++        // Only numeric addresses: resolution can otherwise block beyond the retry deadline.
++        val poolSpec = if (spec.endpointSpec.mode == PoolMode.FULL) spec.endpointSpec.copy(mode = PoolMode.STRATIFIED) else spec.endpointSpec
++        val endpoints = EndpointPool.build(poolSpec.copy(maxEndpoints = minOf(poolSpec.maxEndpoints, 24)))
++            .filter { ep -> ep.host.split('.').let { parts -> parts.size == 4 && parts.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true } } }
++            .distinct().take(12)
++        if (endpoints.isEmpty()) {
++            progress.log("перепроверка отложенного шума: нет подходящих IPv4-адресов в выбранном пуле")
++            return original
++        }
++        progress.log("перепроверка отложенного шума ${deferred.joinToString { it.name }}: до 3 адресов на профиль, не более 45 секунд")
++        val retryProber = WgProber(spec.net.copy(attempts = 1, timeoutMs = spec.net.timeoutMs.coerceIn(400, 1200), betweenAttemptsMs = 0))
++        val now = { System.nanoTime() / 1_000_000L }
++        val outcome = DeferredNoiseRetry.run(deferred, endpoints, now, { progress.isCancelled() }) { profile, endpoint, remaining ->
++            // Extreme custom delays would outlive the retry budget while sleeping before a send.
++            val delay = profile.awg.jmax.toLong().coerceAtLeast(0) * spec.net.junkPacketsBeforeHandshake.coerceAtLeast(0)
++            val recovered = if (delay > 1000L || remaining <= delay + 500) null else {
++                val startedAt = now()
++                val first = retryProber.probe(endpoint, account, peerPublic, profile.takeIf { !it.isEmpty },
++                    dataProbe = true, askSite = spec.excludedSites.isNotEmpty(), timeoutBudgetMs = remaining - delay)
++                val left = remaining - (now() - startedAt)
++                val site = first.stats.site
++                if (first.stats.dataReplies == 0 || left <= delay + 2000 ||
++                    (spec.excludedSites.isNotEmpty() && (site == null || dev.warpscout.core.net.ExitSite.isExcluded(site, spec.excludedSites)))) null
++                else {
++                    val sustained = retryProber.probeSustained(endpoint, account, peerPublic, profile.takeIf { !it.isEmpty },
++                        spec.sustainMs.coerceAtLeast(1500), timeoutBudgetMs = left - delay)
++                    if (!sustained.dataSustained || progress.isCancelled() || now() - startedAt > remaining) null else {
++                        val stats = first.stats.copy(samples = first.stats.samples + sustained)
++                        val parts = Scoring.evaluate(stats, stats.replies > 0, 0, 0, weights.forPriority(spec.tunnelPriority), plain = profile.isEmpty, site = site)
++                        Candidate(buildConfig(spec, account, endpoint, profile, parts.total), stats, parts, stats.samples, site = site)
++                    }
++                }
++            }
++            progress.log("  перепроверка ${profile.name} · ${endpoint.render()}: " +
++                if (recovered != null) "данные устойчиво идут" else "подтверждения нет")
++            recovered
++        }
++        val line = "перепроверка отложенного шума: проверено ${outcome.checked} вариантов, устойчивые данные у ${outcome.successes.size}" +
++            if (outcome.timedOut) " · достигнут лимит времени" else ""
++        progress.log(line)
++        if (progress.isCancelled() || outcome.successes.isEmpty()) return original
++        val all = original.report.candidates + outcome.successes
++        val report = original.report.copy(candidates = all, notes = original.report.notes + line)
++        if (original.best != null) return TuningResult(report, original.best, original.configText, original.accountSource)
++        val selected = finish(spec, LocalDateTime.now(), mutableListOf(), outcome.successes, emptyList(), account, progress)
++        return if (selected.best == null) original else TuningResult(report, selected.best, selected.configText, selected.accountSource)
+     }
+ 
+     /**
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt b/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt
+new file mode 100644
+index 0000000..7b89914
+--- /dev/null
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/DeferredNoiseRetry.kt
+@@ -0,0 +1,35 @@
++package dev.warpscout.core.tune
++
++/** Bounded, round-robin retries. The probe must honour the remaining deadline. */
++internal object DeferredNoiseRetry {
++    const val MAX_PER_PROFILE = 3
++    const val MAX_TOTAL = 24
++    const val BUDGET_MS = 45_000L
++
++    fun shouldRetry(hasBest: Boolean, fullManual: Boolean, deferredCount: Int, cancelled: Boolean): Boolean =
++        deferredCount > 0 && !cancelled && (!hasBest || fullManual)
++
++    data class Outcome<T>(val checked: Int, val successes: List<T>, val timedOut: Boolean)
++
++    fun <P, E, T> run(
++        profiles: List<P>, endpoints: List<E>, now: () -> Long,
++        cancelled: () -> Boolean, probe: (P, E, Long) -> T?
++    ): Outcome<T> {
++        if (profiles.isEmpty() || endpoints.isEmpty()) return Outcome(0, emptyList(), false)
++        val deadline = now() + BUDGET_MS
++        var checked = 0
++        val successes = mutableListOf<T>()
++        val rounds = minOf(MAX_PER_PROFILE, endpoints.size)
++        for (round in 0 until rounds) {
++            for ((index, profile) in profiles.withIndex()) {
++                val remaining = deadline - now()
++                if (cancelled() || remaining <= 0 || checked >= MAX_TOTAL)
++                    return Outcome(checked, successes, remaining <= 0)
++                val endpoint = endpoints[(index + round) % endpoints.size]
++                checked++
++                probe(profile, endpoint, remaining)?.let(successes::add)
++            }
++        }
++        return Outcome(checked, successes, now() >= deadline)
++    }
++}

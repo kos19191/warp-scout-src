@@ -1,0 +1,999 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,8 +16,8 @@
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 255
+-        versionName = "1.10.51.2"
++        versionCode = 269
++        versionName = "1.10.51.3"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+@@ -28,7 +28,7 @@
+         buildConfigField(
+             "String",
+             "BUILD_REV",
+-            "\"" + ("stable512draft") + "\""
++            "\"" + ("stable513nodes") + "\""
+         )
+         // Бета задаётся betaChannel независимо от versionName. Ставится отдельным приложением рядом с
+         // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
+--- a/app/src/main/kotlin/dev/warpscout/app/Engine.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
+@@ -408,7 +408,11 @@
+     private fun saveShortlist(result: TuningResult, network: String, handshakeOnly: Boolean, sink: ProgressSink) {
+         val prefs = Prefs(context)
+         runCatching {
+-            val picked = Shortlist.pick(result.report.candidates, priority = prefs.tunnelPriority)
++            val picked = Shortlist.pick(
++                result.report.candidates,
++                priority = prefs.tunnelPriority,
++                excludedSites = dev.warpscout.core.net.ExitSite.parseExcluded(prefs.excludedSites),
++            )
+             val savedAt = System.currentTimeMillis()
+             val entries = picked.mapNotNull { cand ->
+                 val composed = ConfigComposer.applyPrefs(cand.config, prefs, prefs.junkPool)
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -431,6 +431,7 @@
+             }
+             runCatching { setupThemeToggle() }
+             runCatching { setupDesignToggle() }
++            runCatching { setupExcludedSites() }
+             runCatching { setupLanguage() }
+             runCatching { applyDesign() }.onFailure { t ->
+                 TunnelDebug.error("оформление «Премиум» не настроилось: " + SafeMode.describe(t))
+@@ -612,6 +613,7 @@
+ 
+     override fun onResume() {
+         super.onResume()
++        runCatching { refreshExcludedSitesUi() }
+         runCatching { Lang.applyFromPrefs(this) }
+         screenResumed = true
+         // Экран достроен: дальше выбор вкладки — действие человека, разделы сворачиваются как обычно.
+@@ -3994,6 +3996,11 @@
+         binding.btnTunnel.setText(if (tunnel.isUp) R.string.btn_tunnel_off else R.string.btn_tunnel_on)
+         val found = error == null && result?.best != null
+         val target = result?.best?.endpoint?.render().orEmpty()
++        val excludedOnly = if (error == null && result != null && result.best == null) {
++            result.report.excludedSitesFound
++        } else {
++            emptyMap()
++        }
+         when {
+             // Подбор уже поднял туннель сам (авто-применение). Переключатель на поднятом
+             // туннеле его ВЫКЛЮЧАЕТ — раньше «подобрать и подключиться» так и гасило только что
+@@ -4006,6 +4013,11 @@
+             // До подбора туннель работал — возвращаем его при любом исходе: ошибка, отмена,
+             // «живых точек нет». Раньше в этих случаях человек оставался без туннеля.
+             tunnelWasUp && !tunnel.isUp -> runCatching { restoreTunnelAfterScan(found, target) }
++            !found && !tunnel.isUp && excludedOnly.isNotEmpty() -> {
++                val exclText = dev.warpscout.core.net.ExitSite.describeExcludedHits(excludedOnly, isEnglishUi())
++                banner(getString(R.string.scan_only_excluded, exclText), error = true) { openExcludedSitesDialog() }
++                showOnlyExcludedDialog(exclText)
++            }
+             connect && error == null && result != null -> banner(getString(R.string.scan_no_point))
+         }
+         // Первый успешный подбор автоматически настраивает безаккаунтный Proton только после
+@@ -4991,7 +5003,12 @@
+         resetStalePin(result, best)
+         binding.textBest.text = best?.let {
+             getString(R.string.best_endpoint, it.endpoint.render(), it.junk.name, result.report.best?.score ?: 0)
+-        } ?: getString(R.string.report_no_alive)
++        } ?: if (result.report.excludedSitesFound.isNotEmpty()) {
++            val excl = dev.warpscout.core.net.ExitSite.describeExcludedHits(result.report.excludedSitesFound, isEnglishUi())
++            getString(R.string.report_only_excluded, excl)
++        } else {
++            getString(R.string.report_no_alive)
++        }
+         binding.textKeys.text = getString(R.string.keys_source, result.accountSource)
+         setConfigPreview(
+             exportConfig()?.let { runCatching { ConfigComposer.render(it, prefs) }.getOrNull() }
+@@ -6829,8 +6846,26 @@
+             return
+         }
+         animateShield()
+-        val candidates = tunnelCandidates(base, preferred)
+-        if (candidates.isEmpty()) return noConfig()
++        val skippedExcluded = LinkedHashMap<String, String>()
++        val candidates = tunnelCandidates(base, preferred, skippedExcluded)
++        if (candidates.isEmpty()) {
++            if (skippedExcluded.isNotEmpty()) {
++                if (tunnel.supported && !engine.running) {
++                    TunnelDebug.stage("все известные точки попадают в исключённые узлы — запускаю подбор")
++                    banner(getString(R.string.banner_auto_rescan))
++                    runCatching { startScan(autoConnect = true, source = "подбор: все известные точки в исключённых узлах") }
++                    return
++                }
++                val exclText = dev.warpscout.core.net.ExitSite.describeExcludedHits(
++                    dev.warpscout.core.net.ExitSite.countSites(skippedExcluded),
++                    isEnglishUi(),
++                )
++                banner(getString(R.string.scan_only_excluded, exclText), error = true) { openExcludedSitesDialog() }
++                showOnlyExcludedDialog(exclText)
++                return
++            }
++            return noConfig()
++        }
+         // На какой точке туннель работал до переключения: если выбранная не поднимется, итог
+         // называем честно — «работает прежняя», а не просто «туннель поднят».
+         val liveBefore = if (tunnel.isUp) TunnelDebug.endpoint.trim() else ""
+@@ -7060,14 +7095,23 @@
+                     prefs.endpointCursor = prefs.endpointCursor + 1
+                     // В панель — только последняя причина: полный список из пяти точек в неё не
+                     // влезает и обрезается на полуслове. Всё остальное уже в журнале.
+-                    banner(
+-                        getString(
+-                            R.string.banner_connect_failed,
+-                            candidates.size,
+-                            failures.toString().substringAfterLast("; ").take(160)
+-                        ),
+-                        error = true
+-                    )
++                    if (skippedExcluded.isNotEmpty()) {
++                        val exclText = dev.warpscout.core.net.ExitSite.describeExcludedHits(
++                            dev.warpscout.core.net.ExitSite.countSites(skippedExcluded),
++                            isEnglishUi(),
++                        )
++                        banner(getString(R.string.scan_only_excluded, exclText), error = true) { openExcludedSitesDialog() }
++                        showOnlyExcludedDialog(exclText)
++                    } else {
++                        banner(
++                            getString(
++                                R.string.banner_connect_failed,
++                                candidates.size,
++                                failures.toString().substringAfterLast("; ").take(160)
++                            ),
++                            error = true
++                        )
++                    }
+                     showPage(TAB_START)
+                 }
+             }
+@@ -7374,10 +7418,16 @@
+      * было вообще, и проверенные подбором точки в перебор не попадали. Плюс точки, которые только
+      * что не поднялись, уезжают в конец очереди — второй перебор не должен повторять первый.
+      */
+-    private fun tunnelCandidates(base: WarpConfig, preferred: WarpConfig? = null): List<WarpConfig> {
++    private fun tunnelCandidates(
++        base: WarpConfig,
++        preferred: WarpConfig? = null,
++        skippedExcluded: MutableMap<String, String>? = null,
++    ): List<WarpConfig> {
+         val out = mutableListOf<WarpConfig>()
+         val seen = HashSet<String>()
+         val netKey = runCatching { NetIdentity.currentKey(this) }.getOrDefault("")
++        val excludedSites = if (preferred == null) dev.warpscout.core.net.ExitSite.parseExcluded(prefs.excludedSites) else emptySet()
++        val knownSites = if (excludedSites.isEmpty() || netKey.isBlank()) emptyMap() else SiteMemory.sitesFor(this, netKey)
+         val frozenHere = if (netKey.isBlank()) emptySet() else NoiseMemory.frozen(this, netKey)
+         val replacementMask: dev.warpscout.core.model.JunkProfile? = if (frozenHere.isEmpty()) null else runCatching {
+             val available = prefs.availableJunkProfiles
+@@ -7388,6 +7438,14 @@
+         }.getOrNull()
+         fun add(cfg: WarpConfig?, allowFrozen: Boolean = false) {
+             if (cfg == null || out.size >= MAX_ENDPOINT_TRIES) return
++            if (preferred == null && excludedSites.isNotEmpty()) {
++                val ep = cfg.endpoint.render()
++                val site = knownSites[ep]
++                if (site != null && dev.warpscout.core.net.ExitSite.isExcluded(site, excludedSites)) {
++                    skippedExcluded?.putIfAbsent(ep, site)
++                    return
++                }
++            }
+             // Если сервис всё равно заменит замерзающий шум на рабочий профиль из NoiseMemory,
+             // подменяем его ДО дедупликации (с 1.10.51-beta4-4): иначе один и тот же адрес с
+             // «imported», «chrome:apteka.ru» и «none» занимает три слота из шести.
+@@ -11500,6 +11558,114 @@
+      * (статусы, журнал) переводит [Lang.tr] в местах показа. Процесс туннеля узнаёт язык из
+      * снимка настроек — поэтому после смены обновляем и его (pushToService через запись Prefs).
+      */
++    private fun isEnglishUi(): Boolean =
++        runCatching { resources.configuration.locales[0]?.language == "en" }.getOrDefault(false)
++
++    private fun setupExcludedSites() {
++        val field = binding.root.findViewById<android.widget.TextView>(R.id.excludedSitesField)
++        val layout = binding.root.findViewById<android.view.View>(R.id.excludedSitesLayout)
++        val btnCustom = binding.root.findViewById<android.view.View>(R.id.btnExcludedSitesCustom)
++        val btnClear = binding.root.findViewById<android.view.View>(R.id.btnExcludedSitesClear)
++        val openPicker: (android.view.View) -> Unit = { openExcludedSitesDialog() }
++        field?.setOnClickListener(openPicker)
++        layout?.setOnClickListener(openPicker)
++        btnCustom?.setOnClickListener { openExcludedSitesManualDialog() }
++        btnClear?.setOnClickListener { saveExcludedSites(emptyList()) }
++        refreshExcludedSitesUi()
++    }
++
++    private fun refreshExcludedSitesUi() {
++        val field = binding.root.findViewById<android.widget.TextView>(R.id.excludedSitesField) ?: return
++        val btnClear = binding.root.findViewById<android.view.View>(R.id.btnExcludedSitesClear)
++        val parsed = dev.warpscout.core.net.ExitSite.parseExcluded(prefs.excludedSites)
++        if (parsed.isEmpty()) {
++            field.setText(R.string.excluded_sites_none)
++            btnClear?.visibility = View.GONE
++        } else {
++            field.text = dev.warpscout.core.net.ExitSite.formatExcluded(parsed)
++            btnClear?.visibility = View.VISIBLE
++        }
++    }
++
++    private fun saveExcludedSites(codes: Collection<String>) {
++        val formatted = dev.warpscout.core.net.ExitSite.formatExcluded(codes)
++        val changed = prefs.excludedSites != formatted
++        prefs.excludedSites = formatted
++        if (changed) {
++            // Чтобы авто-подбор при следующем «Включить» не ждал 10-минутную паузу после смены исключений.
++            prefs.lastTunedAt = 0L
++            val appCtx = applicationContext
++            Thread({ runCatching { ServiceSettingsStore.syncFromPrefs(appCtx) } }, "warpscout-excl-sync")
++                .apply { isDaemon = true; start() }
++        }
++        refreshExcludedSitesUi()
++    }
++
++    private fun openExcludedSitesDialog() {
++        if (isFinishing || isDestroyed) return
++        val current = dev.warpscout.core.net.ExitSite.parseExcluded(prefs.excludedSites)
++        val options = dev.warpscout.core.net.ExitSite.pickerOptions(current)
++        val eng = isEnglishUi()
++        val labels = options.map { if (eng) it.labelEn else it.labelRu }.toTypedArray<CharSequence>()
++        val checked = BooleanArray(options.size) { i -> options[i].code in current }
++        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.excluded_sites_dialog_title)
++            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
++                if (which in checked.indices) checked[which] = isChecked
++            }
++            .setPositiveButton(R.string.excluded_sites_done) { _, _ ->
++                val chosen = ArrayList<String>()
++                for (i in options.indices) {
++                    if (checked[i]) chosen.add(options[i].code)
++                }
++                saveExcludedSites(chosen)
++            }
++            .setNeutralButton(R.string.excluded_sites_custom) { _, _ ->
++                openExcludedSitesManualDialog()
++            }
++            .setNegativeButton(R.string.excluded_sites_cancel, null)
++            .show()
++    }
++
++    private fun openExcludedSitesManualDialog() {
++        if (isFinishing || isDestroyed) return
++        val pad = (16 * resources.displayMetrics.density).toInt()
++        val box = android.widget.FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0) }
++        val input = android.widget.EditText(this).apply {
++            setHint(R.string.excluded_sites_manual_hint)
++            setText(prefs.excludedSites)
++            inputType = android.text.InputType.TYPE_CLASS_TEXT or
++                android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
++                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
++            setSelection(text?.length ?: 0)
++        }
++        box.addView(input)
++        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.excluded_sites_manual_title)
++            .setView(box)
++            .setPositiveButton(R.string.excluded_sites_done) { _, _ ->
++                val parsed = dev.warpscout.core.net.ExitSite.parseExcluded(input.text?.toString())
++                saveExcludedSites(parsed)
++            }
++            .setNeutralButton(R.string.excluded_sites_clear) { _, _ ->
++                saveExcludedSites(emptyList())
++            }
++            .setNegativeButton(R.string.excluded_sites_cancel, null)
++            .show()
++    }
++
++    private fun showOnlyExcludedDialog(exclText: String) {
++        if (isFinishing || isDestroyed) return
++        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.excluded_only_dialog_title)
++            .setMessage(getString(R.string.excluded_only_dialog_msg, exclText))
++            .setPositiveButton(android.R.string.ok, null)
++            .setNeutralButton(R.string.excluded_only_dialog_edit) { _, _ ->
++                openExcludedSitesDialog()
++            }
++            .show()
++    }
++
+     private fun setupLanguage() {
+         val spinner = binding.root.findViewWithTag<android.widget.Spinner>("langSpinner") ?: return
+         val langs = listOf(Prefs.LANG_SYSTEM, Prefs.LANG_RU, Prefs.LANG_EN)
+--- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
+@@ -1254,6 +1254,16 @@
+      * [LANG_EN] — English. Применяется через [Lang.applyFromPrefs] (AppCompatDelegate per-app
+      * locales); процесс туннеля узнаёт язык из снимка [ServiceSettings] (поле appLanguage).
+      */
++    /** Исключённые при выборе узлы Cloudflare и страны (напр. «RU, DME, HEL»). */
++    var excludedSites: String
++        get() = sp.getString("excludedSites", "").orEmpty()
++        set(v) {
++            val clean = dev.warpscout.core.net.ExitSite.formatExcluded(
++                dev.warpscout.core.net.ExitSite.parseExcluded(v)
++            )
++            sp.edit().putString("excludedSites", clean).apply()
++        }
++
+     var appLanguage: Int
+         get() = sp.getInt("appLanguage", LANG_SYSTEM).coerceIn(LANG_SYSTEM, LANG_EN)
+         set(v) = sp.edit().putInt("appLanguage", v.coerceIn(LANG_SYSTEM, LANG_EN)).apply()
+@@ -1784,6 +1794,7 @@
+             showStatusIcon = showStatusIcon,
+             considerWhitelist = considerWhitelist,
+             // Язык интерфейса (с 1.10.52): сервис пишет уведомления и статусы на нём же.
++            excludedSites = excludedSites,
+             appLanguage = when (appLanguage) {
+                 LANG_RU -> "ru"
+                 LANG_EN -> "en"
+@@ -1825,7 +1836,8 @@
+         verifyThroughTunnel = verifyInTunnel,
+         tunnelSettleMs = 8000,
+         seekAbroad = featAbroadSearch,
+-        tunnelPriority = tunnelPriority
++        tunnelPriority = tunnelPriority,
++        excludedSites = dev.warpscout.core.net.ExitSite.parseExcluded(excludedSites)
+     )
+ 
+     companion object {
+--- a/app/src/main/res/layout/activity_main.xml
++++ b/app/src/main/res/layout/activity_main.xml
+@@ -1990,6 +1990,12 @@
+                             android:text="@string/tunnel_priority_stability" />
+                     </RadioGroup>
+ 
++                    <!-- Исключение узлов Cloudflare / стран при выборе (без новых ID в activity_main.xml). -->
++                    <include
++                        layout="@layout/layout_excluded_sites"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content" />
++
+ 
+ 
+                     <com.google.android.material.materialswitch.MaterialSwitch
+--- /dev/null
++++ b/app/src/main/res/layout/layout_excluded_sites.xml
+@@ -0,0 +1,69 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Отдельная разметка для выбора исключённых узлов Cloudflare: без новых ID в activity_main.xml (253/255). -->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:orientation="vertical"
++    android:paddingTop="12dp"
++    android:paddingBottom="8dp">
++
++    <TextView
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:text="@string/excluded_sites_title"
++        android:textAppearance="?attr/textAppearanceTitleSmall" />
++
++    <TextView
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="2dp"
++        android:text="@string/excluded_sites_hint"
++        android:textAppearance="?attr/textAppearanceBodySmall"
++        android:textColor="?attr/colorOnSurfaceVariant" />
++
++    <com.google.android.material.textfield.TextInputLayout
++        android:id="@+id/excludedSitesLayout"
++        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="8dp"
++        android:hint="@string/excluded_sites_field_hint">
++
++        <com.google.android.material.textfield.TextInputEditText
++            android:id="@+id/excludedSitesField"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:clickable="true"
++            android:cursorVisible="false"
++            android:drawableEnd="@drawable/ic_chevron_down"
++            android:drawablePadding="8dp"
++            android:focusable="false"
++            android:focusableInTouchMode="false"
++            android:inputType="none"
++            android:longClickable="false"
++            android:text="@string/excluded_sites_none" />
++    </com.google.android.material.textfield.TextInputLayout>
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_marginTop="2dp"
++        android:gravity="end"
++        android:orientation="horizontal">
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/btnExcludedSitesClear"
++            style="@style/Widget.Material3.Button.TextButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:text="@string/excluded_sites_clear"
++            android:visibility="gone" />
++
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/btnExcludedSitesCustom"
++            style="@style/Widget.Material3.Button.TextButton"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:text="@string/excluded_sites_custom" />
++    </LinearLayout>
++</LinearLayout>
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1389,4 +1389,20 @@
+     <string name="lang_ru">Русский</string>
+     <string name="lang_en">English</string>
+     <string name="lang_changed">язык интерфейса: English</string>
++    <string name="excluded_sites_title">Не использовать узлы</string>
++    <string name="excluded_sites_hint">Узлы Cloudflare (DME, HEL) и страны выхода (RU, DE), которые пропускаются при подборе. Если без них не удастся подключиться, приложение покажет найденные исключённые узлы.</string>
++    <string name="excluded_sites_field_hint">Исключённые узлы и страны</string>
++    <string name="excluded_sites_none">Не выбрано (все узлы)</string>
++    <string name="excluded_sites_clear">Сбросить</string>
++    <string name="excluded_sites_custom">Ввести вручную</string>
++    <string name="excluded_sites_dialog_title">Не использовать узлы</string>
++    <string name="excluded_sites_manual_title">Коды узлов и стран</string>
++    <string name="excluded_sites_manual_hint">Через запятую или пробел: например RU, DME, LED, HEL</string>
++    <string name="excluded_sites_done">Готово</string>
++    <string name="excluded_sites_cancel">Отмена</string>
++    <string name="scan_only_excluded">Не удалось подключиться без исключённых узлов. Найдены, но исключены: %1$s</string>
++    <string name="report_only_excluded">Без исключённых узлов ничего не нашлось. Найдены рабочие точки, но они исключены: %1$s</string>
++    <string name="excluded_only_dialog_title">Найдены только исключённые узлы</string>
++    <string name="excluded_only_dialog_msg">Подходящих точек без исключённых узлов не нашлось. Приложение нашло рабочие точки, но они пропущены по вашим правилам:\n\n%1$s\n\nВы можете изменить список исключений и повторить попытку.</string>
++    <string name="excluded_only_dialog_edit">Настроить узлы</string>
+ </resources>
+--- a/app/src/main/res/values-en/strings.xml
++++ b/app/src/main/res/values-en/strings.xml
+@@ -1341,4 +1341,20 @@
+     <string name="sites_auto_loading">Refreshing subnets and sites…</string>
+     <string name="app_exit_custom_missing">Custom exit (profile deleted)</string>
+     <string name="app_exit_custom_limit">At most %1$d different custom exits can be active. To add another, first remove all assignments for one of the active exits.</string>
++    <string name="excluded_sites_title">Do not use nodes</string>
++    <string name="excluded_sites_hint">Cloudflare colos (DME, HEL) and exit countries (RU, DE) skipped during selection. If nothing connects without them, the app will report the excluded nodes it found.</string>
++    <string name="excluded_sites_field_hint">Excluded nodes and countries</string>
++    <string name="excluded_sites_none">None (all nodes)</string>
++    <string name="excluded_sites_clear">Clear</string>
++    <string name="excluded_sites_custom">Enter manually</string>
++    <string name="excluded_sites_dialog_title">Do not use nodes</string>
++    <string name="excluded_sites_manual_title">Node and country codes</string>
++    <string name="excluded_sites_manual_hint">Comma- or space-separated, e.g. RU, DME, LED, HEL</string>
++    <string name="excluded_sites_done">Done</string>
++    <string name="excluded_sites_cancel">Cancel</string>
++    <string name="scan_only_excluded">Could not connect without excluded nodes. Found, but excluded: %1$s</string>
++    <string name="report_only_excluded">Nothing found without excluded nodes. Working endpoints were found, but excluded: %1$s</string>
++    <string name="excluded_only_dialog_title">Only excluded nodes found</string>
++    <string name="excluded_only_dialog_msg">No working endpoints were found without your excluded nodes. The app found working nodes, but skipped them per your rules:\n\n%1$s\n\nYou can adjust the excluded list and try again.</string>
++    <string name="excluded_only_dialog_edit">Edit nodes</string>
+ </resources>
+--- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
++++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
+@@ -6654,7 +6654,13 @@
+                     return@Thread
+                 }
+                 if (found.isEmpty()) {
+-                    retryLaterAfterFailure("подбор не нашёл точек, через которые идут данные")
++                    val excl = lastRescueExcluded
++                    val failMsg = if (excl.isNotEmpty()) {
++                        "подбор не нашёл точек без исключённых узлов (найдены, но исключены: ${ExitSite.describeExcludedHits(excl)})"
++                    } else {
++                        "подбор не нашёл точек, через которые идут данные"
++                    }
++                    retryLaterAfterFailure(failMsg)
+                 } else {
+                     applyRescue(found, cfg, text, keepOld = true, quick = true)
+                 }
+@@ -6694,7 +6700,11 @@
+      * с профилями шума и проверкой данных. Туннеля в это время нет, поэтому проба данных никому не
+      * мешает. Итог — до трёх точек с данными, быстрые первыми.
+      */
++    @Volatile
++    private var lastRescueExcluded: Map<String, Int> = emptyMap()
++
+     private fun runRescue(cfg: WarpConfig, peer: ByteArray, gen: Int, seekAbroad: Boolean = false, firstWins: Boolean = false): List<RescuePoint> {
++        lastRescueExcluded = emptyMap()
+         fun live() = gen == waitGen.get() && wanted && !destroyed
+         val prober = WgProber(
+             NetSettings(
+@@ -6759,6 +6769,8 @@
+         // Подсети, о которых уже известно «выход в России», — поиск выхода за рубежом их пропускает.
+         val russianNets = HashSet<String>()
+         val sites = HashMap<String, String>()
++        val excludedSites = if (warp) ExitSite.parseExcluded(serviceSettings().excludedSites) else emptySet()
++        val excludedFound = LinkedHashMap<String, String>()
+         fun enough(): Boolean = if (seekAbroad) {
+             found.count { ExitSite.isAbroad(it.site) } >= dev.warpscout.core.tune.Shortlist.LIMIT
+         } else {
+@@ -6782,6 +6794,14 @@
+                 // Ищем выход за рубежом, а эта точка выходит через Россию: площадка от шума не
+                 // зависит — другие профили не пробуем, долгую пробу не тратим.
+                 if (seekAbroad && ExitSite.isRussian(r.stats.site)) break
++                val siteNow = ExitSite.normalize(r.stats.site)
++                if (siteNow.isNotEmpty() && ExitSite.isExcluded(siteNow, excludedSites)) {
++                    if (r.stats.replies > 0 && (r.stats.dataTried == 0 || r.stats.dataReplies > 0)) {
++                        excludedFound[ep.render()] = siteNow
++                        break
++                    }
++                    continue
++                }
+                 val ms = r.stats.dataMs ?: continue
+                 // Один ответ ещё ничего не обещает (журнал 22.11: подбор сервиса нашёл три точки без
+                 // шума «с данными», и все замерзали через секунду). Долгая проба: данные должны идти
+@@ -6801,6 +6821,11 @@
+         }
+         // Где выходят проверенные точки — в память площадок этой сети.
+         if (sites.isNotEmpty()) runCatching { SiteMemory.noteAll(this, net, sites) }
++        lastRescueExcluded = if (found.isEmpty() && excludedFound.isNotEmpty()) {
++            ExitSite.countSites(excludedFound)
++        } else {
++            emptyMap()
++        }
+         val siteLine = if (sites.isEmpty()) "" else {
+             ", выход: " + sites.values.groupingBy { it }.eachCount().entries
+                 .sortedByDescending { ExitSite.rank(it.key) }
+--- a/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
+@@ -379,7 +379,13 @@
+      * Профили шума, на которых данные пошли и встали (по одной записи на каждую такую точку). По
+      * ним приложение запоминает, что на этой сети такой шум не годится (см. NoiseMemory).
+      */
+-    val frozenProfiles: List<String> = emptyList()
++    val frozenProfiles: List<String> = emptyList(),
++    /**
++     * Рабочие узлы Cloudflare, которые нашлись в этом подборе, но были исключены настройкой
++     * «Не использовать узлы» (код площадки → число уникальных endpoint'ов). Заполняется **только**
++     * когда без исключённых узлов не нашлось ни одной подходящей точки.
++     */
++    val excludedSitesFound: Map<String, Int> = emptyMap()
+ ) {
+     /**
+      * Лучший из годных (см. [Candidate.usable]). Раньше — просто максимум балла, и при «живых 0»
+--- a/core/src/main/kotlin/dev/warpscout/core/net/ExitSite.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/net/ExitSite.kt
+@@ -114,6 +114,186 @@
+             .sortedWith(compareByDescending<IndexedValue<T>> { rank(siteOf(it.value)) }.thenBy { it.index })
+             .map { it.value }
+ 
++    // ── исключение узлов и стран при выборе ───────────────────────────────────────
++
++    /** Страна выхода (ISO-3166-1 alpha-2) для зарубежных площадок из [CITY]; для [RUSSIAN] — «RU». */
++    private val COUNTRY_OF: Map<String, String> = mapOf(
++        "HEL" to "FI", "ARN" to "SE", "TLL" to "EE", "RIX" to "LV", "VNO" to "LT",
++        "WAW" to "PL", "FRA" to "DE", "DUS" to "DE", "HAM" to "DE", "MUC" to "DE",
++        "BER" to "DE", "TXL" to "DE", "AMS" to "NL", "CPH" to "DK", "OSL" to "NO",
++        "PRG" to "CZ", "VIE" to "AT", "BUD" to "HU", "OTP" to "RO", "SOF" to "BG",
++        "KIV" to "MD", "MSQ" to "BY", "KBP" to "UA", "IST" to "TR", "TBS" to "GE",
++        "EVN" to "AM", "GYD" to "AZ", "ALA" to "KZ", "NQZ" to "KZ", "TAS" to "UZ",
++        "FRU" to "KG", "LHR" to "GB", "CDG" to "FR", "MAD" to "ES", "MXP" to "IT",
++        "ZRH" to "CH", "BRU" to "BE", "DUB" to "IE", "LIS" to "PT", "ATH" to "GR",
++        "BEG" to "RS", "ZAG" to "HR", "LJU" to "SI", "BTS" to "SK", "DXB" to "AE",
++        "SIN" to "SG", "NRT" to "JP", "HKG" to "HK",
++    )
++
++    private val COUNTRY_NAME_RU: Map<String, String> = linkedMapOf(
++        "RU" to "Россия (все узлы)",
++        "BY" to "Беларусь",
++        "KZ" to "Казахстан",
++        "FI" to "Финляндия",
++        "SE" to "Швеция",
++        "DE" to "Германия",
++        "NL" to "Нидерланды",
++        "PL" to "Польша",
++        "EE" to "Эстония",
++        "LV" to "Латвия",
++        "LT" to "Литва",
++        "TR" to "Турция",
++        "GB" to "Великобритания",
++        "FR" to "Франция",
++        "AT" to "Австрия",
++        "CZ" to "Чехия",
++        "CH" to "Швейцария",
++        "NO" to "Норвегия",
++        "DK" to "Дания",
++        "GE" to "Грузия",
++        "AM" to "Армения",
++        "AZ" to "Азербайджан",
++        "UZ" to "Узбекистан",
++        "KG" to "Киргизия",
++        "IT" to "Италия",
++        "ES" to "Испания",
++        "IE" to "Ирландия",
++        "BE" to "Бельгия",
++        "UA" to "Украина",
++        "MD" to "Молдова",
++        "RO" to "Румыния",
++        "BG" to "Болгария",
++        "HU" to "Венгрия",
++        "RS" to "Сербия",
++        "GR" to "Греция",
++        "PT" to "Португалия",
++        "HR" to "Хорватия",
++        "SI" to "Словения",
++        "SK" to "Словакия",
++        "AE" to "ОАЭ",
++        "SG" to "Сингапур",
++        "JP" to "Япония",
++        "HK" to "Гонконг",
++    )
++
++    private val COUNTRY_NAME_EN: Map<String, String> = mapOf(
++        "RU" to "Russia (all nodes)", "BY" to "Belarus", "KZ" to "Kazakhstan",
++        "FI" to "Finland", "SE" to "Sweden", "DE" to "Germany", "NL" to "Netherlands",
++        "PL" to "Poland", "EE" to "Estonia", "LV" to "Latvia", "LT" to "Lithuania",
++        "TR" to "Turkey", "GB" to "United Kingdom", "FR" to "France", "AT" to "Austria",
++        "CZ" to "Czechia", "CH" to "Switzerland", "NO" to "Norway", "DK" to "Denmark",
++        "GE" to "Georgia", "AM" to "Armenia", "AZ" to "Azerbaijan", "UZ" to "Uzbekistan",
++        "KG" to "Kyrgyzstan", "IT" to "Italy", "ES" to "Spain", "IE" to "Ireland",
++        "BE" to "Belgium", "UA" to "Ukraine", "MD" to "Moldova", "RO" to "Romania",
++        "BG" to "Bulgaria", "HU" to "Hungary", "RS" to "Serbia", "GR" to "Greece",
++        "PT" to "Portugal", "HR" to "Croatia", "SI" to "Slovenia", "SK" to "Slovakia",
++        "AE" to "UAE", "SG" to "Singapore", "JP" to "Japan", "HK" to "Hong Kong",
++    )
++
++    data class PickerOption(
++        val code: String,
++        val labelRu: String,
++        val labelEn: String,
++        val isCountry: Boolean,
++    )
++
++    /** Код страны (ISO-2) для площадки [site]; пусто, если страна неизвестна. */
++    fun countryOf(site: String?): String {
++        val s = normalize(site)
++        if (s.isEmpty()) return ""
++        if (s in RUSSIAN) return "RU"
++        return COUNTRY_OF[s].orEmpty()
++    }
++
++    /**
++     * Разбор списка исключённых узлов и стран: «DME, led; ru HEL» → `["DME", "LED", "RU", "HEL"]`.
++     * Принимаются 2-буквенные коды стран (ISO-2) и 3-буквенные коды площадок Cloudflare (IATA).
++     */
++    fun parseExcluded(raw: String?): Set<String> {
++        if (raw.isNullOrBlank()) return emptySet()
++        val out = LinkedHashSet<String>()
++        for (token in raw.split(',', ';', '/', '|', '\n', '\r', '\t', ' ')) {
++            val clean = token.trim().trim('"', '\'', '(', ')', '[', ']').uppercase()
++            if (clean.length == 2 && clean.all { it in 'A'..'Z' }) {
++                out.add(clean)
++            } else if (clean.length >= 3) {
++                val code = normalize(clean)
++                if (code.isNotEmpty()) out.add(code)
++            }
++        }
++        return out
++    }
++
++    /** Каноническая запись списка исключённых узлов для хранения и отображения. */
++    fun formatExcluded(codes: Collection<String>): String =
++        codes.mapNotNull { c ->
++            val clean = c.trim().uppercase()
++            when {
++                clean.length == 2 && clean.all { it in 'A'..'Z' } -> clean
++                clean.length >= 3 -> normalize(clean).takeIf { it.isNotEmpty() }
++                else -> null
++            }
++        }.distinct().joinToString(", ")
++
++    /** Совпадает ли площадка [site] (или явная страна [country]) со списком исключений [excluded]. */
++    fun isExcluded(site: String?, excluded: Set<String>, country: String? = null): Boolean {
++        if (excluded.isEmpty()) return false
++        val s = normalize(site)
++        if (s.isNotEmpty() && s in excluded) return true
++        val explicit = country?.trim()?.uppercase()?.takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } }
++        val c = explicit ?: countryOf(s)
++        return c.isNotEmpty() && c in excluded
++    }
++
++    /**
++     * Список пунктов для выпадающего меню «Не использовать узлы»: сначала страны (RU первой),
++     * затем отдельные площадки Cloudflare из [CITY] (российские первыми), плюс произвольные
++     * уже добавленные пользователем коды [extraSelected].
++     */
++    fun pickerOptions(extraSelected: Collection<String> = emptyList()): List<PickerOption> {
++        val out = ArrayList<PickerOption>(COUNTRY_NAME_RU.size + CITY.size + 4)
++        val seen = HashSet<String>()
++        for ((code, ru) in COUNTRY_NAME_RU) {
++            if (!seen.add(code)) continue
++            val en = COUNTRY_NAME_EN[code] ?: code
++            out.add(PickerOption(code, "$code — $ru", "$code — $en", isCountry = true))
++        }
++        val ruSites = CITY.entries.filter { it.key in RUSSIAN }
++        val abroadSites = CITY.entries.filter { it.key !in RUSSIAN }.sortedBy { it.key }
++        for ((code, cityRu) in ruSites + abroadSites) {
++            if (!seen.add(code)) continue
++            val cc = countryOf(code)
++            val suffix = if (cc.isNotEmpty()) " ($cc)" else ""
++            out.add(PickerOption(code, "$code — $cityRu$suffix", "$code$suffix", isCountry = false))
++        }
++        for (raw in extraSelected) {
++            val clean = raw.trim().uppercase()
++            if (clean.length !in 2..3 || !clean.all { it in 'A'..'Z' }) continue
++            if (!seen.add(clean)) continue
++            out.add(PickerOption(clean, clean, clean, isCountry = clean.length == 2))
++        }
++        return out
++    }
++
++    /** Краткая сводка найденных, но исключённых узлов: «DME · Москва (2), LED · Санкт-Петербург (1)». */
++    fun describeExcludedHits(counts: Map<String, Int>, english: Boolean = false): String =
++        counts.entries
++            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
++            .joinToString(", ") { (site, n) ->
++                val label = if (english) normalize(site).ifEmpty { site } else describe(site)
++                if (n > 1) "$label ($n)" else label
++            }
++
++    /** Подсчёт уникальных endpoint'ов по нормализованной площадке (для сводки исключённых узлов). */
++    fun countSites(endpointToSite: Map<String, String>): Map<String, Int> {
++        val out = LinkedHashMap<String, Int>()
++        for (raw in endpointToSite.values) {
++            val code = normalize(raw)
++            if (code.isNotEmpty()) out[code] = (out[code] ?: 0) + 1
++        }
++        return out
++    }
++
+     // ── память: какая площадка у точки на этой сети ────────────────────────────────
+ 
+     /**
+--- a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
+@@ -479,6 +479,7 @@
+      * Язык интерфейса (с 1.10.52): "" — системный, "ru", "en". Сервису — чтобы уведомления и
+      * строки статуса писались на выбранном языке (SharedPreferences между процессами не читаем).
+      */
++    val excludedSites: String = "",
+     val appLanguage: String = "",
+ ) {
+ 
+@@ -527,6 +528,7 @@
+         "dpiCustom" to JsonVal.str(dpiCustom),
+         "showStatusIcon" to JsonVal.bool(showStatusIcon),
+         "considerWhitelist" to JsonVal.bool(considerWhitelist),
++        "excludedSites" to JsonVal.str(excludedSites),
+         "appLanguage" to JsonVal.str(appLanguage),
+     ).render()
+ 
+@@ -596,6 +598,7 @@
+                 showStatusIcon = obj.bool("showStatusIcon") ?: false,
+                 considerWhitelist = obj.bool("considerWhitelist") ?: false,
+                 // Нет поля (снимок от прежней версии) — язык системный, как было.
++                excludedSites = obj.str("excludedSites").orEmpty(),
+                 appLanguage = obj.str("appLanguage").orEmpty(),
+             )
+         }
+--- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
+@@ -148,6 +148,12 @@
+      * открыли не меньше 80% сайтов.
+      */
+     val verifyTop: Int = 2,
++    /**
++     * Узлы Cloudflare (IATA, напр. `DME`) и страны выхода (ISO-2, напр. `RU`), которые запрещено
++     * выбирать при подборе. Если без них не нашлось ни одной рабочей точки, итоговый
++     * [TuningReport.excludedSitesFound] перечислит найденные, но отброшенные узлы.
++     */
++    val excludedSites: Set<String> = emptySet(),
+ )
+ 
+ /**
+@@ -269,22 +275,28 @@
+                 // должен рассказывать пользователю про точки, которые он даже не проверял.
+                 val quickNotes = notes.toMutableList()
+                 quickNotes += "Быстрый старт: сохранённые точки проверены заново, полный скан не понадобился."
+-                val quick = tuneWith(narrow, progress, started, quickNotes, account, peerPublic, whitelistMode, whitelist)
+-                val usable = quick.report.candidates.filter { it.usable }
++                val quick = tuneWith(narrow, progress, started, quickNotes, account, peerPublic, whitelistMode, whitelist, reportExcludedOnFail = false)
++                val usable = quick.report.candidates
++                    .filter { it.usable && !dev.warpscout.core.net.ExitSite.isExcluded(it.site, spec.excludedSites) }
+                     .map { it.config.endpoint.render() }
+                     .distinct()
++                val quickOnlyExcluded = spec.excludedSites.isNotEmpty() && quick.best == null &&
++                    quick.report.excludedSitesFound.isNotEmpty()
+                 val confirmed = quick.best != null && cachedConfirmed(quick, cached)
+                 // Выход лучшей из сохранённых — в России, а искать заграницу пора (см. seekAbroad):
+                 // быстрый старт не принимаем, смотрим весь пул.
+                 val quickSite = quick.report.candidates.firstOrNull { it.config.endpoint == quick.best?.endpoint }?.site
++                val quickExcluded = dev.warpscout.core.net.ExitSite.isExcluded(quickSite, spec.excludedSites)
+                 val wantAbroad = spec.seekAbroad && dev.warpscout.core.net.ExitSite.isRussian(quickSite)
+-                if (confirmed && usable.size >= QUICK_MIN_POINTS && !wantAbroad) return quick
++                if (confirmed && usable.size >= QUICK_MIN_POINTS && !wantAbroad && !quickExcluded) return quick
+                 // Остановили во время быстрого старта — полный подбор не начинаем. Раньше он
+                 // начинался именно здесь: быстрая проверка «не подтвердилась» (её прервали), и
+                 // «Остановить подбор» запускало полный скан пула вместо остановки.
+                 if (progress.isCancelled()) return quick
+                 progress.log(
+                     when {
++                        quickOnlyExcluded || (confirmed && quickExcluded) ->
++                            "сохранённые точки выходят через исключённый узел — ищу другие полным подбором"
+                         confirmed && wantAbroad ->
+                             "сохранённые точки работают, но выходят через ${dev.warpscout.core.net.ExitSite.describe(quickSite)} — " +
+                                 "ищу выход за рубежом полным подбором"
+@@ -293,8 +305,13 @@
+                     }
+                 )
+                 // Если быстрый старт не подтвердился, не гоним те же мёртвые точки первыми в полном подборе.
+-                val nextSpec = if (confirmed) {
+-                    val prior = (listOf(cached.endpoint) + cached.queue).distinct()
++                val nextSpec = if (confirmed && !quickExcluded) {
++                    val excludedEps = quick.report.candidates
++                        .filter { dev.warpscout.core.net.ExitSite.isExcluded(it.site, spec.excludedSites) }
++                        .mapTo(HashSet()) { it.config.endpoint.render() }
++                    val prior = (listOf(cached.endpoint) + cached.queue)
++                        .filter { it.render() !in excludedEps }
++                        .distinct()
+                     spec.copy(priority = spec.priority + prior)
+                 } else {
+                     spec
+@@ -389,7 +406,8 @@
+         account: dev.warpscout.core.model.WarpAccount,
+         peerPublic: ByteArray,
+         whitelistMode: Boolean = false,
+-        whitelistResult: WhitelistResult? = null
++        whitelistResult: WhitelistResult? = null,
++        reportExcludedOnFail: Boolean = true,
+     ): TuningResult {
+     val peerPublic = Crypto.unBase64(account.peerPublicB64)
+     val scoringWeights = weights.forPriority(spec.tunnelPriority)
+@@ -572,6 +590,16 @@
+                     else -> " · данных нет"
+                 }
+                 progress.progress(done, totalWork, "${stats.endpoint.render()} · ${profile.name} · ${refined.bestVerdict}$dataMark")
++                // Площадка зависит от адреса, а не от профиля шума: если узел уже точно исключён и
++                // данные через него идут, остальные профили для этой точки не тратим (факт рабочей
++                // исключённой точки уже записан на случай, если без неё ничего не найдётся).
++                val knownSite = siteByHost[host]
++                if (knownSite != null &&
++                    dev.warpscout.core.net.ExitSite.isExcluded(knownSite, spec.excludedSites) &&
++                    refined.replies > 0 && (refined.dataTried == 0 || refined.dataReplies > 0)
++                ) {
++                    break
++                }
+             }
+         }
+         if (spec.dataProbe) {
+@@ -664,14 +692,17 @@
+     } else emptyList()
+ 
+     var finalList = ordered
+-    if (!progress.isCancelled() && spec.verifyThroughTunnel && tunnel != null && !whitelistMode && ordered.isNotEmpty() && spec.resources.isNotEmpty()) {
++    val verifyPool = if (spec.excludedSites.isEmpty()) ordered else {
++        ordered.filterNot { dev.warpscout.core.net.ExitSite.isExcluded(it.site, spec.excludedSites) }
++    }
++    if (!progress.isCancelled() && spec.verifyThroughTunnel && tunnel != null && !whitelistMode && verifyPool.isNotEmpty() && spec.resources.isNotEmpty()) {
+         // С 1.10.49-beta2 — не «три лучших по баллу» (это часто три московские точки одного
+         // семейства), а лучший от каждого семейства адресов, затем новые подсети (см. [PointMix]).
+         // Сильнейшего по баллу проверяем ПОСЛЕДНИМ (с 1.10.52.10): он чаще всего и побеждает, и
+         // тогда финальное применение — перезапуск на той же точке, что только что поднята
+         // проверкой: tun не рвётся (parkTun), рукопожатие доли секунды, а в журнале нет зигзага
+         // «A → B → снова A» с двумя лишними переподключениями (журнал 10.12, 10:50:39–45).
+-        val toVerify = PointMix.forVerification(ordered, spec.verifyTop.coerceAtLeast(1))
++        val toVerify = PointMix.forVerification(verifyPool, spec.verifyTop.coerceAtLeast(1))
+             .let { list -> if (list.size > 1) list.drop(1) + list.first() else list }
+         progress.log(
+             "Проверяю внутри туннеля до ${toVerify.size} кандидатов: " +
+@@ -728,7 +759,10 @@
+         notes += "Сборка без встроенного туннеля: проверка «изнутри» пропущена, отранжировано по сетевым пробам."
+     }
+ 
+-    return finish(spec, started, notes, finalList, resourceResults, account, progress, endpoints.size, frozen = frozenNames)
++    return finish(
++        spec, started, notes, finalList, resourceResults, account, progress, endpoints.size,
++        frozen = frozenNames, reportExcludedOnFail = reportExcludedOnFail
++    )
+     }
+ 
+     /** SNI для MASQUE-эндпоинта: берём из загруженного пула, циклически. */
+@@ -760,7 +794,7 @@
+         notes: MutableList<String>,
+         frozenNames: MutableList<String>
+     ) {
+-        val targets = sustainTargets(candidates, spec.sustainTop)
++        val targets = sustainTargets(candidates, spec.sustainTop, spec.excludedSites)
+         if (targets.isEmpty()) return
+         progress.log("Проверяю, не встают ли данные через секунду: вариантов ${targets.size}…")
+         val before = candidates.toList()
+@@ -831,8 +865,10 @@
+      * Кого проверять долгой пробой: лучший вариант каждой из [top] лучших точек, плюс лучший
+      * вариант без шума и лучший с шумом — чтобы узнать, как сеть обходится с каждым из них.
+      */
+-    private fun sustainTargets(candidates: List<Candidate>, top: Int): List<Candidate> {
+-        val usable = candidates.filter { it.usable }.sortedByDescending { it.score }
++    private fun sustainTargets(candidates: List<Candidate>, top: Int, excludedSites: Set<String> = emptySet()): List<Candidate> {
++        val usable = candidates
++            .filter { it.usable && !dev.warpscout.core.net.ExitSite.isExcluded(it.site, excludedSites) }
++            .sortedByDescending { it.score }
+         val perPoint = usable.distinctBy { it.config.endpoint.render() }.take(top)
+         val plain = usable.firstOrNull { it.junk.isEmpty }
+         val masked = usable.firstOrNull { !it.junk.isEmpty }
+@@ -918,8 +954,41 @@
+          * победителем становилась молчащая точка с 60 баллами: её конфиг записывался, тройка из
+          * молчащих точек затирала рабочую, а подключение перебирало мёртвое (журнал 22.11 16:32).
+          */
+-        requireUsable: Boolean = true
++        requireUsable: Boolean = true,
++        /** Показывать ли в журнале/заметках список исключённых узлов, если без них ничего не нашлось. */
++        reportExcludedOnFail: Boolean = true,
+     ): TuningResult {
++        // Победитель: сначала «сколько реально открылось», потом балл. Если изнутри ничего не
++        // проверяли — обычный максимум балла. Исключённые узлы (spec.excludedSites) никогда не
++        // выбираются; если без них ничего не нашлось, сообщаем какие рабочие узлы были исключены.
++        val rawPool = if (requireUsable) candidates.filter { it.usable } else candidates
++        val (excludedPool, pool) = if (spec.excludedSites.isEmpty()) {
++            emptyList<Candidate>() to rawPool
++        } else {
++            rawPool.partition { dev.warpscout.core.net.ExitSite.isExcluded(it.site, spec.excludedSites) }
++        }
++        val verifiedAny = pool.filter { it.resourcesTotal > 0 }
++        val best = if (verifiedAny.any { it.resourcesOk > 0 }) {
++            verifiedAny.sortedWith(verifiedOrder(spec.tunnelPriority)).firstOrNull()
++        } else {
++            pool.maxByOrNull { it.score }
++        }
++        val excludedHits: Map<String, Int> = if (best == null && excludedPool.isNotEmpty()) {
++            val byEndpoint = LinkedHashMap<String, String>()
++            for (c in excludedPool) {
++                val site = dev.warpscout.core.net.ExitSite.normalize(c.site)
++                if (site.isNotEmpty()) byEndpoint[c.config.endpoint.render()] = site
++            }
++            dev.warpscout.core.net.ExitSite.countSites(byEndpoint)
++        } else {
++            emptyMap()
++        }
++        val excludedLine = if (best == null && excludedHits.isNotEmpty() && reportExcludedOnFail) {
++            "Подходящих точек без исключённых узлов не нашлось. Найдены рабочие точки, но они " +
++                "исключены настройками: ${dev.warpscout.core.net.ExitSite.describeExcludedHits(excludedHits)} — " +
++                "прежние конфиг и очередь не трогаю."
++        } else null
++        if (excludedLine != null) notes += excludedLine
+         val report = TuningReport(
+             startedAt = started.format(tsFmt),
+             finishedAt = LocalDateTime.now().format(tsFmt),
+@@ -928,20 +997,14 @@
+             resources = resources,
+             endpointsTested = endpointsTested,
+             notes = notes,
+-            frozenProfiles = frozen
++            frozenProfiles = frozen,
++            excludedSitesFound = excludedHits
+         )
+-        // Победитель: сначала «сколько реально открылось», потом балл. Если изнутри ничего не
+-        // проверяли — обычный максимум балла.
+-        val pool = if (requireUsable) candidates.filter { it.usable } else candidates
+-        val verifiedAny = pool.filter { it.resourcesTotal > 0 }
+-        val best = if (verifiedAny.any { it.resourcesOk > 0 }) {
+-            verifiedAny.sortedWith(verifiedOrder(spec.tunnelPriority)).firstOrNull()
+-        } else {
+-            pool.maxByOrNull { it.score }
+-        }
+         val text = best?.let { WgConf.render(it.config) }
+         progress.log(
+             if (best == null) when {
++                excludedLine != null -> "Готово: ${excludedLine.replaceFirstChar { it.lowercase() }}"
++                excludedHits.isNotEmpty() -> "Быстрая проверка: подходящих точек без исключённых узлов не нашлось."
+                 candidates.isEmpty() -> "Готово: ни один кандидат не набрал баллов."
+                 candidates.any { it.stats.replies > 0 } ->
+                     "Готово: рукопожатие у части точек есть, но данные не пошли ни через одну — прежние конфиг и очередь не трогаю."
+--- a/core/src/main/kotlin/dev/warpscout/core/tune/Shortlist.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/Shortlist.kt
+@@ -18,10 +18,13 @@
+     fun pick(
+         candidates: List<Candidate>,
+         limit: Int = LIMIT,
+-        priority: TuningPriority = TuningPriority.LEGACY
++        priority: TuningPriority = TuningPriority.LEGACY,
++        excludedSites: Set<String> = emptySet(),
+     ): List<Candidate> {
+         if (limit <= 0 || candidates.isEmpty()) return emptyList()
+-        val pool = candidates.filter { usable(it) }.sortedWith(rank(priority))
++        val pool = candidates
++            .filter { usable(it) && !dev.warpscout.core.net.ExitSite.isExcluded(it.site, excludedSites) }
++            .sortedWith(rank(priority))
+         val result = ArrayList<Candidate>(limit)
+         val endpoints = HashSet<String>()
+         for (candidate in pool) {

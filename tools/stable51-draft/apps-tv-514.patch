@@ -1,0 +1,247 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 03330cc..54f2667 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,7 +16,7 @@ android {
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 273
++        versionCode = 274
+         versionName = "1.10.51.4"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+@@ -28,7 +28,7 @@ android {
+         buildConfigField(
+             "String",
+             "BUILD_REV",
+-            "\"" + ("stable514font") + "\""
++            "\"" + ("stable514tv") + "\""
+         )
+         // Бета задаётся betaChannel независимо от versionName. Ставится отдельным приложением рядом с
+         // обычным («WilyScout β», applicationId с «.beta» на конце), обновляется только бетами из
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index 68deac4..beabe8e 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -151,6 +151,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     /** Панель «Туннели»: идёт построение, ждёт перестроения и когда строилась последний раз. */
+     private var embeddedPanelBusy = false
+     private var embeddedPanelDirty = false
++    private var embeddedPanelHasPendingEdits: (() -> Boolean)? = null
+     private var embeddedPanelBuiltAt = 0L
+     private var embeddedPanelChoice: TunnelChoice? = null
+     private var embeddedPanelAppKey = 0
+@@ -960,8 +961,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         val now = System.currentTimeMillis()
+         val liveStatus = status?.takeIf { now - it.at in 0..(2 * dev.warpscout.core.tunnel.AppAuto.GAP_MS) }
+         val tunnelState = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
++        // appExits may read and parse a file; do it once, not once for every row.
++        val rules = prefs.appExits
+         (appExitStatusViews.entries + appRowExitStatusViews.entries).forEach { (pkg, view) ->
+-            if (!prefs.secondExitOn || effectiveExitRule(pkg) != AppExit.AUTO) {
++            if (!prefs.secondExitOn || effectiveExitRule(pkg, rules) != AppExit.AUTO) {
+                 view.visibility = View.GONE
+                 return@forEach
+             }
+@@ -2364,11 +2367,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+ 
+     /** Список только «запускаемых» приложений: библиотеки и сервисы без иконки пользователю не нужны. */
+     /** Чтение списка приложений: дорогое (getApplicationLabel на каждое), поэтому зовём вне UI-потока. */
++    private fun isTvDevice(): Boolean =
++        resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK ==
++            android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
++            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
++
+     private fun loadAppsSync(): List<AppEntry> = runCatching {
+         val pm = packageManager
+         pm.getInstalledApplications(0).mapNotNull { info ->
+             if (info.packageName == packageName) return@mapNotNull null
+-            if (pm.getLaunchIntentForPackage(info.packageName) == null) return@mapNotNull null
++            if (pm.getLaunchIntentForPackage(info.packageName) == null &&
++                pm.getLeanbackLaunchIntentForPackage(info.packageName) == null) return@mapNotNull null
+             val system = (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+             AppEntry(info.packageName, pm.getApplicationLabel(info).toString(), system)
+         }.sortedBy { it.label.lowercase() }
+@@ -2584,6 +2593,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         val showSystem = binding.checkAppsSystem.isChecked
+         val selected = prefs.appsSelected
+         val exits = prefs.appExits
++        val autoApps = prefs.appsListAuto
++        val tv = isTvDevice()
++        val addressLists = buildSet {
++            val lists = dev.warpscout.core.lists.AllowLists
++            if (prefs.routesMode == 2 || browserHoldsRoutes()) {
++                addAll(prefs.allowBlockIds)
++                if (lists.ALL_BLOCKED_ID in prefs.allowBlockIds) addAll(lists.ALL_BLOCKED_CHILDREN)
++            }
++            if (prefs.secondExitOn) addAll(lists.activeSecondSources(prefs.allowBlockIds, prefs.secondSources))
++        }
+         val matched = appEntries.filter { app ->
+             val only = appsSheetFilterPkgs
+             if (only != null && app.pkg !in only && app.label !in only) return@filter false
+@@ -2592,24 +2611,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         }
+         fun addRow(app: AppEntry) {
+             val title = if (app.system) getString(R.string.app_row_system, app.label) else app.label
+-            val addressLists = buildSet {
+-                val lists = dev.warpscout.core.lists.AllowLists
+-                if (prefs.routesMode == 2 || browserHoldsRoutes()) {
+-                    addAll(prefs.allowBlockIds)
+-                    if (lists.ALL_BLOCKED_ID in prefs.allowBlockIds) addAll(lists.ALL_BLOCKED_CHILDREN)
+-                }
+-                if (prefs.secondExitOn) addAll(lists.activeSecondSources(prefs.allowBlockIds, prefs.secondSources))
+-            }
+             val linkedList = AppServices.serviceOf(app.pkg)?.lists?.firstOrNull { it in addressLists }
+             val linkedTitle = linkedList?.let { dev.warpscout.core.lists.AllowLists.byId[it]?.title }
+             val displayTitle = when {
+                 linkedTitle != null -> getString(R.string.app_row_list_policy, title, linkedTitle)
+-                app.pkg in prefs.appsListAuto -> getString(R.string.app_row_list_auto, title)
++                app.pkg in autoApps -> getString(R.string.app_row_list_auto, title)
+                 Browsers.isBrowser(this, app.pkg) && runCatching { prefs.browserSitesWanted() }.getOrDefault(false) ->
+                     getString(R.string.app_row_browser_policy, title, browserRulesLabel())
+                 else -> title
+             }
+             val row = dev.warpscout.app.databinding.ItemAppRowBinding.inflate(layoutInflater, binding.appsBox, false)
++            if (tv) {
++                row.root.descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
++                row.appExit.isFocusable = true
++            }
+             row.appLabel.text = displayTitle
+             row.appPackage.text = app.pkg
+             row.appCheck.visibility = if (prefs.appsMode == Prefs.APPS_ALL) View.GONE else View.VISIBLE
+@@ -10348,6 +10363,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         val appKey = appEntries.map { it.pkg to it.label }.hashCode()
+         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
+         val existingHost = binding.root.findViewWithTag<android.widget.FrameLayout>("embeddedTunnelingHost") ?: return
++        // Never destroy a live draft just because packages or other settings changed in the background.
++        if (existingHost.childCount > 0 && runCatching { embeddedPanelHasPendingEdits?.invoke() == true }.getOrDefault(true)) return
+         if (!embeddedPanelDirty && existingHost.childCount > 0 && embeddedPanelChoice == choice &&
+             embeddedPanelAppKey == appKey && embeddedPanelExitsOn == exitsOn) return
+         embeddedPanelBusy = true
+@@ -10604,6 +10621,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         val sheetExitButtons = LinkedHashMap<String, com.google.android.material.button.MaterialButton>()
+         val listRows = LinkedHashMap<String, Pair<dev.warpscout.core.lists.AllowList, View>>()
+         val exitsOn = runCatching { appExitsAvailable() }.getOrDefault(false)
++        val tv = isTvDevice()
++        val customNames = CustomExitConfigs.load(this).associate { it.id to it.name }
++        var statusUpdateScheduled = false
+         var keyboardCompact = false
+ 
+         if (embedded) {
+@@ -10720,6 +10740,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                     dev.warpscout.app.databinding.ItemAppRowBinding.inflate(layoutInflater, parent, false)
+                 }
+                 val app = visibleApps[position]
++                val oldPkg = row.appIcon.tag as? String
++                if (oldPkg != null && appRowExitStatusViews[oldPkg] === row.appAutoStatus) appRowExitStatusViews.remove(oldPkg)
++                if (tv) {
++                    row.root.descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
++                    row.root.isFocusable = true
++                    row.appExit.isFocusable = exitsOn
++                    row.root.setOnClickListener {
++                        val current = visibleApps.indexOfFirst { it.pkg == app.pkg }
++                        if (current >= 0) sheet.appsList.performItemClick(row.root, current, current.toLong())
++                    }
++                    row.root.setOnKeyListener { _, key, event ->
++                        if (key == android.view.KeyEvent.KEYCODE_DPAD_RIGHT && event.action == android.view.KeyEvent.ACTION_DOWN) {
++                            if (exitsOn) row.appExit.requestFocus() else sheet.appsSave.requestFocus()
++                            true
++                        } else false
++                    }
++                    row.appExit.nextFocusRightId = sheet.appsSave.id
++                }
+                 row.appLabel.text = if (app.system) getString(R.string.app_row_system, app.label) else app.label
+                 val joined = if (mode == Prefs.APPS_ONLY) {
+                     dev.warpscout.core.lists.AppServices.serviceOf(app.pkg)?.companions.orEmpty()
+@@ -10734,14 +10772,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 val rule = effectiveExitRule(app.pkg, exits)
+                 if (exitsOn && mode != Prefs.APPS_ALL && app.pkg in selected && rule == AppExit.AUTO) {
+                     appRowExitStatusViews[app.pkg] = row.appAutoStatus
+-                    refreshAppExitStatusViews()
++                    if (!statusUpdateScheduled) {
++                        statusUpdateScheduled = true
++                        sheet.appsList.post {
++                            statusUpdateScheduled = false
++                            if (sheet.root.isAttachedToWindow) refreshAppExitStatusViews()
++                        }
++                    }
+                 } else {
+                     appRowExitStatusViews.remove(app.pkg)
+                     row.appAutoStatus.visibility = View.GONE
+                 }
+                 row.appExit.visibility = if (exitsOn) View.VISIBLE else View.GONE
+                 if (exitsOn) {
+-                    row.appExit.text = customs[app.pkg]?.let { id -> CustomExitConfigs.load(this@MainActivity).firstOrNull { it.id == id }?.name ?: getString(R.string.app_exit_custom_missing) } ?: exitLabel(rule)
++                    row.appExit.text = customs[app.pkg]?.let { id -> customNames[id] ?: getString(R.string.app_exit_custom_missing) } ?: exitLabel(rule)
+                     row.appExit.setOnClickListener { v ->
+                         showExitMenu(v, app.pkg, effectiveExitRule(app.pkg, exits), customs) { picked, pickedUuid -> pickExit(app.pkg, picked, pickedUuid) }
+                     }
+@@ -10818,6 +10862,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         }
+ 
+         sheet.appsList.adapter = adapter
++        if (tv) {
++            sheet.appsList.nextFocusDownId = sheet.appsSave.id
++            sheet.appsSave.nextFocusUpId = sheet.appsList.id
++        }
+         enableInnerScroll(sheet.appsList)
+         sheet.appsList.setOnItemClickListener { _, view, position, _ ->
+             val app = visibleApps.getOrNull(position) ?: return@setOnItemClickListener
+@@ -11027,12 +11075,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             sheetAutoRefresh = { refreshAutoSites() }
+         }
+ 
+-        sheet.appsCancel.setOnClickListener { onCancel?.invoke() }
+-        sheet.appsSave.setOnClickListener {
++        fun draftChoice(): TunnelChoice {
+             val routes = dev.warpscout.core.config.TunnelPanelRoutes.mode(
+                 start.routes, sheet.sheetListsOn.isChecked, sheet.sheetSitesOn.isChecked
+             )
+-            val now = TunnelChoice(
++            return TunnelChoice(
+                 appsMode = mode,
+                 apps = selected.toSet(),
+                 routes = routes,
+@@ -11046,10 +11093,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 customExits = customs.toMap(),
+                 secondLists = listSecond.toSet(),
+             )
++        }
++        if (embedded) embeddedPanelHasPendingEdits = { draftChoice() != start }
++        sheet.appsCancel.setOnClickListener { onCancel?.invoke() }
++        sheet.appsSave.setOnClickListener {
++            val now = draftChoice()
+             val prev = start
+-            start = now
+-            val applied = saveTunnelSheet(now, prev)
++            val applied = runCatching { saveTunnelSheet(now, prev) }.getOrElse { error ->
++                TunnelDebug.error("сохранение туннелирования: " + SafeMode.describe(error))
++                toast(getString(R.string.banner_ui_error, SafeMode.describe(error)))
++                return@setOnClickListener
++            }
+             if (applied) {
++                start = now
+                 // Окно после сохранения не закрываем (beta4-10.3): человек видит «✓ Сохранено» и
+                 // свои галочки на месте. Панель перечитывает настройки только на вкладке — там она
+                 // и так живёт постоянно.
+@@ -11061,6 +11117,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 } else {
+                     updateSimple()
+                 }
++            } else {
++                toast(getString(R.string.apps_unchanged))
+             }
+         }
+ 
+@@ -11167,8 +11225,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         prefs.appsSelected = now.apps.toSet()
+         // Автоматические отметки «по спискам» больше не нужны: панель пишет выбор целиком.
+         prefs.appsListAuto = emptySet()
+-        removed.forEach { noteAppTick(it, checked = false) }
+-        added.forEach { noteAppTick(it, checked = true) }
++        // Write once instead of rewriting both sets for every changed app on the UI thread.
++        prefs.appsUnticked = (prefs.appsUnticked + removed) - added
+         prefs.tunnelSites = now.sites
+         prefs.secondDomains = now.secondSites
+         // Пустой выбор тоже пишем: «снял все галочки и сохранил» — это решение, а не «как было».
