@@ -36,14 +36,15 @@ index 0ebbc02..2691e01 100644
           1.10.31 «Защита приложений» Samsung назвала вредоносной — приложение, которое само
           скачивает и ставит APK, для антивируса выглядит как «загрузчик». Обновление теперь
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index ca9851e..24134df 100644
+index ca9851e..68d841c 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-@@ -4809,6 +4809,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4809,6 +4809,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              toast(getString(R.string.copied_ok))
          }
  
-+        binding.btnWarpQr.setOnClickListener {
++        // Кнопка без id (лимит ViewBinding) — по тегу, как configBox.
++        binding.root.findViewWithTag<View>("warpQr")?.setOnClickListener {
 +            val cfg = exportConfig() ?: return@setOnClickListener noConfig()
 +            val link = dev.warpscout.core.config.WarpUri.encode(cfg)
 +            if (link == null) {
@@ -56,7 +57,7 @@ index ca9851e..24134df 100644
          binding.btnSave.setOnClickListener {
              val cfg = exportConfig() ?: return@setOnClickListener noConfig()
              val name = ConfigComposer.fileName(cfg, prefs)
-@@ -5193,6 +5203,66 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5193,6 +5204,66 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.root.findViewWithTag<View>("configBox")?.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
      }
  
@@ -158,15 +159,18 @@ index 0000000..c13fdef
 +    }.getOrNull()
 +}
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index ebf8084..1822411 100644
+index ebf8084..f4984f5 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -2435,6 +2435,15 @@
+@@ -2435,6 +2435,18 @@
                              android:text="@string/tgt_routes" />
                      </com.google.android.material.button.MaterialButtonToggleGroup>
  
++                    <!-- Без @+id: счётчик id упирается в лимит параметров конструктора ViewBinding
++                         (253 → 254 = «too many parameters» в сгенерированном ActivityMainBinding).
++                         Как и configBox — ищем по тегу. -->
 +                    <com.google.android.material.button.MaterialButton
-+                        android:id="@+id/btnWarpQr"
++                        android:tag="warpQr"
 +                        style="?attr/materialButtonOutlinedStyle"
 +                        android:layout_width="match_parent"
 +                        android:layout_height="wrap_content"
