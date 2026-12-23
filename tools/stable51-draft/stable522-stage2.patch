@@ -1,0 +1,875 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index eae07b1..f1e20b7 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,8 +16,8 @@ android {
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 277
+-        versionName = "1.10.52.1"
++        versionCode = 278
++        versionName = "1.10.52.2"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+diff --git a/app/src/main/kotlin/dev/warpscout/app/Engine.kt b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
+index 194dbf5..1192986 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/Engine.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
+@@ -349,9 +349,15 @@ class Engine(private val context: Context) {
+         result.best?.let { cfg ->
+             // Подсказка для следующего быстрого старта — с площадкой этого же подбора (с 1.10.52.0):
+             // её перепроверят заново, но знать «через что выходила» надо уже сейчас.
+-            val site = result.report.candidates.firstOrNull { it.config.endpoint == cfg.endpoint }?.site
++            val cand = result.report.candidates.firstOrNull { it.config.endpoint == cfg.endpoint }
++            val site = cand?.site
+                 ?: if (netKey.isBlank()) "" else SiteMemory.siteOf(context, netKey, cfg.endpoint.render())
+-            runCatching { TuningCache.save(context, cfg.endpoint, cfg.junk.name, site) }
++            // Оценка строки кеша (с 1.10.52.2): бит/с пропускной способности минус 40 × рукопожатие —
++            // чем быстрее качалось и чем скорее поднимался туннель, тем выше строка в кеше.
++            val handshakeMs = cand?.stats?.minRtt?.toLong() ?: 0L
++            val score = cand?.takeIf { it.speedKbps >= 0 }
++                ?.let { it.speedKbps.toLong() * 1000 - 40 * handshakeMs } ?: 0L
++            runCatching { TuningCache.save(context, cfg.endpoint, cfg.junk.name, site, netKey, score) }
+             val prev = prefs.lastTunedEndpoint
+             val rendered = cfg.endpoint.render()
+             if (rendered != prev) {
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index fbbe56c..ca9851e 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -7620,10 +7620,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+ 
+     private fun askBatteryFree() {
+         runCatching {
++            // Подсказка OEM (с 1.10.52.2): у части брендов отдельный список автозапуска,
++            // и одной ссылки на батарею там мало.
++            val message = buildString {
++                append(getString(R.string.battery_free_text))
++                OemHelper.hintRes()?.let { append("\n\n").append(getString(it)) }
++            }
+             com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                 .setTitle(R.string.battery_free_title)
+-                .setMessage(R.string.battery_free_text)
++                .setMessage(message)
+                 .setPositiveButton(R.string.battery_free_open) { _, _ -> BatteryFree.request(this) }
++                .setNeutralButton(R.string.oem_autostart) { _, _ -> OemHelper.openBest(this) }
+                 .setNegativeButton(R.string.battery_free_later, null)
+                 .show()
+         }.onFailure { t -> TunnelDebug.error("окно про ограничение батареи не открылось: " + SafeMode.describe(t)) }
+diff --git a/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt b/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
+index 31c4eb0..6f356df 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
+@@ -244,9 +244,31 @@ object NetworkDiagnostics {
+         section("DNS: системный ответ и два DoH-контроля") { dnsReport() }
+         section("Сайты и признаки белых списков") { whitelistReport(progress) }
+         section("Отправка контрольных 64 КБ") { uploadReport() }
++        section("Range-канарейка: правит ли сеть ответ") { rangeReport() }
+         return lines
+     }
+ 
++    /**
++     * Range-канарейка (с 1.10.52.2): просим кусок файла `Range: bytes=0-28671`. Честный канал
++     * отдаёт 206 с куском; заглушка или прокси без Range отвечает 200 всем телом — и это видно.
++     */
++    fun rangeReport(): List<String> {
++        val r = ResourceProber().rangeCanary("http://speed.cloudflare.com/__down?bytes=114688")
++        val line = when {
++            r.ok -> "• 206, ${r.bytes} байт за ${r.elapsedMs} мс — диапазон принят, ответ не правится"
++            r.errorClass == "range_ignored" ->
++                "• 200 вместо 206 — диапазон не учтён: так отвечает заглушка/прокси без Range (или сервер без его поддержки)"
++            r.errorClass == "range_malformed" ->
++                "• 206 без ожидаемого Content-Range — тело подменено"
++            else -> "• ${ResourceProber.describe(r)}"
++        }
++        return listOf(
++            "Range-канарейка (http://speed.cloudflare.com/__down, bytes=0-28671):",
++            line,
++            "Важно: результат — повод проверить, а не диагноз: одинаково отвечает и прозрачный канал без Range на сервере."
++        )
++    }
++
+     /** Run the existing whitelist heuristic plus real HTTPS controls from both comparison groups. */
+     fun whitelistReport(progress: (String) -> Unit = {}): List<String> {
+         val probe = ResourceProber()
+diff --git a/app/src/main/kotlin/dev/warpscout/app/OemHelper.kt b/app/src/main/kotlin/dev/warpscout/app/OemHelper.kt
+new file mode 100644
+index 0000000..6852ae5
+--- /dev/null
++++ b/app/src/main/kotlin/dev/warpscout/app/OemHelper.kt
+@@ -0,0 +1,87 @@
++package dev.warpscout.app
++
++import android.app.Activity
++import android.content.ComponentName
++import android.content.Intent
++import android.os.Build
++import android.provider.Settings
++
++/**
++ * OEM-хелпер автозапуска (с 1.10.52.2).
++ *
++ * Повод. Туннель убивают не только «без ограничений» батареи: Xiaomi, Huawei, OPPO, vivo и Meizu
++ * держат отдельный список «автозапуск» — без разрешения там приложение не поднимется после
++ * перезагрузки и выйдет из фона. Общей ссылки на этот экран у Android нет, у каждого производителя
++ * свой компонент, и человеку приходится искать его самому.
++ *
++ * [openBest] перебирает известные страницы автозапуска своей прошивки и открывает первую
++ * подходящую; если ни одна не открылась — обычное разрешение батареи ([BatteryFree]). Ссылки
++ * безусловные (явный компонент): приложение не спрашивает систему заранее, а просто пробует
++ * открыть — ActivityNotFoundException гасится, поведение не меняется на чужих устройствах.
++ *
++ * [hintRes] — короткая подсказка «где это обычно» для диалога про батарею: текст системной
++ * страницы разный по прошивкам, а путь «зайти и включить» почти всегда один и тот же.
++ */
++object OemHelper {
++
++    /** Страница батареи как есть — общий список ограничений (fallback для неизвестных брендов). */
++    private fun batteryPage(): Intent =
++        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
++
++    /** Известные страницы автозапуска: от своего бренда к общим. */
++    private fun autostartPages(manufacturer: String): List<Intent> {
++        fun page(pkg: String, cls: String): Intent =
++            Intent().setComponent(ComponentName(pkg, cls))
++        return when (manufacturer.lowercase()) {
++            "xiaomi", "redmi", "poco" -> listOf(
++                page("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
++            )
++            "huawei", "honor" -> listOf(
++                page("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
++                page("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
++            )
++            "oppo", "realme", "oneplus" -> listOf(
++                page("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
++                page("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
++            )
++            "vivo" -> listOf(
++                page("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
++            )
++            "meizu" -> listOf(
++                page("com.meizu.safe", "com.meizu.safe.permission.SmartBGActivity"),
++            )
++            else -> emptyList()
++        }
++    }
++
++    /**
++     * Открыть страницу автозапуска своего устройства (или общую батареи, если бренд неизвестен).
++     * Возвращает true, если открылась именно страница автозапуска.
++     */
++    fun openBest(activity: Activity): Boolean {
++        val manufacturer = Build.MANUFACTURER.orEmpty()
++        for (intent in autostartPages(manufacturer)) {
++            val opened = runCatching { activity.startActivity(intent); true }.getOrDefault(false)
++            if (opened) {
++                TunnelDebug.stage("OEM-хелпер: открыта страница автозапуса ${intent.component?.flattenString()}")
++                return true
++            }
++        }
++        TunnelDebug.stage("OEM-хелпер: страница автозапуса не открылась (${manufacturer.ifEmpty { "бренд неизвестен" }}) — общая настройка батареи")
++        BatteryFree.request(activity)
++        return false
++    }
++
++    /**
++     * Подсказка «где это обычно» для диалога про батарею; null — для брендов без отдельного
++     * списка автозапуска (общей ссылки хватает).
++     */
++    fun hintRes(manufacturer: String = Build.MANUFACTURER.orEmpty()): Int? = when (manufacturer.lowercase()) {
++        "xiaomi", "redmi", "poco" -> R.string.oem_hint_xiaomi
++        "huawei", "honor" -> R.string.oem_hint_huawei
++        "oppo", "realme", "oneplus" -> R.string.oem_hint_oppo
++        "vivo" -> R.string.oem_hint_vivo
++        "meizu" -> R.string.oem_hint_meizu
++        else -> null
++    }
++}
+diff --git a/app/src/main/kotlin/dev/warpscout/app/SiteMemory.kt b/app/src/main/kotlin/dev/warpscout/app/SiteMemory.kt
+index 470b5fb..b7a4c97 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/SiteMemory.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/SiteMemory.kt
+@@ -2,6 +2,7 @@ package dev.warpscout.app
+ 
+ import android.content.Context
+ import dev.warpscout.core.net.ExitSite
++import dev.warpscout.core.tune.CacheTiers
+ import java.io.File
+ 
+ /**
+@@ -76,11 +77,21 @@ object SiteMemory {
+         if (net.isBlank()) return@runCatching emptyMap()
+         val now = System.currentTimeMillis()
+         val out = LinkedHashMap<String, String>()
+-        for (m in read(file(context))) {
+-            if (m.net != net || m.endpoint == ExitSite.SEARCH || m.endpoint == ExitSite.LIVE) continue
+-            if (now - m.at !in 0..ExitSite.FRESH_MS) continue
+-            val code = ExitSite.normalize(m.site)
+-            if (code.isNotEmpty()) out[m.endpoint] = code
++        val marks = read(file(context)).filter { m ->
++            m.endpoint != ExitSite.SEARCH && m.endpoint != ExitSite.LIVE &&
++                now - m.at in 0..ExitSite.FRESH_MS
++        }
++        // Ступени (с 1.10.52.2): сначала строки этой же сети, потом — того же вида, где уточнение
++        // (оператор для мобильной, шлюз для Wi-Fi) известно только у одной стороны: ключи
++        // «мобильная» и «мобильная·25001» — об одной сети. Подсказки чужих сетей не переносим:
++        // площадка зависит от маршрута оператора, а не от адреса точки.
++        for (pass in 0..1) {
++            for (m in marks) {
++                if (CacheTiers.tier(m.net, net) != pass) continue
++                val code = ExitSite.normalize(m.site)
++                if (code.isEmpty()) continue
++                if (pass == 0 || m.endpoint !in out) out[m.endpoint] = code
++            }
+         }
+         out
+     }.getOrDefault(emptyMap())
+diff --git a/app/src/main/kotlin/dev/warpscout/app/TuningCache.kt b/app/src/main/kotlin/dev/warpscout/app/TuningCache.kt
+index c905ce4..8b977e8 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/TuningCache.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/TuningCache.kt
+@@ -8,16 +8,23 @@ import dev.warpscout.core.config.WgConf
+ import dev.warpscout.core.model.Endpoint
+ import dev.warpscout.core.model.JunkProfile
+ import dev.warpscout.core.net.ExitSite
++import dev.warpscout.core.tune.CacheRow
++import dev.warpscout.core.tune.CacheTiers
+ import dev.warpscout.core.tune.CachedStart
+ import java.io.File
+ 
+ /**
+- * Кеш последней удачной точки подбора.
++ * Кеш последней удачной точки подбора (с 1.10.52.2 — до трёх строк).
+  *
+  * Полный скан пула — это тысячи проб: минуты времени и разогрев радио на всю катушку, то есть
+  * самый дорогой по батарее шаг во всём приложении. На той же сети следующая попытка почти всегда
+  * упирается в ту же рабочую точку, поэтому её запоминаем и в следующий раз проверяем первой.
+  *
++ * Раньше строка была одна и ключом служил только вид сети (wifi/mobile): приехав на другую сеть
++ * того же вида, человек получал чужую точку. Теперь строк до трёх, у каждой свой ключ сети
++ * (оператор для мобильной, шлюз для Wi-Fi — см. [NetIdentity]) и оценка «бит/с − 40 × рукопожатие»
++ * из замеров подбора; выбирает [CacheTiers.order] — своя сеть вперёд, равные по дрейфу по свежести.
++ *
+  * Кеш ничего не «назначает»: точка всё равно проходит настоящий handshake и проверки ресурсов, и
+  * только после этого считается рабочей. Поэтому старый/чужой кеш не может протащить нерабочий
+  * конфиг — он лишь избавляет от скана, когда и так всё работает.
+@@ -29,6 +36,9 @@ object TuningCache {
+ 
+     private const val FILE_NAME = "tuning-cache.txt"
+ 
++    /** Сколько строк держим (с 1.10.52.2): своя сеть, соседняя по уточнению, запас. */
++    private const val MAX_ROWS = 3
++
+     data class Entry(
+         val transport: String,
+         val host: String,
+@@ -56,25 +66,45 @@ object TuningCache {
+     }
+ 
+     /**
+-     * Запомнить рабочую точку. Пишем через временный файл: если процесс убьют посреди записи,
+-     * на месте кеша останется либо старый кеш, либо новый, но не половина строки.
++     * Запомнить рабочую точку (с 1.10.52.2 — в многострочный кеш). Своя строка идёт вперёд,
++     * дубль (та же сеть и точка) не держим, строки старше суток выбрасываем. Пишем через
++     * временный файл: если процесс убьют посреди записи, на месте кеша останется либо старый
++     * кеш, либо новый, но не половина строки.
++     *
++     * @param net ключ сети (см. [NetIdentity.currentKey]); пусто — берём текущую.
++     * @param score оценка «бит/с − 40 × рукопожатие» из замеров этого подбора; 0 — не меряли.
+      */
+-    fun save(context: Context, endpoint: Endpoint, junkName: String, site: String = "") {
++    fun save(
++        context: Context,
++        endpoint: Endpoint,
++        junkName: String,
++        site: String = "",
++        net: String = "",
++        score: Long = 0L,
++    ) {
+         if (endpoint.host.isBlank()) return
+-        val text = buildString {
+-            append("transport=").append(transportOf(context)).append('\n')
+-            append("host=").append(endpoint.host).append('\n')
+-            append("port=").append(endpoint.port).append('\n')
+-            append("junk=").append(junkName).append('\n')
++        val now = System.currentTimeMillis()
++        val dst = File(context.filesDir, FILE_NAME)
++        val netKey = net.ifEmpty { runCatching { NetIdentity.currentKey(context) }.getOrDefault("") }
++        val row = CacheRow(
++            transport = transportOf(context),
++            net = netKey,
++            host = endpoint.host,
++            port = endpoint.port,
++            junk = junkName,
+             // Подсказка для следующего быстрого старта: последняя определённая площадка точки.
+-            if (site.isNotBlank()) append("site=").append(ExitSite.normalize(site)).append('\n')
+-            append("saved=").append(System.currentTimeMillis()).append('\n')
+-        }
++            site = if (site.isBlank()) "" else ExitSite.normalize(site),
++            savedAt = now,
++            score = score,
++        )
+         runCatching {
+-            val dir = context.filesDir
+-            val tmp = File(dir, "$FILE_NAME.tmp")
++            val fresh = loadRows(dst).filter { now - it.savedAt <= MAX_AGE_MS }
++            val kept = (listOf(row) + fresh.filter {
++                !(it.net == netKey && it.host == endpoint.host && it.port == endpoint.port)
++            }).take(MAX_ROWS)
++            val text = kept.joinToString("\n") { render(it) }
++            val tmp = File(context.filesDir, "$FILE_NAME.tmp")
+             tmp.writeText(text)
+-            val dst = File(dir, FILE_NAME)
+             if (!tmp.renameTo(dst)) {
+                 dst.writeText(text)
+                 tmp.delete()
+@@ -87,25 +117,79 @@ object TuningCache {
+     }
+ 
+     /**
+-     * Готовое предложение для подбора: только если кеш с этой же сети и не старше суток, а профиль
+-     * шума из него ещё существует. Иначе null — пусть идёт обычный полный подбор.
++     * Готовое предложение для подбора: только если есть свежая строка этой же сети (не старше
++     * суток) и профиль шума из неё ещё существует. Иначе null — пусть идёт обычный полный подбор.
++     * Порядок строк — [CacheTiers.order]: своя сеть вперёд, равные по дрейфу по свежести.
+      */
+     fun cachedStart(context: Context, profiles: List<JunkProfile>): CachedStart? {
+-        val entry = load(context) ?: return null
+-        if (System.currentTimeMillis() - entry.savedAt > MAX_AGE_MS) return null
++        val now = System.currentTimeMillis()
+         val transport = transportOf(context)
+-        if (entry.transport != transport) return null
+-        if (entry.junk.isNotBlank() && profiles.none { it.name == entry.junk }) return null
+-        val cached = Endpoint(entry.host, entry.port)
++        val net = runCatching { NetIdentity.currentKey(context) }.getOrDefault("")
++        val row = loadRows(File(context.filesDir, FILE_NAME))
++            .filter {
++                now - it.savedAt <= MAX_AGE_MS &&
++                    it.transport == transport &&
++                    (it.junk.isBlank() || profiles.any { p -> p.name == it.junk })
++            }
++            .let { CacheTiers.order(it, net) }
++            .firstOrNull() ?: return null
++        val cached = Endpoint(row.host, row.port)
+         // Прежняя очередь этой сети — в быстрый старт целиком: подтвердить одну точку и затереть ею
+         // всю тройку значило остаться без запасных (журнал 22.11 16:35, «Лучшие конфиги» из одной строки).
+         val queue = runCatching { ConfigShortlist.forGroup(context, ConfigShortlist.group(transport)) }
+             .getOrDefault(emptyList())
+         val points = queue.mapNotNull { e -> runCatching { WgConf.parseEndpoint(e.endpoint) }.getOrNull() }
+             .filter { it != cached && it.family != dev.warpscout.core.model.AddrFamily.IPV6 }
+-        return CachedStart(cached, entry.junk, points, queue.map { it.junk }.filter { it.isNotBlank() }, site = entry.site)
++        return CachedStart(cached, row.junk, points, queue.map { it.junk }.filter { it.isNotBlank() }, site = row.site)
+     }
+ 
++    /** Строка файла: row=вид|сеть|адрес|порт|шум|площадка|время|оценка. */
++    private fun render(r: CacheRow): String = "row=" + listOf(
++        r.transport, clean(r.net), clean(r.host), r.port.toString(),
++        clean(r.junk), clean(r.site), r.savedAt.toString(), r.score.toString(),
++    ).joinToString("|")
++
++    /** Поля идут через «|» — разделитель формата, в значениях его не держим. */
++    private fun clean(s: String): String = s.replace('|', '/')
++
++    /** Строки кеша; файл старого формата (одна запись key=value) читается как одна строка без сети. */
++    private fun loadRows(file: File): List<CacheRow> = runCatching {
++        if (!file.isFile) return@runCatching emptyList()
++        val lines = file.readLines()
++        val rowLines = lines.filter { it.startsWith("row=") }
++        if (rowLines.isNotEmpty()) {
++            rowLines.mapNotNull { line ->
++                val p = line.removePrefix("row=").split('|')
++                if (p.size < 8) return@mapNotNull null
++                val port = p[3].toIntOrNull() ?: return@mapNotNull null
++                val saved = p[6].toLongOrNull() ?: return@mapNotNull null
++                if (p[2].isBlank() || port !in 1..65535) return@mapNotNull null
++                CacheRow(p[0], p[1], p[2], port, p[4], p[5], saved, p[7].toLongOrNull() ?: 0L)
++            }
++        } else {
++            val map = lines.mapNotNull { line ->
++                val i = line.indexOf('=')
++                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
++            }.toMap()
++            val host = map["host"].orEmpty()
++            val port = map["port"]?.toIntOrNull() ?: return@runCatching emptyList()
++            val saved = map["saved"]?.toLongOrNull() ?: return@runCatching emptyList()
++            if (host.isBlank() || port !in 1..65535) return@runCatching emptyList()
++            listOf(
++                CacheRow(
++                    transport = map["transport"].orEmpty(),
++                    net = "",
++                    host = host,
++                    port = port,
++                    junk = map["junk"].orEmpty(),
++                    site = map["site"].orEmpty(),
++                    savedAt = saved,
++                    score = 0L,
++                )
++            )
++        }
++    }.getOrDefault(emptyList())
++
+     /**
+      * Вид сети, а не её имя: имя Wi-Fi требует доступа к местоположению, а нам нужно лишь понять
+      * «та же сеть или другая» — домашний Wi-Fi и мобильная сеть ведут себя по-разному.
+diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
+index 203f92c..bc169bf 100644
+--- a/app/src/main/res/values-en/strings.xml
++++ b/app/src/main/res/values-en/strings.xml
+@@ -364,6 +364,12 @@
+     <string name="battery_free_text">Samsung, Vivo and others kill background apps to save charge, and the tunnel disappears together with the app. The \"no restrictions\" permission disables that. After such an overnight kill the journal has not a word about stopping: the app did not stop — it was killed from outside.</string>
+     <string name="battery_free_open">Open the setting</string>
+     <string name="battery_free_later">Later</string>
++    <string name="oem_autostart">Autostart</string>
++    <string name="oem_hint_xiaomi">Usually: Security → Autostart — allow WilyScout.</string>
++    <string name="oem_hint_huawei">Usually: Phone Manager → App launch — allow WilyScout.</string>
++    <string name="oem_hint_oppo">Usually: Settings → Battery → app autostart — allow WilyScout.</string>
++    <string name="oem_hint_vivo">Usually: Settings → Battery → background apps — allow WilyScout.</string>
++    <string name="oem_hint_meizu">Usually: Settings → Apps → Autostart — allow WilyScout.</string>
+     <string name="conn_on">● Tunnel running · %1$s · %2$s</string>
+     <string name="conn_starting">● Connecting… endpoint %1$s</string>
+     <string name="conn_starting_plain">● Connecting…</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 04708e2..6cb5414 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -356,6 +356,12 @@
+     <string name="battery_free_text">Samsung, Vivo и другие закрывают приложения в фоне ради экономии заряда, и вместе с приложением пропадает туннель. Разрешение «без ограничений» это отключает. В журнале после такого ночного выключения нет ни слова об остановке: приложение не выключалось, его закрыли снаружи.</string>
+     <string name="battery_free_open">Открыть настройку</string>
+     <string name="battery_free_later">Позже</string>
++    <string name="oem_autostart">Автозапуск</string>
++    <string name="oem_hint_xiaomi">Обычно: «Безопасность» → «Автозапуск» — разрешите WilyScout.</string>
++    <string name="oem_hint_huawei">Обычно: «Защита» → «Запуск приложений» — разрешите WilyScout.</string>
++    <string name="oem_hint_oppo">Обычно: «Настройки» → «Батарея» → автозапуск приложений — разрешите WilyScout.</string>
++    <string name="oem_hint_vivo">Обычно: «Настройки» → «Батарея» → фоновые приложения — разрешите WilyScout.</string>
++    <string name="oem_hint_meizu">Обычно: «Настройки» → «Приложения» → «Автозапуск» — разрешите WilyScout.</string>
+     <string name="conn_on">● Туннель работает · %1$s · %2$s</string>
+     <string name="conn_starting">● Подключаюсь… точка %1$s</string>
+     <string name="conn_starting_plain">● Подключаюсь…</string>
+diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
+index 3de5924..186ee7a 100644
+--- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
++++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
+@@ -780,8 +780,22 @@ class WarpVpnService : VpnService() {
+     /** Сколько считать точку живой после удачной пробы. */
+     private val SENTRY_FRESH_MS = 30 * 60_000L
+ 
+-    /** Сколько помнить, что точка мертва; потом она снова «неизвестна» и идёт в свою очередь. */
+-    private val SENTRY_DEAD_MS = 60 * 60_000L
++    /**
++     * Карантин молчавшей точки (с 1.10.52.2): короткие окна вместо часа. Молчание — приговор
++     * неоднозначный (потеря пакетов или блокировка — не различить), поэтому живёт 15 с и снимается
++     * первым же ответом; явный отказ уровня соединения (ICMP «порт закрыт», рукопожатие есть, а
++     * данных нет, загрузка встала) — 45 с: точка точно отказала, но не навсегда.
++     */
++    private val SENTRY_TTL_MS = 15_000L
++    private val SENTRY_TTL_HARD_MS = 45_000L
++
++    /**
++     * Удары дозора (с 1.10.52.2): одна волна обрыва — один удар (пробы ближе [SENTRY_DEDUP_MS]
++     * не считаются дважды), а доказанно живой недавно ([SENTRY_PROVEN_OK_MS]) нужно четыре
++     * удара, а не два: короткая серия обрывов на работающей точке не должна её закопать.
++     */
++    private val SENTRY_DEDUP_MS = 1_800L
++    private val SENTRY_PROVEN_OK_MS = 180_000L
+ 
+     /** Итог обхода: проверять нечего / что-то узнали / одни ошибки сокета. */
+     private val SENTRY_IDLE = 0
+@@ -806,8 +820,16 @@ class WarpVpnService : VpnService() {
+     /** Позиция «второй» пробы: по кругу, чтобы со временем проверить всю очередь. */
+     private var sentryPos = 0
+ 
+-    /** Что дозор знает о точке: когда отвечала, сколько раз подряд не ответила и когда. */
+-    private data class SentryMark(val okAt: Long = 0L, val fails: Int = 0, val failAt: Long = 0L)
++    /**
++     * Что дозор знает о точке: когда отвечала, сколько раз подряд не ответила, когда и на сколько
++     * мертва ([ttlMs] — окно карантина: 15 с молчанию, 45 с явному отказу).
++     */
++    private data class SentryMark(
++        val okAt: Long = 0L,
++        val fails: Int = 0,
++        val failAt: Long = 0L,
++        val ttlMs: Long = SENTRY_TTL_MS,
++    )
+ 
+     /** Ключ — «вид сети|адрес:порт»: точка, живая на Wi-Fi, может молчать на мобильной. */
+     private val sentryMarks = java.util.concurrent.ConcurrentHashMap<String, SentryMark>()
+@@ -2555,7 +2577,8 @@ class WarpVpnService : VpnService() {
+      */
+     private fun markDataDead(endpoint: String) {
+         if (endpoint.isBlank()) return
+-        sentryMarkDead(endpoint)
++        // Рукопожатие есть, данных нет — явный отказ уровня соединения: окно 45 с.
++        sentryMarkDead(endpoint, SENTRY_TTL_HARD_MS)
+         runCatching { EndpointMemory.forget(this, memoryNetKind(), endpoint) }
+     }
+ 
+@@ -4497,8 +4520,9 @@ class WarpVpnService : VpnService() {
+      */
+     private fun switchAfterFreeze(why: String) {
+         val oldPoint = currentEndpointLine().orEmpty()
+-        // Точку, на которой встала загрузка, на этой сети пока обходим (как дважды молчавшую).
+-        if (oldPoint.isNotEmpty()) sentryMarkDead(oldPoint)
++        // Точку, на которой встала загрузка, на этой сети обходим на 45 с (с 1.10.52.2): загрузка
++        // встала явно — это отказ уровня соединения, а не молчание.
++        if (oldPoint.isNotEmpty()) sentryMarkDead(oldPoint, SENTRY_TTL_HARD_MS)
+         // И шум — в память сети (с 1.10.30): без шума одной заморозки хватает, чтобы следующий
+         // подъём пошёл с маской; маске — двух разных точек (см. NoiseBook.frozen).
+         noteRunningNoise(NoiseBook.FROZE, onlyPlain = false)
+@@ -4973,9 +4997,15 @@ class WarpVpnService : VpnService() {
+         val now = System.currentTimeMillis()
+         when (code) {
+             TunnelStatus.PROBE_OK -> sentryMarks[key] = SentryMark(okAt = now)
+-            TunnelStatus.PROBE_CLOSED -> sentryMarks[key] = SentryMark(okAt = before.okAt, fails = 2, failAt = now)
+-            TunnelStatus.PROBE_SILENT ->
++            // «Порт закрыт» — явный отказ: два удара и окно 45 с (с 1.10.52.2).
++            TunnelStatus.PROBE_CLOSED -> sentryMarks[key] = SentryMark(
++                okAt = before.okAt, fails = before.fails + 2, failAt = now, ttlMs = SENTRY_TTL_HARD_MS
++            )
++            // Молчание — один удар, но волна обрыва (пробы ближе 1.8 с) засчитывается один раз.
++            TunnelStatus.PROBE_SILENT -> {
++                if (before.failAt > 0 && now - before.failAt < SENTRY_DEDUP_MS) return
+                 sentryMarks[key] = SentryMark(okAt = before.okAt, fails = before.fails + 1, failAt = now)
++            }
+             else -> return
+         }
+         publishMarks()
+@@ -6456,7 +6486,8 @@ class WarpVpnService : VpnService() {
+             when {
+                 // «Порт закрыт» — прямой ответ сети: точка мертва, сколько ни жди. «Данные не
+                 // идут» — тоже: рукопожатие прошло, сеть до точки есть, а данных через неё нет.
+-                isClosedPort(reason) || (isDataDead(reason) && !isPlainNoise(reason)) -> sentryMarkDead(oldPoint)
++                // Оба — явный отказ уровня соединения: окно карантина 45 с (с 1.10.52.2).
++                isClosedPort(reason) || (isDataDead(reason) && !isPlainNoise(reason)) -> sentryMarkDead(oldPoint, SENTRY_TTL_HARD_MS)
+                 // Молчание — только кандидат в мёртвые (см. [cycleSilent]).
+                 isSilentPoint(reason) -> cycleSilent.add(oldPoint)
+             }
+@@ -7529,18 +7560,29 @@ class WarpVpnService : VpnService() {
+     private fun backupFor(settings: dev.warpscout.core.state.ServiceSettings, kind: String): String =
+         if (dev.warpscout.app.NetIdentity.isMobile(kind)) settings.backupMobile else settings.backup
+ 
+-    /** Точка не поднялась при переподключении: для перебора это то же, что две неудачные пробы. */
+-    private fun sentryMarkDead(endpoint: String) {
++    /**
++     * Точка не поднялась при переподключении: для перебора это то же, что две неудачные пробы
++     * (удар +2). Волна обрыва в [SENTRY_DEDUP_MS] засчитывается один раз; окно карантина —
++     * [ttlMs] (15 с молчанию, 45 с явному отказу).
++     */
++    private fun sentryMarkDead(endpoint: String, ttlMs: Long = SENTRY_TTL_MS) {
+         val key = "${memoryNetKind()}|$endpoint"
++        val now = System.currentTimeMillis()
+         val before = sentryMarks[key] ?: SentryMark()
+-        sentryMarks[key] = SentryMark(okAt = before.okAt, fails = 2, failAt = System.currentTimeMillis())
++        if (before.failAt > 0 && now - before.failAt < SENTRY_DEDUP_MS) return
++        sentryMarks[key] = SentryMark(okAt = before.okAt, fails = before.fails + 2, failAt = now, ttlMs = ttlMs)
+         publishMarks()
+     }
+ 
+-    /** Дозор дважды подряд не достучался до точки на этой сети, и было это недавно. */
++    /**
++     * Дозор недавно не достучался до точки на этой сети, и было это недавно. Ударов нужно два —
++     * но доказанно живой недавно ([SENTRY_PROVEN_OK_MS]) нужно четыре: короткая серия обрывов
++     * на работающей точке не должна её закопать. Мертва, пока не вышло окно [SentryMark.ttlMs].
++     */
+     private fun sentryDead(kind: String, endpoint: String, now: Long = System.currentTimeMillis()): Boolean {
+         val mark = sentryMarks["$kind|$endpoint"] ?: return false
+-        return mark.fails >= 2 && now - mark.failAt < SENTRY_DEAD_MS
++        val needed = if (mark.okAt > 0 && now - mark.okAt < SENTRY_PROVEN_OK_MS) 4 else 2
++        return mark.fails >= needed && now - mark.failAt < mark.ttlMs
+     }
+ 
+     // ------------------------------------------------------------ дозор
+@@ -7665,10 +7707,16 @@ class WarpVpnService : VpnService() {
+                     notes += "$line ✓" + (rtt?.let { " ${it.toLong()} мс" } ?: "")
+                 }
+                 Verdict.UDP_CLOSED -> {
+-                    // ICMP «порт закрыт» — ответ сети, а не потеря пакета: мертва сразу.
++                    // ICMP «порт закрыт» — ответ сети, а не потеря пакета: явный отказ уровня
++                    // соединения, окно 45 с (с 1.10.52.2); волна обрыва — один раз.
+                     learned = true
+-                    sentryMarks[key] = SentryMark(okAt = before.okAt, fails = 2, failAt = now)
+-                    notes += "$line ✗ порт закрыт — в конец перебора"
++                    val deduped = before.failAt > 0 && now - before.failAt < SENTRY_DEDUP_MS
++                    val fails = if (deduped) before.fails else before.fails + 2
++                    val failAt = if (deduped) before.failAt else now
++                    if (!deduped) {
++                        sentryMarks[key] = SentryMark(okAt = before.okAt, fails = fails, failAt = failAt, ttlMs = SENTRY_TTL_HARD_MS)
++                    }
++                    notes += "$line ✗ порт закрыт" + if (fails >= 2) " — в конец перебора" else ""
+                 }
+                 Verdict.UDP_SILENT -> {
+                     if (networkBlocks) {
+@@ -7676,9 +7724,20 @@ class WarpVpnService : VpnService() {
+                         notes += "$line ✗ молчит"
+                     } else {
+                         learned = true
+-                        val fails = before.fails + 1
+-                        sentryMarks[key] = SentryMark(okAt = before.okAt, fails = fails, failAt = now)
+-                        notes += "$line ✗ молчит" + if (fails >= 2) " ($fails-й раз — в конец перебора)" else ""
++                        // Одна волна обрыва — один удар (дедуп 1.8 с); мертва при двух, но
++                        // недавно доказанно живая — при четырёх (с 1.10.52.2).
++                        val deduped = before.failAt > 0 && now - before.failAt < SENTRY_DEDUP_MS
++                        val fails = if (deduped) before.fails else before.fails + 1
++                        val failAt = if (deduped) before.failAt else now
++                        if (!deduped) {
++                            sentryMarks[key] = SentryMark(okAt = before.okAt, fails = fails, failAt = failAt)
++                        }
++                        val needed = if (before.okAt > 0 && now - before.okAt < SENTRY_PROVEN_OK_MS) 4 else 2
++                        notes += "$line ✗ молчит" + when {
++                            fails >= needed && !deduped -> " ($fails-й раз — в конец перебора)"
++                            deduped && fails >= needed -> " (повтор волны)"
++                            else -> " ($fails-й раз из $needed)"
++                        }
+                     }
+                 }
+                 else -> notes += "$line ? не проверена (${verdict.name.lowercase()})"
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
+index 4ded84f..705d8e2 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
+@@ -273,6 +273,46 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+         return ResourceResult(check = rc, ok = false, elapsedMs = System.currentTimeMillis() - started, errorClass = lastError)
+     }
+ 
++    /**
++     * Range-канарейка (с 1.10.52.2): GET с `Range: bytes=0-28671` к [url]. Честный сервер отдаёт
++     * 206 с куском тела; заглушка/прокси без Range отвечает 200 всем телом — потолок чтения в
++     * 64 КБ это покажет: тело больше куска, значит, диапазон не учли. Решение — [judgeRange].
++     */
++    fun rangeCanary(url: String, timeoutMs: Int = 8000): ResourceResult {
++        val started = System.currentTimeMillis()
++        val check = ResourceCheck(
++            name = "Range-канарейка",
++            url = url,
++            expectStatus = 206..206,
++            timeoutMs = timeoutMs,
++            hint = "Range: bytes=0-$RANGE_LAST_BYTE"
++        )
++        return try {
++            val resp = http.get(
++                url,
++                headers = mapOf("Range" to "bytes=0-$RANGE_LAST_BYTE"),
++                maxBytes = 64 * 1024
++            )
++            val v = judgeRange(resp.status, resp.headers["content-range"], resp.bytes)
++            ResourceResult(
++                check = check,
++                ok = v.ok,
++                status = resp.status,
++                elapsedMs = System.currentTimeMillis() - started,
++                errorClass = v.errorClass,
++                bytes = resp.bytes,
++                detail = v.detail
++            )
++        } catch (e: Exception) {
++            ResourceResult(
++                check = check,
++                ok = false,
++                elapsedMs = System.currentTimeMillis() - started,
++                errorClass = classify(e)
++            )
++        }
++    }
++
+     private fun classify(e: Throwable): String = when {
+         e is UnknownHostException -> "dns_fail"
+         e is SocketTimeoutException -> "timeout"
+@@ -308,6 +348,22 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+             return Judgement(true, null, "")
+         }
+ 
++        /** Последний байт Range-запроса (включительно): 28 КБ − 1. */
++        const val RANGE_LAST_BYTE = 28671
++
++        /**
++         * Range-канарейка (с 1.10.52.2): GET с заголовком `Range: bytes=0-28671`. Честный сервер
++         * отдаёт 206 с куском тела и Content-Range; заглушка/прокси без Range отвечает 200 всем
++         * телом (или подменяет его вовсе) — это и ловим. Решение чистое, без сети.
++         */
++        fun judgeRange(status: Int, contentRange: String?, bytes: Int): Judgement = when {
++            status == 206 && contentRange != null && contentRange.startsWith("bytes 0-") &&
++                bytes in 1..(RANGE_LAST_BYTE + 1) -> Judgement(true, null, "")
++            status == 206 -> Judgement(false, "range_malformed", "206 без ожидаемого Content-Range")
++            status == 200 -> Judgement(false, "range_ignored", "200 вместо 206 — диапазон не учтён")
++            else -> Judgement(false, "http_$status", "")
++        }
++
+         /** Итог проверки словами — для списка «Доступность» и журнала. */
+         fun describe(r: ResourceResult): String {
+             if (r.ok) {
+@@ -326,6 +382,8 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+                 e == "tls_fail" -> "защищённое соединение оборвано — похоже на блокировку"
+                 e == "io_error" -> "соединение оборвалось"
+                 e == "content_mismatch" -> "ответил не тот сервер (заглушка?)"
++                e == "range_ignored" -> "диапазон не учтён — похоже на заглушку или прокси без Range"
++                e == "range_malformed" -> "ответ на Range подменён (нет ожидаемого Content-Range)"
+                 e == "tunnel_not_started" -> "туннель для проверки не поднялся"
+                 e == "no_target" -> "не задан адрес проверки"
+                 e == "http_403" -> "сервер отказал (403)"
+diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+index fc9d78d..fd2417e 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+@@ -396,6 +396,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         section("прямая регистрация WARP, данные пула и вердикт белых списков (1.10.52.1)") {
+             stage521Checks()
+         }
++        section("канарейка Range, кеш подбора по сетям (1.10.52.2)") {
++            stage522Checks()
++        }
+         section("браузер — только к нужным сайтам, поддомены второго выхода (1.10.35)") {
+             appServicesChecks()
+             tunnelRoutesChecks()
+@@ -3042,6 +3045,57 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         )
+     }
+ 
++    /** Этап 1.10.52.2: Range-канарейка и порядок строк кеша подбора по сетям. Всё чистое, без сети. */
++    private fun stage522Checks() {
++        // Канарейка: честный сервер — 206 с куском и Content-Range; заглушка — 200 или кривой 206.
++        val ok206 = dev.warpscout.core.net.ResourceProber.judgeRange(206, "bytes 0-28671/114688", 28672)
++        check("52.2: range — 206 с куском годится", ok206.ok && ok206.errorClass == null)
++        val short = dev.warpscout.core.net.ResourceProber.judgeRange(206, "bytes 0-999/114688", 1000)
++        check("52.2: range — кривой Content-Range = подмена", !short.ok && short.errorClass == "range_malformed")
++        val ignored = dev.warpscout.core.net.ResourceProber.judgeRange(200, null, 65536)
++        check("52.2: range — 200 вместо 206 = диапазон не учтён", !ignored.ok && ignored.errorClass == "range_ignored")
++        val overrun = dev.warpscout.core.net.ResourceProber.judgeRange(206, "bytes 0-28671/114688", 60000)
++        check("52.2: range — тело больше куска = подмена", !overrun.ok && overrun.errorClass == "range_malformed")
++        val rangeWords = dev.warpscout.core.net.ResourceProber.describe(
++            dev.warpscout.core.model.ResourceResult(
++                check = dev.warpscout.core.model.ResourceCheck(name = "t", url = "http://x"),
++                ok = false,
++                errorClass = "range_ignored"
++            )
++        )
++        check("52.2: range — ошибка объясняется словами", rangeWords.contains("диапазон не учтён"), rangeWords)
++
++        // Кеш по сетям: своя сеть впереди чужого оператора, вид без уточнения — вторая ступень.
++        fun row(net: String, host: String, savedAt: Long, score: Long) =
++            dev.warpscout.core.tune.CacheRow("mobile", net, host, 500, "AWG", "", savedAt, score)
++        val foreign = row("мобильная·25002", "2.2.2.2", 900, 90_000_000)
++        val exact = row("мобильная·25001", "1.1.1.1", 100, 1_000_000)
++        val detailLost = row("мобильная", "3.3.3.3", 500, 50_000_000)
++        val ordered = dev.warpscout.core.tune.CacheTiers.order(
++            listOf(foreign, detailLost, exact), "мобильная·25001"
++        )
++        check("52.2: кеш — своя сеть впереди чужого оператора", ordered.first() == exact, ordered.toString())
++        check("52.2: кеш — вид без уточнения — вторая ступень", ordered[1] == detailLost, ordered.toString())
++        check("52.2: кеш — чужой оператор в конце", ordered.last() == foreign, ordered.toString())
++
++        // Дрейф 3 кбит/с: равные строки не перетасовываются — свежая вперёд, хотя чуть медленнее.
++        val slow = row("мобильная·25001", "4.4.4.4", 100, 50_000_000)
++        val freshLower = row("мобильная·25001", "5.5.5.5", 200, 49_998_000)
++        val drifted = dev.warpscout.core.tune.CacheTiers.order(listOf(slow, freshLower), "мобильная·25001")
++        check("52.2: кеш — дрейф: равные идут по свежести", drifted.first() == freshLower, drifted.toString())
++
++        // Заметно быстрая строка вперёд свежей, хотя та новее.
++        val olderFast = row("мобильная·25001", "6.6.6.6", 100, 80_000_000)
++        val newerSlow = row("мобильная·25001", "7.7.7.7", 200, 10_000_000)
++        val byScore = dev.warpscout.core.tune.CacheTiers.order(listOf(newerSlow, olderFast), "мобильная·25001")
++        check("52.2: кеш — заметно быстрая строка впереди свежей", byScore.first() == olderFast, byScore.toString())
++
++        // Строки без сети (старый формат, ручное подключение) — общая ступень, как раньше.
++        val legacy = row("", "8.8.8.8", 300, 70_000_000)
++        val withLegacy = dev.warpscout.core.tune.CacheTiers.order(listOf(legacy, exact), "мобильная·25001")
++        check("52.2: кеш — строка без сети позади своей", withLegacy.last() == legacy, withLegacy.toString())
++    }
++
+     private fun endpointPool() {
+         val a = EndpointPool.build(EndpointSpec(seed = 1))
+         val b = EndpointPool.build(EndpointSpec(seed = 1))
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/CacheTiers.kt b/core/src/main/kotlin/dev/warpscout/core/tune/CacheTiers.kt
+new file mode 100644
+index 0000000..eff0fbc
+--- /dev/null
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/CacheTiers.kt
+@@ -0,0 +1,88 @@
++package dev.warpscout.core.tune
++
++/**
++ * Строка многострочного кеша подбора (с 1.10.52.2).
++ *
++ * Раньше кеш был одна запись «последняя удачная точка» с грубым ключом «wifi/mobile»: приехав
++ * на другую сеть того же вида, человек получал чужую точку и только потом — полный скан. Теперь
++ * строк хранится до трёх, у каждой свой ключ сети ([net]) и оценка ([score]) — можно выбрать
++ * лучшую строку своей сети, а при её отсутствии — сети того же оператора.
++ */
++data class CacheRow(
++    /** Вид сети: wifi / mobile / ethernet — как в [dev.warpscout.app.TuningCache.transportOf]. */
++    val transport: String,
++    /** Ключ сети («мобильная·25001», «Wi-Fi·192.168.1.1»); пусто — строка старого формата. */
++    val net: String,
++    val host: String,
++    val port: Int,
++    val junk: String,
++    /** Последняя определённая площадка точки; пусто — не записывали. */
++    val site: String,
++    val savedAt: Long,
++    /**
++     * Оценка строки: бит/с пропускной способности минус 40 × время рукопожатия (мс) —
++     * чем быстрее качалось и чем быстрее поднимался туннель, тем выше строка. 0 — не меряли.
++     */
++    val score: Long,
++)
++
++/**
++ * Порядок строк кеша при выборе быстрого старта (с 1.10.52.2).
++ *
++ * Три ступени: своя сеть → тот же оператор/шлюз (для мобильной это и есть «свой ASN»:
++ * MCC+MNC оператора — его система отдаёт без разрешений) → любая строка этого вида сети
++ * (как работало раньше). Внутри ступени сначала идут строки с оценкой в пределах
++ * [SCORE_DRIFT] от лучшей — их считаем равными и не перетасовываем без нужды,
++ * более отстающие — по убыванию оценки.
++ */
++object CacheTiers {
++
++    /**
++     * Дрейф оценки: разница меньше этой величины (в бит/с, то есть 3 кбит/с) не меняет порядок —
++     * равные строки идут по свежести. Иначе погрешность замера перетасовывала бы очередь.
++     */
++    const val SCORE_DRIFT = 3_000L
++
++    /** Оператор/шлюз из ключа сети: «мобильная·25001» → «25001», «Wi-Fi» → «». */
++    fun ispKey(net: String): String = if (net.contains('·')) net.substringAfter('·') else ""
++
++    /** Вид из ключа сети: «мобильная·25001» → «мобильная», «Wi-Fi» → «Wi-Fi». */
++    fun kindOf(net: String): String = if (net.contains('·')) net.substringBefore('·') else net
++
++    /**
++     * Ступени для строки: 0 — своя сеть (тот же вид и то же уточнение), 1 — тот же вид, но
++     * уточнение известно только у одной стороны (оператор/шлюз узнали не всегда — ключ вида
++     * «мобильная» и «мобильная·25001» об одной сети), 2 — прочие (работало раньше).
++     */
++    fun tier(rowNet: String, net: String): Int = when {
++        net.isEmpty() -> 2
++        rowNet == net -> 0
++        else -> {
++            val kindA = kindOf(net)
++            val kindB = kindOf(rowNet)
++            val ia = ispKey(net)
++            val ib = ispKey(rowNet)
++            val sameDetail = ia == ib || ia.isEmpty() || ib.isEmpty()
++            if (kindA == kindB && kindA.isNotEmpty() && sameDetail) 1 else 2
++        }
++    }
++
++    /** Строки в порядке приоритета быстрого старта (для [net]; при пустом [net] — все ступени 2). */
++    fun order(rows: List<CacheRow>, net: String): List<CacheRow> {
++        if (rows.isEmpty()) return rows
++        val byTier = rows.groupBy { tier(it.net, net) }
++        val out = ArrayList<CacheRow>(rows.size)
++        for (t in 0..2) byTier[t]?.let { group -> out += withinTier(group) }
++        return out
++    }
++
++    /** Порядок внутри одной ступени: равные (в пределах дрейфа от лучшей) — по свежести, дальше — по оценке. */
++    private fun withinTier(rows: List<CacheRow>): List<CacheRow> {
++        if (rows.size <= 1) return rows
++        val best = rows.maxOf { it.score }
++        val near = rows.filter { best - it.score <= SCORE_DRIFT }.sortedByDescending { it.savedAt }
++        val far = rows.filter { best - it.score > SCORE_DRIFT }
++            .sortedWith(compareByDescending<CacheRow> { it.score }.thenByDescending { it.savedAt })
++        return near + far
++    }
++}
