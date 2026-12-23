@@ -506,7 +506,7 @@ index 0000000..2f64591
 +        WgConf.toWarpConfig(name, text)?.let { encode(it) }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
-index 64129be..9ab9c30 100644
+index 64129be..4d6d33a 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
 @@ -206,7 +206,7 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
@@ -532,7 +532,7 @@ index 64129be..9ab9c30 100644
                  ok = false,
                  elapsedMs = System.currentTimeMillis() - started,
 -                errorClass = classify(e)
-+                errorClass = classify(e, rc.url)
++                errorClass = classify(e, check.url)
              )
          }
      }
@@ -623,7 +623,7 @@ index 64129be..9ab9c30 100644
                  e == "range_malformed" -> "ответ на Range подменён или обрезан"
                  e == "tunnel_not_started" -> "туннель для проверки не поднялся"
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index fd2417e..9406d04 100644
+index fd2417e..46817e7 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -41,6 +41,7 @@ import dev.warpscout.core.net.ExitCheck
@@ -742,7 +742,7 @@ index fd2417e..9406d04 100644
 +            enableIpv6Address = false
 +        )
 +        val link = dev.warpscout.core.config.WarpUri.encode(cfg)
-+        check("52.3: warp:// начинается с префикса", link != null && link.startsWith("warp://v1/"), link)
++        check("52.3: warp:// начинается с префикса", link != null && link.startsWith("warp://v1/"), link ?: "null")
 +        val back = link?.let { dev.warpscout.core.config.WarpUri.decode(it) }
 +        check("52.3: warp:// разбирается обратно", back != null)
 +        if (back != null && link != null) {
