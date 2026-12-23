@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 71c46637..eae07b11 100644
+index 71c4663..eae07b1 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -16,8 +16,8 @@ android {
@@ -13,8 +13,42 @@ index 71c46637..eae07b11 100644
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index c273274..fbbe56c 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -12092,7 +12092,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         // Строгий запрет (с 1.10.52.0): отдельный тумблер рядом со списком узлов. Состояние видно
+         // в подписи: включён — точка с неизвестной площадкой не используется; выключен — такая
+         // точка допускается с предупреждением (может оказаться DME). Точно известный исключённый
+-        // узел не используется в обоих режимах. Переключается сразу, без «Готово».
++        // узел не используется в обоих режимах. Переключается сразу, без «Применить».
++        // Кнопки внизу — ровно две, в ряд (просьба с проверки 52.1): «Отмена» слева, «Применить»
++        // справа; выбор чекбоксов сохраняется только по «Применить». «Ввести вручную» осталось
++        // кнопкой на экране настроек под полем — отдельной кнопкой в диалоге его дублировать не нужно.
+         val pad = (16 * resources.displayMetrics.density).toInt()
+         val strictBox = android.widget.FrameLayout(this).apply { setPadding(pad, 0, pad, pad / 2) }
+         val strictSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+@@ -12122,16 +12125,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                 if (which in checked.indices) checked[which] = isChecked
+             }
+-            .setPositiveButton(R.string.excluded_sites_done) { _, _ ->
++            .setPositiveButton(R.string.excluded_sites_apply) { _, _ ->
+                 val chosen = ArrayList<String>()
+                 for (i in options.indices) {
+                     if (checked[i]) chosen.add(options[i].code)
+                 }
+                 saveExcludedSites(chosen)
+             }
+-            .setNeutralButton(R.string.excluded_sites_custom) { _, _ ->
+-                openExcludedSitesManualDialog()
+-            }
+             .setNegativeButton(R.string.excluded_sites_cancel, null)
+             .show()
+     }
 diff --git a/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt b/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
-index cbe59578..31c4eb0e 100644
+index cbe5957..31c4eb0 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
 @@ -279,6 +279,22 @@ object NetworkDiagnostics {
@@ -40,8 +74,32 @@ index cbe59578..31c4eb0e 100644
          lines += "Это эвристика, не доказательство фильтрации. Молчание UDP-пробы не доказывает блокировку; итог сверяйте с реальным WG-подбором."
          return lines
      }
+diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
+index 2f46911..203f92c 100644
+--- a/app/src/main/res/values-en/strings.xml
++++ b/app/src/main/res/values-en/strings.xml
+@@ -1353,6 +1353,7 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
+     <string name="excluded_sites_manual_hint">Comma- or space-separated, e.g. RU, DME, LED, HEL</string>
+     <string name="excluded_sites_done">Done</string>
+     <string name="excluded_sites_cancel">Cancel</string>
++    <string name="excluded_sites_apply">Apply</string>
+     <string name="scan_only_excluded">Could not connect without excluded nodes. Found, but excluded: %1$s</string>
+     <string name="report_only_excluded">Nothing found without excluded nodes. Working endpoints were found, but excluded: %1$s</string>
+     <string name="excluded_only_dialog_title">Only excluded nodes found</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index fead4ed..04708e2 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1401,6 +1401,7 @@ TELEGRAM
+     <string name="excluded_sites_manual_hint">Через запятую или пробел: например RU, DME, LED, HEL</string>
+     <string name="excluded_sites_done">Готово</string>
+     <string name="excluded_sites_cancel">Отмена</string>
++    <string name="excluded_sites_apply">Применить</string>
+     <string name="scan_only_excluded">Не удалось подключиться без исключённых узлов. Найдены, но исключены: %1$s</string>
+     <string name="report_only_excluded">Без исключённых узлов ничего не нашлось. Найдены рабочие точки, но они исключены: %1$s</string>
+     <string name="excluded_only_dialog_title">Найдены только исключённые узлы</string>
 diff --git a/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt b/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt
-index ca6b3d7f..7ad0bb7f 100644
+index ca6b3d7..7ad0bb7 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt
 @@ -1,7 +1,9 @@
@@ -255,7 +313,7 @@ index ca6b3d7f..7ad0bb7f 100644
              val parts = value.split('.')
              if (parts.size != 4) return false
 diff --git a/core/src/main/kotlin/dev/warpscout/core/model/Model.kt b/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
-index 1eee0b0c..94a743b5 100644
+index 1eee0b0..94a743b 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/model/Model.kt
 @@ -253,7 +253,11 @@ data class WarpAccount(
@@ -272,7 +330,7 @@ index 1eee0b0c..94a743b5 100644
  
  /** Готовая конфигурация, которую можно положить в Amnezia. */
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/EndpointPool.kt b/core/src/main/kotlin/dev/warpscout/core/net/EndpointPool.kt
-index 87bc7ce0..0696ac4a 100644
+index 87bc7ce..0696ac4 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/net/EndpointPool.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/EndpointPool.kt
 @@ -15,7 +15,7 @@ object WarpDefaults {
@@ -307,7 +365,7 @@ index 87bc7ce0..0696ac4a 100644
  
      /**
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
-index 3b258731..4ded84f2 100644
+index 3b25873..4ded84f 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
 @@ -70,6 +70,51 @@ class HttpClient(
@@ -363,7 +421,7 @@ index 3b258731..4ded84f2 100644
  
  /** Простой DNS-over-HTTPS клиент (JSON API Cloudflare/Google). */
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index 57fc0187..fc9d78da 100644
+index 57fc018..fc9d78d 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -393,6 +393,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
@@ -448,7 +506,7 @@ index 57fc0187..fc9d78da 100644
          val a = EndpointPool.build(EndpointSpec(seed = 1))
          val b = EndpointPool.build(EndpointSpec(seed = 1))
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
-index a05ca147..20080e8d 100644
+index a05ca14..20080e8 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 @@ -649,7 +649,13 @@ class AutoTuner(
@@ -485,7 +543,7 @@ index a05ca147..20080e8d 100644
      if (whitelistMode) {
          notes += "TLS-проверка MASQUE подтверждает только доступность TCP; реальный WG-handshake через TCP не подтверждён"
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/WhitelistDetector.kt b/core/src/main/kotlin/dev/warpscout/core/tune/WhitelistDetector.kt
-index 69e13602..deee8237 100644
+index 69e1360..deee823 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tune/WhitelistDetector.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tune/WhitelistDetector.kt
 @@ -209,6 +209,27 @@ object WhitelistDetector {
