@@ -59,7 +59,7 @@ index fbbe56c..ca9851e 100644
                  .show()
          }.onFailure { t -> TunnelDebug.error("окно про ограничение батареи не открылось: " + SafeMode.describe(t)) }
 diff --git a/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt b/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
-index 31c4eb0..6f356df 100644
+index 31c4eb0..9108aed 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/NetworkDiagnostics.kt
 @@ -244,9 +244,31 @@ object NetworkDiagnostics {
@@ -81,7 +81,7 @@ index 31c4eb0..6f356df 100644
 +            r.errorClass == "range_ignored" ->
 +                "• 200 вместо 206 — диапазон не учтён: так отвечает заглушка/прокси без Range (или сервер без его поддержки)"
 +            r.errorClass == "range_malformed" ->
-+                "• 206 без ожидаемого Content-Range — тело подменено"
++                "• 206 с кривым или неполным Content-Range — ответ подменён или обрезан по дороге"
 +            else -> "• ${ResourceProber.describe(r)}"
 +        }
 +        return listOf(
@@ -625,7 +625,7 @@ index 3de5924..186ee7a 100644
                  }
                  else -> notes += "$line ? не проверена (${verdict.name.lowercase()})"
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
-index 4ded84f..705d8e2 100644
+index 4ded84f..64129be 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
 @@ -273,6 +273,46 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
@@ -675,7 +675,7 @@ index 4ded84f..705d8e2 100644
      private fun classify(e: Throwable): String = when {
          e is UnknownHostException -> "dns_fail"
          e is SocketTimeoutException -> "timeout"
-@@ -308,6 +348,22 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+@@ -308,6 +348,35 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
              return Judgement(true, null, "")
          }
  
@@ -684,26 +684,39 @@ index 4ded84f..705d8e2 100644
 +
 +        /**
 +         * Range-канарейка (с 1.10.52.2): GET с заголовком `Range: bytes=0-28671`. Честный сервер
-+         * отдаёт 206 с куском тела и Content-Range; заглушка/прокси без Range отвечает 200 всем
-+         * телом (или подменяет его вовсе) — это и ловим. Решение чистое, без сети.
++         * отдаёт 206 с ровно запрошенным куском и Content-Range; заглушка/прокси без Range отвечает
++         * 200 всем телом, а посредник-обрезальщик — 206 с куском короче запрошенного. Решение
++         * чистое, без сети.
 +         */
-+        fun judgeRange(status: Int, contentRange: String?, bytes: Int): Judgement = when {
-+            status == 206 && contentRange != null && contentRange.startsWith("bytes 0-") &&
-+                bytes in 1..(RANGE_LAST_BYTE + 1) -> Judgement(true, null, "")
-+            status == 206 -> Judgement(false, "range_malformed", "206 без ожидаемого Content-Range")
-+            status == 200 -> Judgement(false, "range_ignored", "200 вместо 206 — диапазон не учтён")
-+            else -> Judgement(false, "http_$status", "")
++        fun judgeRange(status: Int, contentRange: String?, bytes: Int): Judgement {
++            if (status == 200) return Judgement(false, "range_ignored", "200 вместо 206 — диапазон не учтён")
++            if (status != 206) return Judgement(false, "http_$status", "")
++            val m = Regex("""^bytes (\d+)-(\d+)/(\d+)$""").find(contentRange ?: "")
++                ?: return Judgement(false, "range_malformed", "206 без ожидаемого Content-Range")
++            val start = m.groupValues[1].toIntOrNull() ?: return Judgement(false, "range_malformed", "206 с кривым Content-Range")
++            val end = m.groupValues[2].toIntOrNull() ?: return Judgement(false, "range_malformed", "206 с кривым Content-Range")
++            val total = m.groupValues[3].toIntOrNull() ?: return Judgement(false, "range_malformed", "206 с кривым Content-Range")
++            return when {
++                start != 0 || end >= total -> Judgement(false, "range_malformed", "206 с кривым Content-Range")
++                // Запрошен кусок 0-28671, файл больше, а отдали меньше — ответ обрезали по дороге.
++                end < minOf(RANGE_LAST_BYTE, total - 1) ->
++                    Judgement(false, "range_malformed", "ответ обрезан: ${end + 1} байт из $total")
++                bytes !in 1..(RANGE_LAST_BYTE + 1) ->
++                    Judgement(false, "range_malformed", "тело больше диапазона: $bytes байт")
++                bytes != end + 1 -> Judgement(false, "range_malformed", "тело не совпадает с Content-Range")
++                else -> Judgement(true, null, "")
++            }
 +        }
 +
          /** Итог проверки словами — для списка «Доступность» и журнала. */
          fun describe(r: ResourceResult): String {
              if (r.ok) {
-@@ -326,6 +382,8 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+@@ -326,6 +395,8 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
                  e == "tls_fail" -> "защищённое соединение оборвано — похоже на блокировку"
                  e == "io_error" -> "соединение оборвалось"
                  e == "content_mismatch" -> "ответил не тот сервер (заглушка?)"
 +                e == "range_ignored" -> "диапазон не учтён — похоже на заглушку или прокси без Range"
-+                e == "range_malformed" -> "ответ на Range подменён (нет ожидаемого Content-Range)"
++                e == "range_malformed" -> "ответ на Range подменён или обрезан"
                  e == "tunnel_not_started" -> "туннель для проверки не поднялся"
                  e == "no_target" -> "не задан адрес проверки"
                  e == "http_403" -> "сервер отказал (403)"
