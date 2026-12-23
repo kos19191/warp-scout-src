@@ -1,0 +1,798 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index f1e20b7..f951a95 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,8 +16,8 @@ android {
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 278
+-        versionName = "1.10.52.2"
++        versionCode = 279
++        versionName = "1.10.52.3"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+@@ -147,4 +147,7 @@ dependencies {
+     implementation("com.google.android.material:material:1.12.0")
+     implementation("androidx.constraintlayout:constraintlayout:2.2.0")
+     implementation("androidx.work:work-runtime-ktx:2.10.0")
++    // Кодирование QR для ссылки warp:// (с 1.10.52.3): только encoder, ~150 КБ в APK после R8.
++    // Лицензия Apache-2.0 — совместима с MIT проекта.
++    implementation("com.google.zxing:core:3.5.3")
+ }
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 0ebbc02..2691e01 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -39,6 +39,9 @@
+          сервис туннеля ночью, и утром он «выключен» (beta4-10.25). Это не разрешение на данные,
+          а экран системных настроек, который открывается по нажатию. -->
+     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
++    <!-- Будильник отложенных повторов туннеля: без него (Android 12+) повтор в Doze может
++         задержаться на десятки минут — журнал 22.12: обещано «через 5 мин», состоялось через 43. -->
++    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+     <!-- Разрешения «Установка приложений» (REQUEST_INSTALL_PACKAGES) с 1.10.32 нет: с ним
+          1.10.31 «Защита приложений» Samsung назвала вредоносной — приложение, которое само
+          скачивает и ставит APK, для антивируса выглядит как «загрузчик». Обновление теперь
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index ca9851e..24134df 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -4809,6 +4809,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             toast(getString(R.string.copied_ok))
+         }
+ 
++        binding.btnWarpQr.setOnClickListener {
++            val cfg = exportConfig() ?: return@setOnClickListener noConfig()
++            val link = dev.warpscout.core.config.WarpUri.encode(cfg)
++            if (link == null) {
++                toast(getString(R.string.err_no_config))
++                return@setOnClickListener
++            }
++            showWarpQrDialog(link)
++        }
++
+         binding.btnSave.setOnClickListener {
+             val cfg = exportConfig() ?: return@setOnClickListener noConfig()
+             val name = ConfigComposer.fileName(cfg, prefs)
+@@ -5193,6 +5203,66 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         binding.root.findViewWithTag<View>("configBox")?.visibility = if (text.isNotBlank()) View.VISIBLE else View.GONE
+     }
+ 
++    /**
++     * QR-код ссылки warp:// (с 1.10.52.3): весь конфиг одной картинкой — снять камерой с другого
++     * телефона или показать текстом. Ссылка собирается локально и никуда не уходит: показ и
++     * шаринг — только по нажатию.
++     */
++    private fun showWarpQrDialog(link: String) {
++        val density = resources.displayMetrics.density
++        val qr = WarpQr.bitmap(link, (300 * density).toInt())
++        if (qr == null) {
++            toast(getString(R.string.err_no_config))
++            return
++        }
++        val box = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            val pad = (16 * density).toInt()
++            setPadding(pad, 0, pad, 0)
++            addView(
++                android.widget.ImageView(this@MainActivity).apply {
++                    setImageBitmap(qr)
++                    adjustViewBounds = true
++                    layoutParams = LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.WRAP_CONTENT,
++                        LinearLayout.LayoutParams.WRAP_CONTENT,
++                    ).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL }
++                },
++            )
++            addView(
++                TextView(this@MainActivity).apply {
++                    text = link
++                    textSize = 11f
++                    gravity = android.view.Gravity.CENTER
++                    setMaxLines(4)
++                    ellipsize = android.text.TextUtils.TruncateAt.END
++                    // Ссылку можно выделить вручную, если камера не читает QR.
++                    setTextIsSelectable(true)
++                    layoutParams = LinearLayout.LayoutParams(
++                        LinearLayout.LayoutParams.MATCH_PARENT,
++                        LinearLayout.LayoutParams.WRAP_CONTENT,
++                    ).apply { topMargin = (8 * density).toInt() }
++                },
++            )
++        }
++        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle("Ссылка warp://")
++            .setView(box)
++            .setPositiveButton(getString(R.string.btn_copy)) { _, _ ->
++                ConfigFiles.copyToClipboard(this, link)
++                toast(getString(R.string.copied_ok))
++            }
++            .setNeutralButton(getString(R.string.share_title)) { _, _ ->
++                val send = Intent(Intent.ACTION_SEND).apply {
++                    type = "text/plain"
++                    putExtra(Intent.EXTRA_TEXT, link)
++                }
++                runCatching { startActivity(Intent.createChooser(send, getString(R.string.share_title))) }
++                    .onFailure { toast(getString(R.string.share_failed)) }
++            }
++            .show()
++    }
++
+     /**
+      * Конфиг, которым поднимали туннель в прошлый раз (тот самый текст, что работает у плитки).
+      * Нужен, чтобы «Отключить → Подключить» не требовало нового подбора: подключаемся ровно тем,
+diff --git a/app/src/main/kotlin/dev/warpscout/app/WarpQr.kt b/app/src/main/kotlin/dev/warpscout/app/WarpQr.kt
+new file mode 100644
+index 0000000..c13fdef
+--- /dev/null
++++ b/app/src/main/kotlin/dev/warpscout/app/WarpQr.kt
+@@ -0,0 +1,28 @@
++package dev.warpscout.app
++
++import android.graphics.Bitmap
++import com.google.zxing.BarcodeFormat
++import com.google.zxing.qrcode.QRCodeWriter
++
++/**
++ * QR-код для ссылки `warp://` (с 1.10.52.3). zxing (Apache-2.0) взят только под кодирование:
++ * картинка собирается из BitMatrix вручную, без view-кода библиотеки.
++ */
++object WarpQr {
++
++    /** Текст → QR-картинка квадрата [sizePx] пикселей; null — кодировать не удалось. */
++    fun bitmap(text: String, sizePx: Int): Bitmap? = runCatching {
++        require(sizePx >= 64) { "слишком мелкий QR: $sizePx" }
++        val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, sizePx, sizePx)
++        val w = matrix.width
++        val h = matrix.height
++        val pixels = IntArray(w * h)
++        for (y in 0 until h) {
++            val row = y * w
++            for (x in 0 until w) {
++                pixels[row + x] = if (matrix.get(x, y)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
++            }
++        }
++        Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
++    }.getOrNull()
++}
+diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
+index ebf8084..1822411 100644
+--- a/app/src/main/res/layout/activity_main.xml
++++ b/app/src/main/res/layout/activity_main.xml
+@@ -2435,6 +2435,15 @@
+                             android:text="@string/tgt_routes" />
+                     </com.google.android.material.button.MaterialButtonToggleGroup>
+ 
++                    <com.google.android.material.button.MaterialButton
++                        android:id="@+id/btnWarpQr"
++                        style="?attr/materialButtonOutlinedStyle"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="4dp"
++                        android:textSize="11sp"
++                        android:text="QR-код warp:// — весь конфиг одной картинкой" />
++
+                     <TextView
+                         android:id="@+id/textTargetNote"
+                         android:layout_width="match_parent"
+diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
+index b976ed5..d737d5c 100644
+--- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
++++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
+@@ -854,6 +854,10 @@ class WarpVpnService : VpnService() {
+             handleWifiDiagnostic(startId)
+             return START_NOT_STICKY
+         }
++        if (intent?.action == ACTION_SLOW_RETRY) {
++            handleSlowRetry(intent)
++            return START_NOT_STICKY
++        }
+         if (intent?.action == ACTION_SPEED) {
+             handleSpeedRequest(startId)
+             return START_NOT_STICKY
+@@ -7312,14 +7316,19 @@ class WarpVpnService : VpnService() {
+     }
+ 
+     /**
+-     * Пауза перед медленным повтором: сначала коротко — обрыв часто длится секунды (лифт,
+-     * переключение соты, роутер перезагрузился), потом реже, чтобы не тратить батарею на сеть, где
+-     * WARP не проходит. 12 попыток — около 50 минут, как и прежний «час».
++     * Пауза перед медленным повтором (с 1.10.52.3): сначала быстрые 2→4→8→16→30 с — обрыв
++     * часто длится секунды (лифт, переключение соты, роутер перезагрузился), дальше минуты,
++     * чтобы долгий блок не жёг батарею. 12 попыток ≈ 28 минут; смена сети и включённый экран
++     * дают попытку сразу и в счёт не идут.
+      */
+-    private fun slowRetryDelayMs(attempt: Int): Long = when {
+-        attempt <= 1 -> 30_000L
+-        attempt == 2 -> 60_000L
+-        attempt == 3 -> 2 * 60_000L
++    private fun slowRetryDelayMs(attempt: Int): Long = when (attempt) {
++        1 -> 2_000L
++        2 -> 4_000L
++        3 -> 8_000L
++        4 -> 16_000L
++        5 -> 30_000L
++        6 -> 60_000L
++        7 -> 120_000L
+         else -> SLOW_RETRY_EVERY_MS
+     }
+ 
+@@ -7329,14 +7338,21 @@ class WarpVpnService : VpnService() {
+     /** Отменить отложенное ожидание (медленный повтор, ожидание сети): см. [waitGen]. */
+     private fun cancelWaits() {
+         waitGen.incrementAndGet()
++        cancelSlowRetryAlarm()
+     }
+ 
+     /**
+      * Один отложенный медленный повтор на сервис. Новый план отменяет прежний, а сработавший повтор
+      * не трогает туннель, который к этому времени уже поднялся сам.
++     *
++     * С 1.10.52.3 повтор планируется будильником (`AlarmManager`), а не сном потока: экран
++     * выключен, телефон в Doze, и `Thread.sleep(5 мин)` в журнале 22.12 отработал через 43 минуты
++     * («повтор 4 из 12» обещан в 10:30:07, состоялся в 11:18:43). Будильник AllowWhileIdle
++     * будит процесс и в Doze; если AlarmManager недоступен — запасной путь, прежний поток.
+      */
+     private fun scheduleSlowRetry(attempt: Int, delayMs: Long) {
+         val gen = waitGen.incrementAndGet()
++        if (armSlowRetryAlarm(gen, attempt, delayMs)) return
+         Thread({
+             runCatching { Thread.sleep(delayMs) }
+             if (gen != waitGen.get() || destroyed || !wanted) return@Thread
+@@ -7346,6 +7362,56 @@ class WarpVpnService : VpnService() {
+         }, "warpscout-slow-retry").apply { isDaemon = true }.start()
+     }
+ 
++    /** Поставить будильник повтора. false — не вышло, планируем сном потока (см. [scheduleSlowRetry]). */
++    private fun armSlowRetryAlarm(gen: Int, attempt: Int, delayMs: Long): Boolean = runCatching {
++        val am = getSystemService(android.app.AlarmManager::class.java) ?: return false
++        val at = System.currentTimeMillis() + delayMs
++        // Точное пробуждение — только с разрешения пользователя (Android 12+); без него —
++        // разрешённое в Doze: точность ниже (система может сдвинуть на минуты), но не на 43.
++        val exact = runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
++        if (exact) {
++            am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, slowRetryPendingIntent(gen, attempt))
++        } else {
++            am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, slowRetryPendingIntent(gen, attempt))
++        }
++        true
++    }.getOrDefault(false)
++
++    /**
++     * PendingIntent будильника повтора. Код и Intent одни и те же, extras обновляются
++     * (FLAG_UPDATE_CURRENT): новый план просто заменяет прежний будильник, а отмена по тому же
++     * pending intent снимает его ([cancelWaits]).
++     */
++    private fun slowRetryPendingIntent(gen: Int, attempt: Int): android.app.PendingIntent {
++        val intent = android.content.Intent(this, WarpVpnService::class.java)
++            .setAction(ACTION_SLOW_RETRY)
++            .putExtra(EXTRA_SLOW_RETRY_GEN, gen)
++            .putExtra(EXTRA_SLOW_RETRY_ATTEMPT, attempt)
++        return android.app.PendingIntent.getService(
++            this,
++            SLOW_RETRY_REQUEST_CODE,
++            intent,
++            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
++        )
++    }
++
++    private fun cancelSlowRetryAlarm() {
++        runCatching {
++            val am = getSystemService(android.app.AlarmManager::class.java) ?: return
++            am.cancel(slowRetryPendingIntent(0, 0))
++        }
++    }
++
++    /** Будильник добрался: медленный повтор, если его не отменили и туннель всё ещё лежит. */
++    private fun handleSlowRetry(intent: android.content.Intent) {
++        val gen = intent.getIntExtra(EXTRA_SLOW_RETRY_GEN, -1)
++        if (gen != waitGen.get() || destroyed || !wanted) return
++        if (TunnelState.up && plane != null && worker?.isAlive == true) return
++        val attempt = intent.getIntExtra(EXTRA_SLOW_RETRY_ATTEMPT, 0)
++        TunnelDebug.stage("медленный повтор $attempt из $SLOW_RETRY_LIMIT (будильник)")
++        restartAfterNetworkChange("медленный повтор", R.string.status_reconnect_net, slowAttempt = true)
++    }
++
+     /**
+      * Причина отказа говорит «точка не ответила», а не «сеть не пропускает».
+      *
+@@ -8103,6 +8169,15 @@ class WarpVpnService : VpnService() {
+         /** Тихая ночная диагностика Wi-Fi в beta 1.10.50-beta2. */
+         const val ACTION_WIFI_DIAGNOSTIC = "dev.warpscout.app.tunnel.WIFI_DIAGNOSTIC"
+ 
++        /**
++         * Сработал будильник отложенного медленного повтора (с 1.10.52.3): AlarmManager будит
++         * процесс даже в Doze, где сон `Thread.sleep` задерживался на десятки минут.
++         */
++        const val ACTION_SLOW_RETRY = "dev.warpscout.app.tunnel.SLOW_RETRY"
++        const val EXTRA_SLOW_RETRY_GEN = "slowRetryGen"
++        const val EXTRA_SLOW_RETRY_ATTEMPT = "slowRetryAttempt"
++        private const val SLOW_RETRY_REQUEST_CODE = 1001
++
+         /** Поднять последнюю рабочую конфигурацию: после загрузки и обновления (см. TunnelAutoStart). */
+         const val ACTION_AUTOSTART = "dev.warpscout.app.tunnel.AUTOSTART"
+ 
+diff --git a/core/src/main/kotlin/dev/warpscout/core/config/WarpUri.kt b/core/src/main/kotlin/dev/warpscout/core/config/WarpUri.kt
+new file mode 100644
+index 0000000..2f64591
+--- /dev/null
++++ b/core/src/main/kotlin/dev/warpscout/core/config/WarpUri.kt
+@@ -0,0 +1,185 @@
++package dev.warpscout.core.config
++
++import dev.warpscout.core.json.JsonVal
++import dev.warpscout.core.json.parseJson
++import dev.warpscout.core.model.AwgParams
++import dev.warpscout.core.model.ISign
++import dev.warpscout.core.model.JunkKind
++import dev.warpscout.core.model.JunkProfile
++import dev.warpscout.core.model.WarpAccount
++import dev.warpscout.core.model.WarpConfig
++import java.io.ByteArrayOutputStream
++import java.util.Base64
++import java.util.zip.Deflater
++import java.util.zip.Inflater
++
++/**
++ * Ссылка `warp://v1/` (с 1.10.52.3): весь конфиг в `base64url(DEFLATE(JSON))`.
++ *
++ * Зачем: показать конфиг одной строкой — QR-кодом или текстом — и перенести его на другой
++ * телефон без облака и без «мои конфиги». Схема своя, чистая: никаких ключей по сети,
++ * только локальное представление того, что и так лежит в конфиге (включая приватный ключ —
++ * как и обычный текст конфига при экспорте; ссылку не стоит показывать посторонним).
++ *
++ * Формат: `warp://v1/` + base64url без padding от `DEFLATE` (nowrap) JSON-объекта версии 1.
++ * Версия (`"v":1)` в начале: следующие схемы получают `warp://v2/` и другой ключ JSON,
++ * а старые ссылки остаются читаемыми.
++ */
++object WarpUri {
++
++    const val PREFIX = "warp://v1/"
++
++    private const val SCHEMA_V = 1
++
++    /** Конфиг → ссылка. Не бросает исключений: при любой ошибке — null. */
++    fun encode(cfg: WarpConfig): String? = runCatching {
++        val a = cfg.account
++        val j = cfg.junk
++        val fields = buildMap<String, JsonVal> {
++            put("v", JsonVal.num(SCHEMA_V))
++            put("name", JsonVal.str(cfg.name))
++            put("priv", JsonVal.str(a.privateB64))
++            put("peer", JsonVal.str(a.peerPublicB64))
++            put("ep", JsonVal.str(cfg.endpoint.render()))
++            put("v4", JsonVal.str(a.ipv4))
++            a.ipv6?.let { put("v6", JsonVal.str(it)) }
++            a.reserved?.takeIf { it.isNotEmpty() }?.let { r ->
++                put("res", JsonVal.arr(r.map { JsonVal.num(it) }))
++            }
++            a.offeredEndpoints.takeIf { it.isNotEmpty() }?.let { o ->
++                put("off", JsonVal.arr(o.map { JsonVal.str(it) }))
++            }
++            put("dns", JsonVal.arr(cfg.dns.map { JsonVal.str(it) }))
++            put("allowed", JsonVal.str(cfg.allowedIps))
++            put("mtu", JsonVal.num(cfg.mtu))
++            put("ka", JsonVal.num(cfg.persistentKeepalive ?: 0))
++            put("ipv6on", JsonVal.bool(cfg.enableIpv6Address))
++            put(
++                "junk",
++                JsonVal.obj(
++                    "name" to JsonVal.str(j.name),
++                    "kind" to JsonVal.str(j.kind.name),
++                    "note" to JsonVal.str(j.note),
++                    "awg" to JsonVal.obj(
++                        "jc" to JsonVal.num(j.awg.jc),
++                        "jmin" to JsonVal.num(j.awg.jmin),
++                        "jmax" to JsonVal.num(j.awg.jmax),
++                        "h1" to JsonVal.num(j.awg.h1),
++                        "h2" to JsonVal.num(j.awg.h2),
++                        "h3" to JsonVal.num(j.awg.h3),
++                        "h4" to JsonVal.num(j.awg.h4),
++                        "s1" to JsonVal.num(j.awg.s1),
++                        "s2" to JsonVal.num(j.awg.s2),
++                        "s3" to JsonVal.num(j.awg.s3),
++                        "s4" to JsonVal.num(j.awg.s4),
++                        "extra" to JsonVal.arr(j.awg.extra.map { (k, v) -> JsonVal.arr(listOf(JsonVal.str(k), JsonVal.str(v))) }),
++                    ),
++                    "i1" to JsonVal.arr(j.i1.map { JsonVal.str(it.render()) }),
++                    "i2" to JsonVal.arr(j.i2.map { JsonVal.str(it.render()) }),
++                    "signs" to JsonVal.arr(j.signs.map { s -> JsonVal.obj("slot" to JsonVal.num(s.slot), "spec" to JsonVal.str(s.spec)) }),
++                ),
++            )
++        }
++        PREFIX + encodePayload(JsonVal.Obj(fields).render())
++    }.getOrNull()
++
++    /** Ссылка → конфиг. null — не наша ссылка, другая версия или битые данные. */
++    fun decode(link: String): WarpConfig? = runCatching {
++        if (!link.startsWith(PREFIX)) return null
++        val root = parseJson(decodePayload(link.removePrefix(PREFIX))) as? JsonVal.Obj ?: return null
++        if ((root.num("v") ?: return null).toInt() != SCHEMA_V) return null
++        val priv = root.str("priv") ?: return null
++        val peer = root.str("peer") ?: return null
++        val epText = root.str("ep") ?: return null
++        val endpoint = runCatching { WgConf.parseEndpoint(epText) }.getOrNull() ?: return null
++        val junk = root.obj("junk")
++        val awg = junk?.obj("awg")
++        fun arrStrs(o: JsonVal.Obj?, key: String): List<String> =
++            o?.arr(key)?.items?.mapNotNull { (it as? JsonVal.Str)?.v }.orEmpty()
++        WarpConfig(
++            name = root.str("name") ?: "warp://",
++            account = WarpAccount(
++                privateB64 = priv,
++                peerPublicB64 = peer,
++                ipv4 = root.str("v4") ?: "172.16.0.2",
++                ipv6 = root.str("v6"),
++                reserved = root.arr("res")?.items?.mapNotNull { (it as? JsonVal.Num)?.v?.toInt() },
++                offeredEndpoints = arrStrs(root, "off"),
++            ),
++            endpoint = endpoint,
++            junk = JunkProfile(
++                name = junk?.str("name") ?: "warp://",
++                i1 = WgConf.parseJunk(arrStrs(junk, "i1").joinToString("")),
++                i2 = WgConf.parseJunk(arrStrs(junk, "i2").joinToString("")),
++                awg = AwgParams(
++                    jc = awg?.num("jc")?.toInt() ?: 4,
++                    jmin = awg?.num("jmin")?.toInt() ?: 40,
++                    jmax = awg?.num("jmax")?.toInt() ?: 70,
++                    h1 = awg?.num("h1")?.toInt() ?: 1,
++                    h2 = awg?.num("h2")?.toInt() ?: 2,
++                    h3 = awg?.num("h3")?.toInt() ?: 3,
++                    h4 = awg?.num("h4")?.toInt() ?: 4,
++                    s1 = awg?.num("s1")?.toInt() ?: 0,
++                    s2 = awg?.num("s2")?.toInt() ?: 0,
++                    s3 = awg?.num("s3")?.toInt() ?: 0,
++                    s4 = awg?.num("s4")?.toInt() ?: 0,
++                    extra = awg?.arr("extra")?.items?.mapNotNull { pair ->
++                        val p = pair as? JsonVal.Arr ?: return@mapNotNull null
++                        val k = (p.items.getOrNull(0) as? JsonVal.Str)?.v ?: return@mapNotNull null
++                        val v = (p.items.getOrNull(1) as? JsonVal.Str)?.v ?: return@mapNotNull null
++                        k to v
++                    }.orEmpty(),
++                ),
++                kind = runCatching { JunkKind.valueOf(junk?.str("kind") ?: "TLS") }.getOrDefault(JunkKind.TLS),
++                note = junk?.str("note") ?: "",
++                signs = junk?.arr("signs")?.items?.mapNotNull { s ->
++                    val o = s as? JsonVal.Obj ?: return@mapNotNull null
++                    val slot = o.num("slot")?.toInt() ?: return@mapNotNull null
++                    val spec = o.str("spec") ?: return@mapNotNull null
++                    ISign(slot, spec)
++                }.orEmpty(),
++            ),
++            allowedIps = root.str("allowed") ?: "0.0.0.0/0, ::/0",
++            dns = arrStrs(root, "dns").ifEmpty {
++                listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
++            },
++            mtu = root.num("mtu")?.toInt() ?: 1280,
++            persistentKeepalive = (root.num("ka")?.toInt() ?: 0).takeIf { it > 0 },
++            enableIpv6Address = root.bool("ipv6on") ?: true,
++        )
++    }.getOrNull()
++
++    // --- payload: base64url(DEFLATE(JSON)) ---
++
++    private fun encodePayload(json: String): String {
++        val d = Deflater(Deflater.DEFAULT_COMPRESSION, true)
++        try {
++            d.setInput(json.toByteArray(Charsets.UTF_8))
++            d.finish()
++            val out = ByteArrayOutputStream(json.length / 2)
++            val buf = ByteArray(8192)
++            while (!d.finished()) out.write(buf, 0, d.deflate(buf))
++            return Base64.getUrlEncoder().withoutPadding().encodeToString(out.toByteArray())
++        } finally {
++            d.end()
++        }
++    }
++
++    private fun decodePayload(b64: String): String {
++        val raw = Base64.getUrlDecoder().decode(b64)
++        val inf = Inflater(true)
++        try {
++            inf.setInput(raw)
++            val out = ByteArrayOutputStream(raw.size * 3)
++            val buf = ByteArray(8192)
++            while (!inf.finished()) out.write(buf, 0, inf.inflate(buf))
++            return out.toString("UTF-8")
++        } finally {
++            inf.end()
++        }
++    }
++
++    /** Ссылка для QR/шаринга из текста конфига; null — текст не разобрался. */
++    fun encodeConfigText(name: String, text: String): String? =
++        WgConf.toWarpConfig(name, text)?.let { encode(it) }
++}
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
+index 64129be..9ab9c30 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/net/HttpChecks.kt
+@@ -206,7 +206,7 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+                 ok = false,
+                 status = null,
+                 elapsedMs = System.currentTimeMillis() - started,
+-                errorClass = classify(e),
++                errorClass = classify(e, rc.url),
+                 bytes = 0
+             )
+         }.copy(via = via)
+@@ -267,7 +267,7 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+                 java.net.Socket().use { s -> s.connect(java.net.InetSocketAddress(host, port), rc.timeoutMs.coerceIn(1_000, 10_000)) }
+                 return ResourceResult(check = rc, ok = true, elapsedMs = System.currentTimeMillis() - started)
+             } catch (e: Exception) {
+-                lastError = classify(e)
++                lastError = classify(e, rc.url)
+             }
+         }
+         return ResourceResult(check = rc, ok = false, elapsedMs = System.currentTimeMillis() - started, errorClass = lastError)
+@@ -308,20 +308,13 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+                 check = check,
+                 ok = false,
+                 elapsedMs = System.currentTimeMillis() - started,
+-                errorClass = classify(e)
++                errorClass = classify(e, rc.url)
+             )
+         }
+     }
+ 
+-    private fun classify(e: Throwable): String = when {
+-        e is UnknownHostException -> "dns_fail"
+-        e is SocketTimeoutException -> "timeout"
+-        e is java.net.ConnectException -> "refused"
+-        e is java.net.NoRouteToHostException -> "no_route"
+-        e is SSLException -> "tls_fail"
+-        e is java.io.IOException -> "io_error"
+-        else -> e.javaClass.simpleName.lowercase()
+-    }
++    private fun classify(e: Throwable, url: String = ""): String =
++        classifyException(e, url.startsWith("https"))
+ 
+     /** Решение по ответу сервера: годится ли, почему нет и что показать человеку. */
+     data class Judgement(val ok: Boolean, val errorClass: String?, val detail: String)
+@@ -329,13 +322,51 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+     companion object {
+         const val TCP_PREFIX = "tcp://"
+ 
++        /**
++         * Класс ошибки соединения (с 1.10.52.3). Порядок важен: сначала частные причины — их
++         * видно в журнале и по ним принимают решение, потом общие.
++         *  - `offline` — сети нет вовсе (ENETUNREACH/EHOSTUNREACH/ENETDOWN): не точка виновата;
++         *  - `sni_blackhole` — HTTPS: соединение повисло до таймаута чтения — похоже на дыру по
++         *    SNI (блокировка «зависанием»; в журнале 22.12 — четыре обрыва YouTube);
++         *  - `tls_alert` — сервер прислал TLS alert (reject/reset/чёрный список);
++         *  - `zero_eof` — оборвал без ответа (EOF, «connection closed»): ответа не было вовсе.
++         *
++         * `https` нужен, чтобы не объявлять дырой по SNI обычный HTTP-таймаут.
++         */
++        fun classifyException(e: Throwable, https: Boolean): String {
++            val msg = (e.message ?: "").lowercase()
++            val unreachable = msg.contains("unreachable") || msg.contains("enetdown")
++            return when {
++                e is UnknownHostException -> "dns_fail"
++                e is java.net.NoRouteToHostException -> "no_route"
++                unreachable && (e is java.net.ConnectException || e is java.net.SocketException) -> "offline"
++                e is SSLException && msg.contains("alert") -> "tls_alert"
++                e is SSLException && (
++                    msg.contains("connection closed") || msg.contains("peer closed") ||
++                        msg.contains("unexpected end")
++                    ) -> "zero_eof"
++                e is java.io.EOFException || msg.contains("unexpected end of stream") -> "zero_eof"
++                https && e is SocketTimeoutException && msg.contains("read timed out") -> "sni_blackhole"
++                e is SocketTimeoutException -> "timeout"
++                e is java.net.ConnectException -> "refused"
++                e is SSLException -> "tls_fail"
++                e is java.io.IOException -> "io_error"
++                else -> e.javaClass.simpleName.lowercase()
++            }
++        }
++
+         /**
+          * Чистое решение по ответу — без сети, его проверяет самопроверка ядра. С 1.10.30 для
+          * сервисов с запретом по странам (ChatGPT) ответ trace Cloudflare разбирается: «ответил» ещё
+          * не значит «пустит» — важно, какую страну видит сайт.
+          */
+         fun judge(rc: ResourceCheck, status: Int, body: String): Judgement {
+-            if (status !in rc.expectStatus) return Judgement(false, "http_$status", "")
++            if (status !in rc.expectStatus) {
++                // 3xx вне разрешённого диапазона (с 1.10.52.3): сервер не ответил, а увёл —
++                // заглушка/прокси или перехват. Свой класс, чтобы человек видел «перенаправило».
++                if (status in 300..399) return Judgement(false, "http_redirect", "")
++                return Judgement(false, "http_$status", "")
++            }
+             if (rc.mustContain != null && !body.contains(rc.mustContain, ignoreCase = true)) {
+                 return Judgement(false, "content_mismatch", "")
+             }
+@@ -389,12 +420,17 @@ class ResourceProber(private val http: HttpClient = HttpClient()) {
+                 e.startsWith("region:") -> "сайт видит страну ${e.removePrefix("region:")} — её сервис не обслуживает"
+                 e == "no_country" -> "сайт ответил без страны — проверить не удалось"
+                 e == "timeout" -> "нет ответа (истекло время ожидания)"
++                e == "offline" -> "нет сети на устройстве (адрес недоступен)"
++                e == "sni_blackhole" -> "соединение повисло без ответа — похоже на блокировку по SNI"
++                e == "tls_alert" -> "сервер отклонил соединение (TLS alert) — похоже на блокировку"
++                e == "zero_eof" -> "соединение оборвалось без ответа"
+                 e == "dns_fail" -> "имя не нашлось (DNS)"
+                 e == "refused" -> "соединение отклонено"
+                 e == "no_route" -> "нет маршрута до сервера"
+                 e == "tls_fail" -> "защищённое соединение оборвано — похоже на блокировку"
+                 e == "io_error" -> "соединение оборвалось"
+                 e == "content_mismatch" -> "ответил не тот сервер (заглушка?)"
++                e == "http_redirect" -> "сервер перенаправил на другой адрес — похоже на подмену"
+                 e == "range_ignored" -> "диапазон не учтён — похоже на заглушку или прокси без Range"
+                 e == "range_malformed" -> "ответ на Range подменён или обрезан"
+                 e == "tunnel_not_started" -> "туннель для проверки не поднялся"
+diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+index fd2417e..9406d04 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+@@ -41,6 +41,7 @@ import dev.warpscout.core.net.ExitCheck
+ import dev.warpscout.core.net.EndpointSpec
+ import dev.warpscout.core.net.HttpClient
+ import dev.warpscout.core.net.NetSettings
++import dev.warpscout.core.net.ResourceProber
+ import dev.warpscout.core.net.Socks5
+ import dev.warpscout.core.net.Socks5Endpoint
+ import dev.warpscout.core.net.PoolMode
+@@ -399,6 +400,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         section("канарейка Range, кеш подбора по сетям (1.10.52.2)") {
+             stage522Checks()
+         }
++        section("классы ошибок, повторы без дыр, ссылка warp:// и QR (1.10.52.3)") {
++            stage523Checks()
++        }
+         section("браузер — только к нужным сайтам, поддомены второго выхода (1.10.35)") {
+             appServicesChecks()
+             tunnelRoutesChecks()
+@@ -2981,6 +2985,151 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+ 
+     // ------------------------------------------------------------ endpoint pool
+ 
++    /**
++     * Этап 3 (1.10.52.3): классы ошибок соединения (журнал 22.12 — обрывы YouTube/TLS),
++     * редирект вне разрешённых статусов и ссылка `warp://v1/` для QR.
++     */
++    private fun stage523Checks() {
++        // --- п.9: классификация ошибок (порядок ветвей важен) ---
++        val unreach = java.net.ConnectException("failed to connect to /1.2.3.4 (Network is unreachable)")
++        expect(
++            "52.3: ENETUNREACH = offline",
++            ResourceProber.classifyException(unreach, https = true),
++            "offline"
++        )
++        val sockUnreach = java.net.SocketException("Network is unreachable")
++        expect("52.3: сокет без сети = offline", ResourceProber.classifyException(sockUnreach, https = true), "offline")
++        val refused = java.net.ConnectException("Connection refused")
++        expect("52.3: отказ = refused", ResourceProber.classifyException(refused, https = true), "refused")
++        val dns = java.net.UnknownHostException("no address for example.com")
++        expect("52.3: DNS = dns_fail", ResourceProber.classifyException(dns, https = true), "dns_fail")
++        val alert = javax.net.ssl.SSLHandshakeException("handshake alert: close_notify")
++        expect("52.3: TLS alert = tls_alert", ResourceProber.classifyException(alert, https = true), "tls_alert")
++        val closed = javax.net.ssl.SSLHandshakeException("connection closed")
++        expect("52.3: обрыв TLS без ответа = zero_eof", ResourceProber.classifyException(closed, https = true), "zero_eof")
++        val eof = java.io.EOFException("unexpected end of stream")
++        expect("52.3: EOF = zero_eof", ResourceProber.classifyException(eof, https = true), "zero_eof")
++        val readTimeout = java.net.SocketTimeoutException("Read timed out")
++        expect(
++            "52.3: таймаут чтения по HTTPS = дыра по SNI",
++            ResourceProber.classifyException(readTimeout, https = true),
++            "sni_blackhole"
++        )
++        expect(
++            "52.3: таймаут без HTTPS — просто timeout",
++            ResourceProber.classifyException(readTimeout, https = false),
++            "timeout"
++        )
++        val tlsFail = javax.net.ssl.SSLException("broken pipe")
++        expect("52.3: прочий TLS = tls_fail", ResourceProber.classifyException(tlsFail, https = true), "tls_fail")
++
++        // 3xx вне разрешённых статусов — «перенаправило», а не любой http_302.
++        val redir = ResourceProber.judge(
++            ResourceCheck(name = "t", url = "http://x", expectStatus = 200..299),
++            302,
++            ""
++        )
++        check("52.3: редирект вне диапазона = http_redirect", !redir.ok && redir.errorClass == "http_redirect")
++        val redirAllowed = ResourceProber.judge(ResourceCheck(name = "t", url = "http://x"), 302, "")
++        check("52.3: 302 в общем диапазоне — не ошибка", redirAllowed.ok)
++        val redirWords = ResourceProber.describe(
++            ResourceResult(
++                check = ResourceCheck(name = "t", url = "http://x"),
++                ok = false,
++                errorClass = "http_redirect"
++            )
++        )
++        check("52.3: редирект объясняется словами", redirWords.contains("перенаправил"), redirWords)
++        val sniWords = ResourceProber.describe(
++            ResourceResult(
++                check = ResourceCheck(name = "t", url = "https://x"),
++                ok = false,
++                errorClass = "sni_blackhole"
++            )
++        )
++        check("52.3: дыра по SNI объясняется словами", sniWords.contains("SNI"), sniWords)
++
++        // --- п.10: warp://v1/ = base64url(DEFLATE(JSON)) ---
++        val junk = dev.warpscout.core.model.JunkProfile(
++            name = "probe",
++            i1 = listOf(
++                JunkChunk.Literal(byteArrayOf(1, 2, 3)),
++                JunkChunk.RandomBytes(16)
++            ),
++            awg = AwgParams(jc = 7, jmin = 11, s1 = 1, extra = listOf("X" to "5")),
++            kind = dev.warpscout.core.model.JunkKind.SIP,
++            signs = listOf(dev.warpscout.core.model.ISign(3, "<r 8>"))
++        )
++        val cfg = WarpConfig(
++            name = "probe",
++            account = WarpAccount(
++                privateB64 = "PRIVKEY",
++                peerPublicB64 = "PEERPUB",
++                ipv4 = "172.16.0.5",
++                ipv6 = "2606:4700::1",
++                reserved = listOf(1, 2, 3),
++                offeredEndpoints = listOf("9.9.9.9:2408")
++            ),
++            endpoint = Endpoint("8.6.112.8", 943),
++            junk = junk,
++            allowedIps = "1.2.3.4/32",
++            dns = listOf("1.1.1.1"),
++            mtu = 1360,
++            persistentKeepalive = 25,
++            enableIpv6Address = false
++        )
++        val link = dev.warpscout.core.config.WarpUri.encode(cfg)
++        check("52.3: warp:// начинается с префикса", link != null && link.startsWith("warp://v1/"), link)
++        val back = link?.let { dev.warpscout.core.config.WarpUri.decode(it) }
++        check("52.3: warp:// разбирается обратно", back != null)
++        if (back != null && link != null) {
++            expect("52.3: warp:// — приватный ключ", back.account.privateB64, "PRIVKEY")
++            expect("52.3: warp:// — публичный ключ", back.account.peerPublicB64, "PEERPUB")
++            expect("52.3: warp:// — endpoint", back.endpoint.render(), "8.6.112.8:943")
++            expect("52.3: warp:// — адреса", back.account.ipv4 to back.account.ipv6, "172.16.0.5" to "2606:4700::1")
++            expect("52.3: warp:// — резерв", back.account.reserved, listOf(1, 2, 3))
++            expect("52.3: warp:// — предложенные точки", back.account.offeredEndpoints, listOf("9.9.9.9:2408"))
++            expect("52.3: warp:// — MTU/keepalive", back.mtu to back.persistentKeepalive, 1360 to 25)
++            expect("52.3: warp:// — IPv6 выключен", back.enableIpv6Address, false)
++            expect("52.3: warp:// — AllowedIPs", back.allowedIps, "1.2.3.4/32")
++            expect("52.3: warp:// — DNS", back.dns, listOf("1.1.1.1"))
++            expect("52.3: warp:// — AWG-параметры", back.junk.awg.jc to back.junk.awg.jmin to back.junk.awg.s1, 7 to 11 to 1)
++            expect("52.3: warp:// — extra AWG", back.junk.awg.extra, listOf("X" to "5"))
++            expect("52.3: warp:// — вид шума", back.junk.kind, dev.warpscout.core.model.JunkKind.SIP)
++            expect(
++                "52.3: warp:// — чанки I1 (литерал и случайные)",
++                back.junk.i1.map { it.render() },
++                junk.i1.map { it.render() }
++            )
++            expect(
++                "52.3: warp:// — подписи I3..I5",
++                back.junk.signs.map { it.slot to it.spec },
++                listOf(3 to "<r 8>")
++            )
++            check(
++                "52.3: warp:// — ссылка компактнее JSON",
++                link.length < 800,
++                "длина=${link.length}"
++            )
++        }
++        expect(
++            "52.3: чужая ссылка не разбирается",
++            dev.warpscout.core.config.WarpUri.decode("https://example.com/x"),
++            null
++        )
++        expect(
++            "52.3: битый payload не разбирается",
++            dev.warpscout.core.config.WarpUri.decode("warp://v1/not-base64!!"),
++            null
++        )
++        expect(
++            "52.3: ссылка другой версии не разбирается",
++            dev.warpscout.core.config.WarpUri.decode("warp://v1/" + java.util.Base64.getUrlEncoder().withoutPadding()
++                .encodeToString("{\"v\":2}".toByteArray())),
++            null
++        )
++    }
++
+     /** Этап 1.10.52.1: прямая регистрация WARP, данные пула, честный вердикт белых списков. */
+     private fun stage521Checks() {
+         // Пул: подсеть 162.159.193.0/24 и расширенный список портов — ровно то, что вошло в 1.10.52.1.
