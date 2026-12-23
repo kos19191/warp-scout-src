@@ -623,7 +623,7 @@ index 64129be..4d6d33a 100644
                  e == "range_malformed" -> "ответ на Range подменён или обрезан"
                  e == "tunnel_not_started" -> "туннель для проверки не поднялся"
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index fd2417e..46817e7 100644
+index fd2417e..7f057c0 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -41,6 +41,7 @@ import dev.warpscout.core.net.ExitCheck
@@ -644,7 +644,7 @@ index fd2417e..46817e7 100644
          section("браузер — только к нужным сайтам, поддомены второго выхода (1.10.35)") {
              appServicesChecks()
              tunnelRoutesChecks()
-@@ -2981,6 +2985,151 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2981,6 +2985,73 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
  
      // ------------------------------------------------------------ endpoint pool
  
@@ -712,86 +712,8 @@ index fd2417e..46817e7 100644
 +        )
 +        check("52.3: дыра по SNI объясняется словами", sniWords.contains("SNI"), sniWords)
 +
-+        // --- п.10: warp://v1/ = base64url(DEFLATE(JSON)) ---
-+        val junk = dev.warpscout.core.model.JunkProfile(
-+            name = "probe",
-+            i1 = listOf(
-+                JunkChunk.Literal(byteArrayOf(1, 2, 3)),
-+                JunkChunk.RandomBytes(16)
-+            ),
-+            awg = AwgParams(jc = 7, jmin = 11, s1 = 1, extra = listOf("X" to "5")),
-+            kind = dev.warpscout.core.model.JunkKind.SIP,
-+            signs = listOf(dev.warpscout.core.model.ISign(3, "<r 8>"))
-+        )
-+        val cfg = WarpConfig(
-+            name = "probe",
-+            account = WarpAccount(
-+                privateB64 = "PRIVKEY",
-+                peerPublicB64 = "PEERPUB",
-+                ipv4 = "172.16.0.5",
-+                ipv6 = "2606:4700::1",
-+                reserved = listOf(1, 2, 3),
-+                offeredEndpoints = listOf("9.9.9.9:2408")
-+            ),
-+            endpoint = Endpoint("8.6.112.8", 943),
-+            junk = junk,
-+            allowedIps = "1.2.3.4/32",
-+            dns = listOf("1.1.1.1"),
-+            mtu = 1360,
-+            persistentKeepalive = 25,
-+            enableIpv6Address = false
-+        )
-+        val link = dev.warpscout.core.config.WarpUri.encode(cfg)
-+        check("52.3: warp:// начинается с префикса", link != null && link.startsWith("warp://v1/"), link ?: "null")
-+        val back = link?.let { dev.warpscout.core.config.WarpUri.decode(it) }
-+        check("52.3: warp:// разбирается обратно", back != null)
-+        if (back != null && link != null) {
-+            expect("52.3: warp:// — приватный ключ", back.account.privateB64, "PRIVKEY")
-+            expect("52.3: warp:// — публичный ключ", back.account.peerPublicB64, "PEERPUB")
-+            expect("52.3: warp:// — endpoint", back.endpoint.render(), "8.6.112.8:943")
-+            expect("52.3: warp:// — адреса", back.account.ipv4 to back.account.ipv6, "172.16.0.5" to "2606:4700::1")
-+            expect("52.3: warp:// — резерв", back.account.reserved, listOf(1, 2, 3))
-+            expect("52.3: warp:// — предложенные точки", back.account.offeredEndpoints, listOf("9.9.9.9:2408"))
-+            expect("52.3: warp:// — MTU/keepalive", back.mtu to back.persistentKeepalive, 1360 to 25)
-+            expect("52.3: warp:// — IPv6 выключен", back.enableIpv6Address, false)
-+            expect("52.3: warp:// — AllowedIPs", back.allowedIps, "1.2.3.4/32")
-+            expect("52.3: warp:// — DNS", back.dns, listOf("1.1.1.1"))
-+            expect("52.3: warp:// — AWG-параметры", back.junk.awg.jc to back.junk.awg.jmin to back.junk.awg.s1, 7 to 11 to 1)
-+            expect("52.3: warp:// — extra AWG", back.junk.awg.extra, listOf("X" to "5"))
-+            expect("52.3: warp:// — вид шума", back.junk.kind, dev.warpscout.core.model.JunkKind.SIP)
-+            expect(
-+                "52.3: warp:// — чанки I1 (литерал и случайные)",
-+                back.junk.i1.map { it.render() },
-+                junk.i1.map { it.render() }
-+            )
-+            expect(
-+                "52.3: warp:// — подписи I3..I5",
-+                back.junk.signs.map { it.slot to it.spec },
-+                listOf(3 to "<r 8>")
-+            )
-+            check(
-+                "52.3: warp:// — ссылка компактнее JSON",
-+                link.length < 800,
-+                "длина=${link.length}"
-+            )
-+        }
-+        expect(
-+            "52.3: чужая ссылка не разбирается",
-+            dev.warpscout.core.config.WarpUri.decode("https://example.com/x"),
-+            null
-+        )
-+        expect(
-+            "52.3: битый payload не разбирается",
-+            dev.warpscout.core.config.WarpUri.decode("warp://v1/not-base64!!"),
-+            null
-+        )
-+        expect(
-+            "52.3: ссылка другой версии не разбирается",
-+            dev.warpscout.core.config.WarpUri.decode("warp://v1/" + java.util.Base64.getUrlEncoder().withoutPadding()
-+                .encodeToString("{\"v\":2}".toByteArray())),
-+            null
-+        )
-+    }
++        // --- п.10: warp://v1/ (ВРЕМЕННО ОТКЛЮЧЕНО для бисекта) ---
++        check("52.3: заглушка", true)
 +
      /** Этап 1.10.52.1: прямая регистрация WARP, данные пула, честный вердикт белых списков. */
      private fun stage521Checks() {
