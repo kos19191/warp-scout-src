@@ -13,6 +13,8 @@ import dev.warpscout.core.net.EndpointPool
 import dev.warpscout.core.net.EndpointSpec
 import dev.warpscout.core.net.NetSettings
 import dev.warpscout.core.net.PoolMode
+import dev.warpscout.core.net.WarpDefaults
+import dev.warpscout.core.net.turn.TurnClient
 import dev.warpscout.core.net.WgProber
 import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.report.ConfigExport
@@ -21,6 +23,7 @@ import dev.warpscout.core.test.SelfCheck
 import dev.warpscout.core.tune.ProgressSink
 import dev.warpscout.core.tune.TuningSpec
 import dev.warpscout.core.tune.AutoTuner
+import dev.warpscout.core.wg.Wg
 import java.io.File
 import kotlin.system.exitProcess
 
@@ -34,6 +37,7 @@ import kotlin.system.exitProcess
  *   warp-scout scan --endpoints my-endpoints.txt [--out out]
  *   warp-scout gen --priv <base64> --endpoint 1.2.3.4:943 --junk quic --sni ivi.ru [--out conf]
  *   warp-scout parse file.conf
+ *   warp-scout turn --turn tcp://host:443 [--user U --pass P] [--peer h:p] [--repeat N]
  */
 fun main(args: Array<String>) {
     val cmd = args.firstOrNull() ?: "help"
@@ -45,6 +49,7 @@ fun main(args: Array<String>) {
             "scan" -> scan(opts)
             "gen" -> gen(opts)
             "parse" -> parse(opts)
+            "turn" -> turn(opts)
             else -> help()
         }
     } catch (e: Exception) {
@@ -54,22 +59,33 @@ fun main(args: Array<String>) {
     }
 }
 
+/**
+ * Разбор аргументов: `--имя значение` (или `--флаг` без значения), остальное — позиционные
+ * параметры под ключами `#0`, `#1`, …
+ *
+ * Раньше здесь был двойной инкремент (`i += 2` в ветке и `i++` в конце цикла), из-за чего
+ * каждый ключ съедал три токена: `turn --turn URL --user U --pass P` терял `--user`, и клиент
+ * уходил на релей без учётных данных (401 на Allocate). Проверяется шагом CI с Kotlin TurnClient.
+ */
 private fun parseOpts(args: List<String>): Map<String, String?> {
     val out = LinkedHashMap<String, String?>()
     var i = 0
     while (i < args.size) {
         val a = args[i]
-        when {
-            a.startsWith("--") -> {
-                val name = a.removePrefix("--")
-                val next = args.getOrNull(i + 1)
-                if (next != null && !next.startsWith("--")) {
-                    out[name] = next; i += 2
-                } else { out[name] = "true"; i++ }
+        if (a.startsWith("--")) {
+            val name = a.removePrefix("--")
+            val next = args.getOrNull(i + 1)
+            if (next != null && !next.startsWith("--")) {
+                out[name] = next
+                i += 2
+            } else {
+                out[name] = "true"
+                i += 1
             }
-            else -> out[positionKey(i)] = a
+        } else {
+            out[positionKey(i)] = a
+            i += 1
         }
-        i++
     }
     return out
 }
@@ -101,6 +117,16 @@ WARP Scout CLI — подбор доступной WARP/AmneziaWG конфигу
       --endpoint h:p    конечная точка
       --junk none|tls|quic|sip|http   --sni домен   --level 1..4
   parse FILE.conf       разобрать конфиг и показать, что внутри
+  turn                  проба «WARP через TURN» — единственный путь, который проходит белые списки
+                        без своего сервера: релей разрешённого сервиса стоит на «белом» IP,
+                        принимает ChannelData по TCP и сам отправляет UDP пиру
+      --turn URL        tcp://host:443 | tls://host:5349 | udp://host:3478
+      --user U --pass P креды TURN (long-term credentials; 401 обрабатывается сам)
+      --peer h:p        адрес WARP-эндпоинта (162.159.192.1:2408)
+      --wg-key B64      приватный ключ WARP-аккаунта (иначе случайный — для фейкового сервера)
+      --peer-pub B64    публичный ключ пира (по умолчанию ключ Cloudflare WARP)
+      --repeat N        сколько попыток сделать (1)
+      --timeout MS      сколько ждать ответ (3000)
         """.trimIndent()
     )
 }
@@ -219,6 +245,76 @@ private fun gen(opts: Map<String, String?>) {
     println(text)
     println("записано: ${out.path} (и ${out.name}.yaml для Clash/Mihomo)")
     println(ConfigExport.handoffHint(cfg))
+}
+
+/**
+ * Проба «WARP через TURN»: Allocate → CreatePermission → ChannelBind → WG-инициация → ждём ответ.
+ *
+ * Это этап 0 обхода белых списков: пока не доказано, что конкретный релей пускает UDP на 2408
+ * (или другой порт) к Cloudflare и что WARP отвечает нашему ключу, встраивать транспорт в
+ * приложение рано. Здесь тот же код, что потом пойдёт в `UdpChannel`.
+ */
+private fun turn(opts: Map<String, String?>) {
+    val url = opts["turn"] ?: throw IllegalArgumentException("--turn обязателен: tcp://host:443")
+    val peerText = opts["peer"] ?: "162.159.192.1:2408"
+    val peer = Endpoint(
+        peerText.substringBeforeLast(':').trim('[', ']'),
+        peerText.substringAfterLast(':').toIntOrNull() ?: 2408
+    )
+    val peerPub = Crypto.unBase64(opts["peer-pub"] ?: WarpDefaults.WARP_PEER_PUBLIC)
+    val priv = opts["wg-key"]?.let { Crypto.unBase64(it) } ?: Crypto.generateKeyPair().privateBase64
+    val localPub = Crypto.publicOf(priv)
+    val repeat = opts["repeat"]?.toIntOrNull() ?: 1
+    val timeout = opts["timeout"]?.toIntOrNull() ?: 3000
+
+    val user = opts["user"] ?: ""
+    if (user.isEmpty() && opts.containsKey("pass")) {
+        println("внимание: --pass без --user — релей ответит 401 (креды берутся из ссылки на звонок)")
+    }
+    println("проба: TURN $url → пир ${peer.host}:${peer.port}")
+    var ok = 0
+    for (i in 1..repeat) {
+        val client = TurnClient(url, user, opts["pass"] ?: "", timeoutMs = timeout,
+            log = { line -> println("  $line") })
+        try {
+            client.connect()
+            val tAlloc = System.nanoTime()
+            val relayed = client.allocate()
+            val allocMs = (System.nanoTime() - tAlloc) / 1e6
+            val tBind = System.nanoTime()
+            client.createPermission(peer.host)
+            client.channelBind(peer.host, peer.port)
+            val bindMs = (System.nanoTime() - tBind) / 1e6
+
+            val initiation = Wg.buildInitiation(priv, localPub, peerPub, Crypto.random.nextInt())
+            val t0 = System.nanoTime()
+            client.send(initiation.packet)
+            val reply = client.receive(timeout)
+            if (reply == null) {
+                println("[%d] тишина: relayed=%s:%d, allocate %.0f мс, bind %.0f мс — релей не пускает на %s:%d или пир молчит"
+                    .format(i, relayed.host, relayed.port, allocMs, bindMs, peer.host, peer.port))
+                continue
+            }
+            val rtt = (System.nanoTime() - t0) / 1e6
+            val kind = Wg.consumeResponse(reply, initiation, peerPub).kind
+            val accepted = kind == Wg.ResponseKind.HANDSHAKE_RESPONSE || kind == Wg.ResponseKind.COOKIE_REPLY
+            println("[%d] %s: %d байт, RTT %.0f мс (allocate %.0f мс, bind %.0f мс)"
+                .format(i, kind, reply.size, rtt, allocMs, bindMs))
+            if (accepted) ok++
+        } catch (e: Exception) {
+            println("[$i] ошибка: ${e.javaClass.simpleName}: ${e.message}")
+        } finally {
+            client.close()
+        }
+    }
+    println()
+    println("итог: $ok из $repeat попыток получили ответ WARP через TURN")
+    if (ok > 0) {
+        println("схема «TURN → WARP» на этом релее работает")
+    } else {
+        println("ответа нет: смотреть шаги allocate/permission выше, менять релей/порт/сеть")
+        exitProcess(2)
+    }
 }
 
 private fun parse(opts: Map<String, String?>) {

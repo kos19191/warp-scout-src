@@ -37,6 +37,7 @@ import dev.warpscout.core.net.Socks5Endpoint
 import dev.warpscout.core.net.PoolMode
 import dev.warpscout.core.net.TlsProber
 import dev.warpscout.core.net.WgProber
+import dev.warpscout.core.net.turn.Stun
 import dev.warpscout.core.presets.RoutePresets
 import dev.warpscout.core.report.Report
 import dev.warpscout.core.state.ServiceSettings
@@ -106,6 +107,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         }
         section("socks5 / сравнение с ByeDPI") {
             socks5ByeDpiCompare()
+        }
+        section("TURN: кодирование и MESSAGE-INTEGRITY (для обхода белых списков)") {
+            turnStun()
         }
         section("списки allow-domains, маршруты, цели экспорта") {
             allowListsAndRoutes()
@@ -894,6 +898,79 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
     }
 
     // ---------------------------------------------------------------- live: сеть
+
+    /**
+     * STUN/TURN-слой без сети: кодирование типов, XOR-адреса, MESSAGE-INTEGRITY, ChannelData.
+     *
+     * Это то, что проверяется на ноутбуке, и то, что нельзя проверить «на глаз»: ошибка в
+     * раскладке типа сообщения или в XOR-порте выглядит как «релей нас не понимает» и лечится
+     * часами перебора. Полный путь (TURN → WG-хендшейк) проверяется отдельно на Python:
+     * `python3 tools/fake_turn.py --selftest`.
+     */
+    private fun turnStun() {
+        val methods = listOf(Stun.M_ALLOCATE, Stun.M_REFRESH, Stun.M_CREATE_PERMISSION,
+            Stun.M_CHANNEL_BIND, Stun.M_DATA)
+        val classes = listOf(Stun.C_REQUEST, Stun.C_INDICATION, Stun.C_SUCCESS, Stun.C_ERROR)
+        var bad = 0
+        for (m in methods) for (c in classes) {
+            val t = Stun.type(m, c)
+            if (Stun.methodOf(t) != m || Stun.classOf(t) != c) bad++
+        }
+        check("STUN: все пары (метод, класс) кодируются и декодируются", bad == 0, "сбоев: $bad")
+
+        // значения из RFC 5389: Allocate request = 0x0003, success = 0x0103, error = 0x0113
+        check("STUN: Allocate request = 0x0003", Stun.type(Stun.M_ALLOCATE, Stun.C_REQUEST) == 0x0003)
+        check("STUN: Allocate success = 0x0103", Stun.type(Stun.M_ALLOCATE, Stun.C_SUCCESS) == 0x0103)
+        check("STUN: Allocate error = 0x0113", Stun.type(Stun.M_ALLOCATE, Stun.C_ERROR) == 0x0113)
+
+        var addrOk = true
+        for ((ip, port) in listOf("1.2.3.4" to 2408, "162.159.192.1" to 65535, "127.0.0.1" to 1)) {
+            val restored = Stun.parseXorAddress(Stun.xorAddress(ip, port))
+            if (restored != ip to port) addrOk = false
+        }
+        check("STUN: XOR-адрес восстанавливается (включая порт и старшие октеты)", addrOk)
+
+        // RFC 5389 §15.4: key = MD5("user:realm:pass") — сверяем с независимым расчётом
+        check("STUN: long-term key = MD5(user:realm:pass)",
+            Crypto.hex(Stun.longTermKey("u", "warpscout", "p")) == "e7742ca32784001b6857337ef59ffac6")
+
+        // Сборка запроса с MESSAGE-INTEGRITY: атрибут последний, MAC считается по длине,
+        // ВКЛЮЧАЮЩЕЙ сам атрибут (частая ошибка — считать по длине без него).
+        val txid = ByteArray(12) { it.toByte() }
+        val attrs = Stun.attr(Stun.A_USERNAME, "u".toByteArray()) +
+            Stun.attr(Stun.A_REQUESTED_TRANSPORT, byteArrayOf(0, 0, 0, 17))
+        val key = Stun.longTermKey("u", "warpscout", "p")
+        val packet = Stun.build(Stun.M_ALLOCATE, Stun.C_REQUEST, txid, attrs, key)
+        val msg = Stun.parse(packet) ?: Stun.Msg(0, 0, ByteArray(0), emptyList())
+        check("STUN: собранное сообщение разбирается обратно",
+            msg.method == Stun.M_ALLOCATE && msg.cls == Stun.C_REQUEST && msg.txid.contentEquals(txid))
+        check("STUN: USERNAME на месте", msg.attr(Stun.A_USERNAME)?.toString(Charsets.UTF_8) == "u")
+        val mi = msg.attr(Stun.A_MESSAGE_INTEGRITY)
+        check("STUN: MESSAGE-INTEGRITY = 20 байт", mi?.size == 20, "факт=${mi?.size}")
+
+        // Пересчитываем MAC независимо: заголовок с длиной до MI включительно + тело без MI
+        val miOffset = packet.size - Stun.MESSAGE_INTEGRITY_SIZE
+        val headerForMac = packet.copyOfRange(0, 20).also {
+            val len = miOffset + Stun.MESSAGE_INTEGRITY_SIZE - 20
+            it[2] = (len ushr 8).toByte(); it[3] = len.toByte()
+        }
+        val expected = Stun.hmacSha1(key, headerForMac + packet.copyOfRange(20, miOffset))
+        check("STUN: MESSAGE-INTEGRITY сходится при независимом пересчёте",
+            mi != null && mi.contentEquals(expected))
+
+        // ChannelData: 2 байта канала, 2 байта длины, данные, padding до 4
+        val payload = ByteArray(13) { 0x5A }
+        val frame = Stun.channelData(Stun.CHANNEL_MIN, payload)
+        check("ChannelData: длина с padding кратна 4", frame.size % 4 == 0, "факт=${frame.size}")
+        check("ChannelData: номер канала 0x4000",
+            ((frame[0].toInt() and 0xff) shl 8 or (frame[1].toInt() and 0xff)) == Stun.CHANNEL_MIN)
+        check("ChannelData: длина данных = 13",
+            ((frame[2].toInt() and 0xff) shl 8 or (frame[3].toInt() and 0xff)) == 13)
+        check("ChannelData: полезная нагрузка на месте",
+            frame.copyOfRange(4, 4 + payload.size).contentEquals(payload))
+        check("ChannelData: первые байты распознаются как кадр канала", Stun.isChannelFrame(frame[0].toInt()))
+        check("STUN-кадр не путается с ChannelData", !Stun.isChannelFrame(0x01))
+    }
 
     private fun liveNetwork() {
         val keys = KeySource()

@@ -48,6 +48,14 @@ jobs:
           python3 -m pip install --quiet cryptography
           python3 tools/fake_warp_endpoint.py --selftest 2>&1 | tee /tmp/fake-selftest.log
 
+      # Прототип обхода белых списков: TURN-клиент + полный путь «клиент → TURN(TCP) → UDP-пир»,
+      # где пиром выступает фейковый WARP-эндпоинт. Проверяются 401-челлендж, MESSAGE-INTEGRITY,
+      # CreatePermission/ChannelBind, ChannelData в обе стороны, мёртвый пир и неверный пароль.
+      - name: "TURN-прототип (белые списки): STUN/TURN и полный путь через фейковый релей"
+        run: |
+          set -o pipefail
+          python3 tools/fake_turn.py --selftest 2>&1 | tee /tmp/turn-selftest.log
+
       - name: "Интеграция: наш клиент против Python-сервера"
         run: |
           set -euo pipefail
@@ -57,6 +65,43 @@ jobs:
           cat /tmp/fake.log
           set -o pipefail
           ./gradlew --no-daemon :cli:run --args="selftest --integration 127.0.0.1:34575" 2>&1 | tee /tmp/integration.log
+
+      # Настоящая сквозная проверка Kotlin-клиента: он идёт по TCP на Python-релей, тот релеит
+      # ChannelData на UDP-пир — фейковый WARP. Это единственный шаг, где проверяется именно наш
+      # TurnClient (401-челлендж, MESSAGE-INTEGRITY, разрешения, канал), а не Python-эталон.
+      - name: "Интеграция: Kotlin TurnClient против Python-релея и фейкового WARP"
+        run: |
+          # GitHub запускает run: с `bash -e`, а нам нужен перехват кода возврата и аннотации.
+          set +e
+          set -o pipefail
+          echo "== фейковый WARP (UDP 34575) и релей (TCP 34590)"
+          python3 tools/fake_warp_endpoint.py --test-key --port 34575 > /tmp/fake-warp.log 2>&1 &
+          python3 tools/fake_turn.py --port 34590 --user u --pass p > /tmp/fake-turn.log 2>&1 &
+          sleep 2
+          PEER_PUB=$(python3 -c "import sys, base64; sys.path.insert(0, 'tools'); import fake_warp_endpoint as f; print(base64.b64encode(f.public_of(f.TEST_PEER_PRIV)).decode())")
+          echo "PEER_PUB=$PEER_PUB"
+          echo "== сборка CLI"
+          ./gradlew --no-daemon :cli:installDist 2>&1 | tail -6
+          CLI=./cli/build/install/cli/bin/cli
+          if [ ! -x "$CLI" ]; then
+            echo "::error title=cli-build::installDist не собрал $CLI"
+            exit 1
+          fi
+          CP=$(ls cli/build/install/cli/lib/*.jar | tr '\n' ':')
+          ARGS=(turn --turn tcp://127.0.0.1:34590 --user u --pass p --peer 127.0.0.1:34575
+                --peer-pub "$PEER_PUB" --repeat 2)
+          echo "== прогон: Kotlin TurnClient → релей → фейковый WARP"
+          printf 'argv[%d]: %s\n' "${#ARGS[@]}" "${ARGS[*]}"
+          java -cp "$CP" dev.warpscout.cli.MainKt "${ARGS[@]}" 2>&1 | tee /tmp/cli-turn.log
+          rc=${PIPESTATUS[0]}
+          echo "rc=$rc"
+          echo "--- лог релея (полный):"; cat /tmp/fake-turn.log
+          if [ "$rc" -ne 0 ] || ! grep -q "схема «TURN → WARP» на этом релее работает" /tmp/cli-turn.log; then
+            # blob-логи прогона недоступны извне, поэтому причину выносим аннотациями
+            while IFS= read -r line; do echo "::error title=cli-turn::${line:0:190}"; done < <(grep -vE '^\s*$' /tmp/cli-turn.log | tail -n 30)
+            while IFS= read -r line; do echo "::error title=relay::${line:0:190}"; done < <(grep -vE '^\s*$' /tmp/fake-turn.log | head -n 40)
+            exit 1
+          fi
 
       # Гейт на rekey: зелёный прогон должен означать, что проверки пересогласования РЕАЛЬНО
       # выполнялись, а не были случайно выключены или тихо пропущены. Причину падения пишем
@@ -132,7 +177,7 @@ jobs:
           {
             echo "## Диагностика: job «${{ github.job }}» упал"
             echo "Коммит: ${{ github.sha }}"
-            for f in /tmp/selftest.log /tmp/fake-selftest.log /tmp/fake.log /tmp/integration.log; do
+            for f in /tmp/selftest.log /tmp/fake-selftest.log /tmp/fake.log /tmp/integration.log /tmp/cli-turn.log; do
               if [ -f "$f" ]; then
                 echo "### \`$f\`"
                 echo '```'
