@@ -48,6 +48,14 @@ jobs:
           python3 -m pip install --quiet cryptography
           python3 tools/fake_warp_endpoint.py --selftest 2>&1 | tee /tmp/fake-selftest.log
 
+      # Прототип обхода белых списков: TURN-клиент + полный путь «клиент → TURN(TCP) → UDP-пир»,
+      # где пиром выступает фейковый WARP-эндпоинт. Проверяются 401-челлендж, MESSAGE-INTEGRITY,
+      # CreatePermission/ChannelBind, ChannelData в обе стороны, мёртвый пир и неверный пароль.
+      - name: "TURN-прототип (белые списки): STUN/TURN и полный путь через фейковый релей"
+        run: |
+          set -o pipefail
+          python3 tools/fake_turn.py --selftest 2>&1 | tee /tmp/turn-selftest.log
+
       - name: "Интеграция: наш клиент против Python-сервера"
         run: |
           set -euo pipefail

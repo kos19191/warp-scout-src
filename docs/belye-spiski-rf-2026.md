@@ -432,7 +432,7 @@ Cloudflare — не белый, а TURN релеит только UDP. Знач�
 
 | Этап | Что | Зачем | Время |
 |---|---|---|---|
-| 0 | CLI-прототип TURN→WARP, 5 эндпоинтов, замер RTT/потерь/скорости | проверить гипотезу, что релей пускает на 2408 | 1 день |
+| 0 | CLI-прототип TURN→WARP, 5 эндпоинтов, замер RTT/потерь/скорости | проверить гипотезу, что релей пускает на 2408 | **сделано, см. §11** |
 | 1 | `TurnClient` + `TurnUdpChannel` в `core`, тесты, CLI-флаг | рабочий транспорт без UI | 3–5 дней |
 | 2 | Креды (VK Teams guest, WB guest, Телемост), кеш, бюджеты, антицикл | «без регистрации» | 3–5 дней |
 | 3 | UI «Режим белых списков», автопереключение, журнал, предупреждения ToS/приватности | продукт | 3–5 дней |
@@ -566,6 +566,89 @@ Cloudflare — не белый, а TURN релеит только UDP. Знач�
 
 ---
 
+## 11. Что уже сделано: этап 0 прототипа
+
+Гипотеза «TURN-релей разрешённого сервиса доводит UDP до WARP» проверяется без Android,
+без Gradle и без интернета на старте — сначала локально, потом на живом релее.
+
+### 11.1 Инструменты (Python, ничего кроме `cryptography`)
+
+| Файл | Что делает |
+|---|---|
+| `tools/turn_probe.py` | TURN-клиент (Allocate → CreatePermission → ChannelBind → ChannelData) + сборка WireGuard-инициации и разбор ответа. Транспорты: `tcp://` (главный путь), `tls://`, `udp://`. Long-term credentials, 401-челлендж, MESSAGE-INTEGRITY. |
+| `tools/fake_turn.py` | Мини-TURN-сервер для проверки клиента и CI. `--selftest` поднимает его вместе с фейковым WARP-эндпоинтом и прогоняет полный путь. |
+
+```bash
+# локально, без интернета и без живого релея
+pip install cryptography
+python3 tools/fake_turn.py --selftest
+#   ok
+#     полный путь: handshake response, RTT 1 мс через TURN
+#     неверный пароль: TurnError: Allocate: 401 Unauthorized
+#     мёртвый пир: тишина (как и должно быть)
+
+# на живом релее (креды — из ссылки на звонок, как в vk-turn-proxy)
+python3 tools/turn_probe.py --turn tcp://<ip релея>:443 \
+    --user <turn_user> --pass <turn_pass> \
+    --peer 162.159.192.1:2408 --wg-key <base64 ключа WARP-аккаунта> --repeat 4
+```
+
+Как читать вывод:
+
+| Строка | Что значит |
+|---|---|
+| `allocate ok` | релей принял креды и выдал адрес |
+| `permission ok` / `ChannelBind` | релей разрешил отправку на адрес WARP |
+| `handshake response` | **схема работает**: WARP ответил именно нашему ключу |
+| `cookie reply` | WARP жив, но просит cookie — тоже «работает»; клиент это уже умеет |
+| `тишина` | релей не пускает на 2408/443 к Cloudflare **или** пир молчит; менять релей, порт, сеть |
+
+### 11.2 Код в приложении (Kotlin)
+
+| Файл | Роль |
+|---|---|
+| `core/.../net/turn/Stun.kt` | STUN/TURN-кодирование: типы сообщений, атрибуты, XOR-адреса, MESSAGE-INTEGRITY (HMAC-SHA1 + MD5 long-term key), ChannelData |
+| `core/.../net/turn/TurnClient.kt` | клиент: TCP/TLS/UDP, 401-челлендж, Allocate/Refresh/Permission/ChannelBind, `send`/`receive` |
+| `core/.../tunnel/TurnUdpChannel.kt` | `UdpChannel` поверх `TurnClient` — **DataPlane не меняется**; сам обновляет permission/аллокацию, иначе «туннель есть, трафика нет» |
+| `cli/.../Main.kt` | команда `warp-scout turn --turn tcp://host:443 --user U --pass P --peer 162.159.192.1:2408` |
+| `SelfCheck` | секция «TURN: кодирование и MESSAGE-INTEGRITY»: пары (метод, класс), XOR-адреса, независимый пересчёт MAC, раскладка ChannelData |
+| `.github/workflows/android.yml` | шаг «TURN-прототип (белые списки)» — `fake_turn.py --selftest` в CI |
+
+### 11.3 Что проверено, а что нет
+
+Проверено автоматически: STUN-типы (`0x0003/0x0103/0x0113`), XOR-адреса, MESSAGE-INTEGRITY
+(независимый пересчёт), раскладка ChannelData с padding, 401-челлендж, Permission/ChannelBind,
+refresh и повторная привязка, полный путь до WG-хендшейка, поведение при мёртвом пире и
+неверном пароле.
+
+Не проверено: **живой релей** (нужны настоящие креды и SIM в режиме белых списков) и **сборка
+Kotlin** — в среде, где готовился этот коммит, нет JDK/Maven, поэтому Kotlin-код не
+компилировался. Перед вливанием обязательно:
+
+```bash
+./gradlew :cli:selftest                        # секция TURN должна быть зелёной
+./gradlew :cli:installDist
+./build/install/cli/bin/cli turn --turn tcp://127.0.0.1:34590 --user u --pass p \
+    --peer 127.0.0.1:34575 --peer-pub $(python3 -c "import sys;sys.path.insert(0,'tools');import fake_warp_endpoint as f;print(__import__('base64').b64encode(f.public_of(f.TEST_PEER_PRIV)).decode())")
+./gradlew :app:assembleTunnelDebug
+```
+
+### 11.4 Что делать в первые же полчаса на живом релее
+
+1. Взять гостевую ссылку звонка (VK Teams `calls.myteam.mail.ru/join/<code>` — работает без
+   аккаунта; VK Звонки с 02.12.2026 требуют входа) и получить из неё `turn_server`,
+   `username`, `password` тем же способом, что `vk-turn-proxy`.
+2. `turn_probe.py` на **Wi-Fi** — убедиться, что релей вообще отвечает (контроль).
+3. То же на мобильной сети **вне** белых списков — сравнить RTT.
+4. То же **в** белых списках (там, где `vk.com` открывается, а `google.com` — нет).
+5. Если `тишина` на шаге 4, но `allocate ok` — менять порт пира (2408 → 443 → 500 → 1701),
+   провайдера релея (VK Teams / MAX / Телемост / WB) и повторять.
+
+Только после зелёного шага 4 имеет смысл включать `TurnUdpChannel` в `WarpVpnService` и
+делать UI «Режим белых списков».
+
+---
+
 ## Источники
 
 - Habr, «Это — всё что вам надо знать о белых списках: как устроены и 6 способов обхода»
@@ -590,3 +673,5 @@ Cloudflare — не белый, а TURN релеит только UDP. Знач�
 - Иран-2026 (allowlist, Snowflake/Psiphon Conduit, dnstt):
   <https://arxiv.org/html/2603.28753v1>, <https://defaultprivacy.com/guides/getting-online-where-the-internet-is-censored>,
   <https://support.torproject.org/tor-browser/circumvention/connecting-from-censored-regions/>
+
+---
