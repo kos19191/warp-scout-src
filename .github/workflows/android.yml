@@ -74,12 +74,24 @@ jobs:
           # GitHub запускает run: с `bash -e`, а нам нужен перехват кода возврата и аннотации.
           set +e
           set -o pipefail
+          echo "== фейковый WARP (UDP 34575) и релей (TCP 34590)"
           python3 tools/fake_warp_endpoint.py --test-key --port 34575 > /tmp/fake-warp.log 2>&1 &
           python3 tools/fake_turn.py --port 34590 --user u --pass p > /tmp/fake-turn.log 2>&1 &
           sleep 2
           PEER_PUB=$(python3 -c "import sys, base64; sys.path.insert(0, 'tools'); import fake_warp_endpoint as f; print(base64.b64encode(f.public_of(f.TEST_PEER_PRIV)).decode())")
-          ./gradlew --no-daemon :cli:run --args="turn --turn tcp://127.0.0.1:34590 --user u --pass p --peer 127.0.0.1:34575 --peer-pub $PEER_PUB --repeat 2" 2>&1 | tee /tmp/cli-turn.log
+          echo "PEER_PUB=$PEER_PUB"
+          echo "== сборка CLI"
+          ./gradlew --no-daemon :cli:installDist 2>&1 | tail -6
+          CLI=./cli/build/install/cli/bin/cli
+          if [ ! -x "$CLI" ]; then
+            echo "::error title=cli-build::installDist не собрал $CLI"
+            exit 1
+          fi
+          echo "== прогон: Kotlin TurnClient → релей → фейковый WARP"
+          "$CLI" turn --turn tcp://127.0.0.1:34590 --user u --pass p \
+            --peer 127.0.0.1:34575 --peer-pub "$PEER_PUB" --repeat 2 2>&1 | tee /tmp/cli-turn.log
           rc=${PIPESTATUS[0]}
+          echo "rc=$rc"
           echo "--- лог релея:"; cat /tmp/fake-turn.log
           if [ "$rc" -ne 0 ] || ! grep -q "схема «TURN → WARP» на этом релее работает" /tmp/cli-turn.log; then
             # blob-логи прогона недоступны извне, поэтому причину выносим аннотациями
