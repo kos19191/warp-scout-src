@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..9990181 100644
+index c3c7e7a..a5494de 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,24 +17,25 @@ index c3c7e7a..9990181 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 281
-+        versionName = "1.11.0-beta1"
++        versionCode = 282
++        versionName = "1.11.0-beta2"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..d63c254 100644
+index fe14d48..da17401 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-@@ -728,6 +728,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -728,6 +728,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.switchStatusIcon.isChecked = prefs.showStatusIcon
          binding.switchResources.isChecked = prefs.checkResources
          binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
 +        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked = prefs.whitelistMode
++        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelistSimple")?.isChecked = prefs.whitelistMode
          binding.switchTunnelVerify.isEnabled = tunnel.supported
          binding.editAvailCustom.setText(prefs.availCustom)
          binding.editListBaseUrl.setText(prefs.allowListsBaseUrl)
-@@ -826,6 +827,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -826,6 +828,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          prefs.scanIpv6Endpoints = binding.switchScanIpv6Endpoints.isChecked
          prefs.checkResources = binding.switchResources.isChecked
          prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
@@ -42,14 +43,21 @@ index fe14d48..d63c254 100644
          prefs.availCustom = binding.editAvailCustom.text?.toString()?.trim().orEmpty()
          prefs.allowListsBaseUrl = binding.editListBaseUrl.text?.toString()?.trim().orEmpty()
          prefs.allowListsOverrides = binding.editListOverrides.text?.toString()?.trim().orEmpty()
-@@ -4398,6 +4400,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4398,6 +4401,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
 +        // «Белый список» — параметр очередного скана, а не живого туннеля: пишем сразу, как и poolGroup.
++        // Тот же переключатель стоит на упрощённом экране — держим оба в синке.
 +        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.setOnCheckedChangeListener { _, isChecked ->
 +            if (isChecked == prefs.whitelistMode) return@setOnCheckedChangeListener
 +            prefs.whitelistMode = isChecked
++            binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelistSimple")?.isChecked = isChecked
++        }
++        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelistSimple")?.setOnCheckedChangeListener { _, isChecked ->
++            if (isChecked == prefs.whitelistMode) return@setOnCheckedChangeListener
++            prefs.whitelistMode = isChecked
++            binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked = isChecked
 +        }
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
@@ -84,12 +92,12 @@ index 5b55a78..d4e74ee 100644
          // отдельно, поэтому список нужен, если включена хоть одна из них.
          resources = if (checkResources || verifyInTunnel) availabilityChecks() else emptyList(),
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..adea0e1 100644
+index 9d06567..96bfbf0 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -608,6 +608,20 @@
-                     android:layout_height="wrap_content"
-                     android:text="@string/switch_resources" />
+@@ -371,6 +371,20 @@
+                 android:paddingEnd="16dp"
+                 android:paddingBottom="24dp">
  
 +                <com.google.android.material.materialswitch.MaterialSwitch
 +                    android:tag="switchWhitelist"
@@ -105,9 +113,34 @@ index 9d06567..adea0e1 100644
 +                    android:text="@string/whitelist_mode_hint"
 +                    android:textAppearance="?attr/textAppearanceBodySmall" />
 +
-                 <TextView
-                     android:layout_width="match_parent"
-                     android:layout_height="wrap_content"
+                 <!-- Эндпоинты сворачиваются так же, как остальные разделы меню. -->
+                 <View style="@style/SettingsGroupDivider" />
+                 <LinearLayout
+diff --git a/app/src/main/res/layout/layout_simple.xml b/app/src/main/res/layout/layout_simple.xml
+index 643bb5b..663de6b 100644
+--- a/app/src/main/res/layout/layout_simple.xml
++++ b/app/src/main/res/layout/layout_simple.xml
+@@ -435,6 +435,20 @@
+         </LinearLayout>
+ 
+         <!-- Черта над тумблером режима — только в «Премиуме» (с 1.10.49-beta7). -->
++        <com.google.android.material.materialswitch.MaterialSwitch
++            android:tag="switchWhitelistSimple"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="10dp"
++            android:text="@string/switch_whitelist_mode" />
++
++        <TextView
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="2dp"
++            android:text="@string/whitelist_mode_hint"
++            android:textAppearance="?attr/textAppearanceBodySmall" />
++
+         <View
+             android:id="@+id/simpleModeLine"
+             android:layout_width="match_parent"
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
 index ba3ef70..14b519d 100644
 --- a/app/src/main/res/values/strings.xml
