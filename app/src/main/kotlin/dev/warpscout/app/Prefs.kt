@@ -70,6 +70,15 @@ class Prefs(private val context: Context) {
         get() = sp.getBoolean("tunnel_verify", false)
         set(v) = sp.edit().putBoolean("tunnel_verify", v).apply()
 
+    /**
+     * Режим «белый список» (Пост. Прав. РФ №1667): красим handshake WARP под разрешённые в РФ
+     * домены (QUIC-SNI на ivi.ru/akbars.ru/… + фиксированный TLS-шаблон) и входим на 443.
+     * Аддитивный переключатель — по умолчанию выключен, обычный подбор не меняет.
+     */
+    var whitelistMode: Boolean
+        get() = sp.getBoolean("whitelistMode", false)
+        set(v) = sp.edit().putBoolean("whitelistMode", v).apply()
+
     /** Включённые профили шума (по именам из [JunkLibrary]). */
     var enabledJunk: Set<String>
         get() = sp.getStringSet("junk", junkNames.toSet()) ?: junkNames.toSet()
@@ -430,6 +439,7 @@ class Prefs(private val context: Context) {
         endpointSpec = endpointSpec(),
         junkProfiles = junkPool,
         net = NetSettings(attempts = attempts, timeoutMs = timeoutMs, concurrency = concurrency),
+        whitelistMode = whitelistMode,
         resources = if (checkResources) Presets.RESOURCE_CHECKS + listChecks() else emptyList(),
         dns = Presets.DNS[dnsIndex.coerceIn(0, Presets.DNS.size - 1)].servers,
         mtu = mtu,

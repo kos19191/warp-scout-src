@@ -93,6 +93,7 @@ WARP Scout CLI — подбор доступной WARP/AmneziaWG конфигу
       --seed N          детерминированная выборка
       --out DIR         куда писать отчёты и конфиг (./out)
       --masque          добавить маска-подсети и их TLS-проверку
+      --whitelist       режим «белый список»: маскировка под разрешённые домены РФ (QUIC-SNI + tls-fixed, порт 443)
       --full            перебор всех 255 октетов вместо 1..10 (долго!)
       --json            только JSON-отчёт
   scan                  только скан доступности (без генератора отчётов)
@@ -140,7 +141,12 @@ private fun tune(opts: Map<String, String?>) {
 
     println("Подбираю конфигурацию… (endpoint'ов: ${effectiveSpec.maxEndpoints}, профилей шума: ${profiles.size})")
     val result = AutoTuner(keySource, WgProber(net)).run(
-        TuningSpec(endpointSpec = effectiveSpec, junkProfiles = profiles, net = net),
+        TuningSpec(
+            endpointSpec = effectiveSpec,
+            junkProfiles = profiles,
+            net = net,
+            whitelistMode = opts["whitelist"] == "true"
+        ),
         ProgressSink.STDOUT
     )
 

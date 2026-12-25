@@ -22,6 +22,7 @@ import dev.warpscout.core.model.AwgParams
 import dev.warpscout.core.model.Endpoint
 import dev.warpscout.core.model.EndpointStats
 import dev.warpscout.core.model.JunkChunk
+import dev.warpscout.core.model.JunkKind
 import dev.warpscout.core.model.ProbeSample
 import dev.warpscout.core.model.Verdict
 import dev.warpscout.core.model.WarpConfig
@@ -42,9 +43,12 @@ import dev.warpscout.core.report.Report
 import dev.warpscout.core.state.ServiceSettings
 import dev.warpscout.core.state.TunnelStatus
 import dev.warpscout.core.model.Candidate
+import dev.warpscout.core.net.WarpDefaults
 import dev.warpscout.core.tune.Scoring
 import dev.warpscout.core.tune.Shortlist
+import dev.warpscout.core.tune.TuningSpec
 import dev.warpscout.core.tune.Weights
+import dev.warpscout.core.tune.withWhitelistMode
 import dev.warpscout.core.wg.Wg
 
 /**
@@ -76,6 +80,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("junk-профили") {
             quicMaskRoundTrip()
             templateRendering()
+        }
+        section("режим «белый список»") {
+            whitelistMode()
         }
         section("конфиги") {
             confRoundTrip()
@@ -408,6 +415,51 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("парсинг чанков", back.size == 2 && (back[1] as JunkChunk.RandomBytes).size == 16)
         val mat = chunks[1].materialize(Crypto.random)
         check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
+    }
+
+    /**
+     * Режим «белый список» (Пост. Прав. РФ №1667): только QUIC-SNI/TLS-маскировка, порт 443
+     * и MASQUE-подсети. И главное — выключенный режим ничего не меняет: обычный подбор
+     * обязан остаться прежним.
+     */
+    private fun whitelistMode() {
+        val base = TuningSpec(
+            junkProfiles = JunkLibrary.defaultPool(),
+            endpointSpec = EndpointSpec(subnets = listOf("162.159.192."), ports = listOf(500, 2408))
+        )
+
+        val adj = base.copy(whitelistMode = true).withWhitelistMode()
+        check(
+            "whitelist: только QUIC+TLS профили",
+            adj.junkProfiles.isNotEmpty() &&
+                adj.junkProfiles.all { it.kind == JunkKind.QUIC || it.kind == JunkKind.TLS },
+            adj.junkProfiles.joinToString { it.kind.name }
+        )
+        check("whitelist: порт 443 присутствует", 443 in adj.endpointSpec.ports, "${adj.endpointSpec.ports}")
+        check(
+            "whitelist: MASQUE-подсети добавлены, исходные сохранены",
+            adj.endpointSpec.subnets.containsAll(WarpDefaults.MASQUE_SUBNETS) &&
+                "162.159.192." in adj.endpointSpec.subnets,
+            "${adj.endpointSpec.subnets}"
+        )
+        expect("whitelist: namePrefix", adj.namePrefix, "WARP-WhiteList")
+
+        // Если в пуле нет ни QUIC, ни TLS — режим подставляет свои маскирующие профили.
+        val bare = TuningSpec(
+            junkProfiles = listOf(JunkLibrary.none()),
+            endpointSpec = EndpointSpec(ports = listOf(443)),
+            whitelistMode = true
+        ).withWhitelistMode()
+        check(
+            "whitelist: без QUIC/TLS подставляются свои",
+            bare.junkProfiles.isNotEmpty() &&
+                bare.junkProfiles.all { it.kind == JunkKind.QUIC || it.kind == JunkKind.TLS },
+            bare.junkProfiles.joinToString { it.kind.name }
+        )
+        check("whitelist: 443 не дублируется", bare.endpointSpec.ports.count { it == 443 } == 1)
+
+        val off = base.withWhitelistMode()
+        check("whitelist: выключен → та же спецификация без изменений", off === base)
     }
 
     // ------------------------------------------------------------------ конфиг
