@@ -226,7 +226,7 @@ class MainActivity : AppCompatActivity() {
         binding.switchIpv6.isChecked = prefs.enableIpv6
         binding.switchResources.isChecked = prefs.checkResources
         binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
-        binding.switchWhitelist.isChecked = prefs.whitelistMode
+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked = prefs.whitelistMode
         binding.switchTunnelVerify.isEnabled = tunnel.supported
         binding.dnsSpinner.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -278,7 +278,7 @@ class MainActivity : AppCompatActivity() {
         prefs.enableIpv6 = binding.switchIpv6.isChecked
         prefs.checkResources = binding.switchResources.isChecked
         prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
-        prefs.whitelistMode = binding.switchWhitelist.isChecked
+        prefs.whitelistMode = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked == true
         if (binding.dnsSpinner.selectedItemPosition >= 0) prefs.dnsIndex = binding.dnsSpinner.selectedItemPosition
         prefs.poolMode = poolModeOf(binding.poolGroup.checkedButtonId)
         prefs.autoApply = binding.checkAutoApply.isChecked
@@ -808,7 +808,7 @@ class MainActivity : AppCompatActivity() {
             markSettingsDirty("IPv6")
         }
         // «Белый список» — параметр очередного скана, а не живого туннеля: пишем сразу, как и poolGroup.
-        binding.switchWhitelist.setOnCheckedChangeListener { _, isChecked ->
+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.setOnCheckedChangeListener { _, isChecked ->
             prefs.whitelistMode = isChecked
         }
         binding.dnsSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
