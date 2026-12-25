@@ -227,6 +227,7 @@ class MainActivity : AppCompatActivity() {
         binding.switchResources.isChecked = prefs.checkResources
         binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
         binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked = prefs.whitelistMode
+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.isChecked = prefs.masqueProbe
         binding.switchTunnelVerify.isEnabled = tunnel.supported
         binding.dnsSpinner.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -279,6 +280,7 @@ class MainActivity : AppCompatActivity() {
         prefs.checkResources = binding.switchResources.isChecked
         prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
         prefs.whitelistMode = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked == true
+        prefs.masqueProbe = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.isChecked == true
         if (binding.dnsSpinner.selectedItemPosition >= 0) prefs.dnsIndex = binding.dnsSpinner.selectedItemPosition
         prefs.poolMode = poolModeOf(binding.poolGroup.checkedButtonId)
         prefs.autoApply = binding.checkAutoApply.isChecked

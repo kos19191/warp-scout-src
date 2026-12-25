@@ -36,6 +36,7 @@ import dev.warpscout.core.net.NetSettings
 import dev.warpscout.core.net.Socks5
 import dev.warpscout.core.net.Socks5Endpoint
 import dev.warpscout.core.net.PoolMode
+import dev.warpscout.core.net.MasqueProbe
 import dev.warpscout.core.net.TlsProber
 import dev.warpscout.core.net.WgProber
 import dev.warpscout.core.presets.RoutePresets
@@ -463,6 +464,64 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
 
         val off = base.withWhitelistMode()
         check("whitelist: выключен → та же спецификация без изменений", off === base)
+    }
+
+    /**
+     * MASQUE-пробник: сеть не трогаем, проверяем только чистые помощники, которыми пробник
+     * собирает запросы и разбирает ответы, — префабула HTTP/2, кадры, HPACK-литералы,
+     * журнальные hex/строки. Если здесь что-то сломается, пробник в поле соврёт молча.
+     */
+    private fun masqueProbeFraming() {
+        val preface = MasqueProbe.http2ClientPreface()
+        check(
+            "masque-probe: preface HTTP/2",
+            preface.size == 24 && String(preface, Charsets.US_ASCII).startsWith("PRI * HTTP/2.0")
+        )
+
+        val settingsPayload = byteArrayOf(0, 3, 0, 0, 0, 100)
+        val wire = MasqueProbe.frame(4, 0, 0, settingsPayload) +
+            MasqueProbe.frame(6, 0, 0, byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        val frames = MasqueProbe.parseFrames(wire)
+        check(
+            "masque-probe: кадры round-trip",
+            frames.size == 2 && frames[0].typeName == "SETTINGS" && frames[1].typeName == "PING" &&
+                frames[0].payload.contentEquals(settingsPayload) &&
+                MasqueProbe.consumedBytes(wire) == wire.size
+        )
+        val truncated = MasqueProbe.parseFrames(wire.copyOf(wire.size - 3))
+        check(
+            "masque-probe: неполный хвост кадра отбрасывается",
+            truncated.size == 1 && MasqueProbe.consumedBytes(wire.copyOf(wire.size - 3)) < wire.size - 3
+        )
+
+        val headers = MasqueProbe.buildConnectUdpHeaders("engage.cloudflareclient.com:443")
+        val headersText = String(headers, Charsets.ISO_8859_1)
+        check(
+            "masque-probe: HEADERS CONNECT-UDP",
+            listOf(":method", "CONNECT", ":protocol", "connect-udp", ":scheme", "https",
+                ":authority", "engage.cloudflareclient.com:443", ":path", "/")
+                .all { it in headersText },
+            headersText.length.toString()
+        )
+
+        // HPACK-целое: 300 с префиксом 7 бит = [0x7F, 0xAD, 0x01]; старший бит первого байта —
+        // флаг Huffman (H=0, строка сырая), поэтому не 0xFF (RFC 7541 §5.1, §C.3).
+        val encoded = MasqueProbe.encodeHpackInteger(300, 7)
+        check(
+            "masque-probe: HPACK integer 300/7",
+            encoded.contentEquals(byteArrayOf(0x7F.toByte(), 0xAD.toByte(), 0x01)),
+            MasqueProbe.hex(encoded)
+        )
+
+        check(
+            "masque-probe: hex с обрезкой",
+            MasqueProbe.hex(byteArrayOf(0x0A, 0xFF.toByte())) == "0aff" &&
+                MasqueProbe.hex(byteArrayOf(1, 2, 3), 2) == "0102…(+1 байт)"
+        )
+        check(
+            "masque-probe: печатные строки",
+            MasqueProbe.printableRuns(byteArrayOf(0, 'a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte(), 'd'.code.toByte(), 0)) == "\"abcd\""
+        )
     }
 
     // ------------------------------------------------------------------ конфиг

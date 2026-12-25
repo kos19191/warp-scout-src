@@ -777,7 +777,7 @@ index 0000000..e7c2873
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..fe125f4 100644
+index e2d0ab1..aadfe63 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -820,7 +820,7 @@ index e2d0ab1..fe125f4 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,108 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,109 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -907,11 +907,12 @@ index e2d0ab1..fe125f4 100644
 +            headersText.length.toString()
 +        )
 +
-+        // HPACK-целое: 300 с префиксом 7 бит = [0xFF, 0xAD, 0x01] (RFC 7541 §5.1).
++        // HPACK-целое: 300 с префиксом 7 бит = [0x7F, 0xAD, 0x01]; старший бит первого байта —
++        // флаг Huffman (H=0, строка сырая), поэтому не 0xFF (RFC 7541 §5.1, §C.3).
 +        val encoded = MasqueProbe.encodeHpackInteger(300, 7)
 +        check(
 +            "masque-probe: HPACK integer 300/7",
-+            encoded.contentEquals(byteArrayOf(0xFF.toByte(), 0xAD.toByte(), 0x01)),
++            encoded.contentEquals(byteArrayOf(0x7F.toByte(), 0xAD.toByte(), 0x01)),
 +            MasqueProbe.hex(encoded)
 +        )
 +
