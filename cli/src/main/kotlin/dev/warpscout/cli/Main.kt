@@ -59,22 +59,33 @@ fun main(args: Array<String>) {
     }
 }
 
+/**
+ * Разбор аргументов: `--имя значение` (или `--флаг` без значения), остальное — позиционные
+ * параметры под ключами `#0`, `#1`, …
+ *
+ * Раньше здесь был двойной инкремент (`i += 2` в ветке и `i++` в конце цикла), из-за чего
+ * каждый ключ съедал три токена: `turn --turn URL --user U --pass P` терял `--user`, и клиент
+ * уходил на релей без учётных данных (401 на Allocate). Проверяется шагом CI с Kotlin TurnClient.
+ */
 private fun parseOpts(args: List<String>): Map<String, String?> {
     val out = LinkedHashMap<String, String?>()
     var i = 0
     while (i < args.size) {
         val a = args[i]
-        when {
-            a.startsWith("--") -> {
-                val name = a.removePrefix("--")
-                val next = args.getOrNull(i + 1)
-                if (next != null && !next.startsWith("--")) {
-                    out[name] = next; i += 2
-                } else { out[name] = "true"; i++ }
+        if (a.startsWith("--")) {
+            val name = a.removePrefix("--")
+            val next = args.getOrNull(i + 1)
+            if (next != null && !next.startsWith("--")) {
+                out[name] = next
+                i += 2
+            } else {
+                out[name] = "true"
+                i += 1
             }
-            else -> out[positionKey(i)] = a
+        } else {
+            out[positionKey(i)] = a
+            i += 1
         }
-        i++
     }
     return out
 }
@@ -256,10 +267,14 @@ private fun turn(opts: Map<String, String?>) {
     val repeat = opts["repeat"]?.toIntOrNull() ?: 1
     val timeout = opts["timeout"]?.toIntOrNull() ?: 3000
 
+    val user = opts["user"] ?: ""
+    if (user.isEmpty() && opts.containsKey("pass")) {
+        println("внимание: --pass без --user — релей ответит 401 (креды берутся из ссылки на звонок)")
+    }
     println("проба: TURN $url → пир ${peer.host}:${peer.port}")
     var ok = 0
     for (i in 1..repeat) {
-        val client = TurnClient(url, opts["user"] ?: "", opts["pass"] ?: "", timeoutMs = timeout,
+        val client = TurnClient(url, user, opts["pass"] ?: "", timeoutMs = timeout,
             log = { line -> println("  $line") })
         try {
             client.connect()
