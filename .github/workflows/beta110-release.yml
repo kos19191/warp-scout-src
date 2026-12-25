@@ -1,0 +1,162 @@
+name: Build and draft-publish WilyScout 1.11.0-beta (whitelist mode)
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable110-whitelist.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Core unit tests
+        working-directory: stable
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :core:test 2>&1 | tee core-test.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' core-test.log | head -40 | while IFS= read -r line; do
+              echo "::error title=core-test::${line:0:190}"
+            done
+            tail -n 40 core-test.log
+            exit 1
+          }
+      - name: Core self-test
+        working-directory: stable
+        run: |
+          set -o pipefail
+          rc=0
+          ./gradlew --no-daemon --max-workers=2 :cli:run --args=selftest 2>&1 | tee selftest.out || rc=$?
+          if grep -q '✗' selftest.out; then
+            grep '✗' selftest.out | head -20 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            rc=1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^e: |FAILED|error:' selftest.out | head -30 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            tail -n 30 selftest.out
+            exit 1
+          fi
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable110-whitelist.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build release APK
+        working-directory: stable
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease 2>&1 | tee build.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' build.log | head -40 | while IFS= read -r line; do
+              echo "::error title=build::${line:0:190}"
+            done
+            tail -n 40 build.log
+            exit 1
+          }
+      - name: Verify package, version and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p before out
+          gh release download v1.10.51.4 --pattern WilyScout-1.10.51.4.apk --dir before
+          APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' | head -1)
+          [ -n "$APK" ]
+          TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          info() { "$TOOLS/aapt" dump badging "$1" | grep '^package:'; }
+          pkg() { info "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
+          ver() { info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
+          cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
+          old=before/WilyScout-1.10.51.4.apk
+          [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel' ]
+          [ "$(pkg "$APK")" = "$(pkg "$old")" ]
+          [ "$(ver "$APK")" = '281' ]
+          signature=$(cert "$APK")
+          [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
+          info "$APK" | grep -F "versionName='1.11.0'"
+          cp "$APK" out/WilyScout-1.11.0.apk
+          (cd out && sha256sum WilyScout-1.11.0.apk > SHA256SUMS.txt)
+      - name: Keep candidate for verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: beta110-candidate
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: beta110-candidate
+          path: out
+      - name: Create draft release v1.11.0-beta-draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd out
+          SHA=$(sha256sum WilyScout-1.11.0.apk | cut -d' ' -f1)
+          cat > notes.md <<'EOF'
+          Черновик бета-версии 1.11.0 для проверки. Установка — ручная: скачать WilyScout-1.11.0.apk и открыть на устройстве (поверх 1.10.52.4, тот же ключ подписи, versionCode 281). Релиз не публичный: виден только участникам репозитория.
+
+          ## Режим «белый список» (Пост. Прав. РФ №1667)
+          - Новый переключатель в секции «Шум / обфускация (AWG)»: «Режим «белый список» (маскировка под разрешённые домены РФ)».
+          - В включённом режиме подбор красит handshake WARP под разрешённый трафик: только QUIC-SNI на домены из белого списка РФ (ivi.ru, akbars.ru, …) и фиксированный TLS-шаблон; порт 443 добавляется в пул, MASQUE-подсети Cloudflare 162.159.198/199.* — в подсети. Помогает, когда провайдер отдаёт только разрешённые сайты и обычный подбор не проходит.
+          - По умолчанию выключен: обычный подбор не меняется. Это отдельно от прежней диагностики белых списков (considerWhitelist) — та только определяет признаки сети и подбор не красит.
+          - В CLI тот же режим: `tune --whitelist`.
+
+          ## Перед установкой
+          - Проверяется на сети с белыми списками: находится ли точка с включённым режимом там, где обычный подбор не проходит. CI проверяет только тесты и сборку APK.
+
+          SHA256 WilyScout-1.11.0.apk: PLACEHOLDER_SHA
+
+          EOF
+          python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
+          gh release view v1.11.0-beta-draft >/dev/null 2>&1 && gh release delete v1.11.0-beta-draft --yes || true
+          gh release create v1.11.0-beta-draft --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta-draft SHA256 $SHA"

@@ -1,0 +1,301 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index c3c7e7a..bf2214d 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,8 +16,8 @@ android {
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 280
+-        versionName = "1.10.52.4"
++        versionCode = 281
++        versionName = "1.11.0"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index fe14d48..0d40268 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -728,6 +728,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         binding.switchStatusIcon.isChecked = prefs.showStatusIcon
+         binding.switchResources.isChecked = prefs.checkResources
+         binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
++        binding.switchWhitelist.isChecked = prefs.whitelistMode
+         binding.switchTunnelVerify.isEnabled = tunnel.supported
+         binding.editAvailCustom.setText(prefs.availCustom)
+         binding.editListBaseUrl.setText(prefs.allowListsBaseUrl)
+@@ -826,6 +827,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         prefs.scanIpv6Endpoints = binding.switchScanIpv6Endpoints.isChecked
+         prefs.checkResources = binding.switchResources.isChecked
+         prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
++        prefs.whitelistMode = binding.switchWhitelist.isChecked
+         prefs.availCustom = binding.editAvailCustom.text?.toString()?.trim().orEmpty()
+         prefs.allowListsBaseUrl = binding.editListBaseUrl.text?.toString()?.trim().orEmpty()
+         prefs.allowListsOverrides = binding.editListOverrides.text?.toString()?.trim().orEmpty()
+@@ -4398,6 +4400,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             prefs.enableIpv6 = isChecked
+             markSettingsDirty("IPv6")
+         }
++        // «Белый список» — параметр очередного скана, а не живого туннеля: пишем сразу, как и poolGroup.
++        binding.switchWhitelist.setOnCheckedChangeListener { _, isChecked ->
++            if (isChecked == prefs.whitelistMode) return@setOnCheckedChangeListener
++            prefs.whitelistMode = isChecked
++        }
+         binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
+             if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
+             prefs.scanIpv6Endpoints = isChecked
+diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
+index 5b55a78..d4e74ee 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
+@@ -260,6 +260,16 @@ class Prefs(private val context: Context) {
+         get() = sp.getBoolean("tunnel_verify", true)
+         set(v) = sp.edit().putBoolean("tunnel_verify", v).apply()
+ 
++    /**
++     * Режим «белый список» (Пост. Прав. РФ №1667): красим handshake WARP под разрешённые в РФ
++     * домены (QUIC-SNI на ivi.ru/akbars.ru/… + фиксированный TLS-шаблон) и входим на 443.
++     * Аддитивный переключатель — по умолчанию выключен, обычный подбор не меняет.
++     * Отдельно от [considerWhitelist] (предварительная диагностика белых списков сети).
++     */
++    var whitelistMode: Boolean
++        get() = sp.getBoolean("whitelistMode", false)
++        set(v) = sp.edit().putBoolean("whitelistMode", v).apply()
++
+     /** Какие сервисы проверять (коды из Presets.SERVICE_CHECKS, с 1.10.30). По умолчанию — все. */
+     var availServices: Set<String>
+         get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
+@@ -2008,6 +2018,7 @@ class Prefs(private val context: Context) {
+         considerWhitelist = considerWhitelist,
+         whitelistForce = whitelistForce,
+         net = NetSettings(attempts = attempts, timeoutMs = timeoutMs, concurrency = concurrency),
++        whitelistMode = whitelistMode,
+         // С 1.10.30 — отмеченное в «Что проверять». Проверки без VPN и через туннель включаются
+         // отдельно, поэтому список нужен, если включена хоть одна из них.
+         resources = if (checkResources || verifyInTunnel) availabilityChecks() else emptyList(),
+diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
+index 9d06567..ac2069c 100644
+--- a/app/src/main/res/layout/activity_main.xml
++++ b/app/src/main/res/layout/activity_main.xml
+@@ -2248,6 +2248,21 @@
+                         android:text="@string/junk_note"
+                         android:textAppearance="?attr/textAppearanceBodySmall" />
+ 
++                    <com.google.android.material.materialswitch.MaterialSwitch
++                        android:id="@+id/switchWhitelist"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="8dp"
++                        android:text="@string/switch_whitelist_mode" />
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="2dp"
++                        android:layout_marginBottom="4dp"
++                        android:text="@string/whitelist_mode_hint"
++                        android:textAppearance="?attr/textAppearanceBodySmall" />
++
+                     <TextView
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index ba3ef70..14b519d 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -57,6 +57,8 @@
+     <string name="junk_preset_light">6 / 10 / 50</string>
+     <string name="dirty_junk_params">параметры мусора AWG</string>
+     <string name="junk_note">Профиль считается годным, только если handshake проходит с этим шумом. Так приложение замечает, что провайдер начал резать конкретный паттерн.</string>
++    <string name="switch_whitelist_mode">Режим «белый список» (маскировка под разрешённые домены РФ)</string>
++    <string name="whitelist_mode_hint">Провайдер отдаёт только разрешённые в РФ сайты. В этом режиме WARP красится под них: QUIC-SNI на ivi.ru/akbars.ru/… и фиксированный TLS-шаблон, вход на порт 443. Помогает, когда обычный подбор не проходит. Не мешает остальной работе приложения.</string>
+     <string name="junk_none">Без шума (чистый WireGuard)</string>
+ 
+     <string name="section_network">Сеть и DNS</string>
+diff --git a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt b/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
+index 36ab599..6231cb6 100644
+--- a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
++++ b/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
+@@ -113,6 +113,7 @@ WARP Scout CLI — подбор доступной WARP/AmneziaWG конфигу
+       --seed N          детерминированная выборка
+       --out DIR         куда писать отчёты и конфиг (./out)
+       --masque          добавить маска-подсети и их TLS-проверку
++      --whitelist       режим «белый список»: маскировка под разрешённые домены РФ (QUIC-SNI + tls-fixed, порт 443)
+       --full            перебор всех 255 октетов вместо 1..10 (долго!)
+       --json            только JSON-отчёт
+   scan                  только скан доступности (без генератора отчётов)
+@@ -162,7 +163,12 @@ private fun tune(opts: Map<String, String?>) {
+ 
+     println("Подбираю конфигурацию… (endpoint'ов: ${effectiveSpec.maxEndpoints}, профилей шума: ${profiles.size})")
+     val result = AutoTuner(keySource, WgProber(net)).run(
+-        TuningSpec(endpointSpec = effectiveSpec, junkProfiles = profiles, net = net),
++        TuningSpec(
++            endpointSpec = effectiveSpec,
++            junkProfiles = profiles,
++            net = net,
++            whitelistMode = opts["whitelist"] == "true"
++        ),
+         ProgressSink.STDOUT
+     )
+ 
+diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+index e2d0ab1..4911b37 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+@@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
+ import dev.warpscout.core.model.Endpoint
+ import dev.warpscout.core.model.EndpointStats
+ import dev.warpscout.core.model.JunkChunk
++import dev.warpscout.core.model.JunkKind
+ import dev.warpscout.core.model.ProbeSample
+ import dev.warpscout.core.model.Verdict
+ import dev.warpscout.core.model.WarpConfig
+@@ -55,7 +56,10 @@ import dev.warpscout.core.model.Candidate
+ import dev.warpscout.core.tune.Scoring
+ import dev.warpscout.core.tune.Shortlist
+ import dev.warpscout.core.tune.TuningPriority
++import dev.warpscout.core.net.WarpDefaults
++import dev.warpscout.core.tune.TuningSpec
+ import dev.warpscout.core.tune.Weights
++import dev.warpscout.core.tune.withWhitelistMode
+ import dev.warpscout.core.wg.Wg
+ import dev.warpscout.core.tune.NoiseBook
+ import dev.warpscout.core.tune.DeferredNoiseRetry
+@@ -111,6 +115,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+             quicMaskRoundTrip()
+             templateRendering()
+         }
++        section("режим «белый список»") {
++            whitelistMode()
++        }
+         section("конфиги") {
+             confRoundTrip()
+             sampleFiles()
+@@ -2915,6 +2922,51 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
+     }
+ 
++    /**
++     * Режим «белый список» (Пост. Прав. РФ №1667): только QUIC-SNI/TLS-маскировка, порт 443
++     * и MASQUE-подсети. И главное — выключенный режим ничего не меняет: обычный подбор
++     * обязан остаться прежним.
++     */
++    private fun whitelistMode() {
++        val base = TuningSpec(
++            junkProfiles = JunkLibrary.defaultPool(),
++            endpointSpec = EndpointSpec(subnets = listOf("162.159.192."), ports = listOf(500, 2408))
++        )
++
++        val adj = base.copy(whitelistMode = true).withWhitelistMode()
++        check(
++            "whitelist: только QUIC+TLS профили",
++            adj.junkProfiles.isNotEmpty() &&
++                adj.junkProfiles.all { it.kind == JunkKind.QUIC || it.kind == JunkKind.TLS },
++            adj.junkProfiles.joinToString { it.kind.name }
++        )
++        check("whitelist: порт 443 присутствует", 443 in adj.endpointSpec.ports, "${adj.endpointSpec.ports}")
++        check(
++            "whitelist: MASQUE-подсети добавлены, исходные сохранены",
++            adj.endpointSpec.subnets.containsAll(WarpDefaults.MASQUE_SUBNETS) &&
++                "162.159.192." in adj.endpointSpec.subnets,
++            "${adj.endpointSpec.subnets}"
++        )
++        expect("whitelist: namePrefix", adj.namePrefix, "WARP-WhiteList")
++
++        // Если в пуле нет ни QUIC, ни TLS — режим подставляет свои маскирующие профили.
++        val bare = TuningSpec(
++            junkProfiles = listOf(JunkLibrary.none()),
++            endpointSpec = EndpointSpec(ports = listOf(443)),
++            whitelistMode = true
++        ).withWhitelistMode()
++        check(
++            "whitelist: без QUIC/TLS подставляются свои",
++            bare.junkProfiles.isNotEmpty() &&
++                bare.junkProfiles.all { it.kind == JunkKind.QUIC || it.kind == JunkKind.TLS },
++            bare.junkProfiles.joinToString { it.kind.name }
++        )
++        check("whitelist: 443 не дублируется", bare.endpointSpec.ports.count { it == 443 } == 1)
++
++        val off = base.withWhitelistMode()
++        check("whitelist: выключен → та же спецификация без изменений", off === base)
++    }
++
+     // ------------------------------------------------------------------ конфиг
+ 
+     private fun confRoundTrip() {
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
+index 20080e8..e68237d 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
+@@ -2,6 +2,7 @@ package dev.warpscout.core.tune
+ 
+ import dev.warpscout.core.crypto.Crypto
+ import dev.warpscout.core.junk.JunkLibrary
++import dev.warpscout.core.model.JunkKind
+ import dev.warpscout.core.model.JunkProfile
+ import dev.warpscout.core.keys.KeySource
+ import dev.warpscout.core.model.Candidate
+@@ -99,6 +100,15 @@ data class TuningSpec(
+      * только её и прежнюю очередь: несколько точек вместо пула — секунды вместо минут.
+      */
+     val cachedStart: CachedStart? = null,
++    /**
++     * Режим «белый список» (Постановление Правительства РФ №1667, в силе с 1.03.2026): провайдер
++     * отдаёт только разрешённые в РФ домены/подсети, всё прочее режется. Включение красит handshake
++     * WARP под разрешённый трафик и стучится на 443 — см. [withWhitelistMode]. Аддитивный
++     * переключатель: по умолчанию выключен и ничего не меняет в обычном подборе.
++     * Не путать с [considerWhitelist]: тот включает предварительную диагностику сети,
++     * а этот — ручную маскировку под разрешённые домены.
++     */
++    val whitelistMode: Boolean = false,
+     /**
+      * После рукопожатия проверять, идут ли данные (DNS-запрос внутри сессии, см.
+      * [dev.warpscout.core.tunnel.DataProbe]). Без этого «живой» значило «ответил на рукопожатие», и в
+@@ -192,6 +202,35 @@ data class CachedStart(
+     val site: String = ""
+ )
+ 
++/**
++ * Переключатель «белый список» (Пост. Прав. РФ №1667): провайдер отдаёт только разрешённые в РФ
++ * домены/подсети, всё остальное режется на TSPU. Чтобы WARP прошёл, его handshake красим под
++ * разрешённый трафик — QUIC-SNI на домены из белого списка (ivi.ru, akbars.ru, …) и фиксированным
++ * TLS-подобным шаблоном — и стучимся на 443 (QUIC и HTTPS-фронты Cloudflare висят там же, а сам
++ * фронт cloudflare.com в белый список входит). Остальные профили шума (SIP, HTTP, «без шума») в
++ * этом режиме не нужны: они не делают пакет «похожим на разрешённый», а значит лишь мешают.
++ *
++ * Аддитивно: при [TuningSpec.whitelistMode] = false возвращает ту же спецификацию без изменений.
++ * Пул при этом остаётся UDP/AWG из настроек ([endpointSpecForScan] не трогаем) — меняется
++ * только маскировка handshake и точки входа (MASQUE-подсети + порт 443 в дополнение к обычным).
++ */
++internal fun TuningSpec.withWhitelistMode(): TuningSpec {
++    if (!whitelistMode) return this
++    val masked = junkProfiles
++        .filter { it.kind == JunkKind.QUIC || it.kind == JunkKind.TLS }
++        .ifEmpty { listOf(JunkLibrary.quic(JunkLibrary.SNI_DOMAINS.random(), 3, 1), JunkLibrary.tlsFixed()) }
++    // 443 — общий порт для QUIC (UDP) и HTTPS (TCP): именно на нём трафик выглядит как разрешённый.
++    val ports = if (443 in endpointSpec.ports) endpointSpec.ports else endpointSpec.ports + 443
++    // MASQUE-подсети Cloudflare (162.159.198/199.*) — те самые адреса, что «выглядят как HTTPS»:
++    // фаза 3 проверяет их TLS'ом, и на них же «висят» домены из белого списка.
++    val subnets = (endpointSpec.subnets + WarpDefaults.MASQUE_SUBNETS).distinct()
++    return copy(
++        junkProfiles = masked,
++        endpointSpec = endpointSpec.copy(subnets = subnets, ports = ports),
++        namePrefix = "WARP-WhiteList"
++    )
++}
++
+ /**
+  * Сколько годных точек должен найти быстрый старт, чтобы обойтись без полного подбора: лучшая и
+  * хотя бы одна запасная. Одна точка без запасных не стоит экономии на скане — раньше быстрый
+@@ -242,6 +281,10 @@ class AutoTuner(
+     fun run(spec: TuningSpec = TuningSpec(), progress: ProgressSink = ProgressSink.NOOP): TuningResult {
+         val started = LocalDateTime.now()
+         val notes = mutableListOf<String>()
++        // Режим «белый список»: красим handshake под разрешённые домены РФ и входим на 443.
++        // Применяем до всего остального, чтобы и быстрый старт, и эвристика без ключа считали
++        // по одним и тем же правилам, что и полный подбор.
++        val spec = spec.withWhitelistMode()
+ 
+         val account = try {
+             keySource.account()
