@@ -71,7 +71,9 @@ jobs:
       # TurnClient (401-челлендж, MESSAGE-INTEGRITY, разрешения, канал), а не Python-эталон.
       - name: "Интеграция: Kotlin TurnClient против Python-релея и фейкового WARP"
         run: |
-          set -uo pipefail
+          # GitHub запускает run: с `bash -e`, а нам нужен перехват кода возврата и аннотации.
+          set +e
+          set -o pipefail
           python3 tools/fake_warp_endpoint.py --test-key --port 34575 > /tmp/fake-warp.log 2>&1 &
           python3 tools/fake_turn.py --port 34590 --user u --pass p > /tmp/fake-turn.log 2>&1 &
           sleep 2
