@@ -14,14 +14,14 @@ index c3c7e7a..bf2214d 100644
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..0d40268 100644
+index fe14d48..d63c254 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -728,6 +728,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.switchStatusIcon.isChecked = prefs.showStatusIcon
          binding.switchResources.isChecked = prefs.checkResources
          binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
-+        binding.switchWhitelist.isChecked = prefs.whitelistMode
++        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked = prefs.whitelistMode
          binding.switchTunnelVerify.isEnabled = tunnel.supported
          binding.editAvailCustom.setText(prefs.availCustom)
          binding.editListBaseUrl.setText(prefs.allowListsBaseUrl)
@@ -29,7 +29,7 @@ index fe14d48..0d40268 100644
          prefs.scanIpv6Endpoints = binding.switchScanIpv6Endpoints.isChecked
          prefs.checkResources = binding.switchResources.isChecked
          prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
-+        prefs.whitelistMode = binding.switchWhitelist.isChecked
++        prefs.whitelistMode = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked == true
          prefs.availCustom = binding.editAvailCustom.text?.toString()?.trim().orEmpty()
          prefs.allowListsBaseUrl = binding.editListBaseUrl.text?.toString()?.trim().orEmpty()
          prefs.allowListsOverrides = binding.editListOverrides.text?.toString()?.trim().orEmpty()
@@ -38,7 +38,7 @@ index fe14d48..0d40268 100644
              markSettingsDirty("IPv6")
          }
 +        // «Белый список» — параметр очередного скана, а не живого туннеля: пишем сразу, как и poolGroup.
-+        binding.switchWhitelist.setOnCheckedChangeListener { _, isChecked ->
++        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.setOnCheckedChangeListener { _, isChecked ->
 +            if (isChecked == prefs.whitelistMode) return@setOnCheckedChangeListener
 +            prefs.whitelistMode = isChecked
 +        }
@@ -75,7 +75,7 @@ index 5b55a78..d4e74ee 100644
          // отдельно, поэтому список нужен, если включена хоть одна из них.
          resources = if (checkResources || verifyInTunnel) availabilityChecks() else emptyList(),
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..ac2069c 100644
+index 9d06567..69185db 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
 @@ -2248,6 +2248,21 @@
@@ -83,7 +83,7 @@ index 9d06567..ac2069c 100644
                          android:textAppearance="?attr/textAppearanceBodySmall" />
  
 +                    <com.google.android.material.materialswitch.MaterialSwitch
-+                        android:id="@+id/switchWhitelist"
++                        android:tag="switchWhitelist"
 +                        android:layout_width="match_parent"
 +                        android:layout_height="wrap_content"
 +                        android:layout_marginTop="8dp"
