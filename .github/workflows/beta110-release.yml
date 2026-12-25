@@ -112,12 +112,12 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '282' ]
+          [ "$(ver "$APK")" = '283' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
-          info "$APK" | grep -F "versionName='1.11.0-beta2'"
-          cp "$APK" out/WilyScout-1.11.0-beta2.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta2.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta3'"
+          cp "$APK" out/WilyScout-1.11.0-beta3.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta3.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -133,23 +133,29 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta2
+      - name: Create draft release v1.11.0-beta3
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta2.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta3.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta2.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 282).
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta3.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 283).
 
           ## Маскировка handshake под разрешённые домены
-          - Новый переключатель — вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране над тумблером режима: там и там он один и тот же, состояние синхронизируется.
+          - Переключатель и кнопка проверки MASQUE живут в разделе «Экспериментальное»: вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране. Состояние переключателей синхронизируется между экранами.
           - В включённом режиме подбор использует только QUIC-SNI профили шума на домены из списка (ivi.ru, akbars.ru, …) и фиксированный TLS-профиль; порт 443 добавляется в пул портов, подсети 162.159.198/199.* — в пул подсетей.
           - По умолчанию выключен: обычный подбор не меняется.
           - Отдельно от предварительной диагностики белых списков (considerWhitelist): та определяет признаки сети, маскировку не применяет.
           - В CLI тот же режим: `tune --whitelist`.
+
+          ## MASQUE-пробник (эксперимент, раздел «Экспериментальное»)
+          - Только разведка подключения: TCP/TLS к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с обычным SNI engage.cloudflareclient.com и с разрешённым SNI, затем HTTP/2 extended CONNECT (:protocol=connect-udp) и HTTP/1.1 CONNECT.
+          - Ключи и аккаунт не используются и никуда не отправляются; подбор и туннель пробник не меняет.
+          - Всё пишется в журнал: куда ушло, что пришло — тайминги TCP/TLS, выбранный ALPN, сертификат сервера (subject/issuer и пин по SPKI), кадры HTTP/2 с hex, заголовок HTTP/1.1 CONNECT дословно.
+          - Кнопка «Проверить MASQUE-подключение» запускает три попытки подряд; для чистого результата туннель лучше опустить — пробник предупредит в журнале, если туннель поднят.
 
           ## Прокси в LAN / по Wi-Fi
           - Экран «Прокси в LAN / по Wi-Fi»: SOCKS5 и HTTP/CONNECT, PAC и локальная памятка, QR-ссылки для Telegram и других клиентов.
@@ -161,10 +167,10 @@ jobs:
           ## Перед установкой
           - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
 
-          SHA256 WilyScout-1.11.0-beta2.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta3.apk: PLACEHOLDER_SHA
 
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta2 >/dev/null 2>&1 && gh release delete v1.11.0-beta2 --yes || true
-          gh release create v1.11.0-beta2 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta2.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta2 SHA256 $SHA"
+          gh release view v1.11.0-beta3 >/dev/null 2>&1 && gh release delete v1.11.0-beta3 --yes || true
+          gh release create v1.11.0-beta3 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta3.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta3 SHA256 $SHA"

@@ -811,6 +811,42 @@ class MainActivity : AppCompatActivity() {
         binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.setOnCheckedChangeListener { _, isChecked ->
             prefs.whitelistMode = isChecked
         }
+
+        // ── Экспериментальное: MASQUE-пробник ─────────────────────────────────────────────
+        // Только разведка подключения: три TLS/HTTP-попытки к MASQUE-эндпоинту, каждая —
+        // с подробным «ушло/пришло» в журнал. Канал туннеля не трогаем, ключи не используем.
+        val masqueProbeRunning = AtomicBoolean(false)
+        fun runMasqueProbe() {
+            if (!masqueProbeRunning.compareAndSet(false, true)) {
+                sink().log("MASQUE-пробник: уже выполняется — дождитесь окончания текущего запуска")
+                return
+            }
+            sink().log("MASQUE-пробник: запуск. Туннель сейчас " +
+                if (tunnel.isUp) "ПОДНЯТ — внимание: проба может идти через него, результат искажён"
+                else "опущен — проба идёт по чистой сети, как задумано")
+            Thread({
+                try {
+                    dev.warpscout.core.net.MasqueProbe.run(log = { line -> sink().log(line) })
+                } catch (e: Exception) {
+                    sink().log("MASQUE-пробник: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
+                } finally {
+                    masqueProbeRunning.set(false)
+                }
+            }, "ws-masque-probe").apply { isDaemon = true; start() }
+        }
+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked == prefs.masqueProbe) return@setOnCheckedChangeListener
+            prefs.masqueProbe = isChecked
+            sink().log(
+                if (isChecked) "Экспериментальное: MASQUE-пробник включён — нажмите " +
+                    "«Проверить MASQUE-подключение», ход проверки и данные ответа появятся здесь, в журнале"
+                else "Экспериментальное: MASQUE-пробник выключён (сам по себе ничего не запускает," +
+                    " только разрешает кнопку проверки)"
+            )
+        }
+        binding.root.findViewWithTag<android.widget.Button>("btnMasqueProbe")?.setOnClickListener {
+            runMasqueProbe()
+        }
         binding.dnsSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 prefs.dnsIndex = position

@@ -1,0 +1,469 @@
+package dev.warpscout.core.net
+
+import java.io.ByteArrayOutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.security.MessageDigest
+import java.security.cert.X509Certificate
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+/**
+ * Экспериментальный MASQUE-пробник: самый первый шаг перед настоящим MASQUE-каналом.
+ *
+ * Задача узкая и честная: **проверить, подключается ли вообще**. Аккаунт и ключи здесь не
+ * используются и никуда не отправляются — только TCP/TLS/HTTP-разведка по трём попыткам:
+ *
+ * 1. контроль: `162.159.198.*:443`, SNI = `engage.cloudflareclient.com`, ALPN `h2` —
+ *    после TLS шлём HTTP/2 preface + SETTINGS + HEADERS extended CONNECT
+ *    (`:protocol = connect-udp`) и печатаем в журнал каждый кадр, что пришёл от сервера;
+ * 2. фронтинг: та же точка, но SNI = разрешённый домен (`ivi.ru`) — сравниваем сертификат
+ *    (subject/issuer/пин по SPKI): примет ли край Cloudflare чужой SNI и какой серт отдаст;
+ * 3. HTTP/1.1 CONNECT — вдруг сервер понимает обычный CONNECT по HTTP/1.1.
+ *
+ * Журнал — главный продукт этого класса: каждая попытка пишет, куда ушло, что пришло
+ * (тайминги, протокол/шифр TLS, выбранный ALPN, сертификат с пином, кадры HTTP/2 с hex
+ * payload, печатные строки ответа, заголовок HTTP/1.1 дословно), чтобы по этим данным
+ * можно было решить, какой вариант канала строить дальше и чем дополнять.
+ *
+ * Сертификат специально НЕ сверяется с именем: при чужом SNI (попытка 2) системная проверка
+ * хоста бессмысленна — мы фиксируем пин по публичному ключу (SPKI SHA-256) для будущего
+ * пиннинга и честно пишем в журнал, доверен ли серт системному хранилищу. Если первый TLS
+ * не удался из-за доверия, пробник повторяется с trust-all ТОЛЬКО ради разведки и помечает
+ * это в журнале; для настоящего канала это не годилось бы.
+ *
+ * Чистые помощники (preface/кадры/HPACK/hex) вынесены отдельными функциями и покрыты
+ * [dev.warpscout.core.test.SelfCheck] — без них сеть в тестах не нужна.
+ */
+object MasqueProbe {
+
+    /** Одна попытка разведки. [alpn] — что просим в ClientHello: `h2` или `http/1.1`. */
+    data class Target(val ip: String, val port: Int, val sni: String, val alpn: String)
+
+    /** Подсети MASQUE Cloudflare — те же, что уже используются пулом и whitelist-режимом. */
+    const val DEFAULT_IP = "162.159.198.2"
+    const val DEFAULT_PORT = 443
+
+    /** Родной SNI MASQUE-эндпоинта Cloudflare (контрольная попытка). */
+    const val CONTROL_SNI = "engage.cloudflareclient.com"
+
+    /** Разрешённый домен для попытки фронтинга (SNI не родной, IP — тот же MASQUE). */
+    const val FRONT_SNI = "ivi.ru"
+
+    fun defaultTargets(): List<Target> = listOf(
+        Target(DEFAULT_IP, DEFAULT_PORT, CONTROL_SNI, "h2"),
+        Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2"),
+        Target(DEFAULT_IP, DEFAULT_PORT, CONTROL_SNI, "http/1.1")
+    )
+
+    /**
+     * Прогнать все попытки по очереди, всё писать в [log] (строка за строкой, в потоке
+     * вызывающего — вызывающий сам уводит нас в фон и в UI-журнал).
+     */
+    fun run(
+        targets: List<Target> = defaultTargets(),
+        timeoutMs: Int = 6000,
+        log: (String) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
+    ) {
+        log("=== MASQUE-ПРОБНИК (эксперимент) ===")
+        log("Цель: проверить, принимает ли MASQUE-эндпоинт Cloudflare $DEFAULT_IP:$DEFAULT_PORT")
+        log("TLS с нашим SNI и HTTP CONNECT. Аккаунт и ключи НЕ используются и не отправляются:")
+        log("только TCP/TLS/HTTP-разведка. Дальше по каждой попытке: → ушло / ← пришло / итог.")
+        val summaries = mutableListOf<String>()
+        targets.forEachIndexed { index, target ->
+            val label = "[${index + 1}/${targets.size}]"
+            log("")
+            log("$label → ЦЕЛЬ ${target.ip}:${target.port}, SNI=${target.sni}, ALPN=${target.alpn}")
+            if (isCancelled()) {
+                log("$label → прервано до старта попытки")
+                summaries += "$label ${target.ip}:${target.port} SNI=${target.sni} — не пробовали (прервано)"
+                return@forEachIndexed
+            }
+            val summary = try {
+                probeOne(target, timeoutMs, { line -> log("$label $line") })
+            } catch (e: Exception) {
+                "необработанная ошибка разведки: ${e.javaClass.simpleName}: ${e.message}"
+            }
+            log("$label → ИТОГ попытки: $summary")
+            summaries += "$label ${target.ip}:${target.port} SNI=${target.sni} ALPN=${target.alpn} — $summary"
+        }
+        log("")
+        log("=== ИТОГ MASQUE-ПРОБНИКА ===")
+        summaries.forEach { log("• $it") }
+        log("Следующий шаг доработки: по кадрам/hex выше определить :status HEADERS-ответа")
+        log("и формат CONNECT-UDP датаграмм — от этого зависит конструкция настоящего канала.")
+    }
+
+    // ------------------------------------------------------------ одна попытка
+
+    private class TlsConnect(val ssl: SSLSocket?, val tcpFailed: Boolean)
+
+    private fun probeOne(target: Target, timeoutMs: Int, log: (String) -> Unit): String {
+        var attempt = connectTls(target, timeoutMs, trustAll = false, log)
+        if (attempt.ssl == null && !attempt.tcpFailed) {
+            log("→ TLS с системным доверием не вышел; повторяю ТОЛЬКО для разведки серта")
+            log("  с trust-all (для настоящего канала так нельзя, результат помечен ниже)")
+            attempt = connectTls(target, timeoutMs, trustAll = true, log)
+            if (attempt.ssl != null) {
+                log("← ВНИМАНИЕ: соединение поднялось лишь с trust-all — системному хранилищу")
+                log("  сертификат не доверен; его пин (выше) — кандидат на будущий пиннинг, сверять вручную")
+            }
+        }
+        val ssl = attempt.ssl
+            ?: return if (attempt.tcpFailed) "TCP не подключился (см. причину выше)"
+            else "TLS не состоялся даже с trust-all (см. причину выше)"
+
+        return try {
+            if (target.alpn == "h2") probeH2(ssl, target, timeoutMs, log) else probeH1(ssl, target, timeoutMs, log)
+        } finally {
+            runCatching { ssl.close() }
+        }
+    }
+
+    /** TCP → TLS с заданным SNI/ALPN. Имя хоста не сверяем: серт изучаем руками и пишем в журнал. */
+    private fun connectTls(target: Target, timeoutMs: Int, trustAll: Boolean, log: (String) -> Unit): TlsConnect {
+        val plain = Socket()
+        val tcpStart = System.nanoTime()
+        try {
+            plain.connect(InetSocketAddress(target.ip, target.port), timeoutMs)
+        } catch (e: Exception) {
+            log("← TCP НЕ подключился за ${elapsedMs(tcpStart)} мс: ${e.javaClass.simpleName}: ${e.message}")
+            runCatching { plain.close() }
+            return TlsConnect(null, tcpFailed = true)
+        }
+        log("← TCP подключился за ${elapsedMs(tcpStart)} мс")
+
+        val ctx = SSLContext.getInstance("TLS")
+        if (trustAll) ctx.init(null, arrayOf<TrustManager>(TRUST_ALL), null) else ctx.init(null, null, null)
+        val ssl = ctx.socketFactory.createSocket(plain, target.sni, target.port, true) as SSLSocket
+        try {
+            runCatching {
+                val params = ssl.sslParameters
+                params.serverNames = listOf(SNIHostName(target.sni))
+                params.applicationProtocols = arrayOf(target.alpn)
+                params.endpointIdentificationAlgorithm = null
+                ssl.sslParameters = params
+            }
+            ssl.soTimeout = timeoutMs
+            log("→ TLS ClientHello: SNI=${target.sni}, ALPN=${target.alpn}" +
+                if (trustAll) " (trust-all, разведка)" else "")
+            val tlsStart = System.nanoTime()
+            ssl.startHandshake()
+            val session = runCatching { ssl.session }.getOrNull()
+            log("← TLS OK за ${elapsedMs(tlsStart)} мс: протокол=${session?.protocol ?: "?"}, " +
+                "шифр=${session?.cipherSuite ?: "?"}, ALPN выбран сервером=${negotiatedAlpn(ssl)}")
+            log("← Сертификат сервера: ${certificateInfo(ssl)}")
+        } catch (e: Exception) {
+            log("← TLS НЕ удался (${if (trustAll) "trust-all" else "системное доверие"}): " +
+                "${e.javaClass.simpleName}: ${e.message}")
+            runCatching { ssl.close() }
+            return TlsConnect(null, tcpFailed = false)
+        }
+        return TlsConnect(ssl, tcpFailed = false)
+    }
+
+    /** После TLS(h2): HTTP/2 preface + пустой SETTINGS + HEADERS extended CONNECT; читаем ответ кадрами. */
+    private fun probeH2(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): String {
+        val authority = "${target.sni}:${target.port}"
+        val headersPayload = buildConnectUdpHeaders(authority)
+        val request = http2ClientPreface() +
+            frame(type = 4, flags = 0, streamId = 0, payload = ByteArray(0)) +
+            frame(type = 1, flags = 0x4, streamId = 1, payload = headersPayload)
+        log("→ УШЛО (HTTP/2, ${request.size} байт): preface «PRI * HTTP/2.0» (24 байта) + SETTINGS " +
+            "(пустой) + HEADERS stream=1: :method=CONNECT, :protocol=connect-udp, :scheme=https, " +
+            ":authority=$authority, :path=/")
+        log("→ HEADERS payload (HPACK, hex): ${hex(headersPayload, 192)}")
+        val io = ssl.outputStream
+        io.write(request)
+        io.flush()
+        log("→ Записано в сокет; жду ответ сервера до ${timeoutMs} мс...")
+
+        val readStart = System.nanoTime()
+        val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs)
+        log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
+        if (data.isEmpty()) {
+            return "TLS OK, HTTP/2: сервер не ответил ни байта за ${timeoutMs} мс по HEADERS CONNECT-UDP"
+        }
+        val frames = parseFrames(data)
+        frames.forEach { f ->
+            log("  ← кадр ${f.typeName} stream=${f.streamId} flags=0x${f.flags.toString(16)} " +
+                "len=${f.payload.size} payload(hex)=${hex(f.payload, 96)}")
+        }
+        val tail = data.size - consumedBytes(data)
+        if (tail > 0) {
+            log("  ← неполный хвост после кадров: $tail байт, hex=${hex(data.copyOfRange(data.size - tail, data.size), 96)}")
+        }
+        if (frames.isEmpty()) {
+            log("  ← ни одного целого кадра HTTP/2 не распарсилось; сырой ответ (hex)=${hex(data, 192)}")
+        }
+        val runs = printableRuns(data)
+        if (runs.isNotEmpty()) log("  ← Печатные строки в ответе: ${runs.take(400)}") else log("  ← Печатных строк в ответе нет")
+        val names = frames.map { it.typeName }
+        val headersSeen = frames.any { it.type == 1 }
+        return if (headersSeen) {
+            "TLS OK (ALPN=${negotiatedAlpn(ssl)}), сервер ответил HTTP/2 кадрами $names — " +
+                "HEADERS-ответ на CONNECT-UDP есть, нужен разбор :status (см. hex выше)"
+        } else {
+            "TLS OK (ALPN=${negotiatedAlpn(ssl)}), сервер прислал только $names, HEADERS-ответа нет"
+        }
+    }
+
+    /** HTTP/1.1 CONNECT: шлём CONNECT на тот же хост и печатаем заголовок ответа дословно. */
+    private fun probeH1(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): String {
+        val authority = "${target.sni}:${target.port}"
+        val request = "CONNECT $authority HTTP/1.1\r\nHost: $authority\r\n\r\n"
+        log("→ УШЛО (HTTP/1.1 CONNECT, ${request.toByteArray(Charsets.US_ASCII).size} байт):")
+        request.split("\r\n").forEach { line -> if (line.isNotEmpty()) log("  → $line") }
+        ssl.outputStream.write(request.toByteArray(Charsets.US_ASCII))
+        ssl.outputStream.flush()
+        log("→ Записано; жду заголовок ответа до ${timeoutMs} мс...")
+
+        val readStart = System.nanoTime()
+        val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs, maxBytes = 8192, stopAtHeaderEnd = true)
+        log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
+        if (data.isEmpty()) {
+            return "TLS OK, HTTP/1.1 CONNECT: сервер не ответил ни байта за ${timeoutMs} мс"
+        }
+        val head = String(data, Charsets.US_ASCII).replace("\r", "")
+        head.split("\n").forEach { line -> log("  ← $line") }
+        val firstLine = head.lineSequence().firstOrNull().orEmpty()
+        return if (firstLine.contains(" 200")) {
+            "HTTP/1.1 CONNECT принят (200) — обычный CONNECT-туннель сервер устанавливает"
+        } else {
+            "HTTP/1.1 CONNECT не принят: ответ «$firstLine»"
+        }
+    }
+
+    // ------------------------------------------------------------ чтение/сертификат
+
+    /**
+     * Читаем до таймаута тишины / EOF / лимита. Возвращаем байты и человеческое объяснение,
+     * чем кончилось чтение, — для журнала это важно не меньше самих байт.
+     */
+    private fun readUntilIdle(
+        input: java.io.InputStream,
+        timeoutMs: Int,
+        maxBytes: Int = 65536,
+        stopAtHeaderEnd: Boolean = false
+    ): Pair<ByteArray, String> {
+        val acc = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var how = "таймаут ${timeoutMs} мс без новых данных"
+        while (acc.size() < maxBytes) {
+            val n = try {
+                input.read(buf)
+            } catch (e: SocketTimeoutException) {
+                how = "таймаут ${timeoutMs} мс без новых данных"
+                break
+            } catch (e: Exception) {
+                how = "ошибка чтения ${e.javaClass.simpleName}: ${e.message}"
+                break
+            }
+            if (n == -1) {
+                how = "EOF — сервер закрыл соединение"
+                break
+            }
+            if (n == 0) continue
+            acc.write(buf, 0, n)
+            if (stopAtHeaderEnd && headerEndIndex(acc.toByteArray()) >= 0) {
+                how = "заголовок получен полностью"
+                break
+            }
+        }
+        return acc.toByteArray() to how
+    }
+
+    private fun headerEndIndex(data: ByteArray): Int {
+        for (i in 0..data.size - 4) {
+            if (data[i] == '\r'.code.toByte() && data[i + 1] == '\n'.code.toByte() &&
+                data[i + 2] == '\r'.code.toByte() && data[i + 3] == '\n'.code.toByte()
+            ) return i
+        }
+        return -1
+    }
+
+    private fun negotiatedAlpn(ssl: SSLSocket): String = runCatching {
+        val method = ssl.javaClass.getMethod("getApplicationProtocol")
+        (method.invoke(ssl) as? String)?.takeIf { it.isNotEmpty() } ?: "(сервер не выбрал)"
+    }.getOrDefault("(API недоступно)")
+
+    /** Кто на другом конце: subject/issuer/срок и пин по SPKI (SHA-256 от SubjectPublicKeyInfo). */
+    private fun certificateInfo(ssl: SSLSocket): String {
+        val session = runCatching { ssl.session }.getOrNull() ?: return "(сессия TLS недоступна)"
+        val leaf = runCatching { session.peerCertificates.firstOrNull() }.getOrNull() as? X509Certificate
+            ?: return "(сертификат не получен)"
+        val pin = hex(MessageDigest.getInstance("SHA-256").digest(leaf.publicKey.encoded))
+        return "subject=${leaf.subjectX500Principal.name}, issuer=${leaf.issuerX500Principal.name}, " +
+            "действителен до ${leaf.notAfter}, SPKI SHA-256 пин=$pin"
+    }
+
+    private fun elapsedMs(startNanos: Long): Long = (System.nanoTime() - startNanos) / 1_000_000
+
+    private val TRUST_ALL = object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+    }
+
+    // ------------------------------------------------------------ HTTP/2 и HPACK (чистые помощники)
+
+    /** Точное клиентское преамбула HTTP/2 (24 байта). */
+    fun http2ClientPreface(): ByteArray = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".toByteArray(Charsets.US_ASCII)
+
+    /** Кадр HTTP/2: 9-байтовый заголовок + payload. */
+    fun frame(type: Int, flags: Int, streamId: Int, payload: ByteArray): ByteArray {
+        val out = ByteArray(9 + payload.size)
+        out[0] = ((payload.size shr 16) and 0xFF).toByte()
+        out[1] = ((payload.size shr 8) and 0xFF).toByte()
+        out[2] = (payload.size and 0xFF).toByte()
+        out[3] = type.toByte()
+        out[4] = flags.toByte()
+        val sid = streamId and 0x7FFFFFFF
+        out[5] = ((sid shr 24) and 0xFF).toByte()
+        out[6] = ((sid shr 16) and 0xFF).toByte()
+        out[7] = ((sid shr 8) and 0xFF).toByte()
+        out[8] = (sid and 0xFF).toByte()
+        payload.copyInto(out, 9)
+        return out
+    }
+
+    class FrameInfo(val type: Int, val flags: Int, val streamId: Int, val payload: ByteArray) {
+        val typeName: String
+            get() = when (type) {
+                0 -> "DATA"
+                1 -> "HEADERS"
+                2 -> "PRIORITY"
+                3 -> "RST_STREAM"
+                4 -> "SETTINGS"
+                5 -> "PUSH_PROMISE"
+                6 -> "PING"
+                7 -> "GOAWAY"
+                8 -> "WINDOW_UPDATE"
+                9 -> "CONTINUATION"
+                else -> "UNKNOWN(0x${type.toString(16)})"
+            }
+    }
+
+    /** Сколько байт занимают целые кадры от начала потока (хвост меньше кадра не считаем). */
+    fun consumedBytes(data: ByteArray): Int {
+        var offset = 0
+        while (data.size - offset >= 9) {
+            val len = ((data[offset].toInt() and 0xFF) shl 16) or
+                ((data[offset + 1].toInt() and 0xFF) shl 8) or
+                (data[offset + 2].toInt() and 0xFF)
+            if (data.size - offset < 9 + len) break
+            offset += 9 + len
+        }
+        return offset
+    }
+
+    /** Разобрать поток на целые кадры; неполный хвост молча отбрасывается (размер — [consumedBytes]). */
+    fun parseFrames(data: ByteArray): List<FrameInfo> {
+        val frames = mutableListOf<FrameInfo>()
+        var offset = 0
+        while (data.size - offset >= 9) {
+            val len = ((data[offset].toInt() and 0xFF) shl 16) or
+                ((data[offset + 1].toInt() and 0xFF) shl 8) or
+                (data[offset + 2].toInt() and 0xFF)
+            if (data.size - offset < 9 + len) break
+            val type = data[offset + 3].toInt() and 0xFF
+            val flags = data[offset + 4].toInt() and 0xFF
+            val sid = ((data[offset + 5].toInt() and 0xFF) shl 24) or
+                ((data[offset + 6].toInt() and 0xFF) shl 16) or
+                ((data[offset + 7].toInt() and 0xFF) shl 8) or
+                (data[offset + 8].toInt() and 0xFF)
+            val payload = data.copyOfRange(offset + 9, offset + 9 + len)
+            frames += FrameInfo(type, flags, sid and 0x7FFFFFFF, payload)
+            offset += 9 + len
+        }
+        return frames
+    }
+
+    /**
+     * Заголовки extended CONNECT для CONNECT-UDP (RFC 9298 поверх RFC 9220) одним блоком:
+     * все поля — literal without indexing с новым именем и сырыми (не Huffman) строками,
+     * чтобы журнальный hex был читаемым и серверу не нужна была динамика.
+     */
+    fun buildConnectUdpHeaders(authority: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(hpackLiteralWithoutIndexing(":method", "CONNECT"))
+        out.write(hpackLiteralWithoutIndexing(":protocol", "connect-udp"))
+        out.write(hpackLiteralWithoutIndexing(":scheme", "https"))
+        out.write(hpackLiteralWithoutIndexing(":authority", authority))
+        out.write(hpackLiteralWithoutIndexing(":path", "/"))
+        return out.toByteArray()
+    }
+
+    fun hpackLiteralWithoutIndexing(name: String, value: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(0x00) // 0000 + индекс имени 0 => имя задаётся строкой ниже
+        out.write(hpackString(name))
+        out.write(hpackString(value))
+        return out.toByteArray()
+    }
+
+    /** HPACK-строка без Huffman (H=0): префикс-длина (7 бит) + сырые байты UTF-8. */
+    fun hpackString(value: String): ByteArray {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        val out = ByteArrayOutputStream()
+        out.write(encodeHpackInteger(bytes.size, prefixBits = 7))
+        out.write(bytes)
+        return out.toByteArray()
+    }
+
+    /** Целое число HPACK (RFC 7541 §5.1) с заданной шириной префикса. */
+    fun encodeHpackInteger(value: Int, prefixBits: Int): ByteArray {
+        require(prefixBits in 1..7) { "prefixBits must be 1..7" }
+        val maxPrefix = (1 shl prefixBits) - 1
+        val out = ByteArrayOutputStream()
+        if (value < maxPrefix) {
+            out.write(value)
+            return out.toByteArray()
+        }
+        out.write(maxPrefix)
+        var rest = value - maxPrefix
+        while (rest >= 128) {
+            out.write((rest % 128) + 128)
+            rest /= 128
+        }
+        out.write(rest)
+        return out.toByteArray()
+    }
+
+    /** Шестнадцатеричный дамп для журнала с обрезкой хвоста («…(+N байт)»). */
+    fun hex(data: ByteArray, maxBytes: Int = data.size): String {
+        val digits = "0123456789abcdef"
+        val shown = minOf(data.size, maxBytes.coerceAtLeast(0))
+        val sb = StringBuilder(shown * 2 + 24)
+        for (i in 0 until shown) {
+            val v = data[i].toInt() and 0xFF
+            sb.append(digits[v ushr 4]).append(digits[v and 0xF])
+        }
+        if (data.size > shown) sb.append("…(+").append(data.size - shown).append(" байт)")
+        return sb.toString()
+    }
+
+    /** Печатные ASCII-прогоны из бинаря — то, что человек сможет прочитать в журнальном hex. */
+    fun printableRuns(data: ByteArray, minRun: Int = 4): String {
+        val result = StringBuilder()
+        val current = StringBuilder()
+        fun flush() {
+            if (current.length >= minRun) {
+                if (result.isNotEmpty()) result.append(" | ")
+                result.append('"').append(current).append('"')
+            }
+            current.setLength(0)
+        }
+        for (b in data) {
+            val v = b.toInt() and 0xFF
+            if (v in 32..126) current.append(v.toChar()) else flush()
+        }
+        flush()
+        return result.toString()
+    }
+}

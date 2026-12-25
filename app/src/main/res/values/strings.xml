@@ -50,6 +50,10 @@
     <string name="junk_note">Профиль считается годным, только если handshake проходит с этим шумом. Так приложение замечает, что провайдер начал резать конкретный паттерн.</string>
     <string name="switch_whitelist_mode">Режим «белый список» (маскировка под разрешённые домены РФ)</string>
     <string name="whitelist_mode_hint">Провайдер отдаёт только разрешённые в РФ сайты. В этом режиме WARP красится под них: QUIC-SNI на ivi.ru/akbars.ru/… и фиксированный TLS-шаблон, вход на порт 443. Помогает, когда обычный подбор не проходит. Не мешает остальной работе приложения.</string>
+    <string name="section_experimental">Экспериментальное</string>
+    <string name="switch_masque_probe">Проверять MASQUE-подключение (эксперимент)</string>
+    <string name="masque_probe_hint">Разведка: пробует TLS/HTTP к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с обычным и разрешённым SNI и пишет в журнал, что ушло и что пришло. Ключи и аккаунт не используются. На подбор и туннель не влияет.</string>
+    <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
     <string name="junk_none">Без шума (чистый WireGuard)</string>
 
     <string name="section_network">Сеть и DNS</string>

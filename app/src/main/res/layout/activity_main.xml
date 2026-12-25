@@ -433,6 +433,14 @@
                     android:layout_height="wrap_content"
                     android:text="@string/switch_tunnel_verify" />
 
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:layout_marginBottom="2dp"
+                    android:text="@string/section_experimental"
+                    android:textAppearance="?attr/textAppearanceTitleMedium" />
+
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:tag="switchWhitelist"
                     android:layout_width="match_parent"
@@ -446,6 +454,27 @@
                     android:layout_marginBottom="4dp"
                     android:text="@string/whitelist_mode_hint"
                     android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:tag="switchMasqueProbe"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/switch_masque_probe" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/masque_probe_hint"
+                    android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:tag="btnMasqueProbe"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/btn_masque_probe" />
 
                 <TextView
                     android:layout_width="match_parent"

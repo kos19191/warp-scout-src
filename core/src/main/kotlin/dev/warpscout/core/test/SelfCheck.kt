@@ -84,6 +84,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("режим «белый список»") {
             whitelistMode()
         }
+        section("MASQUE-пробник (фрейминг)") {
+            masqueProbeFraming()
+        }
         section("конфиги") {
             confRoundTrip()
             sampleFiles()
@@ -1885,6 +1888,79 @@ private class FakeSocks5Relay(private val originPort: Int) {
             val fromClient = c.getInputStream()
             val toClient = c.getOutputStream()
             val toUpstream = upstream.getOutputStream()
+            // Направление важно: если перепутать, «прокси» вернёт клиенту его собственный запрос.
+            val t1 = daemon { runCatching { fromUpstream.copyTo(toClient) } }
+            val t2 = daemon { runCatching { fromClient.copyTo(toUpstream) } }
+            t1.join(4000); t2.join(4000)
+            runCatching { upstream.close() }
+        }
+        runCatching { c.close() }
+    }
+
+    fun close() {
+        stopped = true
+        runCatching { srv.close() }
+    }
+}
+
+/** Прокси «как у взрослых с аутентификацией»: мы должны честно сказать, что сами такое не умеем. */
+private class FakeSocks5NeedsAuth {
+    private val srv = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+    val port: Int get() = srv.localPort
+    @Volatile private var stopped = false
+
+    init {
+        daemon {
+            while (!stopped) {
+                val c = runCatching { srv.accept() }.getOrNull() ?: break
+                daemon {
+                    runCatching {
+                        // читаем вручную: readNBytes появился в Android только с API 32, а нам нужен 26+
+                        val input = c.getInputStream()
+                        input.read(); input.read(); input.read()
+                        c.getOutputStream().write(byteArrayOf(5, 0xFF.toByte()))
+                        c.getOutputStream().flush()
+                        Thread.sleep(50)
+                    }
+                    runCatching { c.close() }
+                }
+            }
+        }
+    }
+
+    fun close() {
+        stopped = true
+        runCatching { srv.close() }
+    }
+}
+
+/** readFully есть у DataInputStream, а у InputStream его нет — и на Android его не дождёшься. */
+private fun readInto(input: java.io.InputStream, buf: ByteArray) {
+    var got = 0
+    while (got < buf.size) {
+        val n = input.read(buf, got, buf.size - got)
+        if (n < 0) {
+            if (got == 0) throw java.io.EOFException("прокси закрыл поток до конца адреса")
+            throw java.io.EOFException("прокси оборвался на " + got + "/" + buf.size + " байтах")
+        }
+        got += n
+    }
+}
+
+private fun daemon(block: () -> Unit): Thread = Thread { block() }.apply { isDaemon = true; start() }
+
+private fun java.io.InputStream.drainUntilHeaders(limit: Int = 16 * 1024) {
+    var read = 0
+    var tail = ""
+    while (read < limit) {
+        val b = this.read()
+        if (b < 0) return
+        read++
+        tail = (tail + b.toChar()).takeLast(4)
+        if (tail.endsWith("\r\n\r\n")) return
+    }
+}
+eam.getOutputStream()
             // Направление важно: если перепутать, «прокси» вернёт клиенту его собственный запрос.
             val t1 = daemon { runCatching { fromUpstream.copyTo(toClient) } }
             val t2 = daemon { runCatching { fromClient.copyTo(toUpstream) } }
