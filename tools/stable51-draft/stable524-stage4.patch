@@ -33,7 +33,7 @@ index 2691e01..8b35cab 100644
              android:name=".ImportActivity"
 diff --git a/app/src/main/kotlin/dev/warpscout/app/LanShareActivity.kt b/app/src/main/kotlin/dev/warpscout/app/LanShareActivity.kt
 new file mode 100644
-index 0000000..22aad9b
+index 0000000..841eb97
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/LanShareActivity.kt
 @@ -0,0 +1,753 @@
@@ -152,7 +152,7 @@ index 0000000..22aad9b
 +        super.onDestroy()
 +    }
 +
-+    /** Выходы, доступные в этой сборке: позиция в выпадающем списке -> значение EXIT_* (Opera нет). */
++    /** Выходы, доступные в этой сборке: позиция в выпадающем списке -> значение EXIT_*. */
 +    private val lanExitValues = listOf(
 +        LanProxyConfig.EXIT_AUTO,
 +        LanProxyConfig.EXIT_WARP,
@@ -1683,7 +1683,7 @@ index 0000000..cb52608
 +        android:src="@drawable/ic_chevron_right" />
 +</LinearLayout>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 6cb5414..811a22e 100644
+index 6cb5414..ba3ef70 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -1426,4 +1426,80 @@ TELEGRAM
@@ -1705,7 +1705,7 @@ index 6cb5414..811a22e 100644
 +    <string name="lan_warn_no_ip">Локальный IP не найден — подключитесь к Wi-Fi или включите точку доступа и нажмите «Обновить IP».</string>
 +    <string name="lan_warn_no_auth">Внимание: пароль отключён. Любое устройство в этой сети сможет пользоваться прокси.</string>
 +    <string name="lan_warn_second_not_ready">Второй выход не поднят в этой сессии — подключения к нему будут отклоняться.</string>
-+    <string name="lan_warn_partial_tun">Включена частичная маршрутизация: в WARP уходят только адреса из активных маршрутов tun. Для всех сайтов выберите «Все адреса» или выход Opera VPN.</string>
++    <string name="lan_warn_partial_tun">Включена частичная маршрутизация: в WARP уходят только адреса из активных маршрутов tun. Для всех сайтов выберите «Все адреса» в настройках маршрутизации.</string>
 +    <string name="lan_warn_mode_config_direct">Режим «по спискам»: через выход идут только домены из активных списков WilyScout. Остальные соединения, пришедшие в прокси, идут напрямую через сеть телефона-хоста (мимо VPN).</string>
 +    <string name="lan_share_ip_title">Адрес этого устройства в сети</string>
 +    <string name="lan_share_no_ip">Нет активного Wi-Fi / LAN IP</string>
