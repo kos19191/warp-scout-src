@@ -110,14 +110,14 @@ jobs:
           ver() { info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
           old=before/WilyScout-1.10.51.4.apk
-          [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel' ]
-          [ "$(pkg "$APK")" = "$(pkg "$old")" ]
+          # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
+          [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
           [ "$(ver "$APK")" = '281' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
-          info "$APK" | grep -F "versionName='1.11.0'"
-          cp "$APK" out/WilyScout-1.11.0.apk
-          (cd out && sha256sum WilyScout-1.11.0.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta1'"
+          cp "$APK" out/WilyScout-1.11.0-beta1.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta1.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -133,16 +133,16 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta-draft
+      - name: Create draft release v1.11.0-beta1
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta1.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0.apk и открыть на устройстве (поверх 1.10.52.4, тот же ключ подписи, versionCode 281).
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta1.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 281).
 
           ## Маскировка handshake под разрешённые домены
           - Новый переключатель в секции «Шум / обфускация (AWG)».
@@ -161,10 +161,10 @@ jobs:
           ## Перед установкой
           - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
 
-          SHA256 WilyScout-1.11.0.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta1.apk: PLACEHOLDER_SHA
 
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta-draft >/dev/null 2>&1 && gh release delete v1.11.0-beta-draft --yes || true
-          gh release create v1.11.0-beta-draft --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta-draft SHA256 $SHA"
+          gh release view v1.11.0-beta1 >/dev/null 2>&1 && gh release delete v1.11.0-beta1 --yes || true
+          gh release create v1.11.0-beta1 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta1.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta1 SHA256 $SHA"

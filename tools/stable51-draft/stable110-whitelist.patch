@@ -1,7 +1,16 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..bf2214d 100644
+index c3c7e7a..9990181 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
+@@ -4,7 +4,7 @@ plugins {
+ }
+ 
+ // Канал сборки задаётся отдельно от номера: 1.10.52.8 — именно бета.
+-val betaChannel = false
++val betaChannel = true
+ 
+ android {
+     namespace = "dev.warpscout.app"
 @@ -16,8 +16,8 @@ android {
          targetSdk = 35
          // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
@@ -9,7 +18,7 @@ index c3c7e7a..bf2214d 100644
 -        versionCode = 280
 -        versionName = "1.10.52.4"
 +        versionCode = 281
-+        versionName = "1.11.0"
++        versionName = "1.11.0-beta1"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -75,31 +84,30 @@ index 5b55a78..d4e74ee 100644
          // отдельно, поэтому список нужен, если включена хоть одна из них.
          resources = if (checkResources || verifyInTunnel) availabilityChecks() else emptyList(),
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..69185db 100644
+index 9d06567..adea0e1 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -2248,6 +2248,21 @@
-                         android:text="@string/junk_note"
-                         android:textAppearance="?attr/textAppearanceBodySmall" />
+@@ -608,6 +608,20 @@
+                     android:layout_height="wrap_content"
+                     android:text="@string/switch_resources" />
  
-+                    <com.google.android.material.materialswitch.MaterialSwitch
-+                        android:tag="switchWhitelist"
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:layout_marginTop="8dp"
-+                        android:text="@string/switch_whitelist_mode" />
++                <com.google.android.material.materialswitch.MaterialSwitch
++                    android:tag="switchWhitelist"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:text="@string/switch_whitelist_mode" />
 +
-+                    <TextView
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:layout_marginTop="2dp"
-+                        android:layout_marginBottom="4dp"
-+                        android:text="@string/whitelist_mode_hint"
-+                        android:textAppearance="?attr/textAppearanceBodySmall" />
++                <TextView
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_marginTop="2dp"
++                    android:layout_marginBottom="4dp"
++                    android:text="@string/whitelist_mode_hint"
++                    android:textAppearance="?attr/textAppearanceBodySmall" />
 +
-                     <TextView
-                         android:layout_width="match_parent"
-                         android:layout_height="wrap_content"
+                 <TextView
+                     android:layout_width="match_parent"
+                     android:layout_height="wrap_content"
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
 index ba3ef70..14b519d 100644
 --- a/app/src/main/res/values/strings.xml
