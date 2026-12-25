@@ -791,7 +791,7 @@ index 0000000..841eb97
 +    }
 +}
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index 68d841c..9436b3c 100644
+index 68d841c..fe14d48 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -402,6 +402,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -839,6 +839,14 @@ index 68d841c..9436b3c 100644
      /**
       * Переключатель темы в «Настройках». Смена темы пересоздаёт экран (так устроен Android) —
       * выбранная вкладка и подбор это переживают.
+@@ -12574,6 +12598,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
+             binding.listsAccordionHead to R.drawable.ic_nav_routes,
+             binding.bypassSecondHead to R.drawable.ic_server,
++            binding.root.findViewById<LinearLayout>(R.id.lanShareEntry) to R.drawable.ic_set_lan,
+         )
+         for ((head, icon) in heads) {
+             if (head == null) continue
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 index 1c1ab5c..5b55a78 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
@@ -1061,6 +1069,37 @@ index 0000000..fc8de5b
 +        }.getOrDefault(LanProxyStatus())
 +    }
 +}
+diff --git a/app/src/main/res/drawable/ic_set_lan.xml b/app/src/main/res/drawable/ic_set_lan.xml
+new file mode 100644
+index 0000000..1b97a10
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_set_lan.xml
+@@ -0,0 +1,25 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Раздел «Раздача в LAN / по Wi-Fi» (значок в едином стиле со значками разделов «Настроек» и «Маршрутов»). -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#00000000"
++        android:pathData="M5.64,18.36A9,9 0 0,1 5.64,5.64M18.36,5.64A9,9 0 0,1 18.36,18.36"
++        android:strokeWidth="2"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round" />
++    <path
++        android:fillColor="#00000000"
++        android:pathData="M8.46,15.54A5,5 0 0,1 8.46,8.46M15.54,8.46A5,5 0 0,1 15.54,15.54"
++        android:strokeWidth="2"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round" />
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M10.4,12A1.6,1.6 0 1,0 13.6,12A1.6,1.6 0 1,0 10.4,12Z" />
++</vector>
 diff --git a/app/src/main/res/layout/activity_lan_share.xml b/app/src/main/res/layout/activity_lan_share.xml
 new file mode 100644
 index 0000000..9b429d5
