@@ -566,6 +566,37 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "masque-probe: EC серт пробы ещё действителен",
             probeCert.notAfter.after(java.util.Date())
         )
+
+        val capsule = MasqueProbe.capsuleForContext0("ping".toByteArray(Charsets.US_ASCII))
+        check(
+            "masque-probe: капсула context-id 0",
+            capsule[0] == 0.toByte() && capsule.size == 5
+        )
+        val pkt = MasqueProbe.minimalUdpIpPacket()
+        check(
+            "masque-probe: минимальный IP/UDP пакет пробы",
+            pkt.size == 20 + 8 + 10 && pkt[0] == 0x45.toByte() && pkt[9] == 17.toByte() &&
+                pkt[16] == 1.toByte() && pkt[17] == 1.toByte() && pkt[28] == 'w'.code.toByte()
+        )
+        val desc = MasqueProbe.describeTarget(
+            MasqueProbe.Target(MasqueProbe.DEFAULT_IP, 443, MasqueProbe.FRONT_SNI, "h2",
+                authority = MasqueProbe.CONNECT_AUTHORITY, protocol = "connect-ip",
+                connectProtocolSetting = true, goPrelude = true)
+        )
+        check(
+            "masque-probe: описание варианта для журнала",
+            "connect-ip" in desc && "прелюдия Go" in desc && MasqueProbe.FRONT_SNI in desc
+        )
+        val headersWire = MasqueProbe.frame(1, 0x4, 1, byteArrayOf(0x88.toByte())) +
+            MasqueProbe.frame(3, 0, 1, byteArrayOf(0, 0, 0, 1))
+        val rstAttempt = MasqueProbe.AttemptResult("test", headersWire)
+        check(
+            "masque-probe: уровень попытки по кадрам (HEADERS раньше RST)",
+            MasqueProbe.levelOf(
+                MasqueProbe.Target(MasqueProbe.DEFAULT_IP, 443, MasqueProbe.FRONT_SNI, "h2"),
+                rstAttempt
+            ) == MasqueProbe.Level.HEADERS_RESP
+        )
     }
 
     // ------------------------------------------------------------------ конфиг

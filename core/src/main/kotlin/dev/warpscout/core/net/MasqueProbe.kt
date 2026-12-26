@@ -64,6 +64,9 @@ object MasqueProbe {
      * [goPrelude] — как Go http2-транспорт: сначала preface+SETTINGS, ждём серверные SETTINGS,
      * шлём WINDOW_UPDATE соединения, и только потом HEADERS. [priorityFrame] — ещё и PRIORITY
      * на stream 1 перед HEADERS (Go-транспорт такие шлёт).
+     * [dataAfterHeaders] — payload кадра DATA stream 1, который «углубление» шлёт сразу после
+     * HEADERS, если сервер вообще ответил на CONNECT (проверка формата капсул датаграмм).
+     * [readTimeoutMs] — свой таймаут чтения ответа именно этой попытки (по умолчанию — общий).
      */
     data class Target(
         val ip: String,
@@ -75,8 +78,107 @@ object MasqueProbe {
         val extraHeaders: List<Pair<String, String>> = emptyList(),
         val connectProtocolSetting: Boolean = false,
         val goPrelude: Boolean = false,
-        val priorityFrame: Boolean = false
+        val priorityFrame: Boolean = false,
+        val dataAfterHeaders: ByteArray? = null,
+        val readTimeoutMs: Int? = null
     )
+
+    /**
+     * Насколько далеко зашла попытка (воронка глобальной проверки beta11): чем выше rank,
+     * тем ближе к рабочему каналу. По уровню пробник решает, углубляться ли с этого варианта
+     * (HEADERS/DATA-ответ) и какой вердикт дать в конце.
+     */
+    enum class Level(val label: String, val rank: Int) {
+        FAIL("TLS не поднялся", 0),
+        TLS_ONLY("TLS есть, ответа на CONNECT нет", 1),
+        CERT_REQUIRED("сервер требует клиентский серт", 1),
+        RST_STREAM("RST_STREAM от сервера", 2),
+        HTTP1_OK("HTTP/1.1 CONNECT принят (200)", 3),
+        HEADERS_RESP("HEADERS-ответ сервера есть", 4),
+        DATA_RESP("DATA-ответ сервера есть", 5)
+    }
+
+    /** Результат одной попытки: человеческий итог для журнала + сырые байты ответа сервера. */
+    internal class AttemptResult(val summary: String, val response: ByteArray)
+
+    /** Запись попытки для финального разбора: что пробовали, с сертом ли, куда дошли. */
+    private class AttemptRecord(
+        val label: String,
+        val target: Target,
+        val cert: Boolean,
+        val result: AttemptResult,
+        val level: Level
+    )
+
+    /** Однострочное описание варианта для журнала — по нему в поле видно, чем попытки отличались. */
+    fun describeTarget(target: Target): String {
+        val parts = mutableListOf<String>()
+        parts += "SNI=${target.sni}"
+        parts += "proto=${target.protocol}"
+        parts += "authority=${target.authority ?: "(по SNI)"}"
+        if (target.extraHeaders.isNotEmpty()) {
+            parts += "headers=" + target.extraHeaders.joinToString(",") { "${it.first}:${it.second}" }
+        }
+        if (target.connectProtocolSetting) parts += "SETTINGS+ENABLE_CONNECT_PROTOCOL"
+        if (target.goPrelude) {
+            parts += "прелюдия Go" + if (target.priorityFrame) "+PRIORITY" else ""
+        } else if (target.priorityFrame) {
+            parts += "PRIORITY без прелюдии"
+        }
+        target.dataAfterHeaders?.let { parts += "DATA после HEADERS: ${it.size} байт (${hex(it, 24)})" }
+        target.readTimeoutMs?.let { parts += "чтение до $it мс" }
+        return parts.joinToString("; ")
+    }
+
+    /** Уровень, до которого дошла попытка, — по её итогу и кадрам, что прислал сервер. */
+    internal fun levelOf(target: Target, result: AttemptResult): Level {
+        val summary = result.summary
+        if (summary.startsWith("TCP не подключился") || summary.startsWith("TLS не состоялся")) {
+            return Level.FAIL
+        }
+        if ("certificate_required" in summary) return Level.CERT_REQUIRED
+        if (target.alpn != "h2") {
+            return if ("принят (200)" in summary) Level.HTTP1_OK else Level.TLS_ONLY
+        }
+        val frames = parseFrames(result.response)
+        if (frames.any { it.type == 0 && it.streamId == 1 }) return Level.DATA_RESP
+        if (frames.any { it.type == 1 && it.streamId == 1 }) return Level.HEADERS_RESP
+        if (frames.any { it.type == 3 && it.streamId == 1 }) return Level.RST_STREAM
+        return Level.TLS_ONLY
+    }
+
+    /** Capsule датаграммы поверх H2 (CONNECT-IP): varint context-id = 0 + сама датаграмма. */
+    fun capsuleForContext0(payload: ByteArray): ByteArray = byteArrayOf(0x00) + payload
+
+    /**
+     * Минимальный IP(v4)+UDP пакет-пин для DATA-капсулы углубления: адресат 1.1.1.1:53,
+     * источник 0.0.0.0:4242, payload — текст пробы. Контрольные суммы нулевые: для разведки
+     * достаточно формы пакета, серверу она показывает, что датаграммы мы шлём пакетами.
+     */
+    fun minimalUdpIpPacket(
+        dstIp: ByteArray = byteArrayOf(1, 1, 1, 1),
+        dstPort: Int = 53,
+        payload: ByteArray = "wily-probe".toByteArray(Charsets.US_ASCII)
+    ): ByteArray {
+        require(dstIp.size == 4) { "dstIp must be 4 bytes" }
+        val udpLen = 8 + payload.size
+        val ipLen = 20 + udpLen
+        val out = ByteArray(ipLen)
+        out[0] = 0x45 // IPv4, IHL = 5 слов
+        out[2] = ((ipLen shr 8) and 0xFF).toByte()
+        out[3] = (ipLen and 0xFF).toByte()
+        out[8] = 64 // TTL
+        out[9] = 17 // протокол UDP
+        dstIp.copyInto(out, 16)
+        out[20] = ((4242 shr 8) and 0xFF).toByte()
+        out[21] = (4242 and 0xFF).toByte()
+        out[22] = ((dstPort shr 8) and 0xFF).toByte()
+        out[23] = (dstPort and 0xFF).toByte()
+        out[24] = ((udpLen shr 8) and 0xFF).toByte()
+        out[25] = (udpLen and 0xFF).toByte()
+        payload.copyInto(out, 28)
+        return out
+    }
 
     /** Подсети MASQUE Cloudflare — те же, что уже используются пулом и whitelist-режимом. */
     const val DEFAULT_IP = "162.159.198.2"
@@ -129,146 +231,244 @@ object MasqueProbe {
         log("Цель: проверить, принимает ли MASQUE-эндпоинт Cloudflare $DEFAULT_IP:$DEFAULT_PORT")
         log("TLS с нашим SNI и HTTP CONNECT. Аккаунт и ключи НЕ используются и не отправляются:")
         log("только TCP/TLS/HTTP-разведка. Дальше по каждой попытке: → ушло / ← пришло / итог.")
-        log("Если сервер попросит клиентский сертификат, пробник зарегистрирует одноразовое устройство")
-        log("у Cloudflare, пропишет в него EC-ключ этой пробы и повторит попытку уже с сертом.")
+        log("Проверка глобальная, по этапам: A — базовые попытки без серта; B — регистрация одноразового")
+        log("устройства (напрямик, затем фронтингом); C — enrolled-матрица вариантов с этим сертом.")
+        log("Если вариант доходит до HEADERS/DATA-ответа сервера, пробник сразу углубляется с него:")
+        log("долгое ожидание и DATA-капсулы после HEADERS. Проверка может занять несколько минут.")
         log(if (tunnelUp)
-            "Туннель поднят: регистрация и пробы идут через него (api.cloudflareclient.com напрямую может быть недоступен)."
+            "Туннель поднят: сокеты приложения идут через него, регистрация напрямик — через него же."
         else
-            "Туннель опущен: регистрация пробуется напрямик; если api.cloudflareclient.com недоступен — поднимите туннель и повторите.")
+            "Туннель опущен: всё пробуется напрямую; MASQUE и должен работать без основного туннеля.")
         val summaries = mutableListOf<String>()
+        val records = mutableListOf<AttemptRecord>()
+        var attemptCounter = 0
 
-        fun attemptOnce(label: String, target: Target, cert: ClientCert?): String {
+        fun nextLabel(): String {
+            attemptCounter += 1
+            return "[$attemptCounter]"
+        }
+
+        fun attemptOnce(label: String, target: Target, cert: ClientCert?): AttemptResult {
             log("")
             log("$label → ЦЕЛЬ ${target.ip}:${target.port}, SNI=${target.sni}, ALPN=${target.alpn}" +
                 if (cert != null) " (+ клиентский серт)" else "")
+            log("$label → Вариант: ${describeTarget(target)}")
             if (isCancelled()) {
                 log("$label → прервано до старта попытки")
-                return "не пробовали (прервано)"
+                val cancelled = AttemptResult("не пробовали (прервано)", ByteArray(0))
+                records += AttemptRecord(label, target, cert != null, cancelled, Level.FAIL)
+                return cancelled
             }
-            val summary = try {
+            val result = try {
                 probeOne(target, timeoutMs, { line -> log("$label $line") }, cert)
             } catch (e: Exception) {
-                "необработанная ошибка разведки: ${e.javaClass.simpleName}: ${e.message}"
+                AttemptResult("необработанная ошибка разведки: ${e.javaClass.simpleName}: ${e.message}", ByteArray(0))
             }
-            log("$label → ИТОГ попытки: $summary")
-            return summary
+            val level = levelOf(target, result)
+            log("$label → ИТОГ попытки [${level.label}]: ${result.summary}")
+            records += AttemptRecord(label, target, cert != null, result, level)
+            return result
         }
 
-        targets.forEachIndexed { index, target ->
-            val label = "[${index + 1}/${targets.size}]"
-            val summary = attemptOnce(label, target, cert = null)
-            summaries += "$label ${target.ip}:${target.port} SNI=${target.sni} ALPN=${target.alpn} — $summary"
-        }
+        fun lastLevel(): Level = records.last().level
 
-        // Сервер закрыл обычные попытки требованием клиентского серта (полевые журналы beta3–beta5:
-        // без серта — certificate_required, с незарегистрированным самоподписанным — certificate_unknown).
-        // Пробуем по-настоящему: одноразовое устройство у Cloudflare + EC-серt этого ключа
-        // (как у открытого клиента usque) — сначала с разрешённым SNI, затем с родным MASQUE.
-        var enrolledSummary: String? = null
-        var enrolledRan = false
-        var registrationError: String? = null
-        if (summaries.any { "certificate_required" in it }) {
+        // Углубление с дошедшего варианта: сервер ответил на CONNECT — проверяем, что будет
+        // при долгом ожидании и при DATA-капсулах после HEADERS (формат датаграмм настоящего канала).
+        fun deepDive(baseLabel: String, base: Target, cert: ClientCert, reached: Level) {
             log("")
-            log("=== ОДНОРАЗОВОЕ УСТРОЙСТВО И ПОПЫТКИ С СЕРТОМ ===")
-            log("Эндпоинт сверяет публичный ключ клиентского серта с зарегистрированными устройствами")
-            log("(цепочку/CA он не проверяет: CertificateRequest выше без списка CA). Регистрирую")
-            log("одноразовое анонимное устройство у Cloudflare и прописываю в него EC-ключ этой пробы...")
-            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = tunnelUp) }
-            if (enrolled.isSuccess) {
-                enrolledRan = true
-                val device = enrolled.getOrThrow()
-                // Протокол — connect-ip, как у настоящего клиента (usque): на connect-udp принявший
-                // серт эндпоинт отвечает RST_STREAM PROTOCOL_ERROR (полевой журнал beta7).
-                val masqueHeaders = listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
-                // Варианты прелюдии по нарастающей близости к Go-транспорту (регистрация одна на всех):
-                // сначала ждём серверные SETTINGS + WINDOW_UPDATE, затем добавляем PRIORITY.
-                // Родной consumer-SNI на чистом пути ожидаемо умирает handshake-ом — его попытка
-                // только при поднятом туннеле, чтобы не жечь время на заведомо фильтруемый SNI.
-                val enrolledTargets = mutableListOf(
-                    Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2", authority = CONNECT_AUTHORITY,
-                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
-                        goPrelude = true),
-                    Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2", authority = CONNECT_AUTHORITY,
-                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
-                        goPrelude = true, priorityFrame = true)
-                )
-                if (tunnelUp) {
-                    enrolledTargets += Target(DEFAULT_IP, DEFAULT_PORT, CONSUMER_SNI, "h2", authority = CONNECT_AUTHORITY,
-                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
-                        goPrelude = true)
+            log("=== УГЛУБЛЕНИЕ С $baseLabel (достигнуто: ${reached.label}) ===")
+            log("Сервер ответил на CONNECT — проверяю дальше именно с этого варианта: долгое ожидание")
+            log("и DATA-капсулы (context-id 0) сразу после HEADERS.")
+            val followUps = listOf(
+                "долгое ожидание ответа (10 с)" to base.copy(readTimeoutMs = 10000),
+                "DATA-капсула: context-id 0 + текст" to
+                    base.copy(dataAfterHeaders = capsuleForContext0("WILY-PROBE-PING".toByteArray(Charsets.US_ASCII))),
+                "DATA-капсула: context-id 0 + минимальный IP/UDP-пакет" to
+                    base.copy(dataAfterHeaders = capsuleForContext0(minimalUdpIpPacket())),
+                "DATA-капсула: пустой датаграм-пин (только context-id 0)" to
+                    base.copy(dataAfterHeaders = byteArrayOf(0))
+            )
+            for ((name, followTarget) in followUps) {
+                if (isCancelled()) {
+                    log("→ Углубление прервано (проверка отменена пользователем)")
+                    break
                 }
-                enrolledTargets.forEachIndexed { k, target ->
-                    if (enrolledSummary?.contains("HEADERS-ответ на CONNECT-UDP есть") == true) return@forEachIndexed
-                    val label = "[${targets.size + k + 1}/${targets.size + enrolledTargets.size}]"
-                    val summary = attemptOnce(label, target, device.cert)
-                    enrolledSummary = summary
-                    summaries += "$label ${target.ip}:${target.port} SNI=${target.sni} ALPN=${target.alpn} " +
-                        "(зарегистрированный серт) — $summary"
+                val label = nextLabel()
+                log("")
+                log("→ Углубление $label: $name")
+                val result = attemptOnce(label, followTarget, cert)
+                val level = lastLevel()
+                summaries += "$label УГЛУБЛЕНИЕ с $baseLabel SNI=${followTarget.sni} ($name) — ${result.summary}"
+                if (level.rank > reached.rank) {
+                    log("→ Углубление сработало: уровень вырос (${reached.label} → ${level.label})")
                 }
-            } else {
-                val err = enrolled.exceptionOrNull()
-                registrationError = err?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестная ошибка"
-                log("→ Одноразовое устройство не зарегистрировалось: $registrationError; попытки с сертом пропущены")
-                if (!tunnelUp) {
-                    log("→ Подсказка: регистрация идёт напрямую в api.cloudflareclient.com, а на сетях с фильтрацией")
-                    log("  этот путь может быть закрыт (как роняется handshake с родным SNI выше). Поднимите туннель")
-                    log("  и повторите проверку — регистрация и попытки с сертом пойдут через него.")
+                if (level == Level.DATA_RESP) {
+                    log("→ Сервер прислал DATA в ответ на капсулу — формат датаграмм виден в кадрах выше; углубление дальше не дёргаю")
+                    break
                 }
             }
         }
 
+        // ---------------- Этап A: базовые попытки без серта ----------------
+        log("")
+        log("=== ЭТАП A. БАЗОВЫЕ ПОПЫТКИ БЕЗ СЕРТА ===")
+        targets.forEach { target ->
+            val label = nextLabel()
+            val result = attemptOnce(label, target, cert = null)
+            summaries += "$label ${target.ip}:${target.port} SNI=${target.sni} ALPN=${target.alpn} — ${result.summary}"
+        }
+
+        // ---------------- Этап B: регистрация одноразового устройства ----------------
+        // Полевые журналы beta3–beta5: без серта — certificate_required, с незарегистрированным
+        // самоподписанным — certificate_unknown: публичный ключ сверяется с зарегистрированными
+        // устройствами. Пробуем всегда (глобальная проверка), транспорты — в registerThrowawayDevice.
+        log("")
+        log("=== ЭТАП B. РЕГИСТРАЦИЯ ОДНОРАЗОВОГО УСТРОЙСТВА ===")
+        log("Эндпоинт сверяет публичный ключ клиентского серта с зарегистрированными устройствами")
+        log("(цепочку/CA он не проверяет: CertificateRequest выше без списка CA). Регистрирую")
+        log("одноразовое анонимное устройство у Cloudflare и прописываю в него EC-ключ этой пробы...")
+        val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = tunnelUp) }
+        val device: EnrolledDevice? = if (enrolled.isSuccess) enrolled.getOrThrow() else null
+        val registrationError: String? = if (device == null) {
+            val err = enrolled.exceptionOrNull()
+            (err?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестная ошибка")
+                .also { log("→ Одноразовое устройство не зарегистрировалось ни одним транспортом: $it; enrolled-этап пропущен") }
+        } else null
+        if (device == null && !tunnelUp) {
+            log("→ Подсказка: api.cloudflareclient.com на чистом пути может быть закрыт фильтрацией (как handshake")
+            log("  с родным SNI на этапе A). Поднимите туннель и повторите проверку — вроде всё остальное")
+            log("  через него проходило (полевой журнал beta3).")
+        }
+
+        // ---------------- Этап C: enrolled-матрица вариантов ----------------
+        if (device != null) {
+            val cert = device.cert
+            val masqueHeaders = listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
+            log("")
+            log("=== ЭТАП C. ENROLLED-МАТРИЦА (сертификат одноразового устройства) ===")
+            log("Порядок: сначала разрешённый SNI, затем родной MASQUE; внутри — от самого близкого")
+            log("к настоящему клиенту варианта, дальше по одному измерению за раз. Если вариант")
+            log("доходит до HEADERS/DATA-ответа — сразу углубление с него. Мёртвый на TLS SNI")
+            log("пропускается целиком, чтобы не жечь по минуте на заведомо глухой handshake.")
+
+            fun variantsFor(sni: String): List<Pair<String, Target>> {
+                val base = Target(DEFAULT_IP, DEFAULT_PORT, sni, "h2", authority = CONNECT_AUTHORITY,
+                    protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
+                    goPrelude = true)
+                return listOf(
+                    "база: connect-ip + cf-заголовки + SETTINGS-флаг + прелюдия Go" to base,
+                    "база + PRIORITY перед HEADERS" to base.copy(priorityFrame = true),
+                    "без прелюдии (всё одним пакетом)" to base.copy(goPrelude = false),
+                    "connect-udp вместо connect-ip" to base.copy(protocol = "connect-udp"),
+                    "без cf-заголовков" to base.copy(extraHeaders = emptyList()),
+                    "без SETTINGS_ENABLE_CONNECT_PROTOCOL" to base.copy(connectProtocolSetting = false),
+                    ":authority = SNI вместо cloudflareaccess.com" to base.copy(authority = "$sni:$DEFAULT_PORT"),
+                    "cf-заголовки + пустой User-Agent (как у usque)" to
+                        base.copy(extraHeaders = masqueHeaders + ("user-agent" to ""))
+                )
+            }
+
+            for (sni in listOf(FRONT_SNI, CONSUMER_SNI)) {
+                for ((name, target) in variantsFor(sni)) {
+                    if (isCancelled()) {
+                        log("→ Enrolled-матрица прервана (проверка отменена пользователем)")
+                        break
+                    }
+                    val label = nextLabel()
+                    log("")
+                    log("→ Вариант enrolled: $name")
+                    val result = attemptOnce(label, target, cert)
+                    val level = lastLevel()
+                    summaries += "$label ENROLLED SNI=$sni ($name) — ${result.summary}"
+                    if (level == Level.FAIL) {
+                        log("→ SNI $sni не проходит даже TLS с сертом — остальные его варианты пропускаю")
+                        break
+                    }
+                    if (level.rank >= Level.HEADERS_RESP.rank) {
+                        deepDive(label, target, cert, level)
+                    }
+                }
+                if (isCancelled()) break
+            }
+
+            // HTTP/1.1 CONNECT с сертом — отдельный простой канал проверки.
+            if (!isCancelled()) {
+                val label = nextLabel()
+                val h1Target = Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "http/1.1",
+                    authority = CONNECT_AUTHORITY)
+                log("")
+                log("→ Вариант enrolled: HTTP/1.1 CONNECT с зарегистрированным сертом")
+                val result = attemptOnce(label, h1Target, cert)
+                summaries += "$label ENROLLED HTTP/1.1 SNI=$FRONT_SNI — ${result.summary}"
+            }
+        }
+
+        // ---------------- Итог и вердикт ----------------
         log("")
         log("=== ИТОГ MASQUE-ПРОБНИКА ===")
         summaries.forEach { log("• $it") }
-        val certRequired = summaries.any { "certificate_required" in it }
-        val enrolledOk = enrolledSummary?.contains("HEADERS-ответ на CONNECT-UDP есть") == true
-        val enrolledAlert = enrolledSummary?.let { Regex("[A-Z0-9_]*ALERT_[A-Z_]+").find(it)?.value }
+        val best = records.maxByOrNull { it.level.rank }
+        val certRequired = records.any { it.level == Level.CERT_REQUIRED }
+        val enrolledAttempts = records.count { it.cert }
+        val rstCount = records.count { it.cert && it.level == Level.RST_STREAM }
+        val certAccepted = records.any { it.cert && it.level.rank >= Level.RST_STREAM.rank }
+        val bestDesc = best?.let {
+            "${it.label} (SNI=${it.target.sni}, ALPN=${it.target.alpn}, proto=${it.target.protocol}): ${it.level.label}"
+        }.orEmpty()
         val verdict = when {
-            enrolledOk ->
-                "MASQUE: с зарегистрированным сертом сервер ответил по HTTP/2 — детали в журнале"
-            enrolledRan ->
-                "MASQUE: с зарегистрированным сертом не подключается" +
-                    (enrolledAlert?.let { " (сервер: $it)" } ?: "") + "; детали — в журнале"
+            best?.level == Level.DATA_RESP ->
+                "MASQUE: сервер принял enrolled CONNECT и отвечает DATA — канал возможен! Лучший вариант: $bestDesc; детали — в журнале"
+            best?.level == Level.HEADERS_RESP ->
+                "MASQUE: сервер ответил HEADERS на enrolled CONNECT (лучший вариант: $bestDesc), DATA пока нет — детали в журнале"
+            best?.level == Level.HTTP1_OK ->
+                "MASQUE: HTTP/1.1 CONNECT принят (200) — возможен обычный CONNECT-канал; детали — в журнале"
+            certAccepted ->
+                "MASQUE: TLS с зарегистрированным сертом проходит, но extended CONNECT сервер отклоняет на всех вариантах (RST: $rstCount из $enrolledAttempts enrolled-попыток) — детали в журнале"
             registrationError != null && !tunnelUp ->
-                "MASQUE: регистрация устройства не прошла (api.cloudflareclient.com недоступен напрямую) — поднимите туннель и повторите проверку"
+                "MASQUE: регистрация устройства не прошла ни напрямик, ни фронтингом — поднимите туннель и повторите проверку"
+            registrationError != null ->
+                "MASQUE: регистрация устройства не прошла (напрямик и фронтинг) — детали и подсказки в журнале"
             certRequired ->
-                "MASQUE: НЕ подключается — сервер требует клиентский сертификат (mTLS). " +
-                    "TCP/TLS и SNI проходят, но без клиентского серта аккаунта дальше нельзя; детали — в журнале"
-            summaries.any { "HEADERS-ответ на CONNECT-UDP есть" in it } ->
-                "MASQUE: сервер отвечает по HTTP/2 (HEADERS-ответ есть) — следующий шаг: CONNECT-UDP датаграммы"
-            summaries.any { "принят (200)" in it } ->
-                "MASQUE: HTTP/1.1 CONNECT принят сервером (200) — обычный CONNECT канал возможен"
+                "MASQUE: НЕ подключается — сервер требует клиентский сертификат (mTLS). TCP/TLS и SNI проходят, но без клиентского серта дальше нельзя; детали — в журнале"
             else ->
                 "MASQUE: подключиться не удалось — см. причины попыток выше в журнале"
         }
         log("ВЕРДИКТ: $verdict")
+        log("Лучший достигнутый уровень: ${best?.level?.label ?: "ничего"} — $bestDesc")
+        log("Всего попыток: ${records.size} (с сертом: $enrolledAttempts, из них RST: $rstCount)")
         when {
-            enrolledOk -> {
-                log("Главный вывод: эндпоинт принял клиентский серт одноразового зарегистрированного устройства")
-                log("и ответил кадрами HTTP/2 на CONNECT-UDP. Дальше по журналу: :status ответа (hex/кадры выше)")
-                log("и формат CONNECT-UDP датаграмм — конструкция настоящего канала уже не гадание, а план.")
+            best?.level == Level.DATA_RESP -> {
+                log("Главный вывод: эндпоинт принял запрос и шлёт кадры DATA по stream 1 — CONNECT установлен,")
+                log("сервер ждёт/шлёт капсулы датаграмм. Формат капсул — по журналу углубления выше, это уже план настоящего канала.")
             }
-            enrolledRan -> {
-                log("Главный вывод: сервер не пустил дальше даже с сертом зарегистрированного одноразового устройства" +
-                    (enrolledAlert?.let { " (alert $it)" } ?: "") + ".")
-                log("Значит, дело не только в регистрации ключа: дальше смотреть :protocol/:authority/:path запроса,")
-                log("SNI и, возможно, что эндпоинт ждёт HTTP/3. Детали и кадры — выше по журналу.")
+            best?.level == Level.HEADERS_RESP -> {
+                log("Главный вывод: сервер ответил HEADERS на наш CONNECT — запрос разобран и, по форме ответа, принят,")
+                log("но DATA не пошёл: смотреть :status в HEADERS-ответе (hex выше) и результат углубления с капсулами.")
+            }
+            best?.level == Level.HTTP1_OK -> {
+                log("Главный вывод: обычный HTTP/1.1 CONNECT сервер с сертом принял — простой рабочий канал через эндпоинт есть;")
+                log("вопрос дальше только в нагрузке поверх него. Детали — выше по журналу.")
+            }
+            certAccepted -> {
+                log("Главный вывод: сервер принимает TLS с сертом одноразового зарегистрированного устройства (mTLS пройден),")
+                log("но extended CONNECT отклоняет на всех проверенных вариантах (протокол/прелюдия/заголовки/authority — по журналу).")
+                log("Следующие кандидаты: HTTP/3-вариант эндпоинта или иной формат запроса — решать по кадрам выше.")
             }
             registrationError != null && !tunnelUp -> {
-                log("Главный вывод: MASQUE-эндпоинт с разрешённым SNI отвечает и ждёт клиентский серт, но зарегистрировать")
-                log("одноразовое устройство напрямик не вышло: api.cloudflareclient.com на чистом пути не отвечает")
-                log("(таймаут — та же фильтрация, что душит handshake с родным SNI выше). Поднимите туннель")
-                log("и повторите проверку: регистрация и пробы с сертом пойдут через него (через поднятый туннель")
-                log("handshake проходил и с родным SNI — см. полевой журнал beta3).")
+                log("Главный вывод: MASQUE-эндпоинт с разрешённым SNI отвечает и ждёт клиентский серт, но зарегистрировать одноразовое")
+                log("устройство не вышло ни напрямик, ни фронтингом (api.cloudflareclient.com на чистом пути недоступен).")
+                log("Поднимите туннель и повторите проверку: регистрация и пробы с сертом пойдут через него.")
+            }
+            registrationError != null -> {
+                log("Главный вывод: зарегистрировать одноразовое устройство не удалось ни одним транспортом — enrolled-этап не состоялся.")
+                log("Причина (таймаут/HTTP-код) — выше в этапе B; повторите проверку позже или с другим состоянием туннеля.")
             }
             certRequired -> {
                 log("Главный вывод: TCP и TLS до MASQUE-эндпоинта доходят при разрешённом SNI (сервер отдаёт")
-                log("один и тот же сертификат masque.cloudflareclient.com), ALPN выбирается, но затем")
-                log("сервер требует клиентский сертификат. Причина, почему доп. попытки не состоялись, — выше.")
+                log("один и тот же сертификат masque.cloudflareclient.com), ALPN выбирается, но затем сервер требует клиентский сертификат.")
             }
             else -> {
-                log("Следующий шаг доработки: по кадрам/hex выше определить :status HEADERS-ответа")
-                log("и формат CONNECT-UDP датаграмм — от этого зависит конструкция настоящего канала.")
+                log("Следующий шаг: по журналу выше видно, на каком этапе умирают попытки (TCP/TLS/ответ) — от этого зависит доработка.")
             }
         }
         onResult(verdict)
@@ -281,7 +481,7 @@ object MasqueProbe {
     /** Клиентский серт одноразового зарегистрированного устройства (см. [registerThrowawayDevice]). */
     internal class ClientCert(val chain: Array<X509Certificate>, val key: PrivateKey)
 
-    private fun probeOne(target: Target, timeoutMs: Int, log: (String) -> Unit, clientCert: ClientCert? = null): String {
+    private fun probeOne(target: Target, timeoutMs: Int, log: (String) -> Unit, clientCert: ClientCert? = null): AttemptResult {
         if (clientCert != null) {
             log("→ Предъявляю клиентский серт одноразового зарегистрированного устройства (EC; ключи пользователя не участвуют)")
         }
@@ -296,8 +496,11 @@ object MasqueProbe {
             }
         }
         val ssl = attempt.ssl
-            ?: return if (attempt.tcpFailed) "TCP не подключился (см. причину выше)"
-            else "TLS не состоялся даже с trust-all (см. причину выше)"
+            ?: return AttemptResult(
+                if (attempt.tcpFailed) "TCP не подключился (см. причину выше)"
+                else "TLS не состоялся даже с trust-all (см. причину выше)",
+                ByteArray(0)
+            )
 
         return try {
             if (target.alpn == "h2") probeH2(ssl, target, timeoutMs, log) else probeH1(ssl, target, timeoutMs, log)
@@ -357,9 +560,10 @@ object MasqueProbe {
     }
 
     /** После TLS(h2): HTTP/2 preface + пустой SETTINGS + HEADERS extended CONNECT; читаем ответ кадрами. */
-    private fun probeH2(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): String {
+    private fun probeH2(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): AttemptResult {
         val authority = target.authority ?: "${target.sni}:${target.port}"
         val headersPayload = buildConnectUdpHeaders(authority, target.protocol, target.extraHeaders)
+        val effTimeoutMs = target.readTimeoutMs ?: timeoutMs
         val settingsPayload = if (target.connectProtocolSetting) {
             byteArrayOf(0, 8, 0, 0, 0, 1) // ENABLE_CONNECT_PROTOCOL (0x8) = 1
         } else {
@@ -376,7 +580,7 @@ object MasqueProbe {
             io.flush()
             ssl.soTimeout = 900
             val (pre, _) = readUntilIdle(ssl.inputStream, 900)
-            ssl.soTimeout = timeoutMs
+            ssl.soTimeout = effTimeoutMs
             preludeData = pre
             io.write(frame(type = 8, flags = 0, streamId = 0,
                 payload = byteArrayOf(0x3F, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()))) // WINDOW_UPDATE +2^30-1
@@ -408,11 +612,16 @@ object MasqueProbe {
             io.write(request)
             io.flush()
         }
+        target.dataAfterHeaders?.let { payload ->
+            io.write(frame(type = 0, flags = 0, streamId = 1, payload = payload))
+            io.flush()
+            log("→ DATA stream=1 после HEADERS (${payload.size} байт): hex=${hex(payload, 64)}")
+        }
         log("→ HEADERS payload (HPACK, hex): ${hex(headersPayload, 192)}")
-        log("→ Записано в сокет; жду ответ сервера до ${timeoutMs} мс...")
+        log("→ Записано в сокет; жду ответ сервера до ${effTimeoutMs} мс...")
 
         val readStart = System.nanoTime()
-        val (restData, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs, stopOnRstStream = true)
+        val (restData, howEnded) = readUntilIdle(ssl.inputStream, effTimeoutMs, stopOnRstStream = true)
         val data = preludeData + restData
         log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
         if (data.isEmpty()) {
@@ -425,7 +634,7 @@ object MasqueProbe {
                 log("← Пояснение: сервер прислал TLS alert $alertTok — соединение закрыто на TLS-уровне,")
                 log("  HTTP/2 запрос не разобран. Что именно не принято — см. попытку выше.")
             }
-            return when {
+            return AttemptResult(when {
                 "CERTIFICATE_REQUIRED" in howEnded ->
                     "TLS OK, но сервер требует клиентский сертификат (mTLS): TLS alert certificate_required, HTTP/2 HEADERS не разобран"
                 alertTok != null ->
@@ -433,9 +642,9 @@ object MasqueProbe {
                 howEnded.startsWith("EOF") ->
                     "TLS OK, сервер закрыл соединение без ответа (EOF) на HTTP/2 HEADERS"
                 howEnded.startsWith("таймаут") ->
-                    "TLS OK, HTTP/2: сервер не ответил ни байта за ${timeoutMs} мс по HEADERS CONNECT-UDP"
+                    "TLS OK, HTTP/2: сервер не ответил ни байта за ${effTimeoutMs} мс по HEADERS CONNECT-UDP"
                 else -> "TLS OK, чтение HTTP/2 ответа оборвалось: $howEnded"
-            }
+            }, data)
         }
         val frames = parseFrames(data)
         frames.forEach { f ->
@@ -453,17 +662,17 @@ object MasqueProbe {
         if (runs.isNotEmpty()) log("  ← Печатные строки в ответе: ${runs.take(400)}") else log("  ← Печатных строк в ответе нет")
         val names = frames.map { it.typeName }
         val headersSeen = frames.any { it.type == 1 }
-        return if (headersSeen) {
+        return AttemptResult(if (headersSeen) {
             "TLS OK (ALPN=${negotiatedAlpn(ssl)}), сервер ответил HTTP/2 кадрами $names — " +
                 "HEADERS-ответ на CONNECT-UDP есть, нужен разбор :status (см. hex выше)"
         } else {
             "TLS OK (ALPN=${negotiatedAlpn(ssl)}), сервер прислал только $names, HEADERS-ответа нет"
-        }
+        }, data)
     }
 
     /** HTTP/1.1 CONNECT: шлём CONNECT на тот же хост и печатаем заголовок ответа дословно. */
-    private fun probeH1(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): String {
-        val authority = "${target.sni}:${target.port}"
+    private fun probeH1(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): AttemptResult {
+        val authority = target.authority ?: "${target.sni}:${target.port}"
         val request = "CONNECT $authority HTTP/1.1\r\nHost: $authority\r\n\r\n"
         log("→ УШЛО (HTTP/1.1 CONNECT, ${request.toByteArray(Charsets.US_ASCII).size} байт):")
         request.split("\r\n").forEach { line -> if (line.isNotEmpty()) log("  → $line") }
@@ -484,7 +693,7 @@ object MasqueProbe {
                 log("← Пояснение: сервер прислал TLS alert $alertTok — соединение закрыто на TLS-уровне,")
                 log("  HTTP/1.1 CONNECT не разобран. Что именно не принято — см. попытку выше.")
             }
-            return when {
+            return AttemptResult(when {
                 "CERTIFICATE_REQUIRED" in howEnded ->
                     "TLS OK, но сервер требует клиентский сертификат (mTLS): TLS alert certificate_required, HTTP/1.1 CONNECT не разобран"
                 alertTok != null ->
@@ -494,16 +703,16 @@ object MasqueProbe {
                 howEnded.startsWith("таймаут") ->
                     "TLS OK, HTTP/1.1 CONNECT: сервер не ответил ни байта за ${timeoutMs} мс"
                 else -> "TLS OK, чтение ответа HTTP/1.1 оборвалось: $howEnded"
-            }
+            }, data)
         }
         val head = String(data, Charsets.US_ASCII).replace("\r", "")
         head.split("\n").forEach { line -> log("  ← $line") }
         val firstLine = head.lineSequence().firstOrNull().orEmpty()
-        return if (firstLine.contains(" 200")) {
+        return AttemptResult(if (firstLine.contains(" 200")) {
             "HTTP/1.1 CONNECT принят (200) — обычный CONNECT-туннель сервер устанавливает"
         } else {
             "HTTP/1.1 CONNECT не принят: ответ «$firstLine»"
-        }
+        }, data)
     }
 
     // ------------------------------------------------------------ чтение/сертификат
@@ -645,9 +854,9 @@ object MasqueProbe {
      * (CertificateRequest при этом не называет допустимых CA — цепочки он не проверяет).
      * Серты/ключи пользователя не участвуют; аккаунт одноразовый, только для разведки.
      *
-     * Транспорт регистрации: при поднятом туннеле сокеты приложения идут через него, и API
-     * достижим. Без туннеля сначала пробуем напрямик; если путь закрыт фильтрацией (полевой
-     * журнал beta6), повторяем фронтингом — TLS к IP API с SNI разрешённого домена и Host
+     * Транспорт регистрации пробуем всегда оба, по порядку: сначала напрямик (при поднятом
+     * туннеле сокеты приложения идут через него, и API достижим), если не прошла — фронтингом:
+     * TLS к IP API с SNI разрешённого домена и Host
      * api.cloudflareclient.com, чтобы вся цепочка работала без основного туннеля: это и есть
      * сценарий «MASQUE как запасной путь, когда туннель мёртв».
      */
@@ -659,9 +868,9 @@ object MasqueProbe {
         try {
             return registerOnce(log, timeoutMs, fronted = false)
         } catch (e: Exception) {
-            if (tunnelUp) throw e
-            log("→ Прямая регистрация не прошла (${e.javaClass.simpleName}: ${e.message});")
-            log("  пробую фронтинг: IP api.cloudflareclient.com + SNI=$FRONT_SNI + Host (разведка)...")
+            log("→ Прямая регистрация не прошла (${e.javaClass.simpleName}: ${e.message})" +
+                if (tunnelUp) ", хотя туннель поднят; пробую фронтинг тем же путём." else ";")
+            log("  Пробую фронтинг: IP api.cloudflareclient.com + SNI=$FRONT_SNI + Host (разведка)...")
             return registerOnce(log, timeoutMs, fronted = true)
         }
     }

@@ -112,12 +112,12 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '290' ]
+          [ "$(ver "$APK")" = '291' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
-          info "$APK" | grep -F "versionName='1.11.0-beta10'"
-          cp "$APK" out/WilyScout-1.11.0-beta10.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta10.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta11'"
+          cp "$APK" out/WilyScout-1.11.0-beta11.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta11.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -133,16 +133,16 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta10
+      - name: Create draft release v1.11.0-beta11
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta10.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta11.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta10.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 290).
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta11.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 291).
 
           ## Маскировка handshake под разрешённые домены
           - Переключатель и кнопка проверки MASQUE живут в разделе «Экспериментальное»: вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране. Состояние переключателей синхронизируется между экранами.
@@ -156,8 +156,8 @@ jobs:
           - В расширенном режиме на экране подбора раздел «Экспериментальное» сворачивается, как остальные, и помечен значком колбы: переключатель «белый список» с подписью статуса и кнопка «Проверить MASQUE-подключение». Под кнопкой — итог одной строкой («подключается или нет»), подробности — в журнале. На упрощённом главном экране экспериментального больше нет.
           - Что пробует пробник: TCP/TLS к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с разрешённым SNI (ivi.ru) и с обычным engage.cloudflareclient.com, затем HTTP/2 extended CONNECT и HTTP/1.1 CONNECT.
           - Полевые результаты: без клиентского серта сервер закрывает соединение требованием серта (mTLS, alert certificate_required); с незарегистрированным самоподписанным сертом — отклоняет его (certificate_unknown): публичный ключ сверяется с зарегистрированными устройствами. На чистом пути handshake с SNI engage.cloudflareclient.com умирает таймаутом, а ivi.ru проходит.
-          - Регистрация одноразового устройства сделана по открытому клиенту usque (API v0a4616): POST /reg, PATCH с EC-ключом пробы, серт этого ключа. При поднятом туннеле регистрация идёт через него; без туннеля пробник сначала пробует напрямик, а при недоступности API — фронтингом (TLS к IP api.cloudflareclient.com с разрешённым SNI и Host api.cloudflareclient.com): MASQUE должен работать как запасной путь, когда основной туннель не работает, т.е. подключаться напрямую.
-          - Но extended CONNECT сервер пока отклоняет RST_STREAM PROTOCOL_ERROR и на connect-udp, и на connect-ip (beta7–beta9: заголовки cf-connect-proto: cf-connect-ip, pq-enabled: false и SETTINGS_ENABLE_CONNECT_PROTOCOL=1 не помогли). По исходникам connect-ip-go, который использует usque, beta10 повторяет последовательность Go-транспорта: preface+SETTINGS, ожидание серверных SETTINGS, WINDOW_UPDATE соединения — и только потом HEADERS (добавлен также вариант с PRIORITY на stream 1).
+          - Регистрация одноразового устройства сделана по открытому клиенту usque (API v0a4616): POST /reg, PATCH с EC-ключом пробы, серт этого ключа. Транспорты регистрации пробник перебирает сам: напрямик (при поднятом туннеле — через него же), при неудаче — фронтингом (TLS к IP api.cloudflareclient.com с разрешённым SNI и Host api.cloudflareclient.com): MASQUE должен работать как запасной путь, когда основной туннель не работает, т.е. подключаться напрямую.
+          - Но extended CONNECT сервер пока отклоняет RST_STREAM PROTOCOL_ERROR и на connect-udp, и на connect-ip (beta7–beta9: заголовки cf-connect-proto: cf-connect-ip, pq-enabled: false и SETTINGS_ENABLE_CONNECT_PROTOCOL=1 не помогли; beta10 с прелюдией Go — тоже нет). Beta11 проверяет всё разом и по цепочке: оба SNI, connect-ip/connect-udp, с прелюдией и без, PRIORITY, без cf-заголовков, без SETTINGS-флага, authority=SNI, пустой User-Agent и HTTP/1.1 с сертом; при HEADERS/DATA-ответе — углубление DATA-капсулами с этого варианта.
 
           ## Прокси в LAN / по Wi-Fi
           - Экран «Прокси в LAN / по Wi-Fi»: SOCKS5 и HTTP/CONNECT, PAC и локальная памятка, QR-ссылки для Telegram и других клиентов.
@@ -169,10 +169,10 @@ jobs:
           ## Перед установкой
           - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
 
-          SHA256 WilyScout-1.11.0-beta10.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta11.apk: PLACEHOLDER_SHA
 
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta10 >/dev/null 2>&1 && gh release delete v1.11.0-beta10 --yes || true
-          gh release create v1.11.0-beta10 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta10.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta10 SHA256 $SHA"
+          gh release view v1.11.0-beta11 >/dev/null 2>&1 && gh release delete v1.11.0-beta11 --yes || true
+          gh release create v1.11.0-beta11 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta11.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta11 SHA256 $SHA"
