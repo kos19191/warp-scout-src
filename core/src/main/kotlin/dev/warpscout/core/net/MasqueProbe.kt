@@ -5,11 +5,16 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
+import java.security.Principal
+import java.security.PrivateKey
 import java.security.cert.X509Certificate
+import javax.net.ssl.KeyManager
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
+import javax.net.ssl.X509KeyManager
 import javax.net.ssl.X509TrustManager
 
 /**
@@ -68,7 +73,9 @@ object MasqueProbe {
         targets: List<Target> = defaultTargets(),
         timeoutMs: Int = 6000,
         log: (String) -> Unit = {},
-        isCancelled: () -> Boolean = { false }
+        isCancelled: () -> Boolean = { false },
+        /** Короткий вердикт одной строкой для экрана (не только журнал) — что в итоге с подключением. */
+        onResult: (String) -> Unit = {}
     ) {
         log("=== MASQUE-ПРОБНИК (эксперимент) ===")
         log("Цель: проверить, принимает ли MASQUE-эндпоинт Cloudflare $DEFAULT_IP:$DEFAULT_PORT")
@@ -95,8 +102,30 @@ object MasqueProbe {
         log("")
         log("=== ИТОГ MASQUE-ПРОБНИКА ===")
         summaries.forEach { log("• $it") }
-        log("Следующий шаг доработки: по кадрам/hex выше определить :status HEADERS-ответа")
-        log("и формат CONNECT-UDP датаграмм — от этого зависит конструкция настоящего канала.")
+        val certRequired = summaries.any { "certificate_required" in it }
+        val verdict = when {
+            certRequired ->
+                "MASQUE: НЕ подключается — сервер требует клиентский сертификат (mTLS). " +
+                    "TCP/TLS и SNI проходят, но без клиентского серта аккаунта дальше нельзя; детали — в журнале"
+            summaries.any { "HEADERS-ответ на CONNECT-UDP есть" in it } ->
+                "MASQUE: сервер отвечает по HTTP/2 (HEADERS-ответ есть) — следующий шаг: CONNECT-UDP датаграммы"
+            summaries.any { "принят (200)" in it } ->
+                "MASQUE: HTTP/1.1 CONNECT принят сервером (200) — обычный CONNECT канал возможен"
+            else ->
+                "MASQUE: подключиться не удалось — см. причины попыток выше в журнале"
+        }
+        log("ВЕРДИКТ: $verdict")
+        if (certRequired) {
+            log("Главный вывод: TCP и TLS до MASQUE-эндпоинта доходят при любом SNI (сервер отдаёт")
+            log("один и тот же сертификат masque.cloudflareclient.com), ALPN выбирается, но затем")
+            log("сервер требует клиентский сертификат. Следующий шаг: регистрация MASQUE-аккаунта и")
+            log("получение клиентского сертификата (допустимые CA — в строке CertificateRequest выше),")
+            log("затем повтор этой же разведки уже с клиентским сертом.")
+        } else {
+            log("Следующий шаг доработки: по кадрам/hex выше определить :status HEADERS-ответа")
+            log("и формат CONNECT-UDP датаграмм — от этого зависит конструкция настоящего канала.")
+        }
+        onResult(verdict)
     }
 
     // ------------------------------------------------------------ одна попытка
@@ -139,7 +168,9 @@ object MasqueProbe {
         log("← TCP подключился за ${elapsedMs(tcpStart)} мс")
 
         val ctx = SSLContext.getInstance("TLS")
-        if (trustAll) ctx.init(null, arrayOf<TrustManager>(TRUST_ALL), null) else ctx.init(null, null, null)
+        val keyManagers = arrayOf<KeyManager>(LoggingKeyManager(log))
+        if (trustAll) ctx.init(keyManagers, arrayOf<TrustManager>(TRUST_ALL), null)
+        else ctx.init(keyManagers, null, null)
         val ssl = ctx.socketFactory.createSocket(plain, target.sni, target.port, true) as SSLSocket
         try {
             runCatching {
@@ -187,7 +218,20 @@ object MasqueProbe {
         val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs)
         log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
         if (data.isEmpty()) {
-            return "TLS OK, HTTP/2: сервер не ответил ни байта за ${timeoutMs} мс по HEADERS CONNECT-UDP"
+            if ("CERTIFICATE_REQUIRED" in howEnded) {
+                log("← Пояснение: сервер закрыл соединение TLS alert «certificate_required» —")
+                log("  для MASQUE нужен клиентский сертификат (mTLS). Сам HTTP/2 запрос без него")
+                log("  сервер разбирать не стал. Допустимые CA — в строке CertificateRequest выше.")
+            }
+            return when {
+                "CERTIFICATE_REQUIRED" in howEnded ->
+                    "TLS OK, но сервер требует клиентский сертификат (mTLS): TLS alert certificate_required, HTTP/2 HEADERS не разобран"
+                howEnded.startsWith("EOF") ->
+                    "TLS OK, сервер закрыл соединение без ответа (EOF) на HTTP/2 HEADERS"
+                howEnded.startsWith("таймаут") ->
+                    "TLS OK, HTTP/2: сервер не ответил ни байта за ${timeoutMs} мс по HEADERS CONNECT-UDP"
+                else -> "TLS OK, чтение HTTP/2 ответа оборвалось: $howEnded"
+            }
         }
         val frames = parseFrames(data)
         frames.forEach { f ->
@@ -227,7 +271,20 @@ object MasqueProbe {
         val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs, maxBytes = 8192, stopAtHeaderEnd = true)
         log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
         if (data.isEmpty()) {
-            return "TLS OK, HTTP/1.1 CONNECT: сервер не ответил ни байта за ${timeoutMs} мс"
+            if ("CERTIFICATE_REQUIRED" in howEnded) {
+                log("← Пояснение: сервер закрыл соединение TLS alert «certificate_required» —")
+                log("  для MASQUE нужен клиентский сертификат (mTLS). Сам HTTP/1.1 CONNECT без него")
+                log("  сервер разбирать не стал. Допустимые CA — в строке CertificateRequest выше.")
+            }
+            return when {
+                "CERTIFICATE_REQUIRED" in howEnded ->
+                    "TLS OK, но сервер требует клиентский сертификат (mTLS): TLS alert certificate_required, HTTP/1.1 CONNECT не разобран"
+                howEnded.startsWith("EOF") ->
+                    "TLS OK, сервер закрыл соединение без ответа (EOF) на HTTP/1.1 CONNECT"
+                howEnded.startsWith("таймаут") ->
+                    "TLS OK, HTTP/1.1 CONNECT: сервер не ответил ни байта за ${timeoutMs} мс"
+                else -> "TLS OK, чтение ответа HTTP/1.1 оборвалось: $howEnded"
+            }
         }
         val head = String(data, Charsets.US_ASCII).replace("\r", "")
         head.split("\n").forEach { line -> log("  ← $line") }
@@ -261,7 +318,8 @@ object MasqueProbe {
                 how = "таймаут ${timeoutMs} мс без новых данных"
                 break
             } catch (e: Exception) {
-                how = "ошибка чтения ${e.javaClass.simpleName}: ${e.message}"
+                // Сообщение BoringSSL многострочное и с адресами — для журнала сжимаем в одну строку.
+                how = "ошибка чтения ${e.javaClass.simpleName}: ${e.message?.replace('\n', ' ')?.take(240)}"
                 break
             }
             if (n == -1) {
@@ -308,6 +366,49 @@ object MasqueProbe {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
         override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+    }
+
+    /**
+     * KeyManager только для разведки: клиентский сертификат НЕ предъявляет (return null всюду),
+     * а CertificateRequest сервера пишет в журнал — какие типы ключей и допустимые CA сервер
+     * называет. По журналу beta3 сервер после пустого серта закрывал соединение alert
+     * `certificate_required` — список CA подскажет, чей клиентский серт ему нужен.
+     */
+    private class LoggingKeyManager(private val log: (String) -> Unit) : X509KeyManager {
+        private var reported = false
+
+        private fun report(keyType: Array<out String>?, issuers: Array<out Principal>?) {
+            if (reported) return
+            reported = true
+            val cas = issuers?.mapNotNull { principal ->
+                (principal as? X509Certificate)?.subjectX500Principal?.name ?: principal.name
+            }.orEmpty()
+            log("← Сервер запросил клиентский сертификат (CertificateRequest): типы ключей=" +
+                "${keyType?.joinToString() ?: "?"}, допустимые CA (${cas.size}): " +
+                cas.take(6).joinToString(" | ").ifEmpty { "(список не прислал — принимает любой)" })
+        }
+
+        override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String? {
+            report(keyType, issuers)
+            return null
+        }
+
+        override fun chooseEngineClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, engine: SSLEngine?): String? {
+            report(keyType, issuers)
+            return null
+        }
+
+        override fun getCertificateChain(alias: String?): Array<X509Certificate>? = null
+
+        override fun getPrivateKey(alias: String?): PrivateKey? = null
+
+        override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
+
+        override fun chooseServerAlias(keyType: String?, issuers: Array<out Principal>?, socket: Socket?): String? = null
+
+        override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out Principal>?, engine: SSLEngine?): String? = null
+
+        override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
     }
 
     // ------------------------------------------------------------ HTTP/2 и HPACK (чистые помощники)

@@ -80,13 +80,13 @@ class Prefs(private val context: Context) {
         set(v) = sp.edit().putBoolean("whitelistMode", v).apply()
 
     /**
-     * Экспериментальный MASQUE-пробник (раздел «Экспериментальное»): только разведка
-     * «принимает ли MASQUE-эндпоинт наш TLS/HTTP CONNECT», подробный журнал — в «Журнале».
-     * На подбор и туннель не влияет: канал по умолчанию строится из UDP-сокета, как раньше.
+     * Последний вердикт MASQUE-пробника (раздел «Экспериментальное») одной строкой для экрана:
+     * подключается или нет — видно сразу, без журнала. Пусто — ещё не проверялось. Сам пробник
+     * только разведка: на подбор и туннель не влияет, канал по-прежнему UDP-сокет.
      */
-    var masqueProbe: Boolean
-        get() = sp.getBoolean("masqueProbe", false)
-        set(v) = sp.edit().putBoolean("masqueProbe", v).apply()
+    var masqueProbeStatus: String
+        get() = sp.getString("masqueProbeStatus", "") ?: ""
+        set(v) = sp.edit().putString("masqueProbeStatus", v).apply()
 
     /** Включённые профили шума (по именам из [JunkLibrary]). */
     var enabledJunk: Set<String>

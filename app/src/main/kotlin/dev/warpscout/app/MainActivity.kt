@@ -227,7 +227,10 @@ class MainActivity : AppCompatActivity() {
         binding.switchResources.isChecked = prefs.checkResources
         binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
         binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked = prefs.whitelistMode
-        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.isChecked = prefs.masqueProbe
+        binding.root.findViewWithTag<android.widget.TextView>("textWhitelistStatus")?.text =
+            getString(if (prefs.whitelistMode) R.string.whitelist_status_on else R.string.whitelist_status_off)
+        binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text =
+            prefs.masqueProbeStatus.ifBlank { getString(R.string.masque_status_not_checked) }
         binding.switchTunnelVerify.isEnabled = tunnel.supported
         binding.dnsSpinner.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -280,7 +283,6 @@ class MainActivity : AppCompatActivity() {
         prefs.checkResources = binding.switchResources.isChecked
         prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
         prefs.whitelistMode = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked == true
-        prefs.masqueProbe = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.isChecked == true
         if (binding.dnsSpinner.selectedItemPosition >= 0) prefs.dnsIndex = binding.dnsSpinner.selectedItemPosition
         prefs.poolMode = poolModeOf(binding.poolGroup.checkedButtonId)
         prefs.autoApply = binding.checkAutoApply.isChecked
@@ -810,25 +812,44 @@ class MainActivity : AppCompatActivity() {
             markSettingsDirty("IPv6")
         }
         // «Белый список» — параметр очередного скана, а не живого туннеля: пишем сразу, как и poolGroup.
+        // Подпись статуса под переключателем обновляем тут же: видно, включён режим или нет,
+        // а не только по положению самого свитча.
+        fun updateWhitelistStatus() {
+            binding.root.findViewWithTag<android.widget.TextView>("textWhitelistStatus")?.text =
+                getString(if (prefs.whitelistMode) R.string.whitelist_status_on else R.string.whitelist_status_off)
+        }
         binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.setOnCheckedChangeListener { _, isChecked ->
             prefs.whitelistMode = isChecked
+            updateWhitelistStatus()
         }
 
         // ── Экспериментальное: MASQUE-пробник ─────────────────────────────────────────────
         // Только разведка подключения: три TLS/HTTP-попытки к MASQUE-эндпоинту, каждая —
-        // с подробным «ушло/пришло» в журнал. Канал туннеля не трогаем, ключи не используем.
+        // с подробным «ушло/пришло» в журнал. Итог одной строкой пишется ещё и в подпись
+        // статуса под кнопкой (и запоминается), чтобы было видно «подключается или нет»,
+        // не открывая журнал. Канал туннеля не трогаем, ключи не используем.
         val masqueProbeRunning = AtomicBoolean(false)
         fun runMasqueProbe() {
             if (!masqueProbeRunning.compareAndSet(false, true)) {
                 sink().log("MASQUE-пробник: уже выполняется — дождитесь окончания текущего запуска")
                 return
             }
+            binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text =
+                getString(R.string.masque_status_running)
             sink().log("MASQUE-пробник: запуск. Туннель сейчас " +
                 if (tunnel.isUp) "ПОДНЯТ — внимание: проба может идти через него, результат искажён"
                 else "опущен — проба идёт по чистой сети, как задумано")
             Thread({
                 try {
-                    dev.warpscout.core.net.MasqueProbe.run(log = { line -> sink().log(line) })
+                    dev.warpscout.core.net.MasqueProbe.run(
+                        log = { line -> sink().log(line) },
+                        onResult = { verdict ->
+                            prefs.masqueProbeStatus = verdict
+                            runOnUiThread {
+                                binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text = verdict
+                            }
+                        }
+                    )
                 } catch (e: Exception) {
                     sink().log("MASQUE-пробник: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
                 } finally {
@@ -836,18 +857,18 @@ class MainActivity : AppCompatActivity() {
                 }
             }, "ws-masque-probe").apply { isDaemon = true; start() }
         }
-        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked == prefs.masqueProbe) return@setOnCheckedChangeListener
-            prefs.masqueProbe = isChecked
-            sink().log(
-                if (isChecked) "Экспериментальное: MASQUE-пробник включён — нажмите " +
-                    "«Проверить MASQUE-подключение», ход проверки и данные ответа появятся здесь, в журнале"
-                else "Экспериментальное: MASQUE-пробник выключён (сам по себе ничего не запускает," +
-                    " только разрешает кнопку проверки)"
-            )
-        }
         binding.root.findViewWithTag<android.widget.Button>("btnMasqueProbe")?.setOnClickListener {
             runMasqueProbe()
+        }
+
+        // Раскрытие раздела «Экспериментальное»: в этой разметке гармошки нет — крутим вручную
+        // (в стабильной ветке тот же раздел подключён к общему SettingsAccordion).
+        binding.root.findViewWithTag<View>("experimentalHead")?.setOnClickListener {
+            val body = binding.root.findViewWithTag<View>("experimentalBody") ?: return@setOnClickListener
+            val open = body.visibility != View.VISIBLE
+            body.visibility = if (open) View.VISIBLE else View.GONE
+            binding.root.findViewWithTag<View>("experimentalArrow")?.animate()
+                ?.rotation(if (open) 180f else 0f)?.setDuration(200)?.start()
         }
         binding.dnsSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {

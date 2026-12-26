@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..4821b8e 100644
+index c3c7e7a..6068b77 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,67 +17,112 @@ index c3c7e7a..4821b8e 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 283
-+        versionName = "1.11.0-beta3"
++        versionCode = 284
++        versionName = "1.11.0-beta4"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..17a5032 100644
+index fe14d48..2dba7f5 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-@@ -728,6 +728,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         if (!uiReady()) return false
+         val accs = listOfNotNull(
+             settingsGroups, bypassGroups, appsListFold, listsAccordion, sitesAccordion,
+-            endpointsAccordion, checksAccordion, scanModeAccordion, tunnelPanelAccordion, strategyAccordion
++            endpointsAccordion, checksAccordion, scanModeAccordion, tunnelPanelAccordion, strategyAccordion, experimentalAccordion
+         )
+         val opened = accs.any { runCatching { it.anyOpen() }.getOrDefault(false) }
+         if (!opened) return false
+@@ -728,6 +728,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.switchStatusIcon.isChecked = prefs.showStatusIcon
          binding.switchResources.isChecked = prefs.checkResources
          binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
 +        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked = prefs.whitelistMode
-+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelistSimple")?.isChecked = prefs.whitelistMode
-+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.isChecked = prefs.masqueProbe
-+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbeSimple")?.isChecked = prefs.masqueProbe
++        binding.root.findViewWithTag<android.widget.TextView>("textWhitelistStatus")?.text =
++            getString(if (prefs.whitelistMode) R.string.whitelist_status_on else R.string.whitelist_status_off)
++        binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text =
++            prefs.masqueProbeStatus.ifBlank { getString(R.string.masque_status_not_checked) }
          binding.switchTunnelVerify.isEnabled = tunnel.supported
          binding.editAvailCustom.setText(prefs.availCustom)
          binding.editListBaseUrl.setText(prefs.allowListsBaseUrl)
-@@ -826,6 +830,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -826,6 +831,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          prefs.scanIpv6Endpoints = binding.switchScanIpv6Endpoints.isChecked
          prefs.checkResources = binding.switchResources.isChecked
          prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
 +        prefs.whitelistMode = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked == true
-+        prefs.masqueProbe = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.isChecked == true
          prefs.availCustom = binding.editAvailCustom.text?.toString()?.trim().orEmpty()
          prefs.allowListsBaseUrl = binding.editListBaseUrl.text?.toString()?.trim().orEmpty()
          prefs.allowListsOverrides = binding.editListOverrides.text?.toString()?.trim().orEmpty()
-@@ -4398,6 +4404,63 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1745,6 +1751,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     private var strategyAccordion: SettingsAccordion? = null
+     private var endpointsAccordion: SettingsAccordion? = null
+     private var scanModeAccordion: SettingsAccordion? = null
++    private var experimentalAccordion: SettingsAccordion? = null
+     private var sitesAccordion: SettingsAccordion? = null
+ 
+     /** Раздел «Что идёт через туннель» (1.10.51-beta4-10.19) — сворачивается, как остальные. */
+@@ -1868,12 +1875,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             tunnelPanelAccordion = create(
+                 GROUP_TUNNEL_PANEL, tagged("tunnelPanelHead"), tagged("tunnelPanelBody"), tagged("tunnelPanelArrow")
+             )
++            experimentalAccordion = create(
++                "scan_experimental", tagged("experimentalHead"), tagged("experimentalBody"), tagged("experimentalArrow")
++            )
+         }.onFailure { t ->
+             listOfNotNull(
+                 binding.checksAccordionBody, binding.root.findViewWithTag<View>("scanModeBody"), binding.listsAccordionBody, binding.dpiStrategyAccordionBody,
+                 binding.root.findViewWithTag<View>("endpointsAccordionBody"),
+                 binding.root.findViewWithTag<View>("sitesAccordionBody"),
+                 binding.root.findViewWithTag<View>("tunnelPanelBody"),
++                binding.root.findViewWithTag<View>("experimentalBody"),
+             ).forEach { it.visibility = View.VISIBLE }
+             TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
+         }
+@@ -4398,6 +4409,55 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
 +        // «Белый список» — параметр очередного скана, а не живого туннеля: пишем сразу, как и poolGroup.
-+        // Тот же переключатель стоит на упрощённом экране — держим оба в синке.
++        // Подпись статуса под переключателем обновляем тут же: видно, включён режим или нет,
++        // а не только по положению самого свитча.
++        fun updateWhitelistStatus() {
++            binding.root.findViewWithTag<android.widget.TextView>("textWhitelistStatus")?.text =
++                getString(if (prefs.whitelistMode) R.string.whitelist_status_on else R.string.whitelist_status_off)
++        }
 +        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.setOnCheckedChangeListener { _, isChecked ->
-+            if (isChecked == prefs.whitelistMode) return@setOnCheckedChangeListener
 +            prefs.whitelistMode = isChecked
-+            binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelistSimple")?.isChecked = isChecked
++            updateWhitelistStatus()
 +        }
-+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelistSimple")?.setOnCheckedChangeListener { _, isChecked ->
-+            if (isChecked == prefs.whitelistMode) return@setOnCheckedChangeListener
-+            prefs.whitelistMode = isChecked
-+            binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked = isChecked
-+        }
++
 +        // ── Экспериментальное: MASQUE-пробник ─────────────────────────────────────────────
 +        // Только разведка подключения: три TLS/HTTP-попытки к MASQUE-эндпоинту, каждая —
-+        // с подробным «ушло/пришло» в журнал. Канал туннеля не трогаем, ключи не используем.
-+        // Тот же переключатель и кнопка стоят на упрощённом экране — держим всё в синке.
++        // с подробным «ушло/пришло» в журнал. Итог одной строкой пишется ещё и в подпись
++        // статуса под кнопкой (и запоминается), чтобы было видно «подключается или нет»,
++        // не открывая журнал. Канал туннеля не трогаем, ключи не используем.
 +        val masqueProbeRunning = java.util.concurrent.atomic.AtomicBoolean(false)
 +        fun runMasqueProbe() {
 +            if (!masqueProbeRunning.compareAndSet(false, true)) {
 +                sink().log("MASQUE-пробник: уже выполняется — дождитесь окончания текущего запуска")
 +                return
 +            }
++            binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text =
++                getString(R.string.masque_status_running)
 +            sink().log("MASQUE-пробник: запуск. Туннель сейчас " +
 +                if (tunnel.isUp) "ПОДНЯТ — внимание: проба может идти через него, результат искажён"
 +                else "опущен — проба идёт по чистой сети, как задумано")
 +            Thread({
 +                try {
-+                    dev.warpscout.core.net.MasqueProbe.run(log = { line -> sink().log(line) })
++                    dev.warpscout.core.net.MasqueProbe.run(
++                        log = { line -> sink().log(line) },
++                        onResult = { verdict ->
++                            prefs.masqueProbeStatus = verdict
++                            runOnUiThread {
++                                binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text = verdict
++                            }
++                        }
++                    )
 +                } catch (e: Exception) {
 +                    sink().log("MASQUE-пробник: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
 +                } finally {
@@ -85,33 +130,22 @@ index fe14d48..17a5032 100644
 +                }
 +            }, "ws-masque-probe").apply { isDaemon = true; start() }
 +        }
-+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.setOnCheckedChangeListener { _, isChecked ->
-+            if (isChecked == prefs.masqueProbe) return@setOnCheckedChangeListener
-+            prefs.masqueProbe = isChecked
-+            binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbeSimple")?.isChecked = isChecked
-+            sink().log(
-+                if (isChecked) "Экспериментальное: MASQUE-пробник включён — нажмите " +
-+                    "«Проверить MASQUE-подключение», ход проверки и данные ответа появятся здесь, в журнале"
-+                else "Экспериментальное: MASQUE-пробник выключён (сам по себе ничего не запускает," +
-+                    " только разрешает кнопку проверки)"
-+            )
-+        }
-+        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbeSimple")?.setOnCheckedChangeListener { _, isChecked ->
-+            if (isChecked == prefs.masqueProbe) return@setOnCheckedChangeListener
-+            prefs.masqueProbe = isChecked
-+            binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchMasqueProbe")?.isChecked = isChecked
-+        }
 +        binding.root.findViewWithTag<android.widget.Button>("btnMasqueProbe")?.setOnClickListener {
-+            runMasqueProbe()
-+        }
-+        binding.root.findViewWithTag<android.widget.Button>("btnMasqueProbeSimple")?.setOnClickListener {
 +            runMasqueProbe()
 +        }
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
              prefs.scanIpv6Endpoints = isChecked
+@@ -12594,6 +12654,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             binding.checksAccordionHead to R.drawable.ic_byp_avail,
+             binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
+             binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
++            binding.root.findViewWithTag<LinearLayout>("experimentalHead") to R.drawable.ic_experimental,
+             binding.root.findViewWithTag<LinearLayout>("routeAppsHead") to R.drawable.ic_cards,
+             binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
+             binding.listsAccordionHead to R.drawable.ic_nav_routes,
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-index 5b55a78..8e0d4dc 100644
+index 5b55a78..0af8e65 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 @@ -260,6 +260,25 @@ class Prefs(private val context: Context) {
@@ -129,13 +163,13 @@ index 5b55a78..8e0d4dc 100644
 +        set(v) = sp.edit().putBoolean("whitelistMode", v).apply()
 +
 +    /**
-+     * Экспериментальный MASQUE-пробник (раздел «Экспериментальное»): только разведка
-+     * «принимает ли MASQUE-эндпоинт наш TLS/HTTP CONNECT», подробный журнал — в «Журнале».
-+     * На подбор и туннель не влияет: канал по умолчанию строится из UDP-сокета, как раньше.
++     * Последний вердикт MASQUE-пробника (раздел «Экспериментальное») одной строкой для экрана:
++     * подключается или нет — видно сразу, без журнала. Пусто — ещё не проверялось. Сам пробник
++     * только разведка: на подбор и туннель не влияет, канал по-прежнему UDP-сокет.
 +     */
-+    var masqueProbe: Boolean
-+        get() = sp.getBoolean("masqueProbe", false)
-+        set(v) = sp.edit().putBoolean("masqueProbe", v).apply()
++    var masqueProbeStatus: String
++        get() = sp.getString("masqueProbeStatus", "") ?: ""
++        set(v) = sp.edit().putString("masqueProbeStatus", v).apply()
 +
      /** Какие сервисы проверять (коды из Presets.SERVICE_CHECKS, с 1.10.30). По умолчанию — все. */
      var availServices: Set<String>
@@ -148,130 +182,130 @@ index 5b55a78..8e0d4dc 100644
          // С 1.10.30 — отмеченное в «Что проверять». Проверки без VPN и через туннель включаются
          // отдельно, поэтому список нужен, если включена хоть одна из них.
          resources = if (checkResources || verifyInTunnel) availabilityChecks() else emptyList(),
+diff --git a/app/src/main/res/drawable/ic_experimental.xml b/app/src/main/res/drawable/ic_experimental.xml
+new file mode 100644
+index 0000000..8dcae67
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_experimental.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Раздел «Экспериментальное»: колба. Контур — в едином стиле ic_set_* (обводка, цвет — tint). -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#00000000"
++        android:pathData="M9.5,3L14.5,3M10.5,3V9L5.8,18.6A2,2 0,0 0 7.6,21.5H16.4A2,2 0 0,0 18.2,18.6L13.5,9V3M8.2,15.5H15.8M12,11.5V12"
++        android:strokeWidth="2"
++        android:strokeColor="#FFFFFFFF"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round" />
++</vector>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..187b9dd 100644
+index 9d06567..75cd0f2 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -371,6 +371,50 @@
+@@ -371,6 +371,80 @@
                  android:paddingEnd="16dp"
                  android:paddingBottom="24dp">
  
-+                <TextView
-+                    android:layout_width="match_parent"
-+                    android:layout_height="wrap_content"
-+                    android:layout_marginTop="10dp"
-+                    android:layout_marginBottom="2dp"
-+                    android:text="@string/section_experimental"
-+                    android:textAppearance="?attr/textAppearanceTitleMedium" />
++                <LinearLayout
++                    android:tag="experimentalHead"
++                    style="@style/SettingsGroupHead">
 +
-+                <com.google.android.material.materialswitch.MaterialSwitch
-+                    android:tag="switchWhitelist"
-+                    android:layout_width="match_parent"
-+                    android:layout_height="wrap_content"
-+                    android:text="@string/switch_whitelist_mode" />
++                    <LinearLayout
++                        android:layout_width="0dp"
++                        android:layout_height="wrap_content"
++                        android:layout_weight="1"
++                        android:orientation="vertical">
 +
-+                <TextView
-+                    android:layout_width="match_parent"
-+                    android:layout_height="wrap_content"
-+                    android:layout_marginTop="2dp"
-+                    android:layout_marginBottom="4dp"
-+                    android:text="@string/whitelist_mode_hint"
-+                    android:textAppearance="?attr/textAppearanceBodySmall" />
++                        <TextView
++                            style="@style/SettingsGroupTitle"
++                            android:text="@string/section_experimental" />
 +
-+                <com.google.android.material.materialswitch.MaterialSwitch
-+                    android:tag="switchMasqueProbe"
-+                    android:layout_width="match_parent"
-+                    android:layout_height="wrap_content"
-+                    android:text="@string/switch_masque_probe" />
++                        <TextView
++                            style="@style/SettingsGroupSummary"
++                            android:text="@string/group_scan_experimental_summary" />
++                    </LinearLayout>
 +
-+                <TextView
-+                    android:layout_width="match_parent"
-+                    android:layout_height="wrap_content"
-+                    android:layout_marginTop="2dp"
-+                    android:text="@string/masque_probe_hint"
-+                    android:textAppearance="?attr/textAppearanceBodySmall" />
++                    <ImageView
++                        android:tag="experimentalArrow"
++                        style="@style/SettingsGroupArrow" />
++                </LinearLayout>
 +
-+                <com.google.android.material.button.MaterialButton
-+                    android:tag="btnMasqueProbe"
-+                    style="@style/Widget.Material3.Button.TonalButton"
-+                    android:layout_width="match_parent"
-+                    android:layout_height="wrap_content"
-+                    android:layout_marginTop="6dp"
-+                    android:layout_marginBottom="6dp"
-+                    android:text="@string/btn_masque_probe" />
++                <LinearLayout
++                    android:tag="experimentalBody"
++                    style="@style/SettingsGroupBody">
++
++                    <com.google.android.material.materialswitch.MaterialSwitch
++                        android:tag="switchWhitelist"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/switch_whitelist_mode" />
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="2dp"
++                        android:text="@string/whitelist_mode_hint"
++                        android:textAppearance="?attr/textAppearanceBodySmall" />
++
++                    <TextView
++                        android:tag="textWhitelistStatus"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="2dp"
++                        android:layout_marginBottom="4dp"
++                        android:text="@string/whitelist_status_off"
++                        android:textAppearance="?attr/textAppearanceBodySmall" />
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="8dp"
++                        android:text="@string/masque_probe_hint"
++                        android:textAppearance="?attr/textAppearanceBodySmall" />
++
++                    <com.google.android.material.button.MaterialButton
++                        android:tag="btnMasqueProbe"
++                        style="@style/Widget.Material3.Button.TonalButton"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="6dp"
++                        android:text="@string/btn_masque_probe" />
++
++                    <TextView
++                        android:tag="textMasqueStatus"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="6dp"
++                        android:text="@string/masque_status_not_checked"
++                        android:textAppearance="?attr/textAppearanceBodyMedium" />
++                </LinearLayout>
 +
                  <!-- Эндпоинты сворачиваются так же, как остальные разделы меню. -->
                  <View style="@style/SettingsGroupDivider" />
                  <LinearLayout
-diff --git a/app/src/main/res/layout/layout_simple.xml b/app/src/main/res/layout/layout_simple.xml
-index 643bb5b..bd41312 100644
---- a/app/src/main/res/layout/layout_simple.xml
-+++ b/app/src/main/res/layout/layout_simple.xml
-@@ -435,6 +435,50 @@
-         </LinearLayout>
- 
-         <!-- Черта над тумблером режима — только в «Премиуме» (с 1.10.49-beta7). -->
-+        <TextView
-+            android:layout_width="match_parent"
-+            android:layout_height="wrap_content"
-+            android:layout_marginTop="14dp"
-+            android:layout_marginBottom="2dp"
-+            android:text="@string/section_experimental"
-+            android:textAppearance="?attr/textAppearanceTitleMedium" />
-+
-+        <com.google.android.material.materialswitch.MaterialSwitch
-+            android:tag="switchWhitelistSimple"
-+            android:layout_width="match_parent"
-+            android:layout_height="wrap_content"
-+            android:layout_marginTop="10dp"
-+            android:text="@string/switch_whitelist_mode" />
-+
-+        <TextView
-+            android:layout_width="match_parent"
-+            android:layout_height="wrap_content"
-+            android:layout_marginTop="2dp"
-+            android:text="@string/whitelist_mode_hint"
-+            android:textAppearance="?attr/textAppearanceBodySmall" />
-+
-+        <com.google.android.material.materialswitch.MaterialSwitch
-+            android:tag="switchMasqueProbeSimple"
-+            android:layout_width="match_parent"
-+            android:layout_height="wrap_content"
-+            android:layout_marginTop="6dp"
-+            android:text="@string/switch_masque_probe" />
-+
-+        <TextView
-+            android:layout_width="match_parent"
-+            android:layout_height="wrap_content"
-+            android:layout_marginTop="2dp"
-+            android:text="@string/masque_probe_hint"
-+            android:textAppearance="?attr/textAppearanceBodySmall" />
-+
-+        <com.google.android.material.button.MaterialButton
-+            android:tag="btnMasqueProbeSimple"
-+            style="@style/Widget.Material3.Button.TonalButton"
-+            android:layout_width="match_parent"
-+            android:layout_height="wrap_content"
-+            android:layout_marginTop="6dp"
-+            android:text="@string/btn_masque_probe" />
-+
-         <View
-             android:id="@+id/simpleModeLine"
-             android:layout_width="match_parent"
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..829919a 100644
+index ba3ef70..2c97459 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -57,6 +57,12 @@
+@@ -57,6 +57,16 @@
      <string name="junk_preset_light">6 / 10 / 50</string>
      <string name="dirty_junk_params">параметры мусора AWG</string>
      <string name="junk_note">Профиль считается годным, только если handshake проходит с этим шумом. Так приложение замечает, что провайдер начал резать конкретный паттерн.</string>
 +    <string name="switch_whitelist_mode">Режим «белый список» (маскировка под разрешённые домены РФ)</string>
 +    <string name="whitelist_mode_hint">Провайдер отдаёт только разрешённые в РФ сайты. В этом режиме WARP красится под них: QUIC-SNI на ivi.ru/akbars.ru/… и фиксированный TLS-шаблон, вход на порт 443. Помогает, когда обычный подбор не проходит. Не мешает остальной работе приложения.</string>
 +    <string name="section_experimental">Экспериментальное</string>
-+    <string name="switch_masque_probe">Проверять MASQUE-подключение (эксперимент)</string>
++    <string name="group_scan_experimental_summary">Белый список и проверка MASQUE-подключения</string>
++    <string name="whitelist_status_on">Белый список включён: следующий подбор будет с маскировкой под разрешённые домены. Уже поднятый туннель не меняется.</string>
++    <string name="whitelist_status_off">Белый список выключен: подбор идёт обычным способом.</string>
 +    <string name="masque_probe_hint">Разведка: пробует TLS/HTTP к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с обычным и разрешённым SNI и пишет в журнал, что ушло и что пришло. Ключи и аккаунт не используются. На подбор и туннель не влияет.</string>
 +    <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
++    <string name="masque_status_not_checked">MASQUE: ещё не проверялось. Нажмите «Проверить MASQUE-подключение» — итог появится здесь, подробности будут в журнале.</string>
++    <string name="masque_status_running">MASQUE: проверка выполняется… подробности — в журнале.</string>
      <string name="junk_none">Без шума (чистый WireGuard)</string>
  
      <string name="section_network">Сеть и DNS</string>
@@ -303,10 +337,10 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..e7c2873
+index 0000000..3410aac
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,570 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -314,11 +348,16 @@ index 0000000..e7c2873
 +import java.net.Socket
 +import java.net.SocketTimeoutException
 +import java.security.MessageDigest
++import java.security.Principal
++import java.security.PrivateKey
 +import java.security.cert.X509Certificate
++import javax.net.ssl.KeyManager
 +import javax.net.ssl.SNIHostName
 +import javax.net.ssl.SSLContext
++import javax.net.ssl.SSLEngine
 +import javax.net.ssl.SSLSocket
 +import javax.net.ssl.TrustManager
++import javax.net.ssl.X509KeyManager
 +import javax.net.ssl.X509TrustManager
 +
 +/**
@@ -377,7 +416,9 @@ index 0000000..e7c2873
 +        targets: List<Target> = defaultTargets(),
 +        timeoutMs: Int = 6000,
 +        log: (String) -> Unit = {},
-+        isCancelled: () -> Boolean = { false }
++        isCancelled: () -> Boolean = { false },
++        /** Короткий вердикт одной строкой для экрана (не только журнал) — что в итоге с подключением. */
++        onResult: (String) -> Unit = {}
 +    ) {
 +        log("=== MASQUE-ПРОБНИК (эксперимент) ===")
 +        log("Цель: проверить, принимает ли MASQUE-эндпоинт Cloudflare $DEFAULT_IP:$DEFAULT_PORT")
@@ -404,8 +445,30 @@ index 0000000..e7c2873
 +        log("")
 +        log("=== ИТОГ MASQUE-ПРОБНИКА ===")
 +        summaries.forEach { log("• $it") }
-+        log("Следующий шаг доработки: по кадрам/hex выше определить :status HEADERS-ответа")
-+        log("и формат CONNECT-UDP датаграмм — от этого зависит конструкция настоящего канала.")
++        val certRequired = summaries.any { "certificate_required" in it }
++        val verdict = when {
++            certRequired ->
++                "MASQUE: НЕ подключается — сервер требует клиентский сертификат (mTLS). " +
++                    "TCP/TLS и SNI проходят, но без клиентского серта аккаунта дальше нельзя; детали — в журнале"
++            summaries.any { "HEADERS-ответ на CONNECT-UDP есть" in it } ->
++                "MASQUE: сервер отвечает по HTTP/2 (HEADERS-ответ есть) — следующий шаг: CONNECT-UDP датаграммы"
++            summaries.any { "принят (200)" in it } ->
++                "MASQUE: HTTP/1.1 CONNECT принят сервером (200) — обычный CONNECT канал возможен"
++            else ->
++                "MASQUE: подключиться не удалось — см. причины попыток выше в журнале"
++        }
++        log("ВЕРДИКТ: $verdict")
++        if (certRequired) {
++            log("Главный вывод: TCP и TLS до MASQUE-эндпоинта доходят при любом SNI (сервер отдаёт")
++            log("один и тот же сертификат masque.cloudflareclient.com), ALPN выбирается, но затем")
++            log("сервер требует клиентский сертификат. Следующий шаг: регистрация MASQUE-аккаунта и")
++            log("получение клиентского сертификата (допустимые CA — в строке CertificateRequest выше),")
++            log("затем повтор этой же разведки уже с клиентским сертом.")
++        } else {
++            log("Следующий шаг доработки: по кадрам/hex выше определить :status HEADERS-ответа")
++            log("и формат CONNECT-UDP датаграмм — от этого зависит конструкция настоящего канала.")
++        }
++        onResult(verdict)
 +    }
 +
 +    // ------------------------------------------------------------ одна попытка
@@ -448,7 +511,9 @@ index 0000000..e7c2873
 +        log("← TCP подключился за ${elapsedMs(tcpStart)} мс")
 +
 +        val ctx = SSLContext.getInstance("TLS")
-+        if (trustAll) ctx.init(null, arrayOf<TrustManager>(TRUST_ALL), null) else ctx.init(null, null, null)
++        val keyManagers = arrayOf<KeyManager>(LoggingKeyManager(log))
++        if (trustAll) ctx.init(keyManagers, arrayOf<TrustManager>(TRUST_ALL), null)
++        else ctx.init(keyManagers, null, null)
 +        val ssl = ctx.socketFactory.createSocket(plain, target.sni, target.port, true) as SSLSocket
 +        try {
 +            runCatching {
@@ -496,7 +561,20 @@ index 0000000..e7c2873
 +        val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs)
 +        log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
 +        if (data.isEmpty()) {
-+            return "TLS OK, HTTP/2: сервер не ответил ни байта за ${timeoutMs} мс по HEADERS CONNECT-UDP"
++            if ("CERTIFICATE_REQUIRED" in howEnded) {
++                log("← Пояснение: сервер закрыл соединение TLS alert «certificate_required» —")
++                log("  для MASQUE нужен клиентский сертификат (mTLS). Сам HTTP/2 запрос без него")
++                log("  сервер разбирать не стал. Допустимые CA — в строке CertificateRequest выше.")
++            }
++            return when {
++                "CERTIFICATE_REQUIRED" in howEnded ->
++                    "TLS OK, но сервер требует клиентский сертификат (mTLS): TLS alert certificate_required, HTTP/2 HEADERS не разобран"
++                howEnded.startsWith("EOF") ->
++                    "TLS OK, сервер закрыл соединение без ответа (EOF) на HTTP/2 HEADERS"
++                howEnded.startsWith("таймаут") ->
++                    "TLS OK, HTTP/2: сервер не ответил ни байта за ${timeoutMs} мс по HEADERS CONNECT-UDP"
++                else -> "TLS OK, чтение HTTP/2 ответа оборвалось: $howEnded"
++            }
 +        }
 +        val frames = parseFrames(data)
 +        frames.forEach { f ->
@@ -536,7 +614,20 @@ index 0000000..e7c2873
 +        val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs, maxBytes = 8192, stopAtHeaderEnd = true)
 +        log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
 +        if (data.isEmpty()) {
-+            return "TLS OK, HTTP/1.1 CONNECT: сервер не ответил ни байта за ${timeoutMs} мс"
++            if ("CERTIFICATE_REQUIRED" in howEnded) {
++                log("← Пояснение: сервер закрыл соединение TLS alert «certificate_required» —")
++                log("  для MASQUE нужен клиентский сертификат (mTLS). Сам HTTP/1.1 CONNECT без него")
++                log("  сервер разбирать не стал. Допустимые CA — в строке CertificateRequest выше.")
++            }
++            return when {
++                "CERTIFICATE_REQUIRED" in howEnded ->
++                    "TLS OK, но сервер требует клиентский сертификат (mTLS): TLS alert certificate_required, HTTP/1.1 CONNECT не разобран"
++                howEnded.startsWith("EOF") ->
++                    "TLS OK, сервер закрыл соединение без ответа (EOF) на HTTP/1.1 CONNECT"
++                howEnded.startsWith("таймаут") ->
++                    "TLS OK, HTTP/1.1 CONNECT: сервер не ответил ни байта за ${timeoutMs} мс"
++                else -> "TLS OK, чтение ответа HTTP/1.1 оборвалось: $howEnded"
++            }
 +        }
 +        val head = String(data, Charsets.US_ASCII).replace("\r", "")
 +        head.split("\n").forEach { line -> log("  ← $line") }
@@ -570,7 +661,8 @@ index 0000000..e7c2873
 +                how = "таймаут ${timeoutMs} мс без новых данных"
 +                break
 +            } catch (e: Exception) {
-+                how = "ошибка чтения ${e.javaClass.simpleName}: ${e.message}"
++                // Сообщение BoringSSL многострочное и с адресами — для журнала сжимаем в одну строку.
++                how = "ошибка чтения ${e.javaClass.simpleName}: ${e.message?.replace('\n', ' ')?.take(240)}"
 +                break
 +            }
 +            if (n == -1) {
@@ -617,6 +709,49 @@ index 0000000..e7c2873
 +        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
 +        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
 +        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
++    }
++
++    /**
++     * KeyManager только для разведки: клиентский сертификат НЕ предъявляет (return null всюду),
++     * а CertificateRequest сервера пишет в журнал — какие типы ключей и допустимые CA сервер
++     * называет. По журналу beta3 сервер после пустого серта закрывал соединение alert
++     * `certificate_required` — список CA подскажет, чей клиентский серт ему нужен.
++     */
++    private class LoggingKeyManager(private val log: (String) -> Unit) : X509KeyManager {
++        private var reported = false
++
++        private fun report(keyType: Array<out String>?, issuers: Array<out Principal>?) {
++            if (reported) return
++            reported = true
++            val cas = issuers?.mapNotNull { principal ->
++                (principal as? X509Certificate)?.subjectX500Principal?.name ?: principal.name
++            }.orEmpty()
++            log("← Сервер запросил клиентский сертификат (CertificateRequest): типы ключей=" +
++                "${keyType?.joinToString() ?: "?"}, допустимые CA (${cas.size}): " +
++                cas.take(6).joinToString(" | ").ifEmpty { "(список не прислал — принимает любой)" })
++        }
++
++        override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String? {
++            report(keyType, issuers)
++            return null
++        }
++
++        override fun chooseEngineClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, engine: SSLEngine?): String? {
++            report(keyType, issuers)
++            return null
++        }
++
++        override fun getCertificateChain(alias: String?): Array<X509Certificate>? = null
++
++        override fun getPrivateKey(alias: String?): PrivateKey? = null
++
++        override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
++
++        override fun chooseServerAlias(keyType: String?, issuers: Array<out Principal>?, socket: Socket?): String? = null
++
++        override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out Principal>?, engine: SSLEngine?): String? = null
++
++        override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
 +    }
 +
 +    // ------------------------------------------------------------ HTTP/2 и HPACK (чистые помощники)
@@ -777,7 +912,7 @@ index 0000000..e7c2873
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..aadfe63 100644
+index e2d0ab1..fd4c3a5 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -788,18 +923,11 @@ index e2d0ab1..aadfe63 100644
  import dev.warpscout.core.model.ProbeSample
  import dev.warpscout.core.model.Verdict
  import dev.warpscout.core.model.WarpConfig
-@@ -45,6 +46,7 @@ import dev.warpscout.core.net.ResourceProber
- import dev.warpscout.core.net.Socks5
- import dev.warpscout.core.net.Socks5Endpoint
- import dev.warpscout.core.net.PoolMode
-+import dev.warpscout.core.net.MasqueProbe
- import dev.warpscout.core.net.TlsProber
- import dev.warpscout.core.net.WgProber
- import dev.warpscout.core.presets.RoutePresets
-@@ -55,7 +57,10 @@ import dev.warpscout.core.model.Candidate
+@@ -55,7 +56,11 @@ import dev.warpscout.core.model.Candidate
  import dev.warpscout.core.tune.Scoring
  import dev.warpscout.core.tune.Shortlist
  import dev.warpscout.core.tune.TuningPriority
++import dev.warpscout.core.net.MasqueProbe
 +import dev.warpscout.core.net.WarpDefaults
 +import dev.warpscout.core.tune.TuningSpec
  import dev.warpscout.core.tune.Weights
