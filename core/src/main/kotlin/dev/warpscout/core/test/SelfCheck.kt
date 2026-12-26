@@ -619,6 +619,21 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "masque-probe: plain CONNECT без :protocol",
             ":protocol" !in plainText && ":method" in plainText && "CONNECT" in plainText
         )
+        val legacyHeaders = MasqueProbe.buildLegacyMasqueHeaders(
+            "cloudflareaccess.com",
+            listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
+        )
+        val legacyText = String(legacyHeaders, Charsets.ISO_8859_1)
+        check(
+            "masque-probe: legacy beta4 HEADERS (порядок, без :protocol и без :443)",
+            ":protocol" !in legacyText &&
+                "cloudflareaccess.com:443" !in legacyText &&
+                legacyText.indexOf(":method") in 0 until legacyText.indexOf(":authority") &&
+                legacyText.indexOf(":authority") < legacyText.indexOf(":path") &&
+                legacyText.indexOf(":path") < legacyText.indexOf(":scheme") &&
+                legacyText.indexOf(":scheme") < legacyText.indexOf("cf-connect-proto") &&
+                "cf-connect-ip" in legacyText && "pq-enabled" in legacyText
+        )
         val fullSettings = MasqueProbe.fullGoSettingsPayload()
         check(
             "masque-probe: QUIC varint границы",

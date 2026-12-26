@@ -74,6 +74,10 @@ object MasqueProbe {
      * на серверные SETTINGS (Go-транспорт так делает). [fullGoSettings] — полный набор клиентских
      * SETTINGS как у Go-транспорта вместо одного ENABLE_CONNECT_PROTOCOL.
      * Пустой [protocol] — plain CONNECT без :protocol (обычный туннель, не extended).
+     * [legacyOrder] — HEADERS в порядке старой рабочей реализации MASQUE (beta4, ветка
+     * arena/bcd7c42b на GitHub): :method, :authority, :path, :scheme, затем cf-заголовки,
+     * без :protocol; вместе с authority без «:443», пустым SETTINGS и без Go-прелюдии
+     * это байт-в-байт семантика той реализации (Android — OkHttp, Desktop — свой H2).
      */
     data class Target(
         val ip: String,
@@ -90,7 +94,8 @@ object MasqueProbe {
         val readTimeoutMs: Int? = null,
         val indexedHeaders: Boolean = false,
         val settingsAck: Boolean = false,
-        val fullGoSettings: Boolean = false
+        val fullGoSettings: Boolean = false,
+        val legacyOrder: Boolean = false
     )
 
     /**
@@ -134,6 +139,7 @@ object MasqueProbe {
         if (target.indexedHeaders) parts += "HPACK индексированный"
         if (target.settingsAck) parts += "SETTINGS ACK"
         if (target.fullGoSettings) parts += "SETTINGS полный Go"
+        if (target.legacyOrder) parts += "legacy-форма beta4 (порядок старой реализации)"
         if (target.protocol.isEmpty()) parts += "plain CONNECT (без :protocol)"
         if (target.goPrelude) {
             parts += "прелюдия Go" + if (target.priorityFrame) "+PRIORITY" else ""
@@ -432,7 +438,20 @@ object MasqueProbe {
                 val base = Target(DEFAULT_IP, DEFAULT_PORT, sni, "h2", authority = CONNECT_AUTHORITY,
                     protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
                     goPrelude = true)
+                // Точная семантика прежней рабочей реализации (см. buildLegacyMasqueHeaders):
+                // ни один вариант матрицы до beta17 её целиком не повторял (plain-вариант
+                // выше нёс SETTINGS-флаг, прелюдию и authority с «:443»).
+                val legacy = base.copy(
+                    protocol = "",
+                    authority = "cloudflareaccess.com",
+                    connectProtocolSetting = false,
+                    goPrelude = false,
+                    settingsAck = false,
+                    fullGoSettings = false,
+                    legacyOrder = true
+                )
                 return listOf(
+                    "legacy beta4: старая рабочая реализация (без :protocol, без :443 в authority, пустой SETTINGS, без прелюдии)" to legacy,
                     "база: connect-ip + cf-заголовки + SETTINGS-флаг + прелюдия Go" to base,
                     "plain CONNECT без :protocol (обычный туннель)" to base.copy(protocol = ""),
                     "индексированный HPACK как у Go" to base.copy(indexedHeaders = true),
@@ -488,6 +507,16 @@ object MasqueProbe {
                     protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
                     goPrelude = true)
                 val engageVariants = listOf(
+                    "legacy beta4 (без :protocol, authority без :443, пустой SETTINGS, без прелюдии)" to
+                        eBase.copy(
+                            protocol = "",
+                            authority = "cloudflareaccess.com",
+                            connectProtocolSetting = false,
+                            goPrelude = false,
+                            settingsAck = false,
+                            fullGoSettings = false,
+                            legacyOrder = true
+                        ),
                     "база (authority cloudflareaccess.com)" to eBase,
                     ":authority = engage.cloudflareclient.com (по SNI)" to
                         eBase.copy(authority = "$CONTROL_SNI:$DEFAULT_PORT"),
@@ -823,10 +852,10 @@ object MasqueProbe {
     /** После TLS(h2): HTTP/2 preface + пустой SETTINGS + HEADERS extended CONNECT; читаем ответ кадрами. */
     private fun probeH2(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): AttemptResult {
         val authority = target.authority ?: "${target.sni}:${target.port}"
-        val headersPayload = if (target.indexedHeaders) {
-            buildConnectIndexedHeaders(authority, target.protocol, target.extraHeaders)
-        } else {
-            buildConnectUdpHeaders(authority, target.protocol, target.extraHeaders)
+        val headersPayload = when {
+            target.legacyOrder -> buildLegacyMasqueHeaders(authority, target.extraHeaders)
+            target.indexedHeaders -> buildConnectIndexedHeaders(authority, target.protocol, target.extraHeaders)
+            else -> buildConnectUdpHeaders(authority, target.protocol, target.extraHeaders)
         }
         val effTimeoutMs = target.readTimeoutMs ?: timeoutMs
         val settingsPayload = when {
@@ -1639,6 +1668,26 @@ object MasqueProbe {
      * (индекс 7) и :path / (индекс 4) — индексированные поля статической таблицы, остальное
      * (включая :protocol, если задан) — literal without indexing новым именем.
      */
+    /**
+     * HEADERS как в старой реализации MASQUE-WARP (beta4-10.x, ветка arena/bcd7c42b):
+     * порядок :method → :authority → :path → :scheme, дальше обычные заголовки
+     * (cf-connect-proto/pq-enabled), псевдо-заголовка :protocol НЕТ в принципе —
+     * сигнал CONNECT-IP несёт cf-connect-proto. Кодирование полей — обычный literal
+     * without indexing (валидный HPACK; серверу важна семантика, не форма строки).
+     */
+    fun buildLegacyMasqueHeaders(
+        authority: String,
+        extraHeaders: List<Pair<String, String>> = emptyList()
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(hpackLiteralWithoutIndexing(":method", "CONNECT"))
+        out.write(hpackLiteralWithoutIndexing(":authority", authority))
+        out.write(hpackLiteralWithoutIndexing(":path", "/"))
+        out.write(hpackLiteralWithoutIndexing(":scheme", "https"))
+        extraHeaders.forEach { (name, value) -> out.write(hpackLiteralWithoutIndexing(name, value)) }
+        return out.toByteArray()
+    }
+
     fun buildConnectIndexedHeaders(
         authority: String,
         protocol: String = "connect-udp",

@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..139124d 100644
+index c3c7e7a2..ae79a5a7 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,13 +17,13 @@ index c3c7e7a..139124d 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 296
-+        versionName = "1.11.0-beta16"
++        versionCode = 297
++        versionName = "1.11.0-beta17"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..394e347 100644
+index fe14d482..394e3472 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -183,7 +183,7 @@ index fe14d48..394e347 100644
              binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
              binding.listsAccordionHead to R.drawable.ic_nav_routes,
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-index 5b55a78..0af8e65 100644
+index 5b55a78e..0af8e650 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 @@ -260,6 +260,25 @@ class Prefs(private val context: Context) {
@@ -222,7 +222,7 @@ index 5b55a78..0af8e65 100644
          resources = if (checkResources || verifyInTunnel) availabilityChecks() else emptyList(),
 diff --git a/app/src/main/res/drawable/ic_experimental.xml b/app/src/main/res/drawable/ic_experimental.xml
 new file mode 100644
-index 0000000..8dcae67
+index 00000000..8dcae673
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_experimental.xml
 @@ -0,0 +1,15 @@
@@ -242,7 +242,7 @@ index 0000000..8dcae67
 +        android:strokeLineJoin="round" />
 +</vector>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..75cd0f2 100644
+index 9d065679..75cd0f2a 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
 @@ -371,6 +371,80 @@
@@ -327,7 +327,7 @@ index 9d06567..75cd0f2 100644
                  <View style="@style/SettingsGroupDivider" />
                  <LinearLayout
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..51fc59e 100644
+index ba3ef70c..51fc59e0 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,16 @@
@@ -348,7 +348,7 @@ index ba3ef70..51fc59e 100644
  
      <string name="section_network">Сеть и DNS</string>
 diff --git a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt b/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
-index 36ab599..6231cb6 100644
+index 36ab5990..6231cb6e 100644
 --- a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
 +++ b/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
 @@ -113,6 +113,7 @@ WARP Scout CLI — подбор доступной WARP/AmneziaWG конфигу
@@ -375,10 +375,10 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..04296e4
+index 00000000..ed4241b1
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1840 @@
+@@ -0,0 +1,1889 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -455,6 +455,10 @@ index 0000000..04296e4
 +     * на серверные SETTINGS (Go-транспорт так делает). [fullGoSettings] — полный набор клиентских
 +     * SETTINGS как у Go-транспорта вместо одного ENABLE_CONNECT_PROTOCOL.
 +     * Пустой [protocol] — plain CONNECT без :protocol (обычный туннель, не extended).
++     * [legacyOrder] — HEADERS в порядке старой рабочей реализации MASQUE (beta4, ветка
++     * arena/bcd7c42b на GitHub): :method, :authority, :path, :scheme, затем cf-заголовки,
++     * без :protocol; вместе с authority без «:443», пустым SETTINGS и без Go-прелюдии
++     * это байт-в-байт семантика той реализации (Android — OkHttp, Desktop — свой H2).
 +     */
 +    data class Target(
 +        val ip: String,
@@ -471,7 +475,8 @@ index 0000000..04296e4
 +        val readTimeoutMs: Int? = null,
 +        val indexedHeaders: Boolean = false,
 +        val settingsAck: Boolean = false,
-+        val fullGoSettings: Boolean = false
++        val fullGoSettings: Boolean = false,
++        val legacyOrder: Boolean = false
 +    )
 +
 +    /**
@@ -515,6 +520,7 @@ index 0000000..04296e4
 +        if (target.indexedHeaders) parts += "HPACK индексированный"
 +        if (target.settingsAck) parts += "SETTINGS ACK"
 +        if (target.fullGoSettings) parts += "SETTINGS полный Go"
++        if (target.legacyOrder) parts += "legacy-форма beta4 (порядок старой реализации)"
 +        if (target.protocol.isEmpty()) parts += "plain CONNECT (без :protocol)"
 +        if (target.goPrelude) {
 +            parts += "прелюдия Go" + if (target.priorityFrame) "+PRIORITY" else ""
@@ -813,7 +819,20 @@ index 0000000..04296e4
 +                val base = Target(DEFAULT_IP, DEFAULT_PORT, sni, "h2", authority = CONNECT_AUTHORITY,
 +                    protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
 +                    goPrelude = true)
++                // Точная семантика прежней рабочей реализации (см. buildLegacyMasqueHeaders):
++                // ни один вариант матрицы до beta17 её целиком не повторял (plain-вариант
++                // выше нёс SETTINGS-флаг, прелюдию и authority с «:443»).
++                val legacy = base.copy(
++                    protocol = "",
++                    authority = "cloudflareaccess.com",
++                    connectProtocolSetting = false,
++                    goPrelude = false,
++                    settingsAck = false,
++                    fullGoSettings = false,
++                    legacyOrder = true
++                )
 +                return listOf(
++                    "legacy beta4: старая рабочая реализация (без :protocol, без :443 в authority, пустой SETTINGS, без прелюдии)" to legacy,
 +                    "база: connect-ip + cf-заголовки + SETTINGS-флаг + прелюдия Go" to base,
 +                    "plain CONNECT без :protocol (обычный туннель)" to base.copy(protocol = ""),
 +                    "индексированный HPACK как у Go" to base.copy(indexedHeaders = true),
@@ -869,6 +888,16 @@ index 0000000..04296e4
 +                    protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
 +                    goPrelude = true)
 +                val engageVariants = listOf(
++                    "legacy beta4 (без :protocol, authority без :443, пустой SETTINGS, без прелюдии)" to
++                        eBase.copy(
++                            protocol = "",
++                            authority = "cloudflareaccess.com",
++                            connectProtocolSetting = false,
++                            goPrelude = false,
++                            settingsAck = false,
++                            fullGoSettings = false,
++                            legacyOrder = true
++                        ),
 +                    "база (authority cloudflareaccess.com)" to eBase,
 +                    ":authority = engage.cloudflareclient.com (по SNI)" to
 +                        eBase.copy(authority = "$CONTROL_SNI:$DEFAULT_PORT"),
@@ -1204,10 +1233,10 @@ index 0000000..04296e4
 +    /** После TLS(h2): HTTP/2 preface + пустой SETTINGS + HEADERS extended CONNECT; читаем ответ кадрами. */
 +    private fun probeH2(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): AttemptResult {
 +        val authority = target.authority ?: "${target.sni}:${target.port}"
-+        val headersPayload = if (target.indexedHeaders) {
-+            buildConnectIndexedHeaders(authority, target.protocol, target.extraHeaders)
-+        } else {
-+            buildConnectUdpHeaders(authority, target.protocol, target.extraHeaders)
++        val headersPayload = when {
++            target.legacyOrder -> buildLegacyMasqueHeaders(authority, target.extraHeaders)
++            target.indexedHeaders -> buildConnectIndexedHeaders(authority, target.protocol, target.extraHeaders)
++            else -> buildConnectUdpHeaders(authority, target.protocol, target.extraHeaders)
 +        }
 +        val effTimeoutMs = target.readTimeoutMs ?: timeoutMs
 +        val settingsPayload = when {
@@ -2020,6 +2049,26 @@ index 0000000..04296e4
 +     * (индекс 7) и :path / (индекс 4) — индексированные поля статической таблицы, остальное
 +     * (включая :protocol, если задан) — literal without indexing новым именем.
 +     */
++    /**
++     * HEADERS как в старой реализации MASQUE-WARP (beta4-10.x, ветка arena/bcd7c42b):
++     * порядок :method → :authority → :path → :scheme, дальше обычные заголовки
++     * (cf-connect-proto/pq-enabled), псевдо-заголовка :protocol НЕТ в принципе —
++     * сигнал CONNECT-IP несёт cf-connect-proto. Кодирование полей — обычный literal
++     * without indexing (валидный HPACK; серверу важна семантика, не форма строки).
++     */
++    fun buildLegacyMasqueHeaders(
++        authority: String,
++        extraHeaders: List<Pair<String, String>> = emptyList()
++    ): ByteArray {
++        val out = ByteArrayOutputStream()
++        out.write(hpackLiteralWithoutIndexing(":method", "CONNECT"))
++        out.write(hpackLiteralWithoutIndexing(":authority", authority))
++        out.write(hpackLiteralWithoutIndexing(":path", "/"))
++        out.write(hpackLiteralWithoutIndexing(":scheme", "https"))
++        extraHeaders.forEach { (name, value) -> out.write(hpackLiteralWithoutIndexing(name, value)) }
++        return out.toByteArray()
++    }
++
 +    fun buildConnectIndexedHeaders(
 +        authority: String,
 +        protocol: String = "connect-udp",
@@ -2220,7 +2269,7 @@ index 0000000..04296e4
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..ec8b698 100644
+index e2d0ab17..3ae4c486 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -2256,7 +2305,7 @@ index e2d0ab1..ec8b698 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,263 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,278 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -2458,6 +2507,21 @@ index e2d0ab1..ec8b698 100644
 +            "masque-probe: plain CONNECT без :protocol",
 +            ":protocol" !in plainText && ":method" in plainText && "CONNECT" in plainText
 +        )
++        val legacyHeaders = MasqueProbe.buildLegacyMasqueHeaders(
++            "cloudflareaccess.com",
++            listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
++        )
++        val legacyText = String(legacyHeaders, Charsets.ISO_8859_1)
++        check(
++            "masque-probe: legacy beta4 HEADERS (порядок, без :protocol и без :443)",
++            ":protocol" !in legacyText &&
++                "cloudflareaccess.com:443" !in legacyText &&
++                legacyText.indexOf(":method") in 0 until legacyText.indexOf(":authority") &&
++                legacyText.indexOf(":authority") < legacyText.indexOf(":path") &&
++                legacyText.indexOf(":path") < legacyText.indexOf(":scheme") &&
++                legacyText.indexOf(":scheme") < legacyText.indexOf("cf-connect-proto") &&
++                "cf-connect-ip" in legacyText && "pq-enabled" in legacyText
++        )
 +        val fullSettings = MasqueProbe.fullGoSettingsPayload()
 +        check(
 +            "masque-probe: QUIC varint границы",
@@ -2521,7 +2585,7 @@ index e2d0ab1..ec8b698 100644
  
      private fun confRoundTrip() {
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
-index 20080e8..e68237d 100644
+index 20080e8d..e68237df 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 @@ -2,6 +2,7 @@ package dev.warpscout.core.tune
