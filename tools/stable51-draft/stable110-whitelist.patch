@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..781b97f 100644
+index c3c7e7a..f36fa75 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..781b97f 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 287
-+        versionName = "1.11.0-beta7"
++        versionCode = 288
++        versionName = "1.11.0-beta8"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -338,10 +338,10 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..4aec22f
+index 0000000..2b4b5f6
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,847 @@
+@@ -0,0 +1,852 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -398,14 +398,17 @@ index 0000000..4aec22f
 +    /**
 +     * Одна попытка разведки. [alpn] — что просим в ClientHello: `h2` или `http/1.1`.
 +     * [authority] — явный :authority для HTTP/2 (у настоящего клиента это cloudflareaccess.com:443
-+     * при любом SNI); null — по SNI.
++     * при любом SNI); null — по SNI. [protocol] — :protocol extended CONNECT: базовые попытки
++     * шлют connect-udp, enrolled-попытки — connect-ip (как настоящий клиент; полевой журнал
++     * beta7: на connect-udp эндпоинт отвечает RST_STREAM PROTOCOL_ERROR даже с принятым сертом).
 +     */
 +    data class Target(
 +        val ip: String,
 +        val port: Int,
 +        val sni: String,
 +        val alpn: String,
-+        val authority: String? = null
++        val authority: String? = null,
++        val protocol: String = "connect-udp"
 +    )
 +
 +    /** Подсети MASQUE Cloudflare — те же, что уже используются пулом и whitelist-режимом. */
@@ -507,9 +510,11 @@ index 0000000..4aec22f
 +            if (enrolled.isSuccess) {
 +                enrolledRan = true
 +                val device = enrolled.getOrThrow()
++                // Протокол — connect-ip, как у настоящего клиента (usque): на connect-udp принявший
++                // серт эндпоинт отвечает RST_STREAM PROTOCOL_ERROR (полевой журнал beta7).
 +                val enrolledTargets = listOf(
-+                    Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2", authority = CONNECT_AUTHORITY),
-+                    Target(DEFAULT_IP, DEFAULT_PORT, CONSUMER_SNI, "h2", authority = CONNECT_AUTHORITY)
++                    Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2", authority = CONNECT_AUTHORITY, protocol = "connect-ip"),
++                    Target(DEFAULT_IP, DEFAULT_PORT, CONSUMER_SNI, "h2", authority = CONNECT_AUTHORITY, protocol = "connect-ip")
 +                )
 +                enrolledTargets.forEachIndexed { k, target ->
 +                    if (enrolledSummary?.contains("HEADERS-ответ на CONNECT-UDP есть") == true) return@forEachIndexed
@@ -565,7 +570,7 @@ index 0000000..4aec22f
 +            enrolledRan -> {
 +                log("Главный вывод: сервер не пустил дальше даже с сертом зарегистрированного одноразового устройства" +
 +                    (enrolledAlert?.let { " (alert $it)" } ?: "") + ".")
-+                log("Значит, дело не только в регистрации ключа: дальше смотреть :authority/:path запроса,")
++                log("Значит, дело не только в регистрации ключа: дальше смотреть :protocol/:authority/:path запроса,")
 +                log("SNI и, возможно, что эндпоинт ждёт HTTP/3. Детали и кадры — выше по журналу.")
 +            }
 +            registrationError != null && !tunnelUp -> {
@@ -673,12 +678,12 @@ index 0000000..4aec22f
 +    /** После TLS(h2): HTTP/2 preface + пустой SETTINGS + HEADERS extended CONNECT; читаем ответ кадрами. */
 +    private fun probeH2(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): String {
 +        val authority = target.authority ?: "${target.sni}:${target.port}"
-+        val headersPayload = buildConnectUdpHeaders(authority)
++        val headersPayload = buildConnectUdpHeaders(authority, target.protocol)
 +        val request = http2ClientPreface() +
 +            frame(type = 4, flags = 0, streamId = 0, payload = ByteArray(0)) +
 +            frame(type = 1, flags = 0x4, streamId = 1, payload = headersPayload)
 +        log("→ УШЛО (HTTP/2, ${request.size} байт): preface «PRI * HTTP/2.0» (24 байта) + SETTINGS " +
-+            "(пустой) + HEADERS stream=1: :method=CONNECT, :protocol=connect-udp, :scheme=https, " +
++            "(пустой) + HEADERS stream=1: :method=CONNECT, :protocol=${target.protocol}, :scheme=https, " +
 +            ":authority=$authority, :path=/")
 +        log("→ HEADERS payload (HPACK, hex): ${hex(headersPayload, 192)}")
 +        val io = ssl.outputStream
@@ -1111,10 +1116,10 @@ index 0000000..4aec22f
 +     * все поля — literal without indexing с новым именем и сырыми (не Huffman) строками,
 +     * чтобы журнальный hex был читаемым и серверу не нужна была динамика.
 +     */
-+    fun buildConnectUdpHeaders(authority: String): ByteArray {
++    fun buildConnectUdpHeaders(authority: String, protocol: String = "connect-udp"): ByteArray {
 +        val out = ByteArrayOutputStream()
 +        out.write(hpackLiteralWithoutIndexing(":method", "CONNECT"))
-+        out.write(hpackLiteralWithoutIndexing(":protocol", "connect-udp"))
++        out.write(hpackLiteralWithoutIndexing(":protocol", protocol))
 +        out.write(hpackLiteralWithoutIndexing(":scheme", "https"))
 +        out.write(hpackLiteralWithoutIndexing(":authority", authority))
 +        out.write(hpackLiteralWithoutIndexing(":path", "/"))
@@ -1190,7 +1195,7 @@ index 0000000..4aec22f
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..97feac3 100644
+index e2d0ab1..78b862f 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -1226,7 +1231,7 @@ index e2d0ab1..97feac3 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,131 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,139 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -1311,6 +1316,14 @@ index e2d0ab1..97feac3 100644
 +                ":authority", "engage.cloudflareclient.com:443", ":path", "/")
 +                .all { it in headersText },
 +            headersText.length.toString()
++        )
++
++        val headersIpText = String(MasqueProbe.buildConnectUdpHeaders("cloudflareaccess.com:443", "connect-ip"), Charsets.ISO_8859_1)
++        check(
++            "masque-probe: HEADERS CONNECT-IP (enrolled-попытки)",
++            listOf(":protocol", "connect-ip", ":authority", "cloudflareaccess.com:443")
++                .all { it in headersIpText } && "connect-udp" !in headersIpText,
++            headersIpText.length.toString()
 +        )
 +
 +        // HPACK-целое: 300 с префиксом 7 бит = [0x7F, 0xAD, 0x01]; старший бит первого байта —
