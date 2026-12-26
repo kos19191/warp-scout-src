@@ -14,7 +14,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
-import javax.net.ssl.X509KeyManager
+import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
 
 /**
@@ -374,7 +374,7 @@ object MasqueProbe {
      * называет. По журналу beta3 сервер после пустого серта закрывал соединение alert
      * `certificate_required` — список CA подскажет, чей клиентский серт ему нужен.
      */
-    private class LoggingKeyManager(private val log: (String) -> Unit) : X509KeyManager {
+    private class LoggingKeyManager(private val log: (String) -> Unit) : X509ExtendedKeyManager() {
         private var reported = false
 
         private fun report(keyType: Array<out String>?, issuers: Array<out Principal>?) {

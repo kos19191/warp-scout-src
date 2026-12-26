@@ -337,7 +337,7 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..3410aac
+index 0000000..f81aaf0
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 @@ -0,0 +1,570 @@
@@ -357,7 +357,7 @@ index 0000000..3410aac
 +import javax.net.ssl.SSLEngine
 +import javax.net.ssl.SSLSocket
 +import javax.net.ssl.TrustManager
-+import javax.net.ssl.X509KeyManager
++import javax.net.ssl.X509ExtendedKeyManager
 +import javax.net.ssl.X509TrustManager
 +
 +/**
@@ -717,7 +717,7 @@ index 0000000..3410aac
 +     * называет. По журналу beta3 сервер после пустого серта закрывал соединение alert
 +     * `certificate_required` — список CA подскажет, чей клиентский серт ему нужен.
 +     */
-+    private class LoggingKeyManager(private val log: (String) -> Unit) : X509KeyManager {
++    private class LoggingKeyManager(private val log: (String) -> Unit) : X509ExtendedKeyManager() {
 +        private var reported = false
 +
 +        private fun report(keyType: Array<out String>?, issuers: Array<out Principal>?) {
