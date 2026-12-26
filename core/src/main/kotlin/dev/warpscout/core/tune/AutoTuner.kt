@@ -2,6 +2,7 @@ package dev.warpscout.core.tune
 
 import dev.warpscout.core.crypto.Crypto
 import dev.warpscout.core.junk.JunkLibrary
+import dev.warpscout.core.model.JunkKind
 import dev.warpscout.core.model.JunkProfile
 import dev.warpscout.core.keys.KeySource
 import dev.warpscout.core.model.Candidate
@@ -20,6 +21,7 @@ import dev.warpscout.core.net.PoolMode
 import dev.warpscout.core.net.ResourceProber
 import dev.warpscout.core.net.TlsProber
 import dev.warpscout.core.net.WgProber
+import dev.warpscout.core.net.WarpDefaults
 import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.config.WgConf
 import java.time.LocalDateTime
@@ -75,11 +77,45 @@ data class TuningSpec(
      * Прошлая удачная конфигурация (сеть та же, свежая). Если задана, подбор сначала проверяет
      * только её: одна точка вместо пула — секунды вместо минут и без разогрева радио на весь скан.
      */
-    val cachedStart: CachedStart? = null
+    val cachedStart: CachedStart? = null,
+    /**
+     * Режим «белый список» (Постановление Правительства РФ №1667, в силе с 1.03.2026): провайдер
+     * отдаёт только разрешённые в РФ домены/подсети, всё прочее режется. Включение красит handshake
+     * WARP под разрешённый трафик и стучится на 443 — см. [withWhitelistMode]. Аддитивный
+     * переключатель: по умолчанию выключен и ничего не меняет в обычном подборе.
+     */
+    val whitelistMode: Boolean = false
 )
 
 /** Сохранённая удачная точка: её проверяют первой, но по тем же правилам, что и свежую. */
 data class CachedStart(val endpoint: Endpoint, val junkName: String = "")
+
+/**
+ * Переключатель «белый список» (Пост. Прав. РФ №1667): провайдер отдаёт только разрешённые в РФ
+ * домены/подсети, всё остальное режется на TSPU. Чтобы WARP прошёл, его handshake красим под
+ * разрешённый трафик — QUIC-SNI на домены из белого списка (ivi.ru, akbars.ru, …) и фиксированным
+ * TLS-подобным шаблоном — и стучимся на 443 (QUIC и HTTPS-фронты Cloudflare висят там же, а сам
+ * фронт cloudflare.com в белый список входит). Остальные профили шума (SIP, HTTP, «без шума») в
+ * этом режиме не нужны: они не делают пакет «похожим на разрешённый», а значит лишь мешают.
+ *
+ * Аддитивно: при [TuningSpec.whitelistMode] = false возвращает ту же спецификацию без изменений.
+ */
+internal fun TuningSpec.withWhitelistMode(): TuningSpec {
+    if (!whitelistMode) return this
+    val masked = junkProfiles
+        .filter { it.kind == JunkKind.QUIC || it.kind == JunkKind.TLS }
+        .ifEmpty { listOf(JunkLibrary.quic(JunkLibrary.SNI_DOMAINS.random(), 3, 1), JunkLibrary.tlsFixed()) }
+    // 443 — общий порт для QUIC (UDP) и HTTPS (TCP): именно на нём трафик выглядит как разрешённый.
+    val ports = if (443 in endpointSpec.ports) endpointSpec.ports else endpointSpec.ports + 443
+    // MASQUE-подсети Cloudflare (162.159.198/199.*) — те самые адреса, что «выглядят как HTTPS»:
+    // фаза 3 проверяет их TLS'ом, и на них же «висят» домены из белого списка.
+    val subnets = (endpointSpec.subnets + WarpDefaults.MASQUE_SUBNETS).distinct()
+    return copy(
+        junkProfiles = masked,
+        endpointSpec = endpointSpec.copy(subnets = subnets, ports = ports),
+        namePrefix = "WARP-WhiteList"
+    )
+}
 
 class TuningResult(
     val report: TuningReport,
@@ -114,6 +150,10 @@ class AutoTuner(
     fun run(spec: TuningSpec = TuningSpec(), progress: ProgressSink = ProgressSink.NOOP): TuningResult {
         val started = LocalDateTime.now()
         val notes = mutableListOf<String>()
+        // Режим «белый список»: красим handshake под разрешённые домены РФ и входим на 443.
+        // Применяем до всего остального, чтобы и быстрый старт, и эвристика без ключа считали
+        // по одним и тем же правилам, что и полный подбор.
+        val spec = spec.withWhitelistMode()
 
         val account = try {
             keySource.account()

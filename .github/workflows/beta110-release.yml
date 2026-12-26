@@ -1,0 +1,178 @@
+name: Build and draft-publish WilyScout 1.11.0-beta (whitelist mode)
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable110-whitelist.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Core unit tests
+        working-directory: stable
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :core:test 2>&1 | tee core-test.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' core-test.log | head -40 | while IFS= read -r line; do
+              echo "::error title=core-test::${line:0:190}"
+            done
+            tail -n 40 core-test.log
+            exit 1
+          }
+      - name: Core self-test
+        working-directory: stable
+        run: |
+          set -o pipefail
+          rc=0
+          ./gradlew --no-daemon --max-workers=2 :cli:run --args=selftest 2>&1 | tee selftest.out || rc=$?
+          if grep -q '✗' selftest.out; then
+            grep '✗' selftest.out | head -20 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            rc=1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^e: |FAILED|error:' selftest.out | head -30 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            tail -n 30 selftest.out
+            exit 1
+          fi
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable110-whitelist.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build release APK
+        working-directory: stable
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease 2>&1 | tee build.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' build.log | head -40 | while IFS= read -r line; do
+              echo "::error title=build::${line:0:190}"
+            done
+            tail -n 40 build.log
+            exit 1
+          }
+      - name: Verify package, version and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p before out
+          gh release download v1.10.51.4 --pattern WilyScout-1.10.51.4.apk --dir before
+          APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' | head -1)
+          [ -n "$APK" ]
+          TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          info() { "$TOOLS/aapt" dump badging "$1" | grep '^package:'; }
+          pkg() { info "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
+          ver() { info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
+          cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
+          old=before/WilyScout-1.10.51.4.apk
+          # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
+          [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
+          [ "$(ver "$APK")" = '289' ]
+          signature=$(cert "$APK")
+          [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
+          info "$APK" | grep -F "versionName='1.11.0-beta9'"
+          cp "$APK" out/WilyScout-1.11.0-beta9.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta9.apk > SHA256SUMS.txt)
+      - name: Keep candidate for verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: beta110-candidate
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: beta110-candidate
+          path: out
+      - name: Create draft release v1.11.0-beta9
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd out
+          SHA=$(sha256sum WilyScout-1.11.0-beta9.apk | cut -d' ' -f1)
+          cat > notes.md <<'EOF'
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta9.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 289).
+
+          ## Маскировка handshake под разрешённые домены
+          - Переключатель и кнопка проверки MASQUE живут в разделе «Экспериментальное»: вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране. Состояние переключателей синхронизируется между экранами.
+          - В включённом режиме подбор использует только QUIC-SNI профили шума на домены из списка (ivi.ru, akbars.ru, …) и фиксированный TLS-профиль; порт 443 добавляется в пул портов, подсети 162.159.198/199.* — в пул подсетей.
+          - По умолчанию выключен: обычный подбор не меняется.
+          - Отдельно от предварительной диагностики белых списков (considerWhitelist): та определяет признаки сети, маскировку не применяет.
+          - В CLI тот же режим: `tune --whitelist`.
+
+          ## MASQUE-пробник (эксперимент, раздел «Экспериментальное»)
+
+          - В расширенном режиме на экране подбора раздел «Экспериментальное» сворачивается, как остальные, и помечен значком колбы: переключатель «белый список» с подписью статуса и кнопка «Проверить MASQUE-подключение». Под кнопкой — итог одной строкой («подключается или нет»), подробности — в журнале. На упрощённом главном экране экспериментального больше нет.
+          - Что пробует пробник: TCP/TLS к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с разрешённым SNI (ivi.ru) и с обычным engage.cloudflareclient.com, затем HTTP/2 extended CONNECT и HTTP/1.1 CONNECT.
+          - Полевые результаты: без клиентского серта сервер закрывает соединение требованием серта (mTLS, alert certificate_required); с незарегистрированным самоподписанным сертом — отклоняет его (certificate_unknown): публичный ключ сверяется с зарегистрированными устройствами. На чистом пути handshake с SNI engage.cloudflareclient.com умирает таймаутом, а ivi.ru проходит.
+          - Регистрация одноразового устройства сделана по открытому клиенту usque (API v0a4616): POST /reg, PATCH с EC-ключом пробы, серт этого ключа. Напрямую api.cloudflareclient.com на фильтруемых сетях недоступен, поэтому при поднятом туннеле регистрация и пробы идут через него — полевой журнал beta7 подтвердил: устройство регистрируется, сервер принимает серт по mTLS.
+          - Но extended CONNECT сервер пока отклоняет RST_STREAM PROTOCOL_ERROR и на connect-udp, и на connect-ip. По форку connect-ip-go, который использует usque, beta9 добавляет в HEADERS заголовки cf-connect-proto: cf-connect-ip и pq-enabled: false и SETTINGS_ENABLE_CONNECT_PROTOCOL=1.
+
+          ## Прокси в LAN / по Wi-Fi
+          - Экран «Прокси в LAN / по Wi-Fi»: SOCKS5 и HTTP/CONNECT, PAC и локальная памятка, QR-ссылки для Telegram и других клиентов.
+          - У входа в LAN-прокси — значок в едином стиле со значками остальных разделов и вкладок.
+          - Раздача работает только для TCP; UDP/QUIC не поддерживаются. На другом устройстве нужно явно указать прокси или PAC — трафик точки доступа Android сам в VPN не передаёт.
+          - Маршрутизация по активным спискам WilyScout и своим сайтам; локальные/hotspot-сети не заводятся обратно в tun. Для второго выхода нужен поднятый второй выход; строгий режим не выпускает соединения мимо фактических маршрутов tun.
+          - Логин/пароль генерируются на телефоне, пароль скрыт в предпросмотре, счётчики клиентов хранятся только в ОЗУ.
+
+          ## Перед установкой
+          - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
+
+          SHA256 WilyScout-1.11.0-beta9.apk: PLACEHOLDER_SHA
+
+          EOF
+          python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
+          gh release view v1.11.0-beta9 >/dev/null 2>&1 && gh release delete v1.11.0-beta9 --yes || true
+          gh release create v1.11.0-beta9 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta9.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta9 SHA256 $SHA"
