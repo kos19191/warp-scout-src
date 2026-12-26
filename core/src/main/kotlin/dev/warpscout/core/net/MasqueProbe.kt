@@ -61,6 +61,9 @@ object MasqueProbe {
      * cf-connect-proto: cf-connect-ip и pq-enabled: false — полевой журнал beta8: без них
      * эндпоинт ресетит и connect-ip). [connectProtocolSetting] — SETTINGS_ENABLE_CONNECT_PROTOCOL=1
      * в клиентских SETTINGS (требование RFC 8441 для extended CONNECT; Go-транспорт шлёт его сам).
+     * [goPrelude] — как Go http2-транспорт: сначала preface+SETTINGS, ждём серверные SETTINGS,
+     * шлём WINDOW_UPDATE соединения, и только потом HEADERS. [priorityFrame] — ещё и PRIORITY
+     * на stream 1 перед HEADERS (Go-транспорт такие шлёт).
      */
     data class Target(
         val ip: String,
@@ -70,7 +73,9 @@ object MasqueProbe {
         val authority: String? = null,
         val protocol: String = "connect-udp",
         val extraHeaders: List<Pair<String, String>> = emptyList(),
-        val connectProtocolSetting: Boolean = false
+        val connectProtocolSetting: Boolean = false,
+        val goPrelude: Boolean = false,
+        val priorityFrame: Boolean = false
     )
 
     /** Подсети MASQUE Cloudflare — те же, что уже используются пулом и whitelist-режимом. */
@@ -168,19 +173,30 @@ object MasqueProbe {
             log("Эндпоинт сверяет публичный ключ клиентского серта с зарегистрированными устройствами")
             log("(цепочку/CA он не проверяет: CertificateRequest выше без списка CA). Регистрирую")
             log("одноразовое анонимное устройство у Cloudflare и прописываю в него EC-ключ этой пробы...")
-            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }) }
+            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = tunnelUp) }
             if (enrolled.isSuccess) {
                 enrolledRan = true
                 val device = enrolled.getOrThrow()
                 // Протокол — connect-ip, как у настоящего клиента (usque): на connect-udp принявший
                 // серт эндпоинт отвечает RST_STREAM PROTOCOL_ERROR (полевой журнал beta7).
                 val masqueHeaders = listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
-                val enrolledTargets = listOf(
+                // Варианты прелюдии по нарастающей близости к Go-транспорту (регистрация одна на всех):
+                // сначала ждём серверные SETTINGS + WINDOW_UPDATE, затем добавляем PRIORITY.
+                // Родной consumer-SNI на чистом пути ожидаемо умирает handshake-ом — его попытка
+                // только при поднятом туннеле, чтобы не жечь время на заведомо фильтруемый SNI.
+                val enrolledTargets = mutableListOf(
                     Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2", authority = CONNECT_AUTHORITY,
-                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true),
-                    Target(DEFAULT_IP, DEFAULT_PORT, CONSUMER_SNI, "h2", authority = CONNECT_AUTHORITY,
-                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true)
+                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
+                        goPrelude = true),
+                    Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2", authority = CONNECT_AUTHORITY,
+                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
+                        goPrelude = true, priorityFrame = true)
                 )
+                if (tunnelUp) {
+                    enrolledTargets += Target(DEFAULT_IP, DEFAULT_PORT, CONSUMER_SNI, "h2", authority = CONNECT_AUTHORITY,
+                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
+                        goPrelude = true)
+                }
                 enrolledTargets.forEachIndexed { k, target ->
                     if (enrolledSummary?.contains("HEADERS-ответ на CONNECT-UDP есть") == true) return@forEachIndexed
                     val label = "[${targets.size + k + 1}/${targets.size + enrolledTargets.size}]"
@@ -349,24 +365,55 @@ object MasqueProbe {
         } else {
             ByteArray(0)
         }
-        val request = http2ClientPreface() +
-            frame(type = 4, flags = 0, streamId = 0, payload = settingsPayload) +
-            frame(type = 1, flags = 0x4, streamId = 1, payload = headersPayload)
-        log("→ УШЛО (HTTP/2, ${request.size} байт): preface «PRI * HTTP/2.0» (24 байта) + SETTINGS " +
-            (if (target.connectProtocolSetting) "(ENABLE_CONNECT_PROTOCOL=1) " else "(пустой) ") +
-            "+ HEADERS stream=1: :method=CONNECT, :protocol=${target.protocol}, :scheme=https, " +
-            ":authority=$authority, :path=/" +
-            if (target.extraHeaders.isNotEmpty())
-                " + " + target.extraHeaders.joinToString(", ") { "${it.first}: ${it.second}" }
-            else "")
-        log("→ HEADERS payload (HPACK, hex): ${hex(headersPayload, 192)}")
+        val settingsFrame = frame(type = 4, flags = 0, streamId = 0, payload = settingsPayload)
+        val headersFrame = frame(type = 1, flags = 0x4, streamId = 1, payload = headersPayload)
         val io = ssl.outputStream
-        io.write(request)
-        io.flush()
+        var preludeData = ByteArray(0)
+        if (target.goPrelude) {
+            // Как Go http2-транспорт: preface+SETTINGS, ждём серверные SETTINGS, WINDOW_UPDATE
+            // соединения, и только потом HEADERS (возможен и PRIORITY на stream 1).
+            io.write(http2ClientPreface() + settingsFrame)
+            io.flush()
+            ssl.soTimeout = 900
+            val (pre, _) = readUntilIdle(ssl.inputStream, 900)
+            ssl.soTimeout = timeoutMs
+            preludeData = pre
+            io.write(frame(type = 8, flags = 0, streamId = 0,
+                payload = byteArrayOf(0x3F, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()))) // WINDOW_UPDATE +2^30-1
+            io.flush()
+            if (target.priorityFrame) {
+                io.write(frame(type = 2, flags = 0, streamId = 1, payload = byteArrayOf(0, 0, 0, 0, 15)))
+                io.flush()
+            }
+            io.write(headersFrame)
+            io.flush()
+            log("→ УШЛО (HTTP/2, прелюдия Go): preface + SETTINGS " +
+                (if (target.connectProtocolSetting) "(ENABLE_CONNECT_PROTOCOL=1) " else "") +
+                "+ ожидание серверных SETTINGS (${preludeData.size} байт) + WINDOW_UPDATE" +
+                (if (target.priorityFrame) " + PRIORITY stream=1" else "") +
+                " + HEADERS stream=1: :method=CONNECT, :protocol=${target.protocol}, :scheme=https, " +
+                ":authority=$authority, :path=/" +
+                if (target.extraHeaders.isNotEmpty())
+                    " + " + target.extraHeaders.joinToString(", ") { "${it.first}: ${it.second}" }
+                else "")
+        } else {
+            val request = http2ClientPreface() + settingsFrame + headersFrame
+            log("→ УШЛО (HTTP/2, ${request.size} байт): preface «PRI * HTTP/2.0» (24 байта) + SETTINGS " +
+                (if (target.connectProtocolSetting) "(ENABLE_CONNECT_PROTOCOL=1) " else "(пустой) ") +
+                "+ HEADERS stream=1: :method=CONNECT, :protocol=${target.protocol}, :scheme=https, " +
+                ":authority=$authority, :path=/" +
+                if (target.extraHeaders.isNotEmpty())
+                    " + " + target.extraHeaders.joinToString(", ") { "${it.first}: ${it.second}" }
+                else "")
+            io.write(request)
+            io.flush()
+        }
+        log("→ HEADERS payload (HPACK, hex): ${hex(headersPayload, 192)}")
         log("→ Записано в сокет; жду ответ сервера до ${timeoutMs} мс...")
 
         val readStart = System.nanoTime()
-        val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs, stopOnRstStream = true)
+        val (restData, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs, stopOnRstStream = true)
+        val data = preludeData + restData
         log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
         if (data.isEmpty()) {
             val alertTok = Regex("[A-Z0-9_]*ALERT_[A-Z_]+").find(howEnded)?.value
@@ -597,8 +644,32 @@ object MasqueProbe {
      * сервер сверяет публичный ключ клиентского серта с зарегистрированными устройствами
      * (CertificateRequest при этом не называет допустимых CA — цепочки он не проверяет).
      * Серты/ключи пользователя не участвуют; аккаунт одноразовый, только для разведки.
+     *
+     * Транспорт регистрации: при поднятом туннеле сокеты приложения идут через него, и API
+     * достижим. Без туннеля сначала пробуем напрямик; если путь закрыт фильтрацией (полевой
+     * журнал beta6), повторяем фронтингом — TLS к IP API с SNI разрешённого домена и Host
+     * api.cloudflareclient.com, чтобы вся цепочка работала без основного туннеля: это и есть
+     * сценарий «MASQUE как запасной путь, когда туннель мёртв».
      */
-    internal fun registerThrowawayDevice(log: (String) -> Unit, timeoutMs: Int = 10000): EnrolledDevice {
+    internal fun registerThrowawayDevice(
+        log: (String) -> Unit,
+        timeoutMs: Int = 10000,
+        tunnelUp: Boolean = false
+    ): EnrolledDevice {
+        try {
+            return registerOnce(log, timeoutMs, fronted = false)
+        } catch (e: Exception) {
+            if (tunnelUp) throw e
+            log("→ Прямая регистрация не прошла (${e.javaClass.simpleName}: ${e.message});")
+            log("  пробую фронтинг: IP api.cloudflareclient.com + SNI=$FRONT_SNI + Host (разведка)...")
+            return registerOnce(log, timeoutMs, fronted = true)
+        }
+    }
+
+    private fun registerOnce(log: (String) -> Unit, timeoutMs: Int, fronted: Boolean): EnrolledDevice {
+        fun apiCall(method: String, path: String, json: String?, bearer: String?): Pair<Int, String> =
+            if (fronted) cfApiFronted(method, path, json, bearer, timeoutMs, log)
+            else cfApi(method, CF_API + path, json, bearer, timeoutMs)
         val kp = java.security.KeyPairGenerator.getInstance("EC").apply {
             initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
         }.generateKeyPair()
@@ -610,8 +681,8 @@ object MasqueProbe {
         val regBody = "{\"key\":\"" + Crypto.base64(wgRandom) + "\",\"install_id\":\"\",\"fcm_token\":\"\"," +
             "\"tos\":\"" + tos + "\",\"model\":\"PC\",\"serial_number\":\"" + hex(serial) + "\"," +
             "\"os_version\":\"\",\"key_type\":\"curve25519\",\"tunnel_type\":\"wireguard\",\"locale\":\"en_US\"}"
-        log("→ POST $CF_API/reg — одноразовый аккаунт для этой пробы...")
-        val (code1, body1) = cfApi("POST", "$CF_API/reg", regBody, bearer = null, timeoutMs)
+        log("→ POST $CF_API/reg${if (fronted) " (фронтинг)" else ""} — одноразовый аккаунт для этой пробы...")
+        val (code1, body1) = apiCall("POST", "/reg", regBody, bearer = null)
         if (code1 != 200) throw IllegalStateException("POST /reg ответил HTTP $code1: ${body1.take(220)}")
         val deviceId = jsonStringField(body1, "id")
             ?: throw IllegalStateException("в ответе /reg нет id: ${body1.take(220)}")
@@ -620,7 +691,7 @@ object MasqueProbe {
         log("→ Одноразовый аккаунт создан (id=$deviceId); прописываю EC-ключ пробы...")
         val enrollBody = "{\"key\":\"" + Crypto.base64(kp.public.encoded) + "\"," +
             "\"key_type\":\"secp256r1\",\"tunnel_type\":\"masque\"}"
-        val (code2, body2) = cfApi("PATCH", "$CF_API/reg/$deviceId", enrollBody, bearer = token, timeoutMs)
+        val (code2, body2) = apiCall("PATCH", "/reg/$deviceId", enrollBody, bearer = token)
         if (code2 != 200) throw IllegalStateException("PATCH /reg/$deviceId ответил HTTP $code2: ${body2.take(220)}")
         val peerPubKeyB64 = jsonStringField(body2, "public_key")
         log("→ Ключ устройства прописан; ключ эндпоинта из ответа enroll: ${peerPubKeyB64 ?: "(нет в ответе)"}")
@@ -648,6 +719,92 @@ object MasqueProbe {
             ?.readBytes()?.toString(Charsets.UTF_8) ?: ""
         conn.disconnect()
         return code to text
+    }
+
+    /**
+     * Регистрация фронтингом напрямик: TLS к IP api.cloudflareclient.com с SNI разрешённого
+     * домена и HTTP/1.1-запрос с Host: api.cloudflareclient.com. Нужно там, где сам хост API
+     * фильтруется (полевой журнал beta6: прямой POST — таймаут), а разрешённые домены проходят:
+     * Cloudflare-edge роутит API по Host. Чистая разведка, trust-all (серт на IP+SNI чужой).
+     */
+    private fun cfApiFronted(
+        method: String,
+        path: String,
+        json: String?,
+        bearer: String?,
+        timeoutMs: Int,
+        log: (String) -> Unit
+    ): Pair<Int, String> {
+        val host = "api.cloudflareclient.com"
+        val ip = java.net.InetAddress.getAllByName(host)
+            .firstOrNull { it is java.net.Inet4Address }
+            ?: throw IllegalStateException("нет IPv4 у $host")
+        val plain = Socket()
+        plain.connect(InetSocketAddress(ip, DEFAULT_PORT), timeoutMs)
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(null, arrayOf<TrustManager>(TRUST_ALL), null)
+        val ssl = ctx.socketFactory.createSocket(plain, FRONT_SNI, DEFAULT_PORT, true) as SSLSocket
+        runCatching {
+            val params = ssl.sslParameters
+            params.serverNames = listOf(SNIHostName(FRONT_SNI))
+            params.applicationProtocols = arrayOf("http/1.1")
+            params.endpointIdentificationAlgorithm = null
+            ssl.sslParameters = params
+        }
+        ssl.soTimeout = timeoutMs
+        ssl.startHandshake()
+        log("→ Фронтинг: TLS до ${ip.hostAddress}:443 с SNI=$FRONT_SNI OK (${certificateInfo(ssl)})")
+        val body = json?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+        val head = buildString {
+            append("$method $path HTTP/1.1\r\n")
+            append("Host: $host\r\n")
+            append("User-Agent: WARP for Android\r\n")
+            append("CF-Client-Version: a-6.81-4616\r\n")
+            append("Content-Type: application/json; charset=UTF-8\r\n")
+            if (bearer != null) append("Authorization: Bearer $bearer\r\n")
+            append("Content-Length: ${body.size}\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        val out = ssl.outputStream
+        out.write(head.toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        out.flush()
+        val acc = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        while (true) {
+            val n = ssl.inputStream.read(buf)
+            if (n == -1) break
+            acc.write(buf, 0, n)
+            if (acc.size() > 1_000_000) break
+        }
+        runCatching { ssl.close() }
+        val text = String(acc.toByteArray(), Charsets.UTF_8)
+        val headerEnd = text.indexOf("\r\n\r\n").let { if (it >= 0) it + 4 else -1 }
+        val statusLine = text.lineSequence().firstOrNull().orEmpty()
+        val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
+        log("→ Фронтинг: ответ HTTP $code, заголовок: ${statusLine.take(120)}")
+        var respBody = if (headerEnd in 0..text.length) text.substring(headerEnd) else ""
+        if (text.contains("Transfer-Encoding: chunked", ignoreCase = true)) {
+            respBody = dechunk(respBody)
+        }
+        return code to respBody
+    }
+
+    /** Минимальный разбор chunked тела — только для ответа фронтинг-API. */
+    private fun dechunk(s: String): String {
+        val out = StringBuilder()
+        var i = 0
+        while (i < s.length) {
+            val lineEnd = s.indexOf("\r\n", i)
+            if (lineEnd < 0) break
+            val size = s.substring(i, lineEnd).trim().toIntOrNull(16) ?: break
+            if (size == 0) break
+            val start = lineEnd + 2
+            if (start + size > s.length) break
+            out.append(s, start, start + size)
+            i = start + size + 2
+        }
+        return out.toString()
     }
 
     /** Грубое извлечение строкового поля из JSON ответа API — для разведки достаточно. */
