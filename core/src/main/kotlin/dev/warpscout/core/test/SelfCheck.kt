@@ -641,6 +641,26 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 rstAttempt
             ) == MasqueProbe.Level.HEADERS_RESP
         )
+        check(
+            "masque-probe: HPACK :status индексированный (200/400)",
+            MasqueProbe.hpackStatus(byteArrayOf(0x88.toByte())) == 200 &&
+                MasqueProbe.hpackStatus(byteArrayOf(0x8c.toByte())) == 400
+        )
+        val literalStatus = MasqueProbe.hpackLiteralWithoutIndexing(":status", "503")
+        check(
+            "masque-probe: HPACK :status literal",
+            MasqueProbe.hpackStatus(literalStatus) == 503
+        )
+        val errWire = MasqueProbe.frame(1, 0x4, 1, byteArrayOf(0x8c.toByte())) +
+            MasqueProbe.frame(0, 0x1, 1, byteArrayOf(60, 104, 116, 109, 108))
+        val okWire = MasqueProbe.frame(1, 0x4, 1, byteArrayOf(0x88.toByte())) +
+            MasqueProbe.frame(0, 0, 1, byteArrayOf(0, 1, 2, 3))
+        val lvlTarget = MasqueProbe.Target(MasqueProbe.DEFAULT_IP, 443, MasqueProbe.FRONT_SNI, "h2")
+        check(
+            "masque-probe: уровень по :status (400+DATA — ошибка, 200+DATA — канал)",
+            MasqueProbe.levelOf(lvlTarget, MasqueProbe.AttemptResult("x", errWire)) == MasqueProbe.Level.HTTP_ERROR &&
+                MasqueProbe.levelOf(lvlTarget, MasqueProbe.AttemptResult("x", okWire)) == MasqueProbe.Level.DATA_RESP
+        )
     }
 
     // ------------------------------------------------------------------ конфиг

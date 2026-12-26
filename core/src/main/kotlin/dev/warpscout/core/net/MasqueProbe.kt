@@ -103,6 +103,7 @@ object MasqueProbe {
         TLS_ONLY("TLS есть, ответа на CONNECT нет", 1),
         CERT_REQUIRED("сервер требует клиентский серт", 1),
         RST_STREAM("RST_STREAM от сервера", 2),
+        HTTP_ERROR("сервер ответил HTTP-ошибкой", 2),
         HTTP1_OK("HTTP/1.1 CONNECT принят (200)", 3),
         HEADERS_RESP("HEADERS-ответ сервера есть", 4),
         DATA_RESP("DATA-ответ сервера есть", 5)
@@ -155,10 +156,21 @@ object MasqueProbe {
             return if ("принят (200)" in summary) Level.HTTP1_OK else Level.TLS_ONLY
         }
         val frames = parseFrames(result.response)
-        if (frames.any { it.type == 0 && it.streamId == 1 }) return Level.DATA_RESP
-        if (frames.any { it.type == 1 && it.streamId == 1 }) return Level.HEADERS_RESP
-        if (frames.any { it.type == 3 && it.streamId == 1 }) return Level.RST_STREAM
-        return Level.TLS_ONLY
+        var stream1Status: Int? = null
+        for (f in frames) {
+            if (f.streamId != 1) continue
+            when (f.type) {
+                1 -> stream1Status = hpackStatus(f.payload) ?: stream1Status
+                0 -> if (stream1Status != null && stream1Status in 200..299) return Level.DATA_RESP
+            }
+        }
+        val st = stream1Status
+        return when {
+            st != null && st in 200..299 -> Level.HEADERS_RESP
+            st != null -> Level.HTTP_ERROR
+            frames.any { it.type == 3 && it.streamId == 1 } -> Level.RST_STREAM
+            else -> Level.TLS_ONLY
+        }
     }
 
     /** Capsule датаграммы поверх H2 (CONNECT-IP): varint context-id = 0 + сама датаграмма. */
@@ -380,12 +392,11 @@ object MasqueProbe {
             val masqueHeaders = listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
             log("")
             log("=== ЭТАП C. ENROLLED-МАТРИЦА (сертификат одноразового устройства) ===")
-            log("Порядок: разрешённый SNI, сразу за ним — другие IP по DNS, затем родной MASQUE и engage;")
-            log("внутри SNI — от самого близкого к настоящему клиенту варианта, дальше по одному")
-            log("измерению за раз. Паузы между попытками обязательны: пачка быстрых mTLS-коннектов")
-            log("сервер душит таймаутами handshake (полевой журнал beta12), по итогам трёх таймаутов")
-            log("подряд пробник делает паузу 15 с и повторяет вариант. Если вариант доходит до")
-            log("HEADERS/DATA-ответа — сразу углубление с него; мёртвый на TLS SNI пропускается целиком.")
+            log("Порядок: сначала разрешённый SNI на 162.159.198.2, сразу за ним — полная матрица на")
+            log("IP из DNS engage (beta13: тот узел отвечает настоящим HTTP со :status, а не RST),")
+            log("затем родной MASQUE и engage на 198.2. По каждому варианту смотрим HTTP-:status ответа;")
+            log("если вариант дойдёт до 2xx — сразу углубление с него капсулами. Одиночный TLS-провал —")
+            log("повтор варианта после короткой паузы; SNI пропускается только после трёх провалов подряд.")
 
             fun variantsFor(sni: String): List<Pair<String, Target>> {
                 val base = Target(DEFAULT_IP, DEFAULT_PORT, sni, "h2", authority = CONNECT_AUTHORITY,
@@ -393,18 +404,9 @@ object MasqueProbe {
                     goPrelude = true)
                 return listOf(
                     "база: connect-ip + cf-заголовки + SETTINGS-флаг + прелюдия Go" to base,
-                    "база + PRIORITY перед HEADERS" to base.copy(priorityFrame = true),
-                    "без прелюдии (всё одним пакетом)" to base.copy(goPrelude = false),
-                    "connect-udp вместо connect-ip" to base.copy(protocol = "connect-udp"),
-                    "индексированный HPACK как у Go" to base.copy(indexedHeaders = true),
                     "plain CONNECT без :protocol (обычный туннель)" to base.copy(protocol = ""),
-                    "прелюдия + SETTINGS ACK на серверные SETTINGS" to base.copy(settingsAck = true),
-                    "полные клиентские SETTINGS как у Go" to base.copy(fullGoSettings = true),
-                    "без cf-заголовков" to base.copy(extraHeaders = emptyList()),
-                    "без SETTINGS_ENABLE_CONNECT_PROTOCOL" to base.copy(connectProtocolSetting = false),
-                    ":authority = SNI вместо cloudflareaccess.com" to base.copy(authority = "$sni:$DEFAULT_PORT"),
-                    "cf-заголовки + пустой User-Agent (как у usque)" to
-                        base.copy(extraHeaders = masqueHeaders + ("user-agent" to ""))
+                    "индексированный HPACK как у Go" to base.copy(indexedHeaders = true),
+                    "connect-udp вместо connect-ip" to base.copy(protocol = "connect-udp")
                 )
             }
 
@@ -414,60 +416,97 @@ object MasqueProbe {
                 var result = attemptOnce(label, target, cert)
                 var level = lastLevel()
                 summaries += "$label ENROLLED SNI=${target.sni} IP=${target.ip} ($name) — ${result.summary}"
-                // Три TLS-провала подряд — почти наверняка троттлинг сервера на пачку коннектов:
-                // пауза и один повтор того же варианта, чтобы вывод по нему был честным.
-                if (level == Level.FAIL && records.size >= 3 &&
-                    records.takeLast(3).all { it.level == Level.FAIL }) {
-                    log("→ Три TLS-таймаута подряд — похоже на троттлинг со стороны сервера; пауза 15 с и повтор варианта")
-                    sleepUnlessCancelled(15000)
+                // Одиночный TLS-провал чаще транзиентен (сетевой глюк/троттлинг), чем «SNI мёртв»:
+                // пауза и повтор того же варианта (beta13: один транзиентный провал выкосил ivi-матрицу).
+                if (level == Level.FAIL && !isCancelled()) {
+                    log("→ TLS не поднялся; пауза 3 с и повтор варианта")
+                    sleepUnlessCancelled(3000)
                     if (!isCancelled()) {
                         val retryLabel = nextLabel()
-                        log("→ Повтор варианта после паузы: $name")
                         result = attemptOnce(retryLabel, target, cert)
                         level = lastLevel()
                         summaries += "$retryLabel ENROLLED SNI=${target.sni} IP=${target.ip} ПОВТОР ($name) — ${result.summary}"
                     }
+                }
+                if (level == Level.FAIL && records.size >= 3 &&
+                    records.takeLast(3).all { it.level == Level.FAIL }) {
+                    log("→ Три TLS-провала подряд — похоже на троттлинг со стороны сервера; пауза 15 с")
+                    sleepUnlessCancelled(15000)
                 }
                 if (level.rank >= Level.HEADERS_RESP.rank) {
                     deepDive(label, target, cert, level)
                 }
             }
 
-            // Другие IP эндпоинта из DNS самих MASQUE-хостов + запасной IP подсети. Идут сразу
-            // после первого SNI: база 162.159.198.2 может быть не тем слушающим узлом (beta12:
-            // поздние DNS-попытки попали под уже сработавший троттлинг и остались непроверены).
-            fun runDnsStage() {
-                log("")
-                log("=== ЭТАП C2. ДРУГИЕ IP ЭНДПОИНТА (DNS) ===")
-                for (host in listOf(CONTROL_SNI, CONSUMER_SNI)) {
-                    if (isCancelled()) return
-                    val resolved = runCatching { InetAddress.getAllByName(host) }
-                        .onFailure { e ->
-                            log("→ DNS $host → ошибка разрешения: ${e.javaClass.simpleName}: ${e.message}")
-                        }
-                        .getOrDefault(emptyArray<InetAddress>())
-                    val ips = resolved.filterIsInstance<Inet4Address>().map { it.hostAddress }
-                    log("→ DNS $host → ${ips.joinToString(", ").ifBlank { "(пустых IPv4 нет)" }}")
-                    for (ip in ips.filter { it != DEFAULT_IP }.take(2)) {
-                        if (isCancelled()) return
-                        val label = nextLabel()
-                        val t = Target(ip, DEFAULT_PORT, host, "h2", authority = CONNECT_AUTHORITY,
-                            protocol = "connect-ip", extraHeaders = masqueHeaders,
-                            connectProtocolSetting = true, goPrelude = true)
-                        runVariant(label, "база на IP $ip из DNS $host", t)
+            // Полная матрица на IP из DNS engage: этот узел (beta13) отвечает настоящим HTTP —
+            // :status в ответе покажет, какая форма запроса ему нужна (authority? протокол? SNI?).
+            fun runEngageIpStage() {
+                val resolved = runCatching { InetAddress.getAllByName(CONTROL_SNI) }
+                    .onFailure { e ->
+                        log("→ DNS $CONTROL_SNI → ошибка разрешения: ${e.javaClass.simpleName}: ${e.message}")
                     }
+                    .getOrDefault(emptyArray<InetAddress>())
+                val ips = resolved.filterIsInstance<Inet4Address>().map { it.hostAddress }
+                log("→ DNS $CONTROL_SNI → ${ips.joinToString(", ").ifBlank { "(пустых IPv4 нет)" }}")
+                val engageIp = ips.firstOrNull { it != DEFAULT_IP } ?: "162.159.192.1"
+                if (ips.isEmpty()) log("→ DNS пуст — пробую фиксированный 162.159.192.1 (полевой журнал beta13)")
+                log("")
+                log("=== ЭТАП C2. IP $engageIp (engage) — ФОРМА ЗАПРОСА ===")
+                log("Узел отвечает HTTP (:status) вместо RST — перебираю формы запроса именно для него:")
+                log("authority (cloudflareaccess vs engage), plain/extended CONNECT, протоколы, прелюдия.")
+                val eBase = Target(engageIp, DEFAULT_PORT, CONTROL_SNI, "h2", authority = CONNECT_AUTHORITY,
+                    protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
+                    goPrelude = true)
+                val engageVariants = listOf(
+                    "база (authority cloudflareaccess.com)" to eBase,
+                    ":authority = engage.cloudflareclient.com (по SNI)" to
+                        eBase.copy(authority = "$CONTROL_SNI:$DEFAULT_PORT"),
+                    "plain CONNECT без :protocol, authority=engage" to
+                        eBase.copy(protocol = "", authority = "$CONTROL_SNI:$DEFAULT_PORT"),
+                    "plain CONNECT без :protocol, authority=cloudflareaccess" to
+                        eBase.copy(protocol = ""),
+                    "connect-udp, authority=engage" to
+                        eBase.copy(protocol = "connect-udp", authority = "$CONTROL_SNI:$DEFAULT_PORT"),
+                    "без прелюдии, authority=engage" to
+                        eBase.copy(goPrelude = false, authority = "$CONTROL_SNI:$DEFAULT_PORT"),
+                    "индексированный HPACK, authority=engage" to
+                        eBase.copy(indexedHeaders = true, authority = "$CONTROL_SNI:$DEFAULT_PORT"),
+                    "без cf-заголовков, authority=engage" to
+                        eBase.copy(extraHeaders = emptyList(), authority = "$CONTROL_SNI:$DEFAULT_PORT")
+                )
+                for ((name, target) in engageVariants) {
+                    if (isCancelled()) return
+                    val label = nextLabel()
+                    runVariant(label, name, target)
                 }
                 if (!isCancelled()) {
+                    val l1 = nextLabel()
+                    runVariant(l1, "SNI consumer-masque на IP $engageIp, authority=SNI",
+                        eBase.copy(sni = CONSUMER_SNI, authority = "$CONSUMER_SNI:$DEFAULT_PORT"))
+                }
+                if (!isCancelled()) {
+                    val l2 = nextLabel()
+                    runVariant(l2, "SNI consumer-masque на IP $engageIp, база cloudflareaccess",
+                        eBase.copy(sni = CONSUMER_SNI))
+                }
+                if (!isCancelled()) {
+                    val l3 = nextLabel()
+                    runVariant(l3, "SNI ivi.ru на IP $engageIp, база", eBase.copy(sni = FRONT_SNI))
+                }
+                if (!isCancelled()) {
+                    val h1a = Target(engageIp, DEFAULT_PORT, CONTROL_SNI, "http/1.1",
+                        authority = "$CONTROL_SNI:$DEFAULT_PORT")
                     val label = nextLabel()
-                    val t = Target("162.159.198.1", DEFAULT_PORT, CONSUMER_SNI, "h2",
-                        authority = CONNECT_AUTHORITY, protocol = "connect-ip",
-                        extraHeaders = masqueHeaders, connectProtocolSetting = true, goPrelude = true)
-                    runVariant(label, "база на запасном IP 162.159.198.1", t)
+                    log("")
+                    log("→ Вариант enrolled HTTP/1.1 на IP $engageIp: plain CONNECT, authority=engage")
+                    val result = attemptOnce(label, h1a, cert)
+                    summaries += "$label ENROLLED HTTP/1.1 SNI=$CONTROL_SNI IP=$engageIp (plain CONNECT, authority=engage) — ${result.summary}"
                 }
             }
 
             val sniOrder = listOf(FRONT_SNI, CONSUMER_SNI, CONTROL_SNI)
             for ((sniIndex, sni) in sniOrder.withIndex()) {
+                var consecutiveDead = 0
                 for ((name, target) in variantsFor(sni)) {
                     if (isCancelled()) {
                         log("→ Enrolled-матрица прервана (проверка отменена пользователем)")
@@ -476,15 +515,21 @@ object MasqueProbe {
                     val label = nextLabel()
                     runVariant(label, name, target)
                     if (lastLevel() == Level.FAIL) {
-                        log("→ SNI $sni не проходит даже TLS с сертом — остальные его варианты пропускаю")
-                        break
+                        consecutiveDead += 1
+                        log("→ Вариант не поднял TLS (подряд провалов с учётом повтора: $consecutiveDead из 3 до пропуска SNI $sni)")
+                        if (consecutiveDead >= 3) {
+                            log("→ SNI $sni подряд не проходит TLS — пропускаю его остальные варианты")
+                            break
+                        }
+                    } else {
+                        consecutiveDead = 0
                     }
                 }
-                if (sniIndex == 0 && !isCancelled()) runDnsStage()
+                if (sniIndex == 0 && !isCancelled()) runEngageIpStage()
                 if (isCancelled()) break
             }
 
-            // HTTP/1.1 CONNECT с сертом — отдельный простой канал проверки, authority пробуем разную.
+            // HTTP/1.1 CONNECT с сертом на 198.2 — отдельный простой канал проверки, authority пробуем разную.
             if (!isCancelled()) {
                 log("")
                 log("=== ЭТАП C3. HTTP/1.1 CONNECT С СЕРТОМ (authority) ===")
@@ -562,6 +607,8 @@ object MasqueProbe {
                 "MASQUE: сервер ответил HEADERS на enrolled CONNECT (лучший вариант: $bestDesc), DATA пока нет — детали в журнале"
             best?.level == Level.HTTP1_OK ->
                 "MASQUE: HTTP/1.1 CONNECT принят (200) — возможен обычный CONNECT-канал; детали — в журнале"
+            best?.level == Level.HTTP_ERROR ->
+                "MASQUE: сервер отвечает настоящим HTTP без RST, но CONNECT отклоняет со статусом ошибки — форма/маршрут запроса для этого узла ещё не та; лучший вариант: $bestDesc"
             certAccepted ->
                 "MASQUE: TLS с зарегистрированным сертом проходит, но extended CONNECT сервер отклоняет на всех вариантах (RST: $rstCount из $enrolledAttempts enrolled-попыток) — детали в журнале"
             registrationError != null && !tunnelUp ->
@@ -588,6 +635,11 @@ object MasqueProbe {
             best?.level == Level.HTTP1_OK -> {
                 log("Главный вывод: обычный HTTP/1.1 CONNECT сервер с сертом принял — простой рабочий канал через эндпоинт есть;")
                 log("вопрос дальше только в нагрузке поверх него. Детали — выше по журналу.")
+            }
+            best?.level == Level.HTTP_ERROR -> {
+                log("Главный вывод: на лучшем варианте нет RST — сервер разобрал запрос и ответил настоящим HTTP со статусом ошибки (см. :status выше).")
+                log("Эндпоинт живой и HTTP-совместимый, но наш CONNECT он не принимает: для этого узла нужна другая форма запроса")
+                log("(authority/протокол/SNI) — перебор по нему выше в этапе C2, смотреть :status по каждому варианту.")
             }
             best?.level == Level.RST_STREAM && quicLive.isNotEmpty() -> {
                 log("Главный вывод: H2 CONNECT сервер отклоняет RST_STREAM PROTOCOL_ERROR во всех формах (проверено выше всё),")
@@ -840,9 +892,11 @@ object MasqueProbe {
         if (runs.isNotEmpty()) log("  ← Печатные строки в ответе: ${runs.take(400)}") else log("  ← Печатных строк в ответе нет")
         val names = frames.map { it.typeName }
         val headersSeen = frames.any { it.type == 1 }
+        val status = frames.firstOrNull { it.type == 1 && it.streamId == 1 }?.let { hpackStatus(it.payload) }
         return AttemptResult(if (headersSeen) {
-            "TLS OK (ALPN=${negotiatedAlpn(ssl)}), сервер ответил HTTP/2 кадрами $names — " +
-                "HEADERS-ответ на CONNECT-UDP есть, нужен разбор :status (см. hex выше)"
+            "TLS OK (ALPN=${negotiatedAlpn(ssl)}), сервер ответил HTTP/2 кадрами $names" +
+                (if (status != null) " (:status=$status)" else "") +
+                " — HEADERS-ответ на CONNECT-UDP есть, нужен разбор :status (см. hex выше)"
         } else {
             "TLS OK (ALPN=${negotiatedAlpn(ssl)}), сервер прислал только $names, HEADERS-ответа нет"
         }, data)
@@ -1502,6 +1556,82 @@ object MasqueProbe {
             out.write(value and 0xFF)
         }
         return out.toByteArray()
+    }
+
+    /** Статическая таблица HPACK: индексы 8..14 — :status 200/204/206/304/400/404/500. */
+    private val STATUS_INDEX = mapOf(
+        8 to 200, 9 to 204, 10 to 206, 11 to 304, 12 to 400, 13 to 404, 14 to 500
+    )
+
+    /**
+     * :status из HEADERS-пейлоада ответа: пробегаем поля HPACK до :status — индексированное
+     * поле и literal с именем-индексом 8 (значение — сырая строка; Huffman не декодируем:
+     * статус сервера шлют именно индексированным). Динамическую таблицу не ведём — для
+     * разведки достаточно первого :status в блоке.
+     */
+    fun hpackStatus(payload: ByteArray): Int? {
+        if (payload.isEmpty()) return null
+        var pos = 0
+        fun readInteger(prefixBits: Int): Int? {
+            if (pos >= payload.size) return null
+            val mask = (1 shl prefixBits) - 1
+            var value = payload[pos].toInt() and mask
+            pos++
+            if (value < mask) return value
+            var shift = 0
+            while (pos < payload.size) {
+                val b = payload[pos].toInt() and 0xFF
+                pos++
+                value += (b and 0x7F) shl shift
+                shift += 7
+                if (b and 0x80 == 0) return value
+                if (shift > 28) return null
+            }
+            return null
+        }
+        fun readString(): String? {
+            if (pos >= payload.size) return null
+            val huffman = payload[pos].toInt() and 0x80 != 0
+            val len = readInteger(7) ?: return null
+            if (huffman) {
+                pos += len
+                return null
+            }
+            if (pos + len > payload.size) return null
+            val text = String(payload, pos, len, Charsets.US_ASCII)
+            pos += len
+            return text
+        }
+        var guard = 0
+        while (pos < payload.size && guard++ < 32) {
+            val b0 = payload[pos].toInt() and 0xFF
+            when {
+                b0 and 0x80 != 0 -> {
+                    val idx = readInteger(7) ?: return null
+                    STATUS_INDEX[idx]?.let { return it }
+                }
+                b0 and 0xC0 == 0x40 -> {
+                    val nameIdx = readInteger(6) ?: return null
+                    if (nameIdx == 8) {
+                        val v = readString() ?: return null
+                        return v.toIntOrNull()
+                    }
+                    if (nameIdx == 0) readString() ?: return null
+                    readString() ?: return null
+                }
+                b0 and 0xE0 == 0x20 -> return null // dynamic table size update — дальше не ищем
+                else -> {
+                    val nameIdx = readInteger(4) ?: return null
+                    if (nameIdx == 8) {
+                        val v = readString() ?: return null
+                        return v.toIntOrNull()
+                    }
+                    if (nameIdx == 0) readString() ?: return null
+                    readString() ?: return null
+                }
+            }
+        }
+        return null
     }
 
     fun buildConnectUdpHeaders(
