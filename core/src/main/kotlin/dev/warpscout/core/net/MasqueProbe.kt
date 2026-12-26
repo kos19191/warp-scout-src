@@ -57,6 +57,10 @@ object MasqueProbe {
      * при любом SNI); null — по SNI. [protocol] — :protocol extended CONNECT: базовые попытки
      * шлют connect-udp, enrolled-попытки — connect-ip (как настоящий клиент; полевой журнал
      * beta7: на connect-udp эндпоинт отвечает RST_STREAM PROTOCOL_ERROR даже с принятым сертом).
+     * [extraHeaders] — обычные заголовки запроса (у настоящего клиента для MASQUE это
+     * cf-connect-proto: cf-connect-ip и pq-enabled: false — полевой журнал beta8: без них
+     * эндпоинт ресетит и connect-ip). [connectProtocolSetting] — SETTINGS_ENABLE_CONNECT_PROTOCOL=1
+     * в клиентских SETTINGS (требование RFC 8441 для extended CONNECT; Go-транспорт шлёт его сам).
      */
     data class Target(
         val ip: String,
@@ -64,7 +68,9 @@ object MasqueProbe {
         val sni: String,
         val alpn: String,
         val authority: String? = null,
-        val protocol: String = "connect-udp"
+        val protocol: String = "connect-udp",
+        val extraHeaders: List<Pair<String, String>> = emptyList(),
+        val connectProtocolSetting: Boolean = false
     )
 
     /** Подсети MASQUE Cloudflare — те же, что уже используются пулом и whitelist-режимом. */
@@ -168,9 +174,12 @@ object MasqueProbe {
                 val device = enrolled.getOrThrow()
                 // Протокол — connect-ip, как у настоящего клиента (usque): на connect-udp принявший
                 // серт эндпоинт отвечает RST_STREAM PROTOCOL_ERROR (полевой журнал beta7).
+                val masqueHeaders = listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
                 val enrolledTargets = listOf(
-                    Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2", authority = CONNECT_AUTHORITY, protocol = "connect-ip"),
-                    Target(DEFAULT_IP, DEFAULT_PORT, CONSUMER_SNI, "h2", authority = CONNECT_AUTHORITY, protocol = "connect-ip")
+                    Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2", authority = CONNECT_AUTHORITY,
+                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true),
+                    Target(DEFAULT_IP, DEFAULT_PORT, CONSUMER_SNI, "h2", authority = CONNECT_AUTHORITY,
+                        protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true)
                 )
                 enrolledTargets.forEachIndexed { k, target ->
                     if (enrolledSummary?.contains("HEADERS-ответ на CONNECT-UDP есть") == true) return@forEachIndexed
@@ -334,13 +343,22 @@ object MasqueProbe {
     /** После TLS(h2): HTTP/2 preface + пустой SETTINGS + HEADERS extended CONNECT; читаем ответ кадрами. */
     private fun probeH2(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): String {
         val authority = target.authority ?: "${target.sni}:${target.port}"
-        val headersPayload = buildConnectUdpHeaders(authority, target.protocol)
+        val headersPayload = buildConnectUdpHeaders(authority, target.protocol, target.extraHeaders)
+        val settingsPayload = if (target.connectProtocolSetting) {
+            byteArrayOf(0, 8, 0, 0, 0, 1) // ENABLE_CONNECT_PROTOCOL (0x8) = 1
+        } else {
+            ByteArray(0)
+        }
         val request = http2ClientPreface() +
-            frame(type = 4, flags = 0, streamId = 0, payload = ByteArray(0)) +
+            frame(type = 4, flags = 0, streamId = 0, payload = settingsPayload) +
             frame(type = 1, flags = 0x4, streamId = 1, payload = headersPayload)
         log("→ УШЛО (HTTP/2, ${request.size} байт): preface «PRI * HTTP/2.0» (24 байта) + SETTINGS " +
-            "(пустой) + HEADERS stream=1: :method=CONNECT, :protocol=${target.protocol}, :scheme=https, " +
-            ":authority=$authority, :path=/")
+            (if (target.connectProtocolSetting) "(ENABLE_CONNECT_PROTOCOL=1) " else "(пустой) ") +
+            "+ HEADERS stream=1: :method=CONNECT, :protocol=${target.protocol}, :scheme=https, " +
+            ":authority=$authority, :path=/" +
+            if (target.extraHeaders.isNotEmpty())
+                " + " + target.extraHeaders.joinToString(", ") { "${it.first}: ${it.second}" }
+            else "")
         log("→ HEADERS payload (HPACK, hex): ${hex(headersPayload, 192)}")
         val io = ssl.outputStream
         io.write(request)
@@ -348,7 +366,7 @@ object MasqueProbe {
         log("→ Записано в сокет; жду ответ сервера до ${timeoutMs} мс...")
 
         val readStart = System.nanoTime()
-        val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs)
+        val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs, stopOnRstStream = true)
         log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
         if (data.isEmpty()) {
             val alertTok = Regex("[A-Z0-9_]*ALERT_[A-Z_]+").find(howEnded)?.value
@@ -451,7 +469,8 @@ object MasqueProbe {
         input: java.io.InputStream,
         timeoutMs: Int,
         maxBytes: Int = 65536,
-        stopAtHeaderEnd: Boolean = false
+        stopAtHeaderEnd: Boolean = false,
+        stopOnRstStream: Boolean = false
     ): Pair<ByteArray, String> {
         val acc = ByteArrayOutputStream()
         val buf = ByteArray(4096)
@@ -475,6 +494,10 @@ object MasqueProbe {
             acc.write(buf, 0, n)
             if (stopAtHeaderEnd && headerEndIndex(acc.toByteArray()) >= 0) {
                 how = "заголовок получен полностью"
+                break
+            }
+            if (stopOnRstStream && parseFrames(acc.toByteArray()).any { it.type == 3 }) {
+                how = "сервер прислал RST_STREAM — поток закрыт, дальше не читаем"
                 break
             }
         }
@@ -772,13 +795,18 @@ object MasqueProbe {
      * все поля — literal without indexing с новым именем и сырыми (не Huffman) строками,
      * чтобы журнальный hex был читаемым и серверу не нужна была динамика.
      */
-    fun buildConnectUdpHeaders(authority: String, protocol: String = "connect-udp"): ByteArray {
+    fun buildConnectUdpHeaders(
+        authority: String,
+        protocol: String = "connect-udp",
+        extraHeaders: List<Pair<String, String>> = emptyList()
+    ): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(hpackLiteralWithoutIndexing(":method", "CONNECT"))
         out.write(hpackLiteralWithoutIndexing(":protocol", protocol))
         out.write(hpackLiteralWithoutIndexing(":scheme", "https"))
         out.write(hpackLiteralWithoutIndexing(":authority", authority))
         out.write(hpackLiteralWithoutIndexing(":path", "/"))
+        extraHeaders.forEach { (name, value) -> out.write(hpackLiteralWithoutIndexing(name, value)) }
         return out.toByteArray()
     }
 

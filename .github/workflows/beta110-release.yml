@@ -112,12 +112,12 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '288' ]
+          [ "$(ver "$APK")" = '289' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
-          info "$APK" | grep -F "versionName='1.11.0-beta8'"
-          cp "$APK" out/WilyScout-1.11.0-beta8.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta8.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta9'"
+          cp "$APK" out/WilyScout-1.11.0-beta9.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta9.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -133,16 +133,16 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta8
+      - name: Create draft release v1.11.0-beta9
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta8.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta9.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta8.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 288).
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta9.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 289).
 
           ## Маскировка handshake под разрешённые домены
           - Переключатель и кнопка проверки MASQUE живут в разделе «Экспериментальное»: вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране. Состояние переключателей синхронизируется между экранами.
@@ -157,7 +157,7 @@ jobs:
           - Что пробует пробник: TCP/TLS к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с разрешённым SNI (ivi.ru) и с обычным engage.cloudflareclient.com, затем HTTP/2 extended CONNECT и HTTP/1.1 CONNECT.
           - Полевые результаты: без клиентского серта сервер закрывает соединение требованием серта (mTLS, alert certificate_required); с незарегистрированным самоподписанным сертом — отклоняет его (certificate_unknown): публичный ключ сверяется с зарегистрированными устройствами. На чистом пути handshake с SNI engage.cloudflareclient.com умирает таймаутом, а ivi.ru проходит.
           - Регистрация одноразового устройства сделана по открытому клиенту usque (API v0a4616): POST /reg, PATCH с EC-ключом пробы, серт этого ключа. Напрямую api.cloudflareclient.com на фильтруемых сетях недоступен, поэтому при поднятом туннеле регистрация и пробы идут через него — полевой журнал beta7 подтвердил: устройство регистрируется, сервер принимает серт по mTLS.
-          - Но на extended CONNECT с :protocol=connect-udp сервер отвечает RST_STREAM PROTOCOL_ERROR даже с принятым сертом. Как и у настоящего клиента (usque), beta8 в enrolled-попытках шлёт :protocol=connect-ip.
+          - Но extended CONNECT сервер пока отклоняет RST_STREAM PROTOCOL_ERROR и на connect-udp, и на connect-ip. По форку connect-ip-go, который использует usque, beta9 добавляет в HEADERS заголовки cf-connect-proto: cf-connect-ip и pq-enabled: false и SETTINGS_ENABLE_CONNECT_PROTOCOL=1.
 
           ## Прокси в LAN / по Wi-Fi
           - Экран «Прокси в LAN / по Wi-Fi»: SOCKS5 и HTTP/CONNECT, PAC и локальная памятка, QR-ссылки для Telegram и других клиентов.
@@ -169,10 +169,10 @@ jobs:
           ## Перед установкой
           - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
 
-          SHA256 WilyScout-1.11.0-beta8.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta9.apk: PLACEHOLDER_SHA
 
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta8 >/dev/null 2>&1 && gh release delete v1.11.0-beta8 --yes || true
-          gh release create v1.11.0-beta8 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta8.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta8 SHA256 $SHA"
+          gh release view v1.11.0-beta9 >/dev/null 2>&1 && gh release delete v1.11.0-beta9 --yes || true
+          gh release create v1.11.0-beta9 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta9.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta9 SHA256 $SHA"

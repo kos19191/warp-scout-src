@@ -512,6 +512,20 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             headersIpText.length.toString()
         )
 
+        val headersMasqueText = String(
+            MasqueProbe.buildConnectUdpHeaders(
+                "cloudflareaccess.com:443", "connect-ip",
+                listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
+            ),
+            Charsets.ISO_8859_1
+        )
+        check(
+            "masque-probe: HEADERS с cf-connect-proto/pq-enabled",
+            listOf("cf-connect-proto", "cf-connect-ip", "pq-enabled", "false")
+                .all { it in headersMasqueText },
+            headersMasqueText.length.toString()
+        )
+
         // HPACK-целое: 300 с префиксом 7 бит = [0x7F, 0xAD, 0x01]; старший бит первого байта —
         // флаг Huffman (H=0, строка сырая), поэтому не 0xFF (RFC 7541 §5.1, §C.3).
         val encoded = MasqueProbe.encodeHpackInteger(300, 7)
