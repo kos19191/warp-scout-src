@@ -16,6 +16,7 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
+import dev.warpscout.core.crypto.Crypto
 
 /**
  * Экспериментальный MASQUE-пробник: самый первый шаг перед настоящим MASQUE-каналом.
@@ -28,9 +29,11 @@ import javax.net.ssl.X509TrustManager
  *    (`:protocol = connect-udp`) и печатаем в журнал каждый кадр, что пришёл от сервера;
  * 2. контроль: SNI = `engage.cloudflareclient.com`, ALPN `h2`;
  * 3. HTTP/1.1 CONNECT с разрешённым SNI — вдруг сервер понимает обычный CONNECT по HTTP/1.1.
- * Если сервер закрыл попытки требованием клиентского сертификата (alert из полевых журналов
- * beta3/beta4), добавляется четвёртая попытка — та же первая, но с одноразовым
- * самоподписанным клиентским сертом: пустит ли дальше и что ответит на уровне HTTP.
+ * Если сервер закрыл попытки требованием клиентского сертификата (полевые журналы beta3–beta5:
+ * без серта — `certificate_required`, с незарегистрированным самоподписанным — `certificate_unknown`),
+ * добавляются попытки с сертом одноразового зарегистрированного устройства: пробник регистрирует
+ * анонимное устройство у Cloudflare, прописывает в него EC-ключ этой проверки и предъявляет
+ * самоподписанный серт этого ключа (как настоящий клиент) — с разрешённым и с родным MASQUE SNI.
  *
  * Журнал — главный продукт этого класса: каждая попытка пишет, куда ушло, что пришло
  * (тайминги, протокол/шифр TLS, выбранный ALPN, сертификат с пином, кадры HTTP/2 с hex
@@ -48,8 +51,18 @@ import javax.net.ssl.X509TrustManager
  */
 object MasqueProbe {
 
-    /** Одна попытка разведки. [alpn] — что просим в ClientHello: `h2` или `http/1.1`. */
-    data class Target(val ip: String, val port: Int, val sni: String, val alpn: String)
+    /**
+     * Одна попытка разведки. [alpn] — что просим в ClientHello: `h2` или `http/1.1`.
+     * [authority] — явный :authority для HTTP/2 (у настоящего клиента это cloudflareaccess.com:443
+     * при любом SNI); null — по SNI.
+     */
+    data class Target(
+        val ip: String,
+        val port: Int,
+        val sni: String,
+        val alpn: String,
+        val authority: String? = null
+    )
 
     /** Подсети MASQUE Cloudflare — те же, что уже используются пулом и whitelist-режимом. */
     const val DEFAULT_IP = "162.159.198.2"
@@ -60,6 +73,15 @@ object MasqueProbe {
 
     /** Разрешённый домен для попытки фронтинга (SNI не родной, IP — тот же MASQUE). */
     const val FRONT_SNI = "ivi.ru"
+
+    /** Родной SNI настоящего MASQUE-подключения (официальный клиент и usque). */
+    const val CONSUMER_SNI = "consumer-masque.cloudflareclient.com"
+
+    /** :authority настоящего MASQUE-запроса (ConnectURI официального клиента). */
+    const val CONNECT_AUTHORITY = "cloudflareaccess.com:443"
+
+    /** Регистрация одноразового устройства для доп. попыток — как у usque (API a-6.35-4471). */
+    private const val CF_API = "https://api.cloudflareclient.com/v0a4471"
 
     fun defaultTargets(): List<Target> = listOf(
         // Порядок — по полевым журналам: beta4 на чистом пути (туннель опущен) показал, что
@@ -87,8 +109,8 @@ object MasqueProbe {
         log("Цель: проверить, принимает ли MASQUE-эндпоинт Cloudflare $DEFAULT_IP:$DEFAULT_PORT")
         log("TLS с нашим SNI и HTTP CONNECT. Аккаунт и ключи НЕ используются и не отправляются:")
         log("только TCP/TLS/HTTP-разведка. Дальше по каждой попытке: → ушло / ← пришло / итог.")
-        log("Если сервер попросит клиентский сертификат, будет отдельная попытка с одноразовым")
-        log("самоподписанным сертом, сгенерированным на устройстве только для этой проверки.")
+        log("Если сервер попросит клиентский сертификат, пробник зарегистрирует одноразовое устройство")
+        log("у Cloudflare, пропишет в него EC-ключ этой пробы и повторит попытку уже с сертом.")
         val summaries = mutableListOf<String>()
 
         fun attemptOnce(label: String, target: Target, cert: ClientCert?): String {
@@ -114,26 +136,36 @@ object MasqueProbe {
             summaries += "$label ${target.ip}:${target.port} SNI=${target.sni} ALPN=${target.alpn} — $summary"
         }
 
-        // Сервер закрыл обычные попытки требованием клиентского серта (полевые журналы
-        // beta3/beta4): пробуем ещё раз с одноразовым самоподписанным сертом — пройдёт ли
-        // TLS дальше и что сервер ответит на уровне HTTP. Серты аккаунта не трогаем.
-        var certSummary: String? = null
+        // Сервер закрыл обычные попытки требованием клиентского серта (полевые журналы beta3–beta5:
+        // без серта — certificate_required, с незарегистрированным самоподписанным — certificate_unknown).
+        // Пробуем по-настоящему: одноразовое устройство у Cloudflare + EC-серt этого ключа
+        // (как у открытого клиента usque) — сначала с разрешённым SNI, затем с родным MASQUE.
+        var enrolledSummary: String? = null
+        var enrolledRan = false
         if (summaries.any { "certificate_required" in it }) {
             log("")
-            log("=== ДОП. ПОПЫТКА С КЛИЕНТСКИМ СЕРТОМ ===")
-            log("Сервер требует клиентский сертификат (mTLS). Генерирую одноразовый самоподписанный")
-            log("сертификат на устройстве (RSA-2048, только для этой разведки) и повторяю первую")
-            log("HTTP/2 попытку уже с ним — смотрим, пустит ли сервер дальше и что ответит.")
-            val generated = runCatching { generateClientCert() }
-            val certTarget = targets.firstOrNull { it.alpn == "h2" }
-            if (generated.isSuccess && certTarget != null) {
-                val label = "[${targets.size + 1}/${targets.size + 1}]"
-                val summary = attemptOnce(label, certTarget, generated.getOrThrow())
-                certSummary = summary
-                summaries += "$label ${certTarget.ip}:${certTarget.port} SNI=${certTarget.sni} ALPN=${certTarget.alpn} " +
-                    "(с самоподписанным клиентским сертом) — $summary"
+            log("=== ОДНОРАЗОВОЕ УСТРОЙСТВО И ПОПЫТКИ С СЕРТОМ ===")
+            log("Эндпоинт сверяет публичный ключ клиентского серта с зарегистрированными устройствами")
+            log("(цепочку/CA он не проверяет: CertificateRequest выше без списка CA). Регистрирую")
+            log("одноразовое анонимное устройство у Cloudflare и прописываю в него EC-ключ этой пробы...")
+            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }) }
+            if (enrolled.isSuccess) {
+                enrolledRan = true
+                val device = enrolled.getOrThrow()
+                val enrolledTargets = listOf(
+                    Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "h2", authority = CONNECT_AUTHORITY),
+                    Target(DEFAULT_IP, DEFAULT_PORT, CONSUMER_SNI, "h2", authority = CONNECT_AUTHORITY)
+                )
+                enrolledTargets.forEachIndexed { k, target ->
+                    if (enrolledSummary?.contains("HEADERS-ответ на CONNECT-UDP есть") == true) return@forEachIndexed
+                    val label = "[${targets.size + k + 1}/${targets.size + enrolledTargets.size}]"
+                    val summary = attemptOnce(label, target, device.cert)
+                    enrolledSummary = summary
+                    summaries += "$label ${target.ip}:${target.port} SNI=${target.sni} ALPN=${target.alpn} " +
+                        "(зарегистрированный серт) — $summary"
+                }
             } else {
-                log("→ Сгенерировать клиентский серт не удалось: ${generated.exceptionOrNull()}; дополнительная попытка пропущена")
+                log("→ Одноразовое устройство не зарегистрировалось: ${enrolled.exceptionOrNull()}; попытки с сертом пропущены")
             }
         }
 
@@ -141,14 +173,14 @@ object MasqueProbe {
         log("=== ИТОГ MASQUE-ПРОБНИКА ===")
         summaries.forEach { log("• $it") }
         val certRequired = summaries.any { "certificate_required" in it }
-        val certAlert = certSummary?.let { Regex("TLSV1_ALERT_[A-Z_]+").find(it)?.value }
+        val enrolledOk = enrolledSummary?.contains("HEADERS-ответ на CONNECT-UDP есть") == true
+        val enrolledAlert = enrolledSummary?.let { Regex("[A-Z0-9_]*ALERT_[A-Z_]+").find(it)?.value }
         val verdict = when {
-            certSummary != null && "HEADERS-ответ на CONNECT-UDP есть" in certSummary ->
-                "MASQUE: с клиентским сертом сервер пустил дальше и ответил по HTTP/2 — детали в журнале"
-            certSummary != null ->
-                "MASQUE: с самоподписанным клиентским сертом не подключается" +
-                    (certAlert?.let { " (сервер: $it)" } ?: "") +
-                    " — настоящий канал требует серт регистрации аккаунта; детали — в журнале"
+            enrolledOk ->
+                "MASQUE: с зарегистрированным сертом сервер ответил по HTTP/2 — детали в журнале"
+            enrolledRan ->
+                "MASQUE: с зарегистрированным сертом не подключается" +
+                    (enrolledAlert?.let { " (сервер: $it)" } ?: "") + "; детали — в журнале"
             certRequired ->
                 "MASQUE: НЕ подключается — сервер требует клиентский сертификат (mTLS). " +
                     "TCP/TLS и SNI проходят, но без клиентского серта аккаунта дальше нельзя; детали — в журнале"
@@ -161,25 +193,21 @@ object MasqueProbe {
         }
         log("ВЕРДИКТ: $verdict")
         when {
-            certSummary != null && "HEADERS-ответ на CONNECT-UDP есть" in certSummary -> {
-                log("Главный вывод: сервер принял одноразовый самоподписанный клиентский серт на уровне TLS")
-                log("и ответил кадрами HTTP/2. Дальше по журналу: :status ответа и формат CONNECT-UDP")
-                log("датаграмм; для настоящего трафика всё равно понадобится регистрация MASQUE-аккаунта.")
+            enrolledOk -> {
+                log("Главный вывод: эндпоинт принял клиентский серт одноразового зарегистрированного устройства")
+                log("и ответил кадрами HTTP/2 на CONNECT-UDP. Дальше по журналу: :status ответа (hex/кадры выше)")
+                log("и формат CONNECT-UDP датаграмм — конструкция настоящего канала уже не гадание, а план.")
             }
-            certSummary != null -> {
-                log("Главный вывод: сервер не пустил дальше даже с предъявленным клиентским сертом" +
-                    (certAlert?.let { " (alert $it)" } ?: "") + ".")
-                log("CertificateRequest выше называл типы ключей EC/RSA и пустой список CA — на уровне TLS")
-                log("годится любой серт, но MASQUE-эндпоинт, судя по реакции, ждёт серт именно регистрации")
-                log("аккаунта. Следующий шаг: регистрация MASQUE-аккаунта и клиентский серт от Cloudflare,")
-                log("затем повтор этой же разведки уже с ним.")
+            enrolledRan -> {
+                log("Главный вывод: сервер не пустил дальше даже с сертом зарегистрированного одноразового устройства" +
+                    (enrolledAlert?.let { " (alert $it)" } ?: "") + ".")
+                log("Значит, дело не только в регистрации ключа: дальше смотреть :authority/:path запроса,")
+                log("SNI и, возможно, что эндпоинт ждёт HTTP/3. Детали и кадры — выше по журналу.")
             }
             certRequired -> {
-                log("Главный вывод: TCP и TLS до MASQUE-эндпоинта доходят при любом SNI (сервер отдаёт")
+                log("Главный вывод: TCP и TLS до MASQUE-эндпоинта доходят при разрешённом SNI (сервер отдаёт")
                 log("один и тот же сертификат masque.cloudflareclient.com), ALPN выбирается, но затем")
-                log("сервер требует клиентский сертификат. Следующий шаг: регистрация MASQUE-аккаунта и")
-                log("получение клиентского сертификата (допустимые CA — в строке CertificateRequest выше),")
-                log("затем повтор этой же разведки уже с клиентским сертом.")
+                log("сервер требует клиентский сертификат. Причина, почему доп. попытки не состоялись, — выше.")
             }
             else -> {
                 log("Следующий шаг доработки: по кадрам/hex выше определить :status HEADERS-ответа")
@@ -193,12 +221,12 @@ object MasqueProbe {
 
     private class TlsConnect(val ssl: SSLSocket?, val tcpFailed: Boolean)
 
-    /** Одноразовый клиентский серт для дополнительной попытки (см. [generateClientCert]). */
+    /** Клиентский серт одноразового зарегистрированного устройства (см. [registerThrowawayDevice]). */
     internal class ClientCert(val chain: Array<X509Certificate>, val key: PrivateKey)
 
     private fun probeOne(target: Target, timeoutMs: Int, log: (String) -> Unit, clientCert: ClientCert? = null): String {
         if (clientCert != null) {
-            log("→ Предъявляю одноразовый самоподписанный клиентский серт (разведка; ключи аккаунта не используются)")
+            log("→ Предъявляю клиентский серт одноразового зарегистрированного устройства (EC; ключи пользователя не участвуют)")
         }
         var attempt = connectTls(target, timeoutMs, trustAll = false, log, clientCert)
         if (attempt.ssl == null && !attempt.tcpFailed) {
@@ -273,7 +301,7 @@ object MasqueProbe {
 
     /** После TLS(h2): HTTP/2 preface + пустой SETTINGS + HEADERS extended CONNECT; читаем ответ кадрами. */
     private fun probeH2(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): String {
-        val authority = "${target.sni}:${target.port}"
+        val authority = target.authority ?: "${target.sni}:${target.port}"
         val headersPayload = buildConnectUdpHeaders(authority)
         val request = http2ClientPreface() +
             frame(type = 4, flags = 0, streamId = 0, payload = ByteArray(0)) +
@@ -291,14 +319,20 @@ object MasqueProbe {
         val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs)
         log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
         if (data.isEmpty()) {
+            val alertTok = Regex("[A-Z0-9_]*ALERT_[A-Z_]+").find(howEnded)?.value
             if ("CERTIFICATE_REQUIRED" in howEnded) {
                 log("← Пояснение: сервер закрыл соединение TLS alert «certificate_required» —")
                 log("  для MASQUE нужен клиентский сертификат (mTLS). Сам HTTP/2 запрос без него")
                 log("  сервер разбирать не стал. Допустимые CA — в строке CertificateRequest выше.")
+            } else if (alertTok != null) {
+                log("← Пояснение: сервер прислал TLS alert $alertTok — соединение закрыто на TLS-уровне,")
+                log("  HTTP/2 запрос не разобран. Что именно не принято — см. попытку выше.")
             }
             return when {
                 "CERTIFICATE_REQUIRED" in howEnded ->
                     "TLS OK, но сервер требует клиентский сертификат (mTLS): TLS alert certificate_required, HTTP/2 HEADERS не разобран"
+                alertTok != null ->
+                    "TLS OK, сервер закрыл соединение алертом $alertTok на HTTP/2 HEADERS"
                 howEnded.startsWith("EOF") ->
                     "TLS OK, сервер закрыл соединение без ответа (EOF) на HTTP/2 HEADERS"
                 howEnded.startsWith("таймаут") ->
@@ -344,14 +378,20 @@ object MasqueProbe {
         val (data, howEnded) = readUntilIdle(ssl.inputStream, timeoutMs, maxBytes = 8192, stopAtHeaderEnd = true)
         log("← ПРИШЛО: ${data.size} байт за ${elapsedMs(readStart)} мс (конец чтения: $howEnded)")
         if (data.isEmpty()) {
+            val alertTok = Regex("[A-Z0-9_]*ALERT_[A-Z_]+").find(howEnded)?.value
             if ("CERTIFICATE_REQUIRED" in howEnded) {
                 log("← Пояснение: сервер закрыл соединение TLS alert «certificate_required» —")
                 log("  для MASQUE нужен клиентский сертификат (mTLS). Сам HTTP/1.1 CONNECT без него")
                 log("  сервер разбирать не стал. Допустимые CA — в строке CertificateRequest выше.")
+            } else if (alertTok != null) {
+                log("← Пояснение: сервер прислал TLS alert $alertTok — соединение закрыто на TLS-уровне,")
+                log("  HTTP/1.1 CONNECT не разобран. Что именно не принято — см. попытку выше.")
             }
             return when {
                 "CERTIFICATE_REQUIRED" in howEnded ->
                     "TLS OK, но сервер требует клиентский сертификат (mTLS): TLS alert certificate_required, HTTP/1.1 CONNECT не разобран"
+                alertTok != null ->
+                    "TLS OK, сервер закрыл соединение алертом $alertTok на HTTP/1.1 CONNECT"
                 howEnded.startsWith("EOF") ->
                     "TLS OK, сервер закрыл соединение без ответа (EOF) на HTTP/1.1 CONNECT"
                 howEnded.startsWith("таймаут") ->
@@ -489,39 +529,92 @@ object MasqueProbe {
         override fun getServerAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null
     }
 
-    // --------------------------------------------- одноразовый клиентский серт (разведка)
+    // --------------------------------- одноразовое устройство (доп. попытки с сертом)
+
+    private class EnrolledDevice(val cert: ClientCert, val deviceId: String, val peerPubKeyB64: String?)
 
     /**
-     * Одноразовый самоподписанный клиентский сертификат (RSA-2048, CN=wily-probe),
-     * сгенерированный на устройстве только для дополнительной MASQUE-пробы: сервер после
-     * пустого серта закрывает соединение alert `certificate_required`, а CertificateRequest
-     * называет типы ключей EC/RSA и пустой список допустимых CA (полевой журнал beta4).
-     * Проба покажет, пустит ли эндпоинт дальше хоть с каким-то клиентским сертом и что
-     * ответит на уровне HTTP. Настоящие ключи аккаунта не участвуют.
+     * Одноразовое устройство для дополнительной MASQUE-пробы — тот же путь, что у открытого
+     * клиента usque: POST /reg создаёт анонимный аккаунт Cloudflare, PATCH /reg/{id} с Bearer
+     * прописывает в него EC-ключ этой проверки (key_type secp256r1, tunnel_type masque).
+     * Полевые журналы beta3–beta5: без серта эндпоинт закрывает соединение alert
+     * `certificate_required`, а с незарегистрированным самоподписанным — `certificate_unknown`:
+     * сервер сверяет публичный ключ клиентского серта с зарегистрированными устройствами
+     * (CertificateRequest при этом не называет допустимых CA — цепочки он не проверяет).
+     * Серты/ключи пользователя не участвуют; аккаунт одноразовый, только для разведки.
      */
-    internal fun generateClientCert(): ClientCert {
-        val kp = java.security.KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-        return ClientCert(arrayOf(selfSignedCertificate(kp)), kp.private)
+    internal fun registerThrowawayDevice(log: (String) -> Unit, timeoutMs: Int = 10000): EnrolledDevice {
+        val kp = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val random = java.security.SecureRandom()
+        val wgRandom = ByteArray(32).also { random.nextBytes(it) }
+        val serial = ByteArray(8).also { random.nextBytes(it) }
+        val tos = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.US)
+            .format(java.util.Date())
+        val regBody = "{\"key\":\"" + Crypto.base64(wgRandom) + "\",\"install_id\":\"\",\"fcm_token\":\"\"," +
+            "\"tos\":\"" + tos + "\",\"model\":\"PC\",\"serial_number\":\"" + hex(serial) + "\"," +
+            "\"os_version\":\"\",\"key_type\":\"curve25519\",\"tunnel_type\":\"wireguard\",\"locale\":\"en_US\"}"
+        log("→ POST $CF_API/reg — одноразовый аккаунт для этой пробы...")
+        val (code1, body1) = cfApi("POST", "$CF_API/reg", regBody, bearer = null, timeoutMs)
+        if (code1 != 200) throw IllegalStateException("POST /reg ответил HTTP $code1: ${body1.take(220)}")
+        val deviceId = jsonStringField(body1, "id")
+            ?: throw IllegalStateException("в ответе /reg нет id: ${body1.take(220)}")
+        val token = jsonStringField(body1, "token")
+            ?: throw IllegalStateException("в ответе /reg нет token: ${body1.take(220)}")
+        log("→ Одноразовый аккаунт создан (id=$deviceId); прописываю EC-ключ пробы...")
+        val enrollBody = "{\"key\":\"" + Crypto.base64(kp.public.encoded) + "\"," +
+            "\"key_type\":\"secp256r1\",\"tunnel_type\":\"masque\"}"
+        val (code2, body2) = cfApi("PATCH", "$CF_API/reg/$deviceId", enrollBody, bearer = token, timeoutMs)
+        if (code2 != 200) throw IllegalStateException("PATCH /reg/$deviceId ответил HTTP $code2: ${body2.take(220)}")
+        val peerPubKeyB64 = jsonStringField(body2, "public_key")
+        log("→ Ключ устройства прописан; ключ эндпоинта из ответа enroll: ${peerPubKeyB64 ?: "(нет в ответе)"}")
+        val cert = ClientCert(arrayOf(selfSignedEcCertificate(kp)), kp.private)
+        return EnrolledDevice(cert, deviceId, peerPubKeyB64)
     }
 
-    /** Самоподписанный X.509: DER собираем руками (BouncyCastle в приложении нет). */
-    internal fun selfSignedCertificate(
+    /** HTTP к API регистрации: те же заголовки, что у официального Android-клиента. */
+    private fun cfApi(method: String, url: String, json: String?, bearer: String?, timeoutMs: Int): Pair<Int, String> {
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            setRequestProperty("User-Agent", "WARP for Android")
+            setRequestProperty("CF-Client-Version", "a-6.35-4471")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            if (bearer != null) setRequestProperty("Authorization", "Bearer $bearer")
+            if (json != null) {
+                doOutput = true
+                outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.readBytes()?.toString(Charsets.UTF_8) ?: ""
+        conn.disconnect()
+        return code to text
+    }
+
+    /** Грубое извлечение строкового поля из JSON ответа API — для разведки достаточно. */
+    private fun jsonStringField(body: String, field: String): String? =
+        Regex("\"" + Regex.escape(field) + "\"\\s*:\\s*\"([^\"]*)\"").find(body)?.groupValues?.get(1)
+
+    /**
+     * Клиентский серт пробы: самоподписанный EC ровно по шаблону настоящего клиента
+     * (usque GenerateCert): serial 0, пустые subject/issuer, срок сейчас..+сутки, подпись
+     * своим же EC-ключом устройства. Серверу нужна пара (серт, ключ): публичный ключ из
+     * серта он сверяет с зарегистрированными устройствами.
+     */
+    internal fun selfSignedEcCertificate(
         keyPair: java.security.KeyPair,
-        cn: String = "wily-probe",
-        notBeforeMs: Long = System.currentTimeMillis() - 24L * 3600 * 1000,
-        notAfterMs: Long = System.currentTimeMillis() + 365L * 24 * 3600 * 1000
+        notBeforeMs: Long = System.currentTimeMillis(),
+        notAfterMs: Long = System.currentTimeMillis() + 24L * 3600 * 1000
     ): X509Certificate {
-        // sha256WithRSAEncryption ::= SEQUENCE { OID 1.2.840.113549.1.1.11, NULL }
+        // ecdsa-with-SHA256 ::= SEQUENCE { OID 1.2.840.10045.4.3.2 } (параметров нет)
         fun algId() = derSeq(
-            derTlv(0x06, byteArrayOf(0x2A, 0x86.toByte(), 0x48, 0x86.toByte(), 0xF7.toByte(), 0x0D, 0x01, 0x01, 0x0B)),
-            byteArrayOf(0x05, 0x00)
+            derTlv(0x06, byteArrayOf(0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x04, 0x03, 0x02))
         )
-        fun name() = derSeq(
-            derTlv(
-                0x31,
-                derSeq(derTlv(0x06, byteArrayOf(0x55, 0x04, 0x03)), derTlv(0x0C, cn.toByteArray(Charsets.UTF_8)))
-            )
-        )
+        fun emptyName() = derTlv(0x30, ByteArray(0))
         fun utc(ms: Long): ByteArray {
             val fmt = java.text.SimpleDateFormat("yyMMddHHmmss'Z'", java.util.Locale.US)
             fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
@@ -529,14 +622,14 @@ object MasqueProbe {
         }
         val tbs = derSeq(
             derTlv(0xA0, derTlv(0x02, byteArrayOf(2))),          // version = v3
-            derTlv(0x02, byteArrayOf(1)),                         // serial = 1
+            derTlv(0x02, byteArrayOf(0)),                         // serial = 0
             algId(),                                              // signature algorithm
-            name(),                                               // issuer
+            emptyName(),                                          // issuer (пустой, как у настоящего клиента)
             derSeq(utc(notBeforeMs), utc(notAfterMs)),            // validity
-            name(),                                               // subject
+            emptyName(),                                          // subject
             keyPair.public.encoded                                // subjectPublicKeyInfo (уже DER)
         )
-        val sig = java.security.Signature.getInstance("SHA256withRSA").run {
+        val sig = java.security.Signature.getInstance("SHA256withECDSA").run {
             initSign(keyPair.private)
             update(tbs)
             sign()

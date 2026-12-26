@@ -522,18 +522,26 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "masque-probe: печатные строки",
             MasqueProbe.printableRuns(byteArrayOf(0, 'a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte(), 'd'.code.toByte(), 0)) == "\"abcd\""
         )
-        // Одноразовый клиентский серт дополнительной попытки: DER парсится, подпись — своим ключом.
-        val probeCert = MasqueProbe.generateClientCert().chain[0]
+        // Клиентский серт пробы: самоподписанный EC ровно по шаблону настоящего клиента —
+        // пустой subject, свой публичный ключ внутри, подпись верна, срок действует.
+        val ecKp = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val probeCert = MasqueProbe.selfSignedEcCertificate(ecKp)
         check(
-            "masque-probe: самоподписанный серт — subject CN наш",
-            probeCert.subjectX500Principal.name.contains("wily-probe")
+            "masque-probe: EC серт пробы — пустой subject",
+            probeCert.subjectX500Principal.name.isEmpty()
         )
         check(
-            "masque-probe: подпись самоподписанного серта верна",
+            "masque-probe: EC серт пробы несёт ключ устройства",
+            probeCert.publicKey.encoded.contentEquals(ecKp.public.encoded)
+        )
+        check(
+            "masque-probe: подпись EC серта пробы верна",
             runCatching { probeCert.verify(probeCert.publicKey) }.isSuccess
         )
         check(
-            "masque-probe: самоподписанный серт ещё действителен",
+            "masque-probe: EC серт пробы ещё действителен",
             probeCert.notAfter.after(java.util.Date())
         )
     }
