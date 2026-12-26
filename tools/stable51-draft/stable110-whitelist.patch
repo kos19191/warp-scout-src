@@ -337,10 +337,10 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..a297e55
+index 0000000..0f6dda8
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,814 @@
+@@ -0,0 +1,820 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -943,10 +943,11 @@ index 0000000..a297e55
 +        Regex("\"" + Regex.escape(field) + "\"\\s*:\\s*\"([^\"]*)\"").find(body)?.groupValues?.get(1)
 +
 +    /**
-+     * Клиентский серт пробы: самоподписанный EC ровно по шаблону настоящего клиента
-+     * (usque GenerateCert): serial 0, пустые subject/issuer, срок сейчас..+сутки, подпись
-+     * своим же EC-ключом устройства. Серверу нужна пара (серт, ключ): публичный ключ из
-+     * серта он сверяет с зарегистрированными устройствами.
++     * Клиентский серт пробы: самоподписанный EC по шаблону настоящего клиента (usque
++     * GenerateCert — serial 0, срок сейчас..+сутки, подпись своим же EC-ключом устройства).
++     * Единственная вольность: вместо пустого subject у usque ставим CN=wily-probe — пустой
++     * issuer DN не парсится JVM CertificateFactory (CI selftest), а серверу важна пара
++     * (серт, ключ): публичный ключ из серта он сверяет с зарегистрированными устройствами.
 +     */
 +    internal fun selfSignedEcCertificate(
 +        keyPair: java.security.KeyPair,
@@ -957,7 +958,12 @@ index 0000000..a297e55
 +        fun algId() = derSeq(
 +            derTlv(0x06, byteArrayOf(0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x04, 0x03, 0x02))
 +        )
-+        fun emptyName() = derTlv(0x30, ByteArray(0))
++        fun name() = derSeq(
++            derTlv(
++                0x31,
++                derSeq(derTlv(0x06, byteArrayOf(0x55, 0x04, 0x03)), derTlv(0x0C, "wily-probe".toByteArray(Charsets.UTF_8)))
++            )
++        )
 +        fun utc(ms: Long): ByteArray {
 +            val fmt = java.text.SimpleDateFormat("yyMMddHHmmss'Z'", java.util.Locale.US)
 +            fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
@@ -967,9 +973,9 @@ index 0000000..a297e55
 +            derTlv(0xA0, derTlv(0x02, byteArrayOf(2))),          // version = v3
 +            derTlv(0x02, byteArrayOf(0)),                         // serial = 0
 +            algId(),                                              // signature algorithm
-+            emptyName(),                                          // issuer (пустой, как у настоящего клиента)
++            name(),                                               // issuer (= subject, самоподписанный)
 +            derSeq(utc(notBeforeMs), utc(notAfterMs)),            // validity
-+            emptyName(),                                          // subject
++            name(),                                               // subject
 +            keyPair.public.encoded                                // subjectPublicKeyInfo (уже DER)
 +        )
 +        val sig = java.security.Signature.getInstance("SHA256withECDSA").run {
@@ -1156,7 +1162,7 @@ index 0000000..a297e55
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..f55a85c 100644
+index e2d0ab1..97feac3 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -1297,15 +1303,15 @@ index e2d0ab1..f55a85c 100644
 +            "masque-probe: печатные строки",
 +            MasqueProbe.printableRuns(byteArrayOf(0, 'a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte(), 'd'.code.toByte(), 0)) == "\"abcd\""
 +        )
-+        // Клиентский серт пробы: самоподписанный EC ровно по шаблону настоящего клиента —
-+        // пустой subject, свой публичный ключ внутри, подпись верна, срок действует.
++        // Клиентский серт пробы: самоподписанный EC по шаблону настоящего клиента —
++        // subject=issuer (CN), свой публичный ключ внутри, подпись верна, срок действует.
 +        val ecKp = java.security.KeyPairGenerator.getInstance("EC").apply {
 +            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
 +        }.generateKeyPair()
 +        val probeCert = MasqueProbe.selfSignedEcCertificate(ecKp)
 +        check(
-+            "masque-probe: EC серт пробы — пустой subject",
-+            probeCert.subjectX500Principal.name.isEmpty()
++            "masque-probe: EC серт пробы — subject CN на месте",
++            probeCert.subjectX500Principal.name.contains("wily-probe")
 +        )
 +        check(
 +            "masque-probe: EC серт пробы несёт ключ устройства",

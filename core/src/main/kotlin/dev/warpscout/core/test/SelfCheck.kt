@@ -522,15 +522,15 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "masque-probe: печатные строки",
             MasqueProbe.printableRuns(byteArrayOf(0, 'a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte(), 'd'.code.toByte(), 0)) == "\"abcd\""
         )
-        // Клиентский серт пробы: самоподписанный EC ровно по шаблону настоящего клиента —
-        // пустой subject, свой публичный ключ внутри, подпись верна, срок действует.
+        // Клиентский серт пробы: самоподписанный EC по шаблону настоящего клиента —
+        // subject=issuer (CN), свой публичный ключ внутри, подпись верна, срок действует.
         val ecKp = java.security.KeyPairGenerator.getInstance("EC").apply {
             initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
         }.generateKeyPair()
         val probeCert = MasqueProbe.selfSignedEcCertificate(ecKp)
         check(
-            "masque-probe: EC серт пробы — пустой subject",
-            probeCert.subjectX500Principal.name.isEmpty()
+            "masque-probe: EC серт пробы — subject CN на месте",
+            probeCert.subjectX500Principal.name.contains("wily-probe")
         )
         check(
             "masque-probe: EC серт пробы несёт ключ устройства",

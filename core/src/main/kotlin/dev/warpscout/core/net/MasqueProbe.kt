@@ -600,10 +600,11 @@ object MasqueProbe {
         Regex("\"" + Regex.escape(field) + "\"\\s*:\\s*\"([^\"]*)\"").find(body)?.groupValues?.get(1)
 
     /**
-     * Клиентский серт пробы: самоподписанный EC ровно по шаблону настоящего клиента
-     * (usque GenerateCert): serial 0, пустые subject/issuer, срок сейчас..+сутки, подпись
-     * своим же EC-ключом устройства. Серверу нужна пара (серт, ключ): публичный ключ из
-     * серта он сверяет с зарегистрированными устройствами.
+     * Клиентский серт пробы: самоподписанный EC по шаблону настоящего клиента (usque
+     * GenerateCert — serial 0, срок сейчас..+сутки, подпись своим же EC-ключом устройства).
+     * Единственная вольность: вместо пустого subject у usque ставим CN=wily-probe — пустой
+     * issuer DN не парсится JVM CertificateFactory (CI selftest), а серверу важна пара
+     * (серт, ключ): публичный ключ из серта он сверяет с зарегистрированными устройствами.
      */
     internal fun selfSignedEcCertificate(
         keyPair: java.security.KeyPair,
@@ -614,7 +615,12 @@ object MasqueProbe {
         fun algId() = derSeq(
             derTlv(0x06, byteArrayOf(0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x04, 0x03, 0x02))
         )
-        fun emptyName() = derTlv(0x30, ByteArray(0))
+        fun name() = derSeq(
+            derTlv(
+                0x31,
+                derSeq(derTlv(0x06, byteArrayOf(0x55, 0x04, 0x03)), derTlv(0x0C, "wily-probe".toByteArray(Charsets.UTF_8)))
+            )
+        )
         fun utc(ms: Long): ByteArray {
             val fmt = java.text.SimpleDateFormat("yyMMddHHmmss'Z'", java.util.Locale.US)
             fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
@@ -624,9 +630,9 @@ object MasqueProbe {
             derTlv(0xA0, derTlv(0x02, byteArrayOf(2))),          // version = v3
             derTlv(0x02, byteArrayOf(0)),                         // serial = 0
             algId(),                                              // signature algorithm
-            emptyName(),                                          // issuer (пустой, как у настоящего клиента)
+            name(),                                               // issuer (= subject, самоподписанный)
             derSeq(utc(notBeforeMs), utc(notAfterMs)),            // validity
-            emptyName(),                                          // subject
+            name(),                                               // subject
             keyPair.public.encoded                                // subjectPublicKeyInfo (уже DER)
         )
         val sig = java.security.Signature.getInstance("SHA256withECDSA").run {
