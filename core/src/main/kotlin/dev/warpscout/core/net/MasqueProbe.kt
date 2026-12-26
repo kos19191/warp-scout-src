@@ -80,8 +80,8 @@ object MasqueProbe {
     /** :authority настоящего MASQUE-запроса (ConnectURI официального клиента). */
     const val CONNECT_AUTHORITY = "cloudflareaccess.com:443"
 
-    /** Регистрация одноразового устройства для доп. попыток — как у usque (API a-6.35-4471). */
-    private const val CF_API = "https://api.cloudflareclient.com/v0a4471"
+    /** Регистрация одноразового устройства для доп. попыток — как у официального клиента (API a-6.81-4616). */
+    private const val CF_API = "https://api.cloudflareclient.com/v0a4616"
 
     fun defaultTargets(): List<Target> = listOf(
         // Порядок — по полевым журналам: beta4 на чистом пути (туннель опущен) показал, что
@@ -102,6 +102,12 @@ object MasqueProbe {
         timeoutMs: Int = 6000,
         log: (String) -> Unit = {},
         isCancelled: () -> Boolean = { false },
+        /**
+         * Поднят ли сейчас туннель приложения: его сокеты идут через VPN, и регистрация
+         * одноразового устройства (api.cloudflareclient.com) при этом проходит даже там,
+         * где напрямую этот API фильтруется. Без туннеля регистрация пробуется напрямик.
+         */
+        tunnelUp: Boolean = false,
         /** Короткий вердикт одной строкой для экрана (не только журнал) — что в итоге с подключением. */
         onResult: (String) -> Unit = {}
     ) {
@@ -111,6 +117,10 @@ object MasqueProbe {
         log("только TCP/TLS/HTTP-разведка. Дальше по каждой попытке: → ушло / ← пришло / итог.")
         log("Если сервер попросит клиентский сертификат, пробник зарегистрирует одноразовое устройство")
         log("у Cloudflare, пропишет в него EC-ключ этой пробы и повторит попытку уже с сертом.")
+        log(if (tunnelUp)
+            "Туннель поднят: регистрация и пробы идут через него (api.cloudflareclient.com напрямую может быть недоступен)."
+        else
+            "Туннель опущен: регистрация пробуется напрямик; если api.cloudflareclient.com недоступен — поднимите туннель и повторите.")
         val summaries = mutableListOf<String>()
 
         fun attemptOnce(label: String, target: Target, cert: ClientCert?): String {
@@ -142,6 +152,7 @@ object MasqueProbe {
         // (как у открытого клиента usque) — сначала с разрешённым SNI, затем с родным MASQUE.
         var enrolledSummary: String? = null
         var enrolledRan = false
+        var registrationError: String? = null
         if (summaries.any { "certificate_required" in it }) {
             log("")
             log("=== ОДНОРАЗОВОЕ УСТРОЙСТВО И ПОПЫТКИ С СЕРТОМ ===")
@@ -165,7 +176,14 @@ object MasqueProbe {
                         "(зарегистрированный серт) — $summary"
                 }
             } else {
-                log("→ Одноразовое устройство не зарегистрировалось: ${enrolled.exceptionOrNull()}; попытки с сертом пропущены")
+                val err = enrolled.exceptionOrNull()
+                registrationError = err?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестная ошибка"
+                log("→ Одноразовое устройство не зарегистрировалось: $registrationError; попытки с сертом пропущены")
+                if (!tunnelUp) {
+                    log("→ Подсказка: регистрация идёт напрямую в api.cloudflareclient.com, а на сетях с фильтрацией")
+                    log("  этот путь может быть закрыт (как роняется handshake с родным SNI выше). Поднимите туннель")
+                    log("  и повторите проверку — регистрация и попытки с сертом пойдут через него.")
+                }
             }
         }
 
@@ -181,6 +199,8 @@ object MasqueProbe {
             enrolledRan ->
                 "MASQUE: с зарегистрированным сертом не подключается" +
                     (enrolledAlert?.let { " (сервер: $it)" } ?: "") + "; детали — в журнале"
+            registrationError != null && !tunnelUp ->
+                "MASQUE: регистрация устройства не прошла (api.cloudflareclient.com недоступен напрямую) — поднимите туннель и повторите проверку"
             certRequired ->
                 "MASQUE: НЕ подключается — сервер требует клиентский сертификат (mTLS). " +
                     "TCP/TLS и SNI проходят, но без клиентского серта аккаунта дальше нельзя; детали — в журнале"
@@ -203,6 +223,13 @@ object MasqueProbe {
                     (enrolledAlert?.let { " (alert $it)" } ?: "") + ".")
                 log("Значит, дело не только в регистрации ключа: дальше смотреть :authority/:path запроса,")
                 log("SNI и, возможно, что эндпоинт ждёт HTTP/3. Детали и кадры — выше по журналу.")
+            }
+            registrationError != null && !tunnelUp -> {
+                log("Главный вывод: MASQUE-эндпоинт с разрешённым SNI отвечает и ждёт клиентский серт, но зарегистрировать")
+                log("одноразовое устройство напрямик не вышло: api.cloudflareclient.com на чистом пути не отвечает")
+                log("(таймаут — та же фильтрация, что душит handshake с родным SNI выше). Поднимите туннель")
+                log("и повторите проверку: регистрация и пробы с сертом пойдут через него (через поднятый туннель")
+                log("handshake проходил и с родным SNI — см. полевой журнал beta3).")
             }
             certRequired -> {
                 log("Главный вывод: TCP и TLS до MASQUE-эндпоинта доходят при разрешённом SNI (сервер отдаёт")
@@ -580,7 +607,7 @@ object MasqueProbe {
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
             setRequestProperty("User-Agent", "WARP for Android")
-            setRequestProperty("CF-Client-Version", "a-6.35-4471")
+            setRequestProperty("CF-Client-Version", "a-6.81-4616")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             if (bearer != null) setRequestProperty("Authorization", "Bearer $bearer")
             if (json != null) {

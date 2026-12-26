@@ -842,6 +842,7 @@ class MainActivity : AppCompatActivity() {
             Thread({
                 try {
                     dev.warpscout.core.net.MasqueProbe.run(
+                        tunnelUp = tunnel.isUp,
                         log = { line -> sink().log(line) },
                         onResult = { verdict ->
                             prefs.masqueProbeStatus = verdict

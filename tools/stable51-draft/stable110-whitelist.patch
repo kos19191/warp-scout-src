@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..307ac96 100644
+index c3c7e7a..781b97f 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,13 +17,13 @@ index c3c7e7a..307ac96 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 286
-+        versionName = "1.11.0-beta6"
++        versionCode = 287
++        versionName = "1.11.0-beta7"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..2dba7f5 100644
+index fe14d48..bed1ed2 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -80,7 +80,7 @@ index fe14d48..2dba7f5 100644
              ).forEach { it.visibility = View.VISIBLE }
              TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
          }
-@@ -4398,6 +4409,55 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4398,6 +4409,56 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
@@ -115,6 +115,7 @@ index fe14d48..2dba7f5 100644
 +            Thread({
 +                try {
 +                    dev.warpscout.core.net.MasqueProbe.run(
++                        tunnelUp = tunnel.isUp,
 +                        log = { line -> sink().log(line) },
 +                        onResult = { verdict ->
 +                            prefs.masqueProbeStatus = verdict
@@ -136,7 +137,7 @@ index fe14d48..2dba7f5 100644
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
              prefs.scanIpv6Endpoints = isChecked
-@@ -12594,6 +12654,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12594,6 +12655,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -289,7 +290,7 @@ index 9d06567..75cd0f2 100644
                  <View style="@style/SettingsGroupDivider" />
                  <LinearLayout
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..2a62eb9 100644
+index ba3ef70..61703fb 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,16 @@
@@ -302,7 +303,7 @@ index ba3ef70..2a62eb9 100644
 +    <string name="group_scan_experimental_summary">Белый список и проверка MASQUE-подключения</string>
 +    <string name="whitelist_status_on">Белый список включён: следующий подбор будет с маскировкой под разрешённые домены. Уже поднятый туннель не меняется.</string>
 +    <string name="whitelist_status_off">Белый список выключен: подбор идёт обычным способом.</string>
-+    <string name="masque_probe_hint">Разведка: пробует TLS/HTTP к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с обычным и разрешённым SNI и пишет в журнал, что ушло и что пришло. Если сервер попросит клиентский сертификат, пробник зарегистрирует одноразовое устройство у Cloudflare (анонимно, без ваших данных), пропишет в него ключ этой проверки и повторит попытку с клиентским сертом. Ваши ключи и аккаунт не используются и никуда не отправляются. На подбор и туннель не влияет.</string>
++    <string name="masque_probe_hint">Разведка: пробует TLS/HTTP к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с обычным и разрешённым SNI и пишет в журнал, что ушло и что пришло. Если сервер попросит клиентский сертификат, пробник зарегистрирует одноразовое устройство у Cloudflare (анонимно, без ваших данных), пропишет в него ключ этой проверки и повторит попытку с клиентским сертом. Ваши ключи и аккаунт не используются и никуда не отправляются. Если регистрация не проходит при опущенном туннеле — поднимите туннель и повторите проверку: регистрация пойдёт через него. На подбор и туннель не влияет.</string>
 +    <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
 +    <string name="masque_status_not_checked">MASQUE: ещё не проверялось. Нажмите «Проверить MASQUE-подключение» — итог появится здесь, подробности будут в журнале.</string>
 +    <string name="masque_status_running">MASQUE: проверка выполняется… подробности — в журнале.</string>
@@ -337,10 +338,10 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..0f6dda8
+index 0000000..4aec22f
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,820 @@
+@@ -0,0 +1,847 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -423,8 +424,8 @@ index 0000000..0f6dda8
 +    /** :authority настоящего MASQUE-запроса (ConnectURI официального клиента). */
 +    const val CONNECT_AUTHORITY = "cloudflareaccess.com:443"
 +
-+    /** Регистрация одноразового устройства для доп. попыток — как у usque (API a-6.35-4471). */
-+    private const val CF_API = "https://api.cloudflareclient.com/v0a4471"
++    /** Регистрация одноразового устройства для доп. попыток — как у официального клиента (API a-6.81-4616). */
++    private const val CF_API = "https://api.cloudflareclient.com/v0a4616"
 +
 +    fun defaultTargets(): List<Target> = listOf(
 +        // Порядок — по полевым журналам: beta4 на чистом пути (туннель опущен) показал, что
@@ -445,6 +446,12 @@ index 0000000..0f6dda8
 +        timeoutMs: Int = 6000,
 +        log: (String) -> Unit = {},
 +        isCancelled: () -> Boolean = { false },
++        /**
++         * Поднят ли сейчас туннель приложения: его сокеты идут через VPN, и регистрация
++         * одноразового устройства (api.cloudflareclient.com) при этом проходит даже там,
++         * где напрямую этот API фильтруется. Без туннеля регистрация пробуется напрямик.
++         */
++        tunnelUp: Boolean = false,
 +        /** Короткий вердикт одной строкой для экрана (не только журнал) — что в итоге с подключением. */
 +        onResult: (String) -> Unit = {}
 +    ) {
@@ -454,6 +461,10 @@ index 0000000..0f6dda8
 +        log("только TCP/TLS/HTTP-разведка. Дальше по каждой попытке: → ушло / ← пришло / итог.")
 +        log("Если сервер попросит клиентский сертификат, пробник зарегистрирует одноразовое устройство")
 +        log("у Cloudflare, пропишет в него EC-ключ этой пробы и повторит попытку уже с сертом.")
++        log(if (tunnelUp)
++            "Туннель поднят: регистрация и пробы идут через него (api.cloudflareclient.com напрямую может быть недоступен)."
++        else
++            "Туннель опущен: регистрация пробуется напрямик; если api.cloudflareclient.com недоступен — поднимите туннель и повторите.")
 +        val summaries = mutableListOf<String>()
 +
 +        fun attemptOnce(label: String, target: Target, cert: ClientCert?): String {
@@ -485,6 +496,7 @@ index 0000000..0f6dda8
 +        // (как у открытого клиента usque) — сначала с разрешённым SNI, затем с родным MASQUE.
 +        var enrolledSummary: String? = null
 +        var enrolledRan = false
++        var registrationError: String? = null
 +        if (summaries.any { "certificate_required" in it }) {
 +            log("")
 +            log("=== ОДНОРАЗОВОЕ УСТРОЙСТВО И ПОПЫТКИ С СЕРТОМ ===")
@@ -508,7 +520,14 @@ index 0000000..0f6dda8
 +                        "(зарегистрированный серт) — $summary"
 +                }
 +            } else {
-+                log("→ Одноразовое устройство не зарегистрировалось: ${enrolled.exceptionOrNull()}; попытки с сертом пропущены")
++                val err = enrolled.exceptionOrNull()
++                registrationError = err?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестная ошибка"
++                log("→ Одноразовое устройство не зарегистрировалось: $registrationError; попытки с сертом пропущены")
++                if (!tunnelUp) {
++                    log("→ Подсказка: регистрация идёт напрямую в api.cloudflareclient.com, а на сетях с фильтрацией")
++                    log("  этот путь может быть закрыт (как роняется handshake с родным SNI выше). Поднимите туннель")
++                    log("  и повторите проверку — регистрация и попытки с сертом пойдут через него.")
++                }
 +            }
 +        }
 +
@@ -524,6 +543,8 @@ index 0000000..0f6dda8
 +            enrolledRan ->
 +                "MASQUE: с зарегистрированным сертом не подключается" +
 +                    (enrolledAlert?.let { " (сервер: $it)" } ?: "") + "; детали — в журнале"
++            registrationError != null && !tunnelUp ->
++                "MASQUE: регистрация устройства не прошла (api.cloudflareclient.com недоступен напрямую) — поднимите туннель и повторите проверку"
 +            certRequired ->
 +                "MASQUE: НЕ подключается — сервер требует клиентский сертификат (mTLS). " +
 +                    "TCP/TLS и SNI проходят, но без клиентского серта аккаунта дальше нельзя; детали — в журнале"
@@ -546,6 +567,13 @@ index 0000000..0f6dda8
 +                    (enrolledAlert?.let { " (alert $it)" } ?: "") + ".")
 +                log("Значит, дело не только в регистрации ключа: дальше смотреть :authority/:path запроса,")
 +                log("SNI и, возможно, что эндпоинт ждёт HTTP/3. Детали и кадры — выше по журналу.")
++            }
++            registrationError != null && !tunnelUp -> {
++                log("Главный вывод: MASQUE-эндпоинт с разрешённым SNI отвечает и ждёт клиентский серт, но зарегистрировать")
++                log("одноразовое устройство напрямик не вышло: api.cloudflareclient.com на чистом пути не отвечает")
++                log("(таймаут — та же фильтрация, что душит handshake с родным SNI выше). Поднимите туннель")
++                log("и повторите проверку: регистрация и пробы с сертом пойдут через него (через поднятый туннель")
++                log("handshake проходил и с родным SNI — см. полевой журнал beta3).")
 +            }
 +            certRequired -> {
 +                log("Главный вывод: TCP и TLS до MASQUE-эндпоинта доходят при разрешённом SNI (сервер отдаёт")
@@ -923,7 +951,7 @@ index 0000000..0f6dda8
 +            connectTimeout = timeoutMs
 +            readTimeout = timeoutMs
 +            setRequestProperty("User-Agent", "WARP for Android")
-+            setRequestProperty("CF-Client-Version", "a-6.35-4471")
++            setRequestProperty("CF-Client-Version", "a-6.81-4616")
 +            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
 +            if (bearer != null) setRequestProperty("Authorization", "Bearer $bearer")
 +            if (json != null) {

@@ -112,12 +112,12 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '286' ]
+          [ "$(ver "$APK")" = '287' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
-          info "$APK" | grep -F "versionName='1.11.0-beta6'"
-          cp "$APK" out/WilyScout-1.11.0-beta6.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta6.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta7'"
+          cp "$APK" out/WilyScout-1.11.0-beta7.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta7.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -133,16 +133,16 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta6
+      - name: Create draft release v1.11.0-beta7
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta6.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta7.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta6.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 286).
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta7.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 287).
 
           ## Маскировка handshake под разрешённые домены
           - Переключатель и кнопка проверки MASQUE живут в разделе «Экспериментальное»: вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране. Состояние переключателей синхронизируется между экранами.
@@ -155,8 +155,8 @@ jobs:
 
           - В расширенном режиме на экране подбора раздел «Экспериментальное» сворачивается, как остальные, и помечен значком колбы: переключатель «белый список» с подписью статуса и кнопка «Проверить MASQUE-подключение». Под кнопкой — итог одной строкой («подключается или нет»), подробности — в журнале. На упрощённом главном экране экспериментального больше нет.
           - Что пробует пробник: TCP/TLS к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с разрешённым SNI (ivi.ru) и с обычным engage.cloudflareclient.com, затем HTTP/2 extended CONNECT (:protocol=connect-udp) и HTTP/1.1 CONNECT.
-          - Полевые результаты: без клиентского серта сервер закрывает соединение требованием серта (mTLS, alert certificate_required); с самоподписанным незарегистрированным сертом — отклоняет его (certificate_unknown): публичный ключ сверяется с зарегистрированными устройствами. На чистом пути handshake с SNI engage.cloudflareclient.com умирает таймаутом, а ivi.ru проходит.
-          - beta6 после certificate_required регистрирует одноразовое анонимное устройство у Cloudflare (как настоящий клиент usque), прописывает в него EC-ключ этой пробы и повторяет HTTP/2 попытку с сертом этого устройства — с разрешённым SNI и с родным consumer-masque.cloudflareclient.com, :authority cloudflareaccess.com:443. Ваши ключи и аккаунт не используются.
+          - Полевые результаты: без клиентского серта сервер закрывает соединение требованием серта (mTLS, alert certificate_required); с незарегистрированным самоподписанным сертом — отклоняет его (certificate_unknown): публичный ключ сверяется с зарегистрированными устройствами. На чистом пути handshake с SNI engage.cloudflareclient.com умирает таймаутом, а ivi.ru проходит.
+          - Регистрация одноразового устройства сделана по открытому клиенту usque и сверена с текущим официальным клиентом (API v0a4616): POST /reg, PATCH с EC-ключом пробы, серт этого ключа. Но api.cloudflareclient.com на сетях с фильтрацией напрямую не отвечает (полевой журнал beta6) — поэтому при поднятом туннеле регистрация и пробы идут через него; при опущенном пробник честно подскажет поднять туннель и повторить.
 
           ## Прокси в LAN / по Wi-Fi
           - Экран «Прокси в LAN / по Wi-Fi»: SOCKS5 и HTTP/CONNECT, PAC и локальная памятка, QR-ссылки для Telegram и других клиентов.
@@ -168,10 +168,10 @@ jobs:
           ## Перед установкой
           - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
 
-          SHA256 WilyScout-1.11.0-beta6.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta7.apk: PLACEHOLDER_SHA
 
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta6 >/dev/null 2>&1 && gh release delete v1.11.0-beta6 --yes || true
-          gh release create v1.11.0-beta6 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta6.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta6 SHA256 $SHA"
+          gh release view v1.11.0-beta7 >/dev/null 2>&1 && gh release delete v1.11.0-beta7 --yes || true
+          gh release create v1.11.0-beta7 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta7.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta7 SHA256 $SHA"
