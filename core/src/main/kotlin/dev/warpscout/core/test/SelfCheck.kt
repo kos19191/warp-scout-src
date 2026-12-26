@@ -37,6 +37,7 @@ import dev.warpscout.core.net.Socks5
 import dev.warpscout.core.net.Socks5Endpoint
 import dev.warpscout.core.net.PoolMode
 import dev.warpscout.core.net.MasqueProbe
+import dev.warpscout.core.net.PerimeterProbe
 import dev.warpscout.core.net.TlsProber
 import dev.warpscout.core.net.WgProber
 import dev.warpscout.core.presets.RoutePresets
@@ -580,6 +581,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "masque-probe: битое сохранённое устройство — null, не падение",
             MasqueProbe.deserializeDevice("не устройство") == null &&
                 MasqueProbe.deserializeDevice("") == null
+        )
+        fun perimeterFlags(ruOk: Int, tcp: Boolean, udp: Boolean, dohRu: Boolean = true) =
+            PerimeterProbe.Flags(ruOk, 5, tcp, udp, dohRu, dohRu, tcp)
+        check(
+            "perimeter: классификация сети (открыта/режется TCP/только RU/блэкаут)",
+            "ОТКРЫТ" in PerimeterProbe.classify(perimeterFlags(5, tcp = true, udp = true)) &&
+                "TCP ЗА ГРАНИЦУ РЕЖЕТСЯ" in PerimeterProbe.classify(perimeterFlags(5, tcp = false, udp = true)) &&
+                "UDP/443 НЕТ" in PerimeterProbe.classify(perimeterFlags(5, tcp = true, udp = false)) &&
+                "ТОЛЬКО RU" in PerimeterProbe.classify(perimeterFlags(5, tcp = false, udp = false)) &&
+                "ДАЖЕ RU" in PerimeterProbe.classify(perimeterFlags(0, tcp = false, udp = false, dohRu = false))
         )
 
         val capsule = MasqueProbe.capsuleForContext0("ping".toByteArray(Charsets.US_ASCII))

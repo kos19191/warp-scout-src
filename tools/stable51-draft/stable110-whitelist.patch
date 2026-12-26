@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a2..ae79a5a7 100644
+index c3c7e7a2..af1d6ea1 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,13 +17,13 @@ index c3c7e7a2..ae79a5a7 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 297
-+        versionName = "1.11.0-beta17"
++        versionCode = 298
++        versionName = "1.11.0-beta18"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d482..394e3472 100644
+index fe14d482..d34dcff4 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -80,7 +80,7 @@ index fe14d482..394e3472 100644
              ).forEach { it.visibility = View.VISIBLE }
              TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
          }
-@@ -4398,6 +4409,76 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4398,6 +4409,125 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
@@ -154,10 +154,59 @@ index fe14d482..394e3472 100644
 +        binding.root.findViewWithTag<android.widget.Button>("btnMasqueProbe")?.setOnClickListener {
 +            runMasqueProbe()
 +        }
++
++        // ── Экспериментальное: зонд периметра (RU) ──────────────────────────────────────
++        // Классификация сети при изоляционных режимах: что выживает без туннеля
++        // (заграница TCP/UDP, TLS по SNI, RU-цели, DNS/DoH). Только разведка.
++        val perimeterProbeRunning = AtomicBoolean(false)
++        fun runPerimeterProbe() {
++            if (!perimeterProbeRunning.compareAndSet(false, true)) {
++                sink().log("Зонд периметра: уже выполняется — дождитесь окончания текущего запуска")
++                return
++            }
++            binding.root.findViewWithTag<android.widget.TextView>("textPerimeterStatus")?.text =
++                getString(R.string.perimeter_status_running)
++            sink().log("Зонд периметра: запуск. Туннель сейчас " +
++                if (tunnel.isUp) "ПОДНЯТ — внимание: зонд может идти через него, результат искажён"
++                else "опущен — зонд идёт по чистой сети, как задумано")
++            val transcript = StringBuilder()
++            Thread({
++                try {
++                    dev.warpscout.core.net.PerimeterProbe.run(
++                        log = { line ->
++                            synchronized(transcript) { transcript.append(line).append('\n') }
++                            sink().log(line)
++                        },
++                        onResult = { verdict ->
++                            runOnUiThread {
++                                binding.root.findViewWithTag<android.widget.TextView>("textPerimeterStatus")?.text = verdict
++                            }
++                        }
++                    )
++                } catch (e: Exception) {
++                    sink().log("Зонд периметра: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
++                } finally {
++                    val savedChars = runCatching {
++                        val text = synchronized(transcript) { transcript.toString() }
++                        java.io.File(filesDir, "perimeter-probe.txt").writeText(text)
++                        text.length
++                    }.getOrNull()
++                    sink().log(
++                        "Зонд периметра: полный журнал сохранён в perimeter-probe.txt" +
++                            (if (savedChars != null) " ($savedChars символов)" else " (НЕ удалось сохранить!)") +
++                            " — прикладывается к экспорту журнала целиком"
++                    )
++                    perimeterProbeRunning.set(false)
++                }
++            }, "ws-perimeter-probe").apply { isDaemon = true; start() }
++        }
++        binding.root.findViewWithTag<android.widget.Button>("btnPerimeterProbe")?.setOnClickListener {
++            runPerimeterProbe()
++        }
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
              prefs.scanIpv6Endpoints = isChecked
-@@ -4939,6 +5020,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4939,6 +5069,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      appendLine("── последний подбор ──")
                      appendLine(scanText)
                  }
@@ -171,10 +220,18 @@ index fe14d482..394e3472 100644
 +                    appendLine("── MASQUE-пробник (полный журнал последней проверки) ──")
 +                    appendLine(probeText.trimEnd())
 +                }
++                val perimeterText = runCatching {
++                    java.io.File(app.filesDir, "perimeter-probe.txt").readText()
++                }.getOrDefault("")
++                if (perimeterText.isNotBlank()) {
++                    appendLine()
++                    appendLine("── Зонд периметра (полный журнал последней проверки) ──")
++                    appendLine(perimeterText.trimEnd())
++                }
                  appendLine()
                  appendLine(CrashLog.describe(app))
              }
-@@ -12594,6 +12685,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12594,6 +12742,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -242,10 +299,10 @@ index 00000000..8dcae673
 +        android:strokeLineJoin="round" />
 +</vector>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d065679..75cd0f2a 100644
+index 9d065679..978b0708 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -371,6 +371,80 @@
+@@ -371,6 +371,102 @@
                  android:paddingEnd="16dp"
                  android:paddingBottom="24dp">
  
@@ -321,16 +378,38 @@ index 9d065679..75cd0f2a 100644
 +                        android:layout_marginTop="6dp"
 +                        android:text="@string/masque_status_not_checked"
 +                        android:textAppearance="?attr/textAppearanceBodyMedium" />
-+                </LinearLayout>
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="8dp"
++                        android:text="@string/perimeter_probe_hint"
++                        android:textAppearance="?attr/textAppearanceBodySmall" />
++
++                    <com.google.android.material.button.MaterialButton
++                        android:tag="btnPerimeterProbe"
++                        style="@style/Widget.Material3.Button.TonalButton"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="6dp"
++                        android:text="@string/btn_perimeter_probe" />
++
++                    <TextView
++                        android:tag="textPerimeterStatus"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="6dp"
++                        android:text="@string/perimeter_status_not_checked"
++                        android:textAppearance="?attr/textAppearanceBodyMedium" />                </LinearLayout>
 +
                  <!-- Эндпоинты сворачиваются так же, как остальные разделы меню. -->
                  <View style="@style/SettingsGroupDivider" />
                  <LinearLayout
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70c..51fc59e0 100644
+index ba3ef70c..01573fe1 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -57,6 +57,16 @@
+@@ -57,6 +57,20 @@
      <string name="junk_preset_light">6 / 10 / 50</string>
      <string name="dirty_junk_params">параметры мусора AWG</string>
      <string name="junk_note">Профиль считается годным, только если handshake проходит с этим шумом. Так приложение замечает, что провайдер начал резать конкретный паттерн.</string>
@@ -342,6 +421,10 @@ index ba3ef70c..51fc59e0 100644
 +    <string name="whitelist_status_off">Белый список выключен: подбор идёт обычным способом.</string>
 +    <string name="masque_probe_hint">Проверка глобальная и последовательная: сначала базовые попытки, потом регистрация одноразового устройства (напрямик и фронтингом под разрешённый SNI), затем все варианты с сертом по очереди — разные SNI, протоколы и прелюдии; если сервер на каком-то варианте отвечает дальше, пробник сразу углубляется с него (долгое ожидание, пакеты после CONNECT). Проверка может занять несколько минут. Аккаунт одноразовый и анонимный, ваши ключи не используются. Полный журнал проверки сохраняется отдельным файлом и прикладывается к экспорту лога целиком (экранный журнал обрезан и длинную проверку не вмещает). Одноразовое устройство после регистрации сохраняется на устройстве и переиспользуется в следующих проверках — тогда проверка работает и без поднятого туннеля. На подбор и туннель не влияет.</string>
 +    <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
++    <string name="btn_perimeter_probe">Зонд периметра (RU)</string>
++    <string name="perimeter_status_not_checked">Зонд периметра: ещё не запускался. Нажмите «Зонд периметра (RU)» — итог появится здесь, подробности будут в журнале.</string>
++    <string name="perimeter_status_running">Зонд периметра: проверка выполняется… подробности — в журнале.</string>
++    <string name="perimeter_probe_hint">Классификация сети при изоляционных режимах: что выживает без туннеля — заграница по TCP и UDP/QUIC, TLS по разрешённым SNI, российские облака и сервисы (Яндекс, VK, Госуслуги…), системный DNS и DoH (RU и заграничный). Итог одной строкой покажет картину: периметр открыт / режется TCP / только RU / нет даже RU. Чистая разведка: туннель не трогает, ключи не использует; лучше запускать с опущенным туннелем.</string>
 +    <string name="masque_status_not_checked">MASQUE: ещё не проверялось. Нажмите «Проверить MASQUE-подключение» — итог появится здесь, подробности будут в журнале.</string>
 +    <string name="masque_status_running">MASQUE: проверка выполняется… подробности — в журнале.</string>
      <string name="junk_none">Без шума (чистый WireGuard)</string>
@@ -2268,8 +2351,223 @@ index 00000000..ed4241b1
 +        return result.toString()
 +    }
 +}
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/PerimeterProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/PerimeterProbe.kt
+new file mode 100644
+index 00000000..a580783e
+--- /dev/null
++++ b/core/src/main/kotlin/dev/warpscout/core/net/PerimeterProbe.kt
+@@ -0,0 +1,209 @@
++package dev.warpscout.core.net
++
++import java.net.DatagramPacket
++import java.net.DatagramSocket
++import java.net.Inet4Address
++import java.net.InetAddress
++import java.net.InetSocketAddress
++import java.net.Socket
++import java.security.SecureRandom
++import java.security.cert.X509Certificate
++import javax.net.ssl.SNIHostName
++import javax.net.ssl.SSLContext
++import javax.net.ssl.SSLSocket
++import javax.net.ssl.X509TrustManager
++
++/**
++ * Зонд периметра: классификация сети при изоляционных режимах оператора —
++ * открыта ли заграница по TCP/UDP, режется ли TLS по SNI, достижимы ли
++ * российские облака/сервисы и RU-DoH. Чистая разведка: туннель не трогает,
++ * ключи не использует, маршруты не меняет.
++ *
++ * Зачем: при полной изоляции («белые списки») подбор WARP-точек вслепую
++ * бесполезен — сначала нужно понять, какие каналы вообще выжили, и только
++ * потом выбирать стратегию (штатный подбор / whitelist-мусор / QUIC / мост).
++ * Сервер проекту для этого не нужен: цели — публичные RU-сервисы и заграничный
++ * контрольный эндпоинт 162.159.198.2.
++ */
++object PerimeterProbe {
++
++    /** RU-цели: крупные сервисы/облака за whitelist-SNI. */
++    private val RU_HOSTS = listOf("ya.ru", "vk.com", "gosuslugi.ru", "sberbank.ru", "ivi.ru")
++
++    /** Заграничный контроль: MASQUE-эндпоинт (SNI=ivi.ru на нём проходит ТСПУ — полевые журналы). */
++    private const val FOREIGN_IP = "162.159.198.2"
++    private const val FOREIGN_SNI = "ivi.ru"
++    private const val PORT = 443
++    private const val TIMEOUT_MS = 4000
++    private const val UDP_TIMEOUT_MS = 2000
++
++    /** Сводные флаги прогона для [classify] (чистая функция — покрыта SelfCheck). */
++    data class Flags(
++        val ruOk: Int,
++        val ruTotal: Int,
++        val foreignTcp: Boolean,
++        val foreignUdp: Boolean,
++        val dohRu: Boolean,
++        val dohForeign: Boolean,
++        val systemDnsForeign: Boolean
++    )
++
++    /** Вердикт одной строкой по флагам: какая картина у сети и что из этого следует. */
++    fun classify(f: Flags): String = when {
++        f.ruTotal > 0 && f.ruOk == 0 && !f.dohRu ->
++            "ПЕРИМЕТР: НЕ ДОСТИЖИМО ДАЖЕ RU — похоже на локальный блэкаут; проверьте саму сеть (Wi-Fi/мобильная связь)"
++        f.foreignTcp && f.foreignUdp ->
++            "ПЕРИМЕТР ОТКРЫТ: заграничные IP живы по TCP и UDP — штатный подбор WARP должен работать"
++        f.foreignTcp && !f.foreignUdp ->
++            "TCP ЗА ГРАНИЦУ ПРОХОДИТ, UDP/443 НЕТ: ищите TCP-пути (whitelist-мусор, MASQUE H2); по UDP (WireGuard/QUIC) хода нет"
++        !f.foreignTcp && f.foreignUdp ->
++            "TCP ЗА ГРАНИЦУ РЕЖЕТСЯ, UDP/443 ЖИВ: кандидат — QUIC/MASQUE по UDP; TCP-подбор к загранице мёртв"
++        else ->
++            "ТОЛЬКО RU: заграничные IP недостижимы ни по TCP, ни по UDP (изоляция по IP); без RU-моста наружу не выйти"
++    }
++
++    private object TrustAll : X509TrustManager {
++        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
++        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
++        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
++    }
++
++    private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000
++
++    private fun firstIpv4(host: String): String? =
++        runCatching {
++            InetAddress.getAllByName(host).firstOrNull { it is Inet4Address }?.hostAddress
++        }.getOrNull()
++
++    /** TCP + TLS (trust-all, только разведка) до ip:443 с заданным SNI; живой ли ответ. */
++    private fun tlsProbe(ip: String, sni: String, log: (String) -> Unit): Boolean {
++        val plain = Socket()
++        val t0 = System.nanoTime()
++        try {
++            plain.tcpNoDelay = true
++            plain.connect(InetSocketAddress(ip, PORT), TIMEOUT_MS)
++        } catch (e: Exception) {
++            log("• $sni ($ip:$PORT): TCP не подключился за ${elapsedMs(t0)} мс — ${e.javaClass.simpleName}: ${e.message}")
++            runCatching { plain.close() }
++            return false
++        }
++        val tcpMs = elapsedMs(t0)
++        val ctx = SSLContext.getInstance("TLS")
++        ctx.init(null, arrayOf(TrustAll), null)
++        val ssl = ctx.socketFactory.createSocket(plain, sni, PORT, true) as SSLSocket
++        val t1 = System.nanoTime()
++        return try {
++            runCatching {
++                val params = ssl.sslParameters
++                params.serverNames = listOf(SNIHostName(sni))
++                params.applicationProtocols = arrayOf("h2")
++                params.endpointIdentificationAlgorithm = null
++                ssl.sslParameters = params
++            }
++            ssl.soTimeout = TIMEOUT_MS
++            ssl.startHandshake()
++            val subject = runCatching {
++                (ssl.session.peerCertificates.firstOrNull() as? X509Certificate)?.subjectDN?.name
++            }.getOrNull() ?: "?"
++            log("• $sni ($ip:$PORT): TCP ${tcpMs} мс + TLS ${elapsedMs(t1)} мс OK, серт: ${subject.take(90)}")
++            true
++        } catch (e: Exception) {
++            log("• $sni ($ip:$PORT): TCP ${tcpMs} мс, TLS НЕ прошёл за ${elapsedMs(t1)} мс — ${e.javaClass.simpleName}: ${e.message}")
++            false
++        } finally {
++            runCatching { ssl.close() }
++        }
++    }
++
++    /** QUIC VersionNegotiation-проба (пакет из MasqueProbe): отвечает ли живой QUIC-сервер. */
++    private fun quicVnProbe(ip: String, log: (String) -> Unit): Boolean {
++        val random = SecureRandom()
++        val dcid = ByteArray(8).also { random.nextBytes(it) }
++        val scid = ByteArray(8).also { random.nextBytes(it) }
++        val packet = MasqueProbe.quicInitialProbePacket(0xDEADBEEF.toInt(), dcid, scid, 16)
++        val socket = DatagramSocket()
++        socket.soTimeout = UDP_TIMEOUT_MS
++        val answer = try {
++            socket.send(DatagramPacket(packet, packet.size, InetAddress.getByName(ip), PORT))
++            val buf = ByteArray(2048)
++            val resp = DatagramPacket(buf, buf.size)
++            socket.receive(resp)
++            resp.data.copyOf(resp.length)
++        } catch (e: Exception) {
++            ByteArray(0)
++        } finally {
++            runCatching { socket.close() }
++        }
++        return if (answer.isEmpty()) {
++            log("• QUIC $ip:$PORT/udp: тишина за $UDP_TIMEOUT_MS мс")
++            false
++        } else {
++            log("• QUIC $ip:$PORT/udp: ${MasqueProbe.describeQuicResponse(answer)}")
++            true
++        }
++    }
++
++    private fun dohProbe(url: String, label: String, log: (String) -> Unit): Boolean {
++        val resp = runCatching {
++            HttpClient(5000).get(url, headers = mapOf("Accept" to "application/dns-json"))
++        }.getOrNull()
++        val ok = resp?.status == 200
++        log("• DoH $label: ${if (ok) "OK (HTTP 200)" else "НЕ достучились (${resp?.status ?: "ошибка сети"})"}")
++        return ok
++    }
++
++    /**
++     * Полный прогон зонда: RU-цели (DNS+TCP/TLS+UDP), заграничный контроль,
++     * системный DNS по загранице, DoH RU и заграничный. Итог — [classify].
++     */
++    fun run(log: (String) -> Unit, onResult: (String) -> Unit = {}) {
++        log("=== ЗОНД ПЕРИМЕТРА (RU) ===")
++        log("Цель: понять, что вообще выживает на этой сети при изоляционных режимах:")
++        log("заграница по TCP/UDP, TLS по SNI, российские облака/сервисы, DNS и DoH.")
++        log("Чистая разведка: туннель не трогаем, ключи не используем.")
++
++        var ruOk = 0
++        for (host in RU_HOSTS) {
++            val ip = firstIpv4(host)
++            if (ip == null) {
++                log("• $host: DNS не дал IPv4 (системный резолвер)")
++                continue
++            }
++            val tlsOk = tlsProbe(ip, host, log)
++            val udpOk = quicVnProbe(ip, log)
++            if (tlsOk || udpOk) ruOk++
++            log("• $host ($ip): итог цели — TCP/TLS=${if (tlsOk) "жив" else "нет"}, UDP/QUIC=${if (udpOk) "жив" else "нет"}")
++        }
++
++        log("--- Заграничный контроль ($FOREIGN_IP) ---")
++        val foreignTcp = tlsProbe(FOREIGN_IP, FOREIGN_SNI, log)
++        val foreignUdp = quicVnProbe(FOREIGN_IP, log)
++
++        log("--- DNS ---")
++        val dnsRu = firstIpv4("ya.ru") != null
++        val dnsForeignHost = firstIpv4("one.one.one.one") != null
++        log("• Системный DNS: ya.ru ${if (dnsRu) "резолвится" else "НЕ резолвится"}, заграничный хост ${if (dnsForeignHost) "резолвится" else "НЕ резолвится"}")
++
++        val dohRu = dohProbe("https://dns.yandex.net/dns-query?name=ya.ru&type=A", "RU (Яндекс)", log)
++        val dohForeign = dohProbe("https://cloudflare-dns.com/dns-query?name=ya.ru&type=A", "заграничный (Cloudflare)", log)
++
++        val flags = Flags(
++            ruOk = ruOk,
++            ruTotal = RU_HOSTS.size,
++            foreignTcp = foreignTcp,
++            foreignUdp = foreignUdp,
++            dohRu = dohRu,
++            dohForeign = dohForeign,
++            systemDnsForeign = dnsForeignHost
++        )
++        val verdict = classify(flags)
++        log("=== ИТОГ ЗОНДА ПЕРИМЕТРА ===")
++        log("• RU-целей живо: $ruOk из ${RU_HOSTS.size}; заграница TCP=${if (foreignTcp) "жив" else "нет"}, UDP/QUIC=${if (foreignUdp) "жив" else "нет"}; DoH RU=${if (dohRu) "жив" else "нет"}, заграница=${if (dohForeign) "жив" else "нет"}")
++        log("ВЕРДИКТ: $verdict")
++        if (!foreignTcp && !foreignUdp && ruOk > 0) {
++            log("Пояснение: при такой картине наружу ведёт только RU-мост; своего сервера у проекта нет —")
++            log("варианты: бесплатный облачный мост на free-tier аккаунте пользователя (см. журнал выше, какие RU-цели живы) — позже.")
++        }
++        onResult(verdict)
++    }
++}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab17..3ae4c486 100644
+index e2d0ab17..96a2cf65 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -2280,11 +2578,12 @@ index e2d0ab17..3ae4c486 100644
  import dev.warpscout.core.model.ProbeSample
  import dev.warpscout.core.model.Verdict
  import dev.warpscout.core.model.WarpConfig
-@@ -55,7 +56,11 @@ import dev.warpscout.core.model.Candidate
+@@ -55,7 +56,12 @@ import dev.warpscout.core.model.Candidate
  import dev.warpscout.core.tune.Scoring
  import dev.warpscout.core.tune.Shortlist
  import dev.warpscout.core.tune.TuningPriority
 +import dev.warpscout.core.net.MasqueProbe
++import dev.warpscout.core.net.PerimeterProbe
 +import dev.warpscout.core.net.WarpDefaults
 +import dev.warpscout.core.tune.TuningSpec
  import dev.warpscout.core.tune.Weights
@@ -2292,7 +2591,7 @@ index e2d0ab17..3ae4c486 100644
  import dev.warpscout.core.wg.Wg
  import dev.warpscout.core.tune.NoiseBook
  import dev.warpscout.core.tune.DeferredNoiseRetry
-@@ -111,6 +116,12 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -111,6 +117,12 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
              quicMaskRoundTrip()
              templateRendering()
          }
@@ -2305,7 +2604,7 @@ index e2d0ab17..3ae4c486 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,278 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2927,288 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -2468,6 +2767,16 @@ index e2d0ab17..3ae4c486 100644
 +            "masque-probe: битое сохранённое устройство — null, не падение",
 +            MasqueProbe.deserializeDevice("не устройство") == null &&
 +                MasqueProbe.deserializeDevice("") == null
++        )
++        fun perimeterFlags(ruOk: Int, tcp: Boolean, udp: Boolean, dohRu: Boolean = true) =
++            PerimeterProbe.Flags(ruOk, 5, tcp, udp, dohRu, dohRu, tcp)
++        check(
++            "perimeter: классификация сети (открыта/режется TCP/только RU/блэкаут)",
++            "ОТКРЫТ" in PerimeterProbe.classify(perimeterFlags(5, tcp = true, udp = true)) &&
++                "TCP ЗА ГРАНИЦУ РЕЖЕТСЯ" in PerimeterProbe.classify(perimeterFlags(5, tcp = false, udp = true)) &&
++                "UDP/443 НЕТ" in PerimeterProbe.classify(perimeterFlags(5, tcp = true, udp = false)) &&
++                "ТОЛЬКО RU" in PerimeterProbe.classify(perimeterFlags(5, tcp = false, udp = false)) &&
++                "ДАЖЕ RU" in PerimeterProbe.classify(perimeterFlags(0, tcp = false, udp = false, dohRu = false))
 +        )
 +
 +        val capsule = MasqueProbe.capsuleForContext0("ping".toByteArray(Charsets.US_ASCII))

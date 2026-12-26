@@ -882,6 +882,55 @@ class MainActivity : AppCompatActivity() {
             runMasqueProbe()
         }
 
+        // ── Экспериментальное: зонд периметра (RU) ──────────────────────────────────────
+        // Классификация сети при изоляционных режимах: что выживает без туннеля
+        // (заграница TCP/UDP, TLS по SNI, RU-цели, DNS/DoH). Только разведка.
+        val perimeterProbeRunning = AtomicBoolean(false)
+        fun runPerimeterProbe() {
+            if (!perimeterProbeRunning.compareAndSet(false, true)) {
+                sink().log("Зонд периметра: уже выполняется — дождитесь окончания текущего запуска")
+                return
+            }
+            binding.root.findViewWithTag<android.widget.TextView>("textPerimeterStatus")?.text =
+                getString(R.string.perimeter_status_running)
+            sink().log("Зонд периметра: запуск. Туннель сейчас " +
+                if (tunnel.isUp) "ПОДНЯТ — внимание: зонд может идти через него, результат искажён"
+                else "опущен — зонд идёт по чистой сети, как задумано")
+            val transcript = StringBuilder()
+            Thread({
+                try {
+                    dev.warpscout.core.net.PerimeterProbe.run(
+                        log = { line ->
+                            synchronized(transcript) { transcript.append(line).append('\n') }
+                            sink().log(line)
+                        },
+                        onResult = { verdict ->
+                            runOnUiThread {
+                                binding.root.findViewWithTag<android.widget.TextView>("textPerimeterStatus")?.text = verdict
+                            }
+                        }
+                    )
+                } catch (e: Exception) {
+                    sink().log("Зонд периметра: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
+                } finally {
+                    val savedChars = runCatching {
+                        val text = synchronized(transcript) { transcript.toString() }
+                        java.io.File(filesDir, "perimeter-probe.txt").writeText(text)
+                        text.length
+                    }.getOrNull()
+                    sink().log(
+                        "Зонд периметра: полный журнал сохранён в perimeter-probe.txt" +
+                            (if (savedChars != null) " ($savedChars символов)" else " (НЕ удалось сохранить!)") +
+                            " — прикладывается к экспорту журнала целиком"
+                    )
+                    perimeterProbeRunning.set(false)
+                }
+            }, "ws-perimeter-probe").apply { isDaemon = true; start() }
+        }
+        binding.root.findViewWithTag<android.widget.Button>("btnPerimeterProbe")?.setOnClickListener {
+            runPerimeterProbe()
+        }
+
         // Раскрытие раздела «Экспериментальное»: в этой разметке гармошки нет — крутим вручную
         // (в стабильной ветке тот же раздел подключён к общему SettingsAccordion).
         binding.root.findViewWithTag<View>("experimentalHead")?.setOnClickListener {
