@@ -858,6 +858,8 @@ class MainActivity : AppCompatActivity() {
                                 binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text = verdict
                             }
                         }
+                        ,
+                        savedDeviceFile = java.io.File(filesDir, "masque-device.txt")
                     )
                 } catch (e: Exception) {
                     sink().log("MASQUE-пробник: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")

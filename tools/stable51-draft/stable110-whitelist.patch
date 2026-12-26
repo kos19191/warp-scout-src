@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..d6991e8 100644
+index c3c7e7a..139124d 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,13 +17,13 @@ index c3c7e7a..d6991e8 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 295
-+        versionName = "1.11.0-beta15"
++        versionCode = 296
++        versionName = "1.11.0-beta16"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..ae49b17 100644
+index fe14d48..394e347 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -80,7 +80,7 @@ index fe14d48..ae49b17 100644
              ).forEach { it.visibility = View.VISIBLE }
              TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
          }
-@@ -4398,6 +4409,74 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4398,6 +4409,76 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
@@ -131,6 +131,8 @@ index fe14d48..ae49b17 100644
 +                                binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text = verdict
 +                            }
 +                        }
++                        ,
++                        savedDeviceFile = java.io.File(filesDir, "masque-device.txt")
 +                    )
 +                } catch (e: Exception) {
 +                    sink().log("MASQUE-пробник: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
@@ -155,7 +157,7 @@ index fe14d48..ae49b17 100644
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
              prefs.scanIpv6Endpoints = isChecked
-@@ -4939,6 +5018,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4939,6 +5020,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      appendLine("── последний подбор ──")
                      appendLine(scanText)
                  }
@@ -172,7 +174,7 @@ index fe14d48..ae49b17 100644
                  appendLine()
                  appendLine(CrashLog.describe(app))
              }
-@@ -12594,6 +12683,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12594,6 +12685,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -325,7 +327,7 @@ index 9d06567..75cd0f2 100644
                  <View style="@style/SettingsGroupDivider" />
                  <LinearLayout
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..9bd4d61 100644
+index ba3ef70..51fc59e 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,16 @@
@@ -338,7 +340,7 @@ index ba3ef70..9bd4d61 100644
 +    <string name="group_scan_experimental_summary">Белый список и проверка MASQUE-подключения</string>
 +    <string name="whitelist_status_on">Белый список включён: следующий подбор будет с маскировкой под разрешённые домены. Уже поднятый туннель не меняется.</string>
 +    <string name="whitelist_status_off">Белый список выключен: подбор идёт обычным способом.</string>
-+    <string name="masque_probe_hint">Проверка глобальная и последовательная: сначала базовые попытки, потом регистрация одноразового устройства (напрямик и фронтингом под разрешённый SNI), затем все варианты с сертом по очереди — разные SNI, протоколы и прелюдии; если сервер на каком-то варианте отвечает дальше, пробник сразу углубляется с него (долгое ожидание, пакеты после CONNECT). Проверка может занять несколько минут. Аккаунт одноразовый и анонимный, ваши ключи не используются. Полный журнал проверки сохраняется отдельным файлом и прикладывается к экспорту лога целиком (экранный журнал обрезан и длинную проверку не вмещает). На подбор и туннель не влияет.</string>
++    <string name="masque_probe_hint">Проверка глобальная и последовательная: сначала базовые попытки, потом регистрация одноразового устройства (напрямик и фронтингом под разрешённый SNI), затем все варианты с сертом по очереди — разные SNI, протоколы и прелюдии; если сервер на каком-то варианте отвечает дальше, пробник сразу углубляется с него (долгое ожидание, пакеты после CONNECT). Проверка может занять несколько минут. Аккаунт одноразовый и анонимный, ваши ключи не используются. Полный журнал проверки сохраняется отдельным файлом и прикладывается к экспорту лога целиком (экранный журнал обрезан и длинную проверку не вмещает). Одноразовое устройство после регистрации сохраняется на устройстве и переиспользуется в следующих проверках — тогда проверка работает и без поднятого туннеля. На подбор и туннель не влияет.</string>
 +    <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
 +    <string name="masque_status_not_checked">MASQUE: ещё не проверялось. Нажмите «Проверить MASQUE-подключение» — итог появится здесь, подробности будут в журнале.</string>
 +    <string name="masque_status_running">MASQUE: проверка выполняется… подробности — в журнале.</string>
@@ -373,10 +375,10 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..9e307ba
+index 0000000..04296e4
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1769 @@
+@@ -0,0 +1,1840 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -629,6 +631,13 @@ index 0000000..9e307ba
 +         * где напрямую этот API фильтруется. Без туннеля регистрация пробуется напрямик.
 +         */
 +        tunnelUp: Boolean = false,
++        /**
++         * Файл сохранённого одноразового устройства (beta16): регистрация без туннеля не проходит
++         * в принципе (API фильтруется, фронтинг Cloudflare не роутит по Host — полевые журналы
++         * beta14/beta15), поэтому устройство регистрируется один раз при доступном пути и
++         * переиспользуется в следующих проверках — в том числе напрямик без туннеля.
++         */
++        savedDeviceFile: java.io.File? = null,
 +        /** Короткий вердикт одной строкой для экрана (не только журнал) — что в итоге с подключением. */
 +        onResult: (String) -> Unit = {}
 +    ) {
@@ -749,20 +758,43 @@ index 0000000..9e307ba
 +        // устройствами. Пробуем всегда (глобальная проверка), транспорты — в registerThrowawayDevice.
 +        log("")
 +        log("=== ЭТАП B. РЕГИСТРАЦИЯ ОДНОРАЗОВОГО УСТРОЙСТВА ===")
-+        log("Эндпоинт сверяет публичный ключ клиентского серта с зарегистрированными устройствами")
-+        log("(цепочку/CA он не проверяет: CertificateRequest выше без списка CA). Регистрирую")
-+        log("одноразовое анонимное устройство у Cloudflare и прописываю в него EC-ключ этой пробы...")
-+        val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = tunnelUp) }
-+        val device: EnrolledDevice? = if (enrolled.isSuccess) enrolled.getOrThrow() else null
-+        val registrationError: String? = if (device == null) {
-+            val err = enrolled.exceptionOrNull()
-+            (err?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестная ошибка")
-+                .also { log("→ Одноразовое устройство не зарегистрировалось ни одним транспортом: $it; enrolled-этап пропущен") }
-+        } else null
++        var device: EnrolledDevice? = null
++        var registrationError: String? = null
++        var reusedSaved = false
++        val savedLoaded = savedDeviceFile?.let { file ->
++            runCatching {
++                if (file.exists()) deserializeDevice(file.readText()) else null
++            }.getOrNull()
++        }
++        if (savedLoaded != null) {
++            device = savedLoaded
++            reusedSaved = true
++            log("→ Одноразовое устройство уже зарегистрировано ранее (id=${savedLoaded.deviceId}) —")
++            log("  использую сохранённое: регистрация не нужна, цепочка работает и без туннеля.")
++            log("  (напрямик без туннеля регистрация не проходит: API фильтруется, фронтинг — нет:")
++            log("   Cloudflare роутит по SNI, не по Host — полевые журналы beta14/beta15)")
++        } else {
++            log("Эндпоинт сверяет публичный ключ клиентского серта с зарегистрированными устройствами")
++            log("(цепочку/CA он не проверяет: CertificateRequest выше без списка CA). Регистрирую")
++            log("одноразовое анонимное устройство у Cloudflare и прописываю в него EC-ключ этой пробы...")
++            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = tunnelUp) }
++            device = if (enrolled.isSuccess) enrolled.getOrThrow() else null
++            if (device != null) {
++                if (savedDeviceFile != null) {
++                    runCatching { savedDeviceFile.writeText(serializeDevice(device)) }
++                    log("→ Устройство сохранено (${savedDeviceFile.name}): следующие проверки смогут идти")
++                    log("  без туннеля, без повторной регистрации — именно так MASQUE и должен работать как запасной путь")
++                }
++            } else {
++                val err = enrolled.exceptionOrNull()
++                registrationError = err?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестная ошибка"
++                log("→ Одноразовое устройство не зарегистрировалось ни одним транспортом: $registrationError; enrolled-этап пропущен")
++            }
++        }
 +        if (device == null && !tunnelUp) {
 +            log("→ Подсказка: api.cloudflareclient.com на чистом пути может быть закрыт фильтрацией (как handshake")
-+            log("  с родным SNI на этапе A). Поднимите туннель и повторите проверку — вроде всё остальное")
-+            log("  через него проходило (полевой журнал beta3).")
++            log("  с родным SNI на этапе A). Поднимите туннель и запустите проверку ещё раз: устройство")
++            log("  зарегистрируется через него и СОХРАНИТСЯ — следующие проверки пойдут напрямик с сохранённым сертом.")
 +        }
 +
 +        // ---------------- Этап C: enrolled-матрица вариантов ----------------
@@ -965,6 +997,18 @@ index 0000000..9e307ba
 +            log("→ QUIC (UDP/443) ни на одном IP не ответил")
 +        } else {
 +            log("→ QUIC отвечает на: ${quicLive.joinToString("; ")}")
++        }
++
++        // Сохранённое устройство, не принятое ни на одном варианте (отозвано/истекло), чистим:
++        // следующий запуск зарегистрирует заново, вместо вечного переиспользования мёртвого серта.
++        if (reusedSaved) {
++            val enrolledRecs = records.filter { it.cert }
++            if (enrolledRecs.isNotEmpty() && enrolledRecs.all { it.level == Level.FAIL }) {
++                log("")
++                log("→ Сохранённое устройство не принимается ни на одном варианте (TLS с сертом умирает везде) —")
++                log("  очищаю сохранённое; следующий запуск зарегистрирует устройство заново")
++                if (savedDeviceFile != null) runCatching { savedDeviceFile.delete() }
++            }
 +        }
 +
 +        // ---------------- Итог и вердикт ----------------
@@ -1496,6 +1540,31 @@ index 0000000..9e307ba
 +
 +    internal class EnrolledDevice(val cert: ClientCert, val deviceId: String, val peerPubKeyB64: String?)
 +
++    /** Сохраняемое устройство одной строкой на поле: id / серт DER / ключ PKCS8 (Base64). */
++    internal fun serializeDevice(device: EnrolledDevice): String = listOf(
++        device.deviceId,
++        Crypto.base64(device.cert.chain.first().encoded),
++        Crypto.base64(device.cert.key.encoded)
++    ).joinToString("\n")
++
++    /** Обратная сборка устройства из [serializeDevice]; любая битость — null (зарегистрируем заново). */
++    internal fun deserializeDevice(text: String): EnrolledDevice? {
++        val parts = text.trim().split("\n").map { it.trim() }.filter { it.isNotEmpty() }
++        if (parts.size < 3) return null
++        val decoder = java.util.Base64.getDecoder()
++        val certDer = runCatching { decoder.decode(parts[1]) }.getOrNull() ?: return null
++        val keyBytes = runCatching { decoder.decode(parts[2]) }.getOrNull() ?: return null
++        val cert = runCatching {
++            java.security.cert.CertificateFactory.getInstance("X.509")
++                .generateCertificate(java.io.ByteArrayInputStream(certDer)) as X509Certificate
++        }.getOrNull() ?: return null
++        val key = runCatching {
++            java.security.KeyFactory.getInstance("EC")
++                .generatePrivate(java.security.spec.PKCS8EncodedKeySpec(keyBytes))
++        }.getOrNull() ?: return null
++        return EnrolledDevice(ClientCert(arrayOf(cert), key), parts[0], null)
++    }
++
 +    /**
 +     * Одноразовое устройство для дополнительной MASQUE-пробы — тот же путь, что у открытого
 +     * клиента usque: POST /reg создаёт анонимный аккаунт Cloudflare, PATCH /reg/{id} с Bearer
@@ -1596,7 +1665,11 @@ index 0000000..9e307ba
 +        if (code2 != 200) throw IllegalStateException("PATCH /reg/$deviceId ответил HTTP $code2: ${body2.take(220)}")
 +        val peerPubKeyB64 = jsonStringField(body2, "public_key")
 +        log("→ Ключ устройства прописан; ключ эндпоинта из ответа enroll: ${peerPubKeyB64 ?: "(нет в ответе)"}")
-+        val cert = ClientCert(arrayOf(selfSignedEcCertificate(kp)), kp.private)
++        val cert = ClientCert(
++            arrayOf(selfSignedEcCertificate(kp,
++                notAfterMs = System.currentTimeMillis() + 365L * 24 * 3600 * 1000)),
++            kp.private
++        )
 +        return EnrolledDevice(cert, deviceId, peerPubKeyB64)
 +    }
 +
@@ -2147,7 +2220,7 @@ index 0000000..9e307ba
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..09c8bcc 100644
+index e2d0ab1..ec8b698 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -2183,7 +2256,7 @@ index e2d0ab1..09c8bcc 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,248 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,263 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -2331,6 +2404,21 @@ index e2d0ab1..09c8bcc 100644
 +        check(
 +            "masque-probe: EC серт пробы ещё действителен",
 +            probeCert.notAfter.after(java.util.Date())
++        )
++        val savedDevice = MasqueProbe.EnrolledDevice(
++            MasqueProbe.ClientCert(arrayOf(probeCert), ecKp.private), "device-42", null
++        )
++        val restoredDevice = MasqueProbe.deserializeDevice(MasqueProbe.serializeDevice(savedDevice))
++        check(
++            "masque-probe: сохранённое устройство — round-trip (id/сертификат/ключ)",
++            restoredDevice?.deviceId == "device-42" &&
++                restoredDevice.cert.chain.first().publicKey.encoded.contentEquals(ecKp.public.encoded) &&
++                restoredDevice.cert.key.encoded.contentEquals(ecKp.private.encoded)
++        )
++        check(
++            "masque-probe: битое сохранённое устройство — null, не падение",
++            MasqueProbe.deserializeDevice("не устройство") == null &&
++                MasqueProbe.deserializeDevice("") == null
 +        )
 +
 +        val capsule = MasqueProbe.capsuleForContext0("ping".toByteArray(Charsets.US_ASCII))

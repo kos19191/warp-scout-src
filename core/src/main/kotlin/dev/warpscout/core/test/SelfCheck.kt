@@ -566,6 +566,21 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "masque-probe: EC серт пробы ещё действителен",
             probeCert.notAfter.after(java.util.Date())
         )
+        val savedDevice = MasqueProbe.EnrolledDevice(
+            MasqueProbe.ClientCert(arrayOf(probeCert), ecKp.private), "device-42", null
+        )
+        val restoredDevice = MasqueProbe.deserializeDevice(MasqueProbe.serializeDevice(savedDevice))
+        check(
+            "masque-probe: сохранённое устройство — round-trip (id/сертификат/ключ)",
+            restoredDevice?.deviceId == "device-42" &&
+                restoredDevice.cert.chain.first().publicKey.encoded.contentEquals(ecKp.public.encoded) &&
+                restoredDevice.cert.key.encoded.contentEquals(ecKp.private.encoded)
+        )
+        check(
+            "masque-probe: битое сохранённое устройство — null, не падение",
+            MasqueProbe.deserializeDevice("не устройство") == null &&
+                MasqueProbe.deserializeDevice("") == null
+        )
 
         val capsule = MasqueProbe.capsuleForContext0("ping".toByteArray(Charsets.US_ASCII))
         check(

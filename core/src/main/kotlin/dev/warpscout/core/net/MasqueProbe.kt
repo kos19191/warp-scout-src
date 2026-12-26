@@ -250,6 +250,13 @@ object MasqueProbe {
          * где напрямую этот API фильтруется. Без туннеля регистрация пробуется напрямик.
          */
         tunnelUp: Boolean = false,
+        /**
+         * Файл сохранённого одноразового устройства (beta16): регистрация без туннеля не проходит
+         * в принципе (API фильтруется, фронтинг Cloudflare не роутит по Host — полевые журналы
+         * beta14/beta15), поэтому устройство регистрируется один раз при доступном пути и
+         * переиспользуется в следующих проверках — в том числе напрямик без туннеля.
+         */
+        savedDeviceFile: java.io.File? = null,
         /** Короткий вердикт одной строкой для экрана (не только журнал) — что в итоге с подключением. */
         onResult: (String) -> Unit = {}
     ) {
@@ -370,20 +377,43 @@ object MasqueProbe {
         // устройствами. Пробуем всегда (глобальная проверка), транспорты — в registerThrowawayDevice.
         log("")
         log("=== ЭТАП B. РЕГИСТРАЦИЯ ОДНОРАЗОВОГО УСТРОЙСТВА ===")
-        log("Эндпоинт сверяет публичный ключ клиентского серта с зарегистрированными устройствами")
-        log("(цепочку/CA он не проверяет: CertificateRequest выше без списка CA). Регистрирую")
-        log("одноразовое анонимное устройство у Cloudflare и прописываю в него EC-ключ этой пробы...")
-        val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = tunnelUp) }
-        val device: EnrolledDevice? = if (enrolled.isSuccess) enrolled.getOrThrow() else null
-        val registrationError: String? = if (device == null) {
-            val err = enrolled.exceptionOrNull()
-            (err?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестная ошибка")
-                .also { log("→ Одноразовое устройство не зарегистрировалось ни одним транспортом: $it; enrolled-этап пропущен") }
-        } else null
+        var device: EnrolledDevice? = null
+        var registrationError: String? = null
+        var reusedSaved = false
+        val savedLoaded = savedDeviceFile?.let { file ->
+            runCatching {
+                if (file.exists()) deserializeDevice(file.readText()) else null
+            }.getOrNull()
+        }
+        if (savedLoaded != null) {
+            device = savedLoaded
+            reusedSaved = true
+            log("→ Одноразовое устройство уже зарегистрировано ранее (id=${savedLoaded.deviceId}) —")
+            log("  использую сохранённое: регистрация не нужна, цепочка работает и без туннеля.")
+            log("  (напрямик без туннеля регистрация не проходит: API фильтруется, фронтинг — нет:")
+            log("   Cloudflare роутит по SNI, не по Host — полевые журналы beta14/beta15)")
+        } else {
+            log("Эндпоинт сверяет публичный ключ клиентского серта с зарегистрированными устройствами")
+            log("(цепочку/CA он не проверяет: CertificateRequest выше без списка CA). Регистрирую")
+            log("одноразовое анонимное устройство у Cloudflare и прописываю в него EC-ключ этой пробы...")
+            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = tunnelUp) }
+            device = if (enrolled.isSuccess) enrolled.getOrThrow() else null
+            if (device != null) {
+                if (savedDeviceFile != null) {
+                    runCatching { savedDeviceFile.writeText(serializeDevice(device)) }
+                    log("→ Устройство сохранено (${savedDeviceFile.name}): следующие проверки смогут идти")
+                    log("  без туннеля, без повторной регистрации — именно так MASQUE и должен работать как запасной путь")
+                }
+            } else {
+                val err = enrolled.exceptionOrNull()
+                registrationError = err?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестная ошибка"
+                log("→ Одноразовое устройство не зарегистрировалось ни одним транспортом: $registrationError; enrolled-этап пропущен")
+            }
+        }
         if (device == null && !tunnelUp) {
             log("→ Подсказка: api.cloudflareclient.com на чистом пути может быть закрыт фильтрацией (как handshake")
-            log("  с родным SNI на этапе A). Поднимите туннель и повторите проверку — вроде всё остальное")
-            log("  через него проходило (полевой журнал beta3).")
+            log("  с родным SNI на этапе A). Поднимите туннель и запустите проверку ещё раз: устройство")
+            log("  зарегистрируется через него и СОХРАНИТСЯ — следующие проверки пойдут напрямик с сохранённым сертом.")
         }
 
         // ---------------- Этап C: enrolled-матрица вариантов ----------------
@@ -586,6 +616,18 @@ object MasqueProbe {
             log("→ QUIC (UDP/443) ни на одном IP не ответил")
         } else {
             log("→ QUIC отвечает на: ${quicLive.joinToString("; ")}")
+        }
+
+        // Сохранённое устройство, не принятое ни на одном варианте (отозвано/истекло), чистим:
+        // следующий запуск зарегистрирует заново, вместо вечного переиспользования мёртвого серта.
+        if (reusedSaved) {
+            val enrolledRecs = records.filter { it.cert }
+            if (enrolledRecs.isNotEmpty() && enrolledRecs.all { it.level == Level.FAIL }) {
+                log("")
+                log("→ Сохранённое устройство не принимается ни на одном варианте (TLS с сертом умирает везде) —")
+                log("  очищаю сохранённое; следующий запуск зарегистрирует устройство заново")
+                if (savedDeviceFile != null) runCatching { savedDeviceFile.delete() }
+            }
         }
 
         // ---------------- Итог и вердикт ----------------
@@ -1117,6 +1159,31 @@ object MasqueProbe {
 
     internal class EnrolledDevice(val cert: ClientCert, val deviceId: String, val peerPubKeyB64: String?)
 
+    /** Сохраняемое устройство одной строкой на поле: id / серт DER / ключ PKCS8 (Base64). */
+    internal fun serializeDevice(device: EnrolledDevice): String = listOf(
+        device.deviceId,
+        Crypto.base64(device.cert.chain.first().encoded),
+        Crypto.base64(device.cert.key.encoded)
+    ).joinToString("\n")
+
+    /** Обратная сборка устройства из [serializeDevice]; любая битость — null (зарегистрируем заново). */
+    internal fun deserializeDevice(text: String): EnrolledDevice? {
+        val parts = text.trim().split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size < 3) return null
+        val decoder = java.util.Base64.getDecoder()
+        val certDer = runCatching { decoder.decode(parts[1]) }.getOrNull() ?: return null
+        val keyBytes = runCatching { decoder.decode(parts[2]) }.getOrNull() ?: return null
+        val cert = runCatching {
+            java.security.cert.CertificateFactory.getInstance("X.509")
+                .generateCertificate(java.io.ByteArrayInputStream(certDer)) as X509Certificate
+        }.getOrNull() ?: return null
+        val key = runCatching {
+            java.security.KeyFactory.getInstance("EC")
+                .generatePrivate(java.security.spec.PKCS8EncodedKeySpec(keyBytes))
+        }.getOrNull() ?: return null
+        return EnrolledDevice(ClientCert(arrayOf(cert), key), parts[0], null)
+    }
+
     /**
      * Одноразовое устройство для дополнительной MASQUE-пробы — тот же путь, что у открытого
      * клиента usque: POST /reg создаёт анонимный аккаунт Cloudflare, PATCH /reg/{id} с Bearer
@@ -1217,7 +1284,11 @@ object MasqueProbe {
         if (code2 != 200) throw IllegalStateException("PATCH /reg/$deviceId ответил HTTP $code2: ${body2.take(220)}")
         val peerPubKeyB64 = jsonStringField(body2, "public_key")
         log("→ Ключ устройства прописан; ключ эндпоинта из ответа enroll: ${peerPubKeyB64 ?: "(нет в ответе)"}")
-        val cert = ClientCert(arrayOf(selfSignedEcCertificate(kp)), kp.private)
+        val cert = ClientCert(
+            arrayOf(selfSignedEcCertificate(kp,
+                notAfterMs = System.currentTimeMillis() + 365L * 24 * 3600 * 1000)),
+            kp.private
+        )
         return EnrolledDevice(cert, deviceId, peerPubKeyB64)
     }
 
