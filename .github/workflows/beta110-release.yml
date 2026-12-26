@@ -112,12 +112,12 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '292' ]
+          [ "$(ver "$APK")" = '293' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
-          info "$APK" | grep -F "versionName='1.11.0-beta12'"
-          cp "$APK" out/WilyScout-1.11.0-beta12.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta12.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta13'"
+          cp "$APK" out/WilyScout-1.11.0-beta13.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta13.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -133,16 +133,16 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta12
+      - name: Create draft release v1.11.0-beta13
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta12.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta13.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta12.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 292).
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta13.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 293).
 
           ## Маскировка handshake под разрешённые домены
           - Переключатель и кнопка проверки MASQUE живут в разделе «Экспериментальное»: вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране. Состояние переключателей синхронизируется между экранами.
@@ -157,7 +157,7 @@ jobs:
           - Что пробует пробник: TCP/TLS к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с разрешённым SNI (ivi.ru) и с обычным engage.cloudflareclient.com, затем HTTP/2 extended CONNECT и HTTP/1.1 CONNECT.
           - Полевые результаты: без клиентского серта сервер закрывает соединение требованием серта (mTLS, alert certificate_required); с незарегистрированным самоподписанным сертом — отклоняет его (certificate_unknown): публичный ключ сверяется с зарегистрированными устройствами. На чистом пути handshake с SNI engage.cloudflareclient.com умирает таймаутом, а ivi.ru проходит.
           - Регистрация одноразового устройства сделана по открытому клиенту usque (API v0a4616): POST /reg, PATCH с EC-ключом пробы, серт этого ключа. Транспорты регистрации пробник перебирает сам: напрямик (при поднятом туннеле — через него же), при неудаче — фронтингом (TLS к IP api.cloudflareclient.com с разрешённым SNI и Host api.cloudflareclient.com): MASQUE должен работать как запасной путь, когда основной туннель не работает, т.е. подключаться напрямую.
-          - Но extended CONNECT сервер пока отклоняет RST_STREAM PROTOCOL_ERROR и на connect-udp, и на connect-ip (beta7–beta11: все проверенные варианты — заголовки, прелюдия Go, PRIORITY — RST). Beta11 заодно показала инженерную дыру: экранный журнал обрезан на 30 КБ, и длинная проверка в экспортируемый лог попадала только хвостом. Beta12: полный журнал проверки пишется отдельным файлом и прикладывается к экспорту целиком; матрица расширена — SNI engage, другие IP эндпоинта из DNS, plain CONNECT без :protocol, индексированный HPACK и SETTINGS ACK как у Go, полные клиентские SETTINGS; при HEADERS/DATA-ответе — углубление DATA-капсулами с этого варианта.
+          - Но extended CONNECT сервер пока отклоняет RST_STREAM PROTOCOL_ERROR и на connect-udp, и на connect-ip (beta7–beta12: все варианты H2, включая plain CONNECT без :protocol, — RST;beta12 ещё и показала троттлинг TLS после пачки быстрых попыток, из-за которого поздняя матрица не проверялась). Beta13: паузы между попытками и повтор варианта после троттлинг-паузы, DNS-IP раньше по очереди и новый этап D — QUIC-разведка UDP/443 (пакеты с битой версией вызывают VersionNegotiation: жив ли H3-путь на этих IP). Полный журнал проверки прикладывается к экспорту целиком.
 
           ## Прокси в LAN / по Wi-Fi
           - Экран «Прокси в LAN / по Wi-Fi»: SOCKS5 и HTTP/CONNECT, PAC и локальная памятка, QR-ссылки для Telegram и других клиентов.
@@ -169,10 +169,10 @@ jobs:
           ## Перед установкой
           - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
 
-          SHA256 WilyScout-1.11.0-beta12.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta13.apk: PLACEHOLDER_SHA
 
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta12 >/dev/null 2>&1 && gh release delete v1.11.0-beta12 --yes || true
-          gh release create v1.11.0-beta12 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta12.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta12 SHA256 $SHA"
+          gh release view v1.11.0-beta13 >/dev/null 2>&1 && gh release delete v1.11.0-beta13 --yes || true
+          gh release create v1.11.0-beta13 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta13.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta13 SHA256 $SHA"

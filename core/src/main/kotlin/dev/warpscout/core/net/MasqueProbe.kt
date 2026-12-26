@@ -264,6 +264,20 @@ object MasqueProbe {
             return "[$attemptCounter]"
         }
 
+        /** Сон кусками с проверкой отмены — паузы между попытками и при троттлинге. */
+        fun sleepUnlessCancelled(ms: Int) {
+            var left = ms
+            while (left > 0 && !isCancelled()) {
+                val chunk = minOf(200, left)
+                try {
+                    Thread.sleep(chunk.toLong())
+                } catch (e: InterruptedException) {
+                    break
+                }
+                left -= chunk
+            }
+        }
+
         fun attemptOnce(label: String, target: Target, cert: ClientCert?): AttemptResult {
             log("")
             log("$label → ЦЕЛЬ ${target.ip}:${target.port}, SNI=${target.sni}, ALPN=${target.alpn}" +
@@ -283,6 +297,10 @@ object MasqueProbe {
             val level = levelOf(target, result)
             log("$label → ИТОГ попытки [${level.label}]: ${result.summary}")
             records += AttemptRecord(label, target, cert != null, result, level)
+            // Пауза между попытками: пачка быстрых mTLS-коннектов с одного egress сервер душит
+            // таймаутами handshake (полевой журнал beta12: после ~15 быстрых попыток TLS умер
+            // до конца прогона — поздние варианты матрицы по факту не проверялись).
+            sleepUnlessCancelled(1200)
             return result
         }
 
@@ -362,11 +380,12 @@ object MasqueProbe {
             val masqueHeaders = listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
             log("")
             log("=== ЭТАП C. ENROLLED-МАТРИЦА (сертификат одноразового устройства) ===")
-            log("Порядок: сначала разрешённый SNI, затем родной MASQUE и engage; внутри — от самого")
-            log("близкого к настоящему клиенту варианта, дальше по одному измерению за раз (прелюдия,")
-            log("индексированный HPACK, plain CONNECT, SETTINGS ACK, полные SETTINGS, протоколы,")
-            log("заголовки, authority). Если вариант доходит до HEADERS/DATA-ответа — сразу углубление")
-            log("с него. Мёртвый на TLS SNI пропускается целиком. После матрицы — другие IP по DNS.")
+            log("Порядок: разрешённый SNI, сразу за ним — другие IP по DNS, затем родной MASQUE и engage;")
+            log("внутри SNI — от самого близкого к настоящему клиенту варианта, дальше по одному")
+            log("измерению за раз. Паузы между попытками обязательны: пачка быстрых mTLS-коннектов")
+            log("сервер душит таймаутами handshake (полевой журнал beta12), по итогам трёх таймаутов")
+            log("подряд пробник делает паузу 15 с и повторяет вариант. Если вариант доходит до")
+            log("HEADERS/DATA-ответа — сразу углубление с него; мёртвый на TLS SNI пропускается целиком.")
 
             fun variantsFor(sni: String): List<Pair<String, Target>> {
                 val base = Target(DEFAULT_IP, DEFAULT_PORT, sni, "h2", authority = CONNECT_AUTHORITY,
@@ -392,46 +411,45 @@ object MasqueProbe {
             fun runVariant(label: String, name: String, target: Target) {
                 log("")
                 log("→ Вариант enrolled: $name")
-                val result = attemptOnce(label, target, cert)
-                val level = lastLevel()
+                var result = attemptOnce(label, target, cert)
+                var level = lastLevel()
                 summaries += "$label ENROLLED SNI=${target.sni} IP=${target.ip} ($name) — ${result.summary}"
+                // Три TLS-провала подряд — почти наверняка троттлинг сервера на пачку коннектов:
+                // пауза и один повтор того же варианта, чтобы вывод по нему был честным.
+                if (level == Level.FAIL && records.size >= 3 &&
+                    records.takeLast(3).all { it.level == Level.FAIL }) {
+                    log("→ Три TLS-таймаута подряд — похоже на троттлинг со стороны сервера; пауза 15 с и повтор варианта")
+                    sleepUnlessCancelled(15000)
+                    if (!isCancelled()) {
+                        val retryLabel = nextLabel()
+                        log("→ Повтор варианта после паузы: $name")
+                        result = attemptOnce(retryLabel, target, cert)
+                        level = lastLevel()
+                        summaries += "$retryLabel ENROLLED SNI=${target.sni} IP=${target.ip} ПОВТОР ($name) — ${result.summary}"
+                    }
+                }
                 if (level.rank >= Level.HEADERS_RESP.rank) {
                     deepDive(label, target, cert, level)
                 }
             }
 
-            for (sni in listOf(FRONT_SNI, CONSUMER_SNI, CONTROL_SNI)) {
-                for ((name, target) in variantsFor(sni)) {
-                    if (isCancelled()) {
-                        log("→ Enrolled-матрица прервана (проверка отменена пользователем)")
-                        break
-                    }
-                    val label = nextLabel()
-                    runVariant(label, name, target)
-                    if (lastLevel() == Level.FAIL) {
-                        log("→ SNI $sni не проходит даже TLS с сертом — остальные его варианты пропускаю")
-                        break
-                    }
-                }
-                if (isCancelled()) break
-            }
-
-            // Этап C2: другие IP эндпоинта из DNS самих MASQUE-хостов + запасной IP подсети.
-            // База (162.159.198.2) может быть не тем слушающим узлом для extended CONNECT —
-            // настоящий клиент ходит на IP из DNS engage/consumer-masque.
-            if (!isCancelled()) {
+            // Другие IP эндпоинта из DNS самих MASQUE-хостов + запасной IP подсети. Идут сразу
+            // после первого SNI: база 162.159.198.2 может быть не тем слушающим узлом (beta12:
+            // поздние DNS-попытки попали под уже сработавший троттлинг и остались непроверены).
+            fun runDnsStage() {
                 log("")
                 log("=== ЭТАП C2. ДРУГИЕ IP ЭНДПОИНТА (DNS) ===")
-                val baseByHost = listOf(CONTROL_SNI, CONSUMER_SNI)
-                for (host in baseByHost) {
-                    val ips = runCatching {
-                        InetAddress.getAllByName(host)
-                            .filterIsInstance<Inet4Address>()
-                            .map { it.hostAddress }
-                    }.getOrDefault(emptyList())
-                    log("→ DNS $host → ${ips.joinToString(", ").ifBlank { "(не разрешился)" }}")
+                for (host in listOf(CONTROL_SNI, CONSUMER_SNI)) {
+                    if (isCancelled()) return
+                    val resolved = runCatching { InetAddress.getAllByName(host) }
+                        .onFailure { e ->
+                            log("→ DNS $host → ошибка разрешения: ${e.javaClass.simpleName}: ${e.message}")
+                        }
+                        .getOrDefault(emptyArray<InetAddress>())
+                    val ips = resolved.filterIsInstance<Inet4Address>().map { it.hostAddress }
+                    log("→ DNS $host → ${ips.joinToString(", ").ifBlank { "(пустых IPv4 нет)" }}")
                     for (ip in ips.filter { it != DEFAULT_IP }.take(2)) {
-                        if (isCancelled()) break
+                        if (isCancelled()) return
                         val label = nextLabel()
                         val t = Target(ip, DEFAULT_PORT, host, "h2", authority = CONNECT_AUTHORITY,
                             protocol = "connect-ip", extraHeaders = masqueHeaders,
@@ -446,6 +464,24 @@ object MasqueProbe {
                         extraHeaders = masqueHeaders, connectProtocolSetting = true, goPrelude = true)
                     runVariant(label, "база на запасном IP 162.159.198.1", t)
                 }
+            }
+
+            val sniOrder = listOf(FRONT_SNI, CONSUMER_SNI, CONTROL_SNI)
+            for ((sniIndex, sni) in sniOrder.withIndex()) {
+                for ((name, target) in variantsFor(sni)) {
+                    if (isCancelled()) {
+                        log("→ Enrolled-матрица прервана (проверка отменена пользователем)")
+                        break
+                    }
+                    val label = nextLabel()
+                    runVariant(label, name, target)
+                    if (lastLevel() == Level.FAIL) {
+                        log("→ SNI $sni не проходит даже TLS с сертом — остальные его варианты пропускаю")
+                        break
+                    }
+                }
+                if (sniIndex == 0 && !isCancelled()) runDnsStage()
+                if (isCancelled()) break
             }
 
             // HTTP/1.1 CONNECT с сертом — отдельный простой канал проверки, authority пробуем разную.
@@ -471,6 +507,40 @@ object MasqueProbe {
                     summaries += "$label ENROLLED HTTP/1.1 SNI=${target.sni} ($name) — ${result.summary}"
                 }
             }
+        }
+
+        // ---------------- Этап D: QUIC-разведка (UDP/443) ----------------
+        // H2 CONNECT сервер ресетит во всех формах (beta12, включая plain CONNECT) — проверяю,
+        // жив ли на тех же IP QUIC: Initial с битой версией вызывает VersionNegotiation со списком
+        // версий сервера, Initial с версией 1 — Retry/Initial или тишину. Это НЕ установление
+        // соединения: только диагностика, слушает ли UDP/443 вообще и что отвечает.
+        val quicLive = mutableListOf<String>()
+        log("")
+        log("=== ЭТАП D. QUIC-РАЗВЕДКА (UDP/443, без установления соединения) ===")
+        log("Сначала пакет с битой версией: живой QUIC-сервер отвечает VersionNegotiation со списком")
+        log("своих версий. Затем Initial с версией 1 (1200 байт): Retry/Initial — сервер принял попытку")
+        log("хэндшейка, тишина — пакет не понят/отброшен. Сеть при этом та же, что у остальных попыток" +
+            if (tunnelUp) " (туннель поднят — UDP идёт через него)" else " (напрямик)")
+        val quicIps = linkedSetOf(DEFAULT_IP, "162.159.198.1")
+        val engageDns = runCatching { InetAddress.getAllByName(CONTROL_SNI) }
+            .onFailure { e -> log("→ DNS $CONTROL_SNI → ошибка: ${e.javaClass.simpleName}: ${e.message}") }
+            .getOrDefault(emptyArray<InetAddress>())
+        engageDns.filterIsInstance<Inet4Address>().forEach { quicIps += it.hostAddress }
+        log("→ QUIC пробую на IP: ${quicIps.joinToString(", ")}")
+        for (ip in quicIps) {
+            if (isCancelled()) break
+            val vnDesc = quicProbe(ip, DEFAULT_PORT, 0xDEADBEEF.toInt(), 16, 3000) { line -> log(line) }
+            if (!vnDesc.startsWith("тишина")) quicLive += "$ip/udp VN → $vnDesc"
+            sleepUnlessCancelled(1000)
+            if (isCancelled()) break
+            val v1Desc = quicProbe(ip, DEFAULT_PORT, 0x00000001, 1100, 3000) { line -> log(line) }
+            if (!v1Desc.startsWith("тишина")) quicLive += "$ip/udp v1 → $v1Desc"
+            sleepUnlessCancelled(1000)
+        }
+        if (quicLive.isEmpty()) {
+            log("→ QUIC (UDP/443) ни на одном IP не ответил")
+        } else {
+            log("→ QUIC отвечает на: ${quicLive.joinToString("; ")}")
         }
 
         // ---------------- Итог и вердикт ----------------
@@ -518,6 +588,12 @@ object MasqueProbe {
             best?.level == Level.HTTP1_OK -> {
                 log("Главный вывод: обычный HTTP/1.1 CONNECT сервер с сертом принял — простой рабочий канал через эндпоинт есть;")
                 log("вопрос дальше только в нагрузке поверх него. Детали — выше по журналу.")
+            }
+            best?.level == Level.RST_STREAM && quicLive.isNotEmpty() -> {
+                log("Главный вывод: H2 CONNECT сервер отклоняет RST_STREAM PROTOCOL_ERROR во всех формах (проверено выше всё),")
+                log("но QUIC на UDP/443 отвечает: ${quicLive.joinToString("; ")}.")
+                log("То есть живой MASQUE-путь на этих IP — HTTP/3 поверх QUIC; следующий шаг — QUIC-стек: Initial")
+                log("с настоящим ClientHello, mTLS-хэндшейк, HTTP/3 extended CONNECT-IP. Это отдельная большая работа.")
             }
             certAccepted -> {
                 log("Главный вывод: сервер принимает TLS с сертом одноразового зарегистрированного устройства (mTLS пройден),")
@@ -815,6 +891,47 @@ object MasqueProbe {
         } else {
             "HTTP/1.1 CONNECT не принят: ответ «$firstLine»"
         }, data)
+    }
+
+    /**
+     * Одна QUIC-разведка: шлём Initial-пробу на [ip]:[port]/udp и ждём ответ до [timeoutMs].
+     * Соединение не устанавливается — только смотрим, отвечает ли сервер и чем именно.
+     * Возвращаем описание ответа («тишина…» — если нетронутая тишина вместо пакета).
+     */
+    private fun quicProbe(
+        ip: String,
+        port: Int,
+        version: Int,
+        payloadLen: Int,
+        timeoutMs: Int,
+        log: (String) -> Unit
+    ): String {
+        val random = java.security.SecureRandom()
+        val dcid = ByteArray(8).also { random.nextBytes(it) }
+        val scid = ByteArray(8).also { random.nextBytes(it) }
+        val packet = quicInitialProbePacket(version, dcid, scid, payloadLen)
+        log("→ QUIC Initial-проба: версия 0x${"%08x".format(version)}, ${packet.size} байт в $ip:$port/udp...")
+        val socket = java.net.DatagramSocket()
+        socket.soTimeout = timeoutMs
+        val answer = try {
+            val addr = InetAddress.getByName(ip)
+            socket.send(java.net.DatagramPacket(packet, packet.size, addr, port))
+            val buf = ByteArray(2048)
+            val resp = java.net.DatagramPacket(buf, buf.size)
+            socket.receive(resp)
+            resp.data.copyOf(resp.length)
+        } catch (e: java.net.SocketTimeoutException) {
+            ByteArray(0)
+        } catch (e: Exception) {
+            log("← QUIC $ip: ошибка отправки/приёма ${e.javaClass.simpleName}: ${e.message}")
+            ByteArray(0)
+        } finally {
+            runCatching { socket.close() }
+        }
+        val desc = if (answer.isEmpty()) "тишина за ${timeoutMs} мс" else describeQuicResponse(answer)
+        log("← QUIC $ip:$port: $desc" +
+            if (answer.isNotEmpty()) "; ответ hex=${hex(answer, 48)}" else "")
+        return desc
     }
 
     // ------------------------------------------------------------ чтение/сертификат
@@ -1182,6 +1299,95 @@ object MasqueProbe {
         val out = ByteArrayOutputStream()
         parts.forEach { out.write(it) }
         return derTlv(0x30, out.toByteArray())
+    }
+
+    // ------------------------------------------------------------ QUIC-разведка (чистые помощники)
+
+    /** Varint QUIC (RFC 9000 §16): 1/2/4/8 байт по старшим битам первого байта. */
+    fun quicVarint(value: Long): ByteArray {
+        require(value >= 0) { "quic varint must be >= 0" }
+        return when {
+            value < 64 -> byteArrayOf(value.toByte())
+            value < 16384 -> byteArrayOf(
+                ((value shr 8) or 0x40).toByte(), (value and 0xFF).toByte()
+            )
+            value < 1073741824L -> byteArrayOf(
+                ((value shr 24) or 0x80).toByte(),
+                ((value shr 16) and 0xFF).toByte(),
+                ((value shr 8) and 0xFF).toByte(),
+                (value and 0xFF).toByte()
+            )
+            else -> byteArrayOf(
+                ((value shr 56) or 0xC0).toByte(),
+                ((value shr 48) and 0xFF).toByte(),
+                ((value shr 40) and 0xFF).toByte(),
+                ((value shr 32) and 0xFF).toByte(),
+                ((value shr 24) and 0xFF).toByte(),
+                ((value shr 16) and 0xFF).toByte(),
+                ((value shr 8) and 0xFF).toByte(),
+                (value and 0xFF).toByte()
+            )
+        }
+    }
+
+    /**
+     * Пакет QUIC Initial для разведки: long header (0xC0), версия [version], DCID/SCID заданной
+     * длины, пустой Token, Length, Packet Number = 0 (1 байт) и [payloadLen] нулевых байт payload.
+     * Криптографически он невалиден — и не должен: с битой версией сервер отвечает plaintext
+     * VersionNegotiation, с версией 1 — как минимум Retry/тишиной по своей логике защиты адреса.
+     */
+    fun quicInitialProbePacket(version: Int, dcid: ByteArray, scid: ByteArray, payloadLen: Int): ByteArray {
+        val lengthValue = 1L + payloadLen // Packet Number (1 байт) + payload
+        val out = ByteArrayOutputStream()
+        out.write(0xC0)
+        out.write((version ushr 24) and 0xFF)
+        out.write((version ushr 16) and 0xFF)
+        out.write((version ushr 8) and 0xFF)
+        out.write(version and 0xFF)
+        out.write(dcid.size)
+        out.write(dcid)
+        out.write(scid.size)
+        out.write(scid)
+        out.write(quicVarint(0)) // Token Length = 0
+        out.write(quicVarint(lengthValue))
+        out.write(0) // Packet Number = 0
+        out.write(ByteArray(payloadLen))
+        return out.toByteArray()
+    }
+
+    /** Человекочитаемое описание ответа QUIC-сервера (или его отсутствия) — для журнала и SelfCheck. */
+    fun describeQuicResponse(data: ByteArray): String {
+        if (data.isEmpty()) return "пусто"
+        val b0 = data[0].toInt() and 0xFF
+        if (b0 and 0x80 == 0) return "короткий заголовок (1-RTT), ${data.size} байт"
+        if (data.size < 5) return "обрезанный long-header, ${data.size} байт"
+        val version = ((data[1].toInt() and 0xFF) shl 24) or ((data[2].toInt() and 0xFF) shl 16) or
+            ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
+        if (version == 0) {
+            var off = 5
+            if (off >= data.size) return "VersionNegotiation (обрезан)"
+            val dcidLen = data[off].toInt() and 0xFF
+            off += 1 + dcidLen
+            if (off >= data.size) return "VersionNegotiation (обрезан)"
+            val scidLen = data[off].toInt() and 0xFF
+            off += 1 + scidLen
+            val versions = mutableListOf<String>()
+            while (off + 4 <= data.size) {
+                val v = ((data[off].toInt() and 0xFF) shl 24) or ((data[off + 1].toInt() and 0xFF) shl 16) or
+                    ((data[off + 2].toInt() and 0xFF) shl 8) or (data[off + 3].toInt() and 0xFF)
+                versions += "0x%08x".format(v)
+                off += 4
+            }
+            return "VersionNegotiation — версии сервера: ${versions.joinToString(", ")}"
+        }
+        val type = (b0 shr 4) and 0x3
+        val typeName = when (type) {
+            0 -> "Initial"
+            1 -> "0-RTT"
+            2 -> "Handshake"
+            else -> "Retry"
+        }
+        return "long-header $typeName (version 0x%08x), ${data.size} байт".format(version)
     }
 
     // ------------------------------------------------------------ HTTP/2 и HPACK (чистые помощники)

@@ -606,6 +606,30 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         )
         val fullSettings = MasqueProbe.fullGoSettingsPayload()
         check(
+            "masque-probe: QUIC varint границы",
+            MasqueProbe.quicVarint(0).contentEquals(byteArrayOf(0)) &&
+                MasqueProbe.quicVarint(63).contentEquals(byteArrayOf(63)) &&
+                MasqueProbe.quicVarint(64).contentEquals(byteArrayOf(0x40, 64)) &&
+                MasqueProbe.quicVarint(300).size == 2 &&
+                MasqueProbe.quicVarint(16384).size == 4
+        )
+        val probePacket = MasqueProbe.quicInitialProbePacket(
+            0x00000001, ByteArray(8) { it.toByte() }, ByteArray(8) { (it + 1).toByte() }, 10
+        )
+        check(
+            "masque-probe: QUIC Initial-проба (заголовок и размер)",
+            probePacket[0] == 0xC0.toByte() && probePacket[4] == 1.toByte() &&
+                probePacket[5] == 8.toByte() && probePacket.size == 36
+        )
+        val vnReply = byteArrayOf(0xC0.toByte(), 0, 0, 0, 0, 4, 9, 9, 9, 9, 2, 7, 7,
+            0, 0, 0, 1, 0, 0, 0x6b, 0x33, 0x43, 0xcf.toByte())
+        val vnDesc = MasqueProbe.describeQuicResponse(vnReply)
+        check(
+            "masque-probe: разбор VersionNegotiation",
+            "VersionNegotiation" in vnDesc && "0x00000001" in vnDesc && "0x6b3343cf" in vnDesc,
+            vnDesc
+        )
+        check(
             "masque-probe: полные Go-SETTINGS (6 записей, последняя = ENABLE_CONNECT_PROTOCOL)",
             fullSettings.size == 36 && fullSettings[30] == 0.toByte() &&
                 fullSettings[31] == 8.toByte() && fullSettings[35] == 1.toByte()
