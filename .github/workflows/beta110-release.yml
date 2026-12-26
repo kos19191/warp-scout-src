@@ -112,12 +112,12 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '294' ]
+          [ "$(ver "$APK")" = '295' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
-          info "$APK" | grep -F "versionName='1.11.0-beta14'"
-          cp "$APK" out/WilyScout-1.11.0-beta14.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta14.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta15'"
+          cp "$APK" out/WilyScout-1.11.0-beta15.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta15.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -133,16 +133,16 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta14
+      - name: Create draft release v1.11.0-beta15
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta14.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta15.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta14.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 294).
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta15.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 295).
 
           ## Маскировка handshake под разрешённые домены
           - Переключатель и кнопка проверки MASQUE живут в разделе «Экспериментальное»: вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране. Состояние переключателей синхронизируется между экранами.
@@ -157,7 +157,7 @@ jobs:
           - Что пробует пробник: TCP/TLS к MASQUE-эндпоинту Cloudflare (162.159.198.*:443) с разрешённым SNI (ivi.ru) и с обычным engage.cloudflareclient.com, затем HTTP/2 extended CONNECT и HTTP/1.1 CONNECT.
           - Полевые результаты: без клиентского серта сервер закрывает соединение требованием серта (mTLS, alert certificate_required); с незарегистрированным самоподписанным сертом — отклоняет его (certificate_unknown): публичный ключ сверяется с зарегистрированными устройствами. На чистом пути handshake с SNI engage.cloudflareclient.com умирает таймаутом, а ivi.ru проходит.
           - Регистрация одноразового устройства сделана по открытому клиенту usque (API v0a4616): POST /reg, PATCH с EC-ключом пробы, серт этого ключа. Транспорты регистрации пробник перебирает сам: напрямик (при поднятом туннеле — через него же), при неудаче — фронтингом (TLS к IP api.cloudflareclient.com с разрешённым SNI и Host api.cloudflareclient.com): MASQUE должен работать как запасной путь, когда основной туннель не работает, т.е. подключаться напрямую.
-          - На 162.159.198.2 extended/plain CONNECT сервер ресетит во всех формах (beta7–beta13, RST_STREAM PROTOCOL_ERROR), но QUIC там жив (VersionNegotiation + Retry). А узел из DNS engage (162.159.192.1) отвечает настоящим HTTP — CONNECT ему разобран, но отклонён статусом 400: beta14 декодирует :status из ответов, чинит пропуск SNI из-за одиночных TLS-провалов и перебирает формы запроса именно для этого узла. Если ни одна форма на 192.1 не даст 2xx — живой путь только HTTP/3 поверх QUIC (198.2).
+          - На 162.159.198.2 extended/plain CONNECT сервер ресетит во всех формах (beta7–beta13, RST_STREAM PROTOCOL_ERROR), но QUIC там жив (VersionNegotiation + Retry, подтверждён и напрямик в beta14). Узел из DNS engage (162.159.192.1) отвечает настоящим HTTP (:status 400) — матрица его форм в beta14 не запустилась: с опущенным туннелем регистрация не прошла ни напрямик (SNI API фильтруется), ни фронтингом (кандидат «IP API + чужой SNI» получил handshake failure). Beta15 чинит фронтинг по-учебнику: несколько кандидатов (IP+SNI фронтового домена) по очереди, с логом каждого.
 
           ## Прокси в LAN / по Wi-Fi
           - Экран «Прокси в LAN / по Wi-Fi»: SOCKS5 и HTTP/CONNECT, PAC и локальная памятка, QR-ссылки для Telegram и других клиентов.
@@ -169,10 +169,10 @@ jobs:
           ## Перед установкой
           - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
 
-          SHA256 WilyScout-1.11.0-beta14.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta15.apk: PLACEHOLDER_SHA
 
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta14 >/dev/null 2>&1 && gh release delete v1.11.0-beta14 --yes || true
-          gh release create v1.11.0-beta14 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta14.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta14 SHA256 $SHA"
+          gh release view v1.11.0-beta15 >/dev/null 2>&1 && gh release delete v1.11.0-beta15 --yes || true
+          gh release create v1.11.0-beta15 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta15.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta15 SHA256 $SHA"

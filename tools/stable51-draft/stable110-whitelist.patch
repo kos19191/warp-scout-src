@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..775b8c1 100644
+index c3c7e7a..d6991e8 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..775b8c1 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 294
-+        versionName = "1.11.0-beta14"
++        versionCode = 295
++        versionName = "1.11.0-beta15"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -373,10 +373,10 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..c211a68
+index 0000000..9e307ba
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1729 @@
+@@ -0,0 +1,1769 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -1506,10 +1506,12 @@ index 0000000..c211a68
 +     * (CertificateRequest при этом не называет допустимых CA — цепочки он не проверяет).
 +     * Серты/ключи пользователя не участвуют; аккаунт одноразовый, только для разведки.
 +     *
-+     * Транспорт регистрации пробуем всегда оба, по порядку: сначала напрямик (при поднятом
-+     * туннеле сокеты приложения идут через него, и API достижим), если не прошла — фронтингом:
-+     * TLS к IP API с SNI разрешённого домена и Host
-+     * api.cloudflareclient.com, чтобы вся цепочка работала без основного туннеля: это и есть
++     * Транспорт регистрации пробуем по порядку: сначала напрямик (при поднятом туннеле
++     * сокеты приложения идут через него, и API достижим), если не прошла — фронтингом
++     * несколькими кандидатами (IP+SNI фронтового домена, Host: api.cloudflareclient.com;
++     * полевой журнал beta14: кандидат «IP API + чужой SNI» получил handshake failure —
++     * такой SNI на том IP edge не обслуживает, поэтому IP берём домена фронтинга),
++     * чтобы вся цепочка работала без основного туннеля: это и есть
 +     * сценарий «MASQUE как запасной путь, когда туннель мёртв».
 +     */
 +    internal fun registerThrowawayDevice(
@@ -1517,20 +1519,56 @@ index 0000000..c211a68
 +        timeoutMs: Int = 10000,
 +        tunnelUp: Boolean = false
 +    ): EnrolledDevice {
++        var lastError: Exception? = null
 +        try {
-+            return registerOnce(log, timeoutMs, fronted = false)
++            return registerOnce(log, timeoutMs, transport = null)
 +        } catch (e: Exception) {
-+            log("→ Прямая регистрация не прошла (${e.javaClass.simpleName}: ${e.message})" +
-+                if (tunnelUp) ", хотя туннель поднят; пробую фронтинг тем же путём." else ";")
-+            log("  Пробую фронтинг: IP api.cloudflareclient.com + SNI=$FRONT_SNI + Host (разведка)...")
-+            return registerOnce(log, timeoutMs, fronted = true)
++            lastError = e
++            log("→ Прямая регистрация не прошла (${e.javaClass.simpleName}: ${e.message});" +
++                if (tunnelUp) " хотя туннель поднят — пробую фронтинг тем же путём." else "")
 +        }
++        // Фронтинг-кандидаты по очереди (полевой журнал beta14: единственный кандидат
++        // «IP API + SNI ivi.ru» получил handshake failure — такой SNI на том IP не обслуживается).
++        // Классический приём: TLS к IP фронтового домена с его же SNI, Host — api.cloudflareclient.com.
++        for ((ip, sni) in frontCandidates(log)) {
++            if (lastError != null) log("→ Фронтинг-кандидат: IP=${ip.hostAddress} SNI=$sni Host=api.cloudflareclient.com")
++            try {
++                return registerOnce(log, timeoutMs, transport = ip to sni)
++            } catch (e: Exception) {
++                lastError = e
++                log("→ Фронтинг ${ip.hostAddress} SNI=$sni не прошёл (${e.javaClass.simpleName}: ${e.message})")
++            }
++        }
++        throw lastError ?: IllegalStateException("нет фронтинг-кандидатов (DNS не разрешил хосты)")
 +    }
 +
-+    private fun registerOnce(log: (String) -> Unit, timeoutMs: Int, fronted: Boolean): EnrolledDevice {
++    /** Пары (IP, SNI) для фронтинга регистрации — от самых вероятных к запасным. */
++    private fun frontCandidates(log: (String) -> Unit): List<Pair<java.net.InetAddress, String>> {
++        fun ipv4(host: String): java.net.InetAddress? =
++            runCatching { java.net.InetAddress.getAllByName(host).firstOrNull { it is Inet4Address } }
++                .onFailure { e ->
++                    log("→ Фронтинг: DNS $host не разрешился (${e.javaClass.simpleName}: ${e.message})")
++                }
++                .getOrNull()
++        val out = mutableListOf<Pair<java.net.InetAddress, String>>()
++        val apiIp = ipv4("api.cloudflareclient.com")
++        if (apiIp != null) out += apiIp to "one.one.one.one"
++        ipv4(FRONT_SNI)?.let { out += it to FRONT_SNI }
++        if (apiIp != null) out += apiIp to FRONT_SNI
++        return out
++    }
++
++    private fun registerOnce(
++        log: (String) -> Unit,
++        timeoutMs: Int,
++        transport: Pair<java.net.InetAddress, String>?
++    ): EnrolledDevice {
 +        fun apiCall(method: String, path: String, json: String?, bearer: String?): Pair<Int, String> =
-+            if (fronted) cfApiFronted(method, path, json, bearer, timeoutMs, log)
-+            else cfApi(method, CF_API + path, json, bearer, timeoutMs)
++            if (transport != null) {
++                cfApiFronted(method, path, json, bearer, timeoutMs, log, transport.first, transport.second)
++            } else {
++                cfApi(method, CF_API + path, json, bearer, timeoutMs)
++            }
 +        val kp = java.security.KeyPairGenerator.getInstance("EC").apply {
 +            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
 +        }.generateKeyPair()
@@ -1542,7 +1580,9 @@ index 0000000..c211a68
 +        val regBody = "{\"key\":\"" + Crypto.base64(wgRandom) + "\",\"install_id\":\"\",\"fcm_token\":\"\"," +
 +            "\"tos\":\"" + tos + "\",\"model\":\"PC\",\"serial_number\":\"" + hex(serial) + "\"," +
 +            "\"os_version\":\"\",\"key_type\":\"curve25519\",\"tunnel_type\":\"wireguard\",\"locale\":\"en_US\"}"
-+        log("→ POST $CF_API/reg${if (fronted) " (фронтинг)" else ""} — одноразовый аккаунт для этой пробы...")
++        log("→ POST $CF_API/reg" +
++            (if (transport != null) " (фронтинг ${transport.first.hostAddress}, SNI=${transport.second})" else "") +
++            " — одноразовый аккаунт для этой пробы...")
 +        val (code1, body1) = apiCall("POST", "/reg", regBody, bearer = null)
 +        if (code1 != 200) throw IllegalStateException("POST /reg ответил HTTP $code1: ${body1.take(220)}")
 +        val deviceId = jsonStringField(body1, "id")
@@ -1594,27 +1634,27 @@ index 0000000..c211a68
 +        json: String?,
 +        bearer: String?,
 +        timeoutMs: Int,
-+        log: (String) -> Unit
++        log: (String) -> Unit,
++        ip: java.net.InetAddress,
++        sni: String
 +    ): Pair<Int, String> {
 +        val host = "api.cloudflareclient.com"
-+        val ip = java.net.InetAddress.getAllByName(host)
-+            .firstOrNull { it is java.net.Inet4Address }
-+            ?: throw IllegalStateException("нет IPv4 у $host")
++        log("→ Фронтинг: подключаюсь к ${ip.hostAddress}:$DEFAULT_PORT с SNI=$sni (Host: $host)...")
 +        val plain = Socket()
 +        plain.connect(InetSocketAddress(ip, DEFAULT_PORT), timeoutMs)
 +        val ctx = SSLContext.getInstance("TLS")
 +        ctx.init(null, arrayOf<TrustManager>(TRUST_ALL), null)
-+        val ssl = ctx.socketFactory.createSocket(plain, FRONT_SNI, DEFAULT_PORT, true) as SSLSocket
++        val ssl = ctx.socketFactory.createSocket(plain, sni, DEFAULT_PORT, true) as SSLSocket
 +        runCatching {
 +            val params = ssl.sslParameters
-+            params.serverNames = listOf(SNIHostName(FRONT_SNI))
++            params.serverNames = listOf(SNIHostName(sni))
 +            params.applicationProtocols = arrayOf("http/1.1")
 +            params.endpointIdentificationAlgorithm = null
 +            ssl.sslParameters = params
 +        }
 +        ssl.soTimeout = timeoutMs
 +        ssl.startHandshake()
-+        log("→ Фронтинг: TLS до ${ip.hostAddress}:443 с SNI=$FRONT_SNI OK (${certificateInfo(ssl)})")
++        log("→ Фронтинг: TLS до ${ip.hostAddress}:443 с SNI=$sni OK (${certificateInfo(ssl)})")
 +        val body = json?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
 +        val head = buildString {
 +            append("$method $path HTTP/1.1\r\n")
