@@ -522,6 +522,20 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "masque-probe: печатные строки",
             MasqueProbe.printableRuns(byteArrayOf(0, 'a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte(), 'd'.code.toByte(), 0)) == "\"abcd\""
         )
+        // Одноразовый клиентский серт дополнительной попытки: DER парсится, подпись — своим ключом.
+        val probeCert = MasqueProbe.generateClientCert().chain[0]
+        check(
+            "masque-probe: самоподписанный серт — subject CN наш",
+            probeCert.subjectX500Principal.name.contains("wily-probe")
+        )
+        check(
+            "masque-probe: подпись самоподписанного серта верна",
+            runCatching { probeCert.verify(probeCert.publicKey) }.isSuccess
+        )
+        check(
+            "masque-probe: самоподписанный серт ещё действителен",
+            probeCert.notAfter.after(java.util.Date())
+        )
     }
 
     // ------------------------------------------------------------------ конфиг
