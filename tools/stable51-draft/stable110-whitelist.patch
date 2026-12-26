@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..3859da7 100644
+index c3c7e7a..4dcc682 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,13 +17,13 @@ index c3c7e7a..3859da7 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 291
-+        versionName = "1.11.0-beta11"
++        versionCode = 292
++        versionName = "1.11.0-beta12"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..bed1ed2 100644
+index fe14d48..ae49b17 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -80,7 +80,7 @@ index fe14d48..bed1ed2 100644
              ).forEach { it.visibility = View.VISIBLE }
              TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
          }
-@@ -4398,6 +4409,56 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4398,6 +4409,74 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
@@ -112,11 +112,19 @@ index fe14d48..bed1ed2 100644
 +            sink().log("MASQUE-пробник: запуск. Туннель сейчас " +
 +                if (tunnel.isUp) "ПОДНЯТ — внимание: проба может идти через него, результат искажён"
 +                else "опущен — проба идёт по чистой сети, как задумано")
++            // Полный журнал проверки копится отдельно: экранный журнал обрезан (30 КБ), и длинная
++            // глобальная проверка в него не влезала — начало вытеснялось хвостом (полевой журнал
++            // beta11: в экспорт попадала только последняя треть). Транскрипт пишется в файл и
++            // прикладывается к экспорту журнала целиком (раздел «MASQUE-пробник» в файле лога).
++            val transcript = StringBuilder()
 +            Thread({
 +                try {
 +                    dev.warpscout.core.net.MasqueProbe.run(
 +                        tunnelUp = tunnel.isUp,
-+                        log = { line -> sink().log(line) },
++                        log = { line ->
++                            synchronized(transcript) { transcript.append(line).append('\n') }
++                            sink().log(line)
++                        },
 +                        onResult = { verdict ->
 +                            prefs.masqueProbeStatus = verdict
 +                            runOnUiThread {
@@ -127,6 +135,16 @@ index fe14d48..bed1ed2 100644
 +                } catch (e: Exception) {
 +                    sink().log("MASQUE-пробник: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
 +                } finally {
++                    val savedChars = runCatching {
++                        val text = synchronized(transcript) { transcript.toString() }
++                        java.io.File(filesDir, "masque-probe.txt").writeText(text)
++                        text.length
++                    }.getOrNull()
++                    sink().log(
++                        "MASQUE-пробник: полный журнал проверки сохранён в masque-probe.txt" +
++                            (if (savedChars != null) " ($savedChars символов)" else " (НЕ удалось сохранить!)") +
++                            " — прикладывается к экспорту журнала целиком"
++                    )
 +                    masqueProbeRunning.set(false)
 +                }
 +            }, "ws-masque-probe").apply { isDaemon = true; start() }
@@ -137,7 +155,24 @@ index fe14d48..bed1ed2 100644
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
              prefs.scanIpv6Endpoints = isChecked
-@@ -12594,6 +12655,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4939,6 +5018,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                     appendLine("── последний подбор ──")
+                     appendLine(scanText)
+                 }
++                // Полный журнал последней MASQUE-проверки: экранный журнал обрезан (30 КБ) и длинную
++                // проверку не вмещает — начало тонуло в хвосте (полевой журнал beta11).
++                val probeText = runCatching {
++                    java.io.File(app.filesDir, "masque-probe.txt").readText()
++                }.getOrDefault("")
++                if (probeText.isNotBlank()) {
++                    appendLine()
++                    appendLine("── MASQUE-пробник (полный журнал последней проверки) ──")
++                    appendLine(probeText.trimEnd())
++                }
+                 appendLine()
+                 appendLine(CrashLog.describe(app))
+             }
+@@ -12594,6 +12683,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -290,7 +325,7 @@ index 9d06567..75cd0f2 100644
                  <View style="@style/SettingsGroupDivider" />
                  <LinearLayout
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..16e9db0 100644
+index ba3ef70..9bd4d61 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,16 @@
@@ -303,7 +338,7 @@ index ba3ef70..16e9db0 100644
 +    <string name="group_scan_experimental_summary">Белый список и проверка MASQUE-подключения</string>
 +    <string name="whitelist_status_on">Белый список включён: следующий подбор будет с маскировкой под разрешённые домены. Уже поднятый туннель не меняется.</string>
 +    <string name="whitelist_status_off">Белый список выключен: подбор идёт обычным способом.</string>
-+    <string name="masque_probe_hint">Проверка глобальная и последовательная: сначала базовые попытки, потом регистрация одноразового устройства (напрямик и фронтингом под разрешённый SNI), затем все варианты с сертом по очереди — разные SNI, протоколы и прелюдии; если сервер на каком-то варианте отвечает дальше, пробник сразу углубляется с него (долгое ожидание, пакеты после CONNECT). Проверка может занять несколько минут. Аккаунт одноразовый и анонимный, ваши ключи не используются. На подбор и туннель не влияет.</string>
++    <string name="masque_probe_hint">Проверка глобальная и последовательная: сначала базовые попытки, потом регистрация одноразового устройства (напрямик и фронтингом под разрешённый SNI), затем все варианты с сертом по очереди — разные SNI, протоколы и прелюдии; если сервер на каком-то варианте отвечает дальше, пробник сразу углубляется с него (долгое ожидание, пакеты после CONNECT). Проверка может занять несколько минут. Аккаунт одноразовый и анонимный, ваши ключи не используются. Полный журнал проверки сохраняется отдельным файлом и прикладывается к экспорту лога целиком (экранный журнал обрезан и длинную проверку не вмещает). На подбор и туннель не влияет.</string>
 +    <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
 +    <string name="masque_status_not_checked">MASQUE: ещё не проверялось. Нажмите «Проверить MASQUE-подключение» — итог появится здесь, подробности будут в журнале.</string>
 +    <string name="masque_status_running">MASQUE: проверка выполняется… подробности — в журнале.</string>
@@ -338,13 +373,15 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..164f34d
+index 0000000..8b4465c
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1246 @@
+@@ -0,0 +1,1383 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
++import java.net.Inet4Address
++import java.net.InetAddress
 +import java.net.InetSocketAddress
 +import java.net.Socket
 +import java.net.SocketTimeoutException
@@ -411,6 +448,11 @@ index 0000000..164f34d
 +     * [dataAfterHeaders] — payload кадра DATA stream 1, который «углубление» шлёт сразу после
 +     * HEADERS, если сервер вообще ответил на CONNECT (проверка формата капсул датаграмм).
 +     * [readTimeoutMs] — свой таймаут чтения ответа именно этой попытки (по умолчанию — общий).
++     * [indexedHeaders] — HPACK в стиле Go: :method/:scheme/:path индексированными полями
++     * статической таблицы, остальные — literal. [settingsAck] — в прелюдии отвечать SETTINGS ACK
++     * на серверные SETTINGS (Go-транспорт так делает). [fullGoSettings] — полный набор клиентских
++     * SETTINGS как у Go-транспорта вместо одного ENABLE_CONNECT_PROTOCOL.
++     * Пустой [protocol] — plain CONNECT без :protocol (обычный туннель, не extended).
 +     */
 +    data class Target(
 +        val ip: String,
@@ -424,7 +466,10 @@ index 0000000..164f34d
 +        val goPrelude: Boolean = false,
 +        val priorityFrame: Boolean = false,
 +        val dataAfterHeaders: ByteArray? = null,
-+        val readTimeoutMs: Int? = null
++        val readTimeoutMs: Int? = null,
++        val indexedHeaders: Boolean = false,
++        val settingsAck: Boolean = false,
++        val fullGoSettings: Boolean = false
 +    )
 +
 +    /**
@@ -458,12 +503,16 @@ index 0000000..164f34d
 +    fun describeTarget(target: Target): String {
 +        val parts = mutableListOf<String>()
 +        parts += "SNI=${target.sni}"
-+        parts += "proto=${target.protocol}"
++        parts += "proto=${target.protocol.ifEmpty { "(нет)" }}"
 +        parts += "authority=${target.authority ?: "(по SNI)"}"
 +        if (target.extraHeaders.isNotEmpty()) {
 +            parts += "headers=" + target.extraHeaders.joinToString(",") { "${it.first}:${it.second}" }
 +        }
 +        if (target.connectProtocolSetting) parts += "SETTINGS+ENABLE_CONNECT_PROTOCOL"
++        if (target.indexedHeaders) parts += "HPACK индексированный"
++        if (target.settingsAck) parts += "SETTINGS ACK"
++        if (target.fullGoSettings) parts += "SETTINGS полный Go"
++        if (target.protocol.isEmpty()) parts += "plain CONNECT (без :protocol)"
 +        if (target.goPrelude) {
 +            parts += "прелюдия Go" + if (target.priorityFrame) "+PRIORITY" else ""
 +        } else if (target.priorityFrame) {
@@ -583,6 +632,8 @@ index 0000000..164f34d
 +            "Туннель поднят: сокеты приложения идут через него, регистрация напрямик — через него же."
 +        else
 +            "Туннель опущен: всё пробуется напрямую; MASQUE и должен работать без основного туннеля.")
++        certInfoSeen.clear()
++        systemTrustTriedSni.clear()
 +        val summaries = mutableListOf<String>()
 +        val records = mutableListOf<AttemptRecord>()
 +        var attemptCounter = 0
@@ -690,10 +741,11 @@ index 0000000..164f34d
 +            val masqueHeaders = listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
 +            log("")
 +            log("=== ЭТАП C. ENROLLED-МАТРИЦА (сертификат одноразового устройства) ===")
-+            log("Порядок: сначала разрешённый SNI, затем родной MASQUE; внутри — от самого близкого")
-+            log("к настоящему клиенту варианта, дальше по одному измерению за раз. Если вариант")
-+            log("доходит до HEADERS/DATA-ответа — сразу углубление с него. Мёртвый на TLS SNI")
-+            log("пропускается целиком, чтобы не жечь по минуте на заведомо глухой handshake.")
++            log("Порядок: сначала разрешённый SNI, затем родной MASQUE и engage; внутри — от самого")
++            log("близкого к настоящему клиенту варианта, дальше по одному измерению за раз (прелюдия,")
++            log("индексированный HPACK, plain CONNECT, SETTINGS ACK, полные SETTINGS, протоколы,")
++            log("заголовки, authority). Если вариант доходит до HEADERS/DATA-ответа — сразу углубление")
++            log("с него. Мёртвый на TLS SNI пропускается целиком. После матрицы — другие IP по DNS.")
 +
 +            fun variantsFor(sni: String): List<Pair<String, Target>> {
 +                val base = Target(DEFAULT_IP, DEFAULT_PORT, sni, "h2", authority = CONNECT_AUTHORITY,
@@ -704,6 +756,10 @@ index 0000000..164f34d
 +                    "база + PRIORITY перед HEADERS" to base.copy(priorityFrame = true),
 +                    "без прелюдии (всё одним пакетом)" to base.copy(goPrelude = false),
 +                    "connect-udp вместо connect-ip" to base.copy(protocol = "connect-udp"),
++                    "индексированный HPACK как у Go" to base.copy(indexedHeaders = true),
++                    "plain CONNECT без :protocol (обычный туннель)" to base.copy(protocol = ""),
++                    "прелюдия + SETTINGS ACK на серверные SETTINGS" to base.copy(settingsAck = true),
++                    "полные клиентские SETTINGS как у Go" to base.copy(fullGoSettings = true),
 +                    "без cf-заголовков" to base.copy(extraHeaders = emptyList()),
 +                    "без SETTINGS_ENABLE_CONNECT_PROTOCOL" to base.copy(connectProtocolSetting = false),
 +                    ":authority = SNI вместо cloudflareaccess.com" to base.copy(authority = "$sni:$DEFAULT_PORT"),
@@ -712,38 +768,87 @@ index 0000000..164f34d
 +                )
 +            }
 +
-+            for (sni in listOf(FRONT_SNI, CONSUMER_SNI)) {
++            fun runVariant(label: String, name: String, target: Target) {
++                log("")
++                log("→ Вариант enrolled: $name")
++                val result = attemptOnce(label, target, cert)
++                val level = lastLevel()
++                summaries += "$label ENROLLED SNI=${target.sni} IP=${target.ip} ($name) — ${result.summary}"
++                if (level.rank >= Level.HEADERS_RESP.rank) {
++                    deepDive(label, target, cert, level)
++                }
++            }
++
++            for (sni in listOf(FRONT_SNI, CONSUMER_SNI, CONTROL_SNI)) {
 +                for ((name, target) in variantsFor(sni)) {
 +                    if (isCancelled()) {
 +                        log("→ Enrolled-матрица прервана (проверка отменена пользователем)")
 +                        break
 +                    }
 +                    val label = nextLabel()
-+                    log("")
-+                    log("→ Вариант enrolled: $name")
-+                    val result = attemptOnce(label, target, cert)
-+                    val level = lastLevel()
-+                    summaries += "$label ENROLLED SNI=$sni ($name) — ${result.summary}"
-+                    if (level == Level.FAIL) {
++                    runVariant(label, name, target)
++                    if (lastLevel() == Level.FAIL) {
 +                        log("→ SNI $sni не проходит даже TLS с сертом — остальные его варианты пропускаю")
 +                        break
-+                    }
-+                    if (level.rank >= Level.HEADERS_RESP.rank) {
-+                        deepDive(label, target, cert, level)
 +                    }
 +                }
 +                if (isCancelled()) break
 +            }
 +
-+            // HTTP/1.1 CONNECT с сертом — отдельный простой канал проверки.
++            // Этап C2: другие IP эндпоинта из DNS самих MASQUE-хостов + запасной IP подсети.
++            // База (162.159.198.2) может быть не тем слушающим узлом для extended CONNECT —
++            // настоящий клиент ходит на IP из DNS engage/consumer-masque.
 +            if (!isCancelled()) {
-+                val label = nextLabel()
-+                val h1Target = Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "http/1.1",
-+                    authority = CONNECT_AUTHORITY)
 +                log("")
-+                log("→ Вариант enrolled: HTTP/1.1 CONNECT с зарегистрированным сертом")
-+                val result = attemptOnce(label, h1Target, cert)
-+                summaries += "$label ENROLLED HTTP/1.1 SNI=$FRONT_SNI — ${result.summary}"
++                log("=== ЭТАП C2. ДРУГИЕ IP ЭНДПОИНТА (DNS) ===")
++                val baseByHost = listOf(CONTROL_SNI, CONSUMER_SNI)
++                for (host in baseByHost) {
++                    val ips = runCatching {
++                        InetAddress.getAllByName(host)
++                            .filterIsInstance<Inet4Address>()
++                            .map { it.hostAddress }
++                    }.getOrDefault(emptyList())
++                    log("→ DNS $host → ${ips.joinToString(", ").ifBlank { "(не разрешился)" }}")
++                    for (ip in ips.filter { it != DEFAULT_IP }.take(2)) {
++                        if (isCancelled()) break
++                        val label = nextLabel()
++                        val t = Target(ip, DEFAULT_PORT, host, "h2", authority = CONNECT_AUTHORITY,
++                            protocol = "connect-ip", extraHeaders = masqueHeaders,
++                            connectProtocolSetting = true, goPrelude = true)
++                        runVariant(label, "база на IP $ip из DNS $host", t)
++                    }
++                }
++                if (!isCancelled()) {
++                    val label = nextLabel()
++                    val t = Target("162.159.198.1", DEFAULT_PORT, CONSUMER_SNI, "h2",
++                        authority = CONNECT_AUTHORITY, protocol = "connect-ip",
++                        extraHeaders = masqueHeaders, connectProtocolSetting = true, goPrelude = true)
++                    runVariant(label, "база на запасном IP 162.159.198.1", t)
++                }
++            }
++
++            // HTTP/1.1 CONNECT с сертом — отдельный простой канал проверки, authority пробуем разную.
++            if (!isCancelled()) {
++                log("")
++                log("=== ЭТАП C3. HTTP/1.1 CONNECT С СЕРТОМ (authority) ===")
++                val h1Variants = listOf(
++                    "authority = IP эндпоинта" to
++                        Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "http/1.1",
++                            authority = "$DEFAULT_IP:$DEFAULT_PORT"),
++                    "authority = engage.cloudflareclient.com" to
++                        Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "http/1.1",
++                            authority = "$CONTROL_SNI:$DEFAULT_PORT"),
++                    "SNI engage, authority по SNI" to
++                        Target(DEFAULT_IP, DEFAULT_PORT, CONTROL_SNI, "http/1.1")
++                )
++                for ((name, target) in h1Variants) {
++                    if (isCancelled()) break
++                    val label = nextLabel()
++                    log("")
++                    log("→ Вариант enrolled HTTP/1.1: $name")
++                    val result = attemptOnce(label, target, cert)
++                    summaries += "$label ENROLLED HTTP/1.1 SNI=${target.sni} ($name) — ${result.summary}"
++                }
 +            }
 +        }
 +
@@ -822,6 +927,12 @@ index 0000000..164f34d
 +
 +    private class TlsConnect(val ssl: SSLSocket?, val tcpFailed: Boolean)
 +
++    /** SNI, для которых в текущем запуске уже печатали серт сервера (копия в журнал — одна на SNI). */
++    private val certInfoSeen = mutableSetOf<String>()
++
++    /** SNI, по которым с сертом устройства уже пробовали системное доверие (см. probeOne). */
++    private val systemTrustTriedSni = mutableSetOf<String>()
++
 +    /** Клиентский серт одноразового зарегистрированного устройства (см. [registerThrowawayDevice]). */
 +    internal class ClientCert(val chain: Array<X509Certificate>, val key: PrivateKey)
 +
@@ -829,8 +940,19 @@ index 0000000..164f34d
 +        if (clientCert != null) {
 +            log("→ Предъявляю клиентский серт одноразового зарегистрированного устройства (EC; ключи пользователя не участвуют)")
 +        }
-+        var attempt = connectTls(target, timeoutMs, trustAll = false, log, clientCert)
-+        if (attempt.ssl == null && !attempt.tcpFailed) {
++        // С сертом устройства системное доверие к самоподписанному серту сервера заведомо
++        // не пройдёт: после первой попытки с данным SNI в этой проверке enrolled-попытки идут
++        // сразу trust-all — вдвое меньше строк журнала и времени (полевой журнал beta11:
++        // двойной handshake на каждую из ~17 попыток забивал экранный журнал под завязку).
++        val skipSystemTrust = clientCert != null && target.sni in systemTrustTriedSni
++        var attempt = if (skipSystemTrust) {
++            log("→ TLS сразу с trust-all (для SNI=${target.sni} системное доверие уже пробовали в этой проверке)")
++            connectTls(target, timeoutMs, trustAll = true, log, clientCert)
++        } else {
++            connectTls(target, timeoutMs, trustAll = false, log, clientCert)
++        }
++        if (clientCert != null) systemTrustTriedSni += target.sni
++        if (!skipSystemTrust && attempt.ssl == null && !attempt.tcpFailed) {
 +            log("→ TLS с системным доверием не вышел; повторяю ТОЛЬКО для разведки серта")
 +            log("  с trust-all (для настоящего канала так нельзя, результат помечен ниже)")
 +            attempt = connectTls(target, timeoutMs, trustAll = true, log, clientCert)
@@ -893,7 +1015,11 @@ index 0000000..164f34d
 +            val session = runCatching { ssl.session }.getOrNull()
 +            log("← TLS OK за ${elapsedMs(tlsStart)} мс: протокол=${session?.protocol ?: "?"}, " +
 +                "шифр=${session?.cipherSuite ?: "?"}, ALPN выбран сервером=${negotiatedAlpn(ssl)}")
-+            log("← Сертификат сервера: ${certificateInfo(ssl)}")
++            if (certInfoSeen.add(target.sni)) {
++                log("← Сертификат сервера: ${certificateInfo(ssl)}")
++            } else {
++                log("← Сертификат сервера: тот же, что в первой попытке с SNI=${target.sni} (см. выше)")
++            }
 +        } catch (e: Exception) {
 +            log("← TLS НЕ удался (${if (trustAll) "trust-all" else "системное доверие"}): " +
 +                "${e.javaClass.simpleName}: ${e.message}")
@@ -906,12 +1032,16 @@ index 0000000..164f34d
 +    /** После TLS(h2): HTTP/2 preface + пустой SETTINGS + HEADERS extended CONNECT; читаем ответ кадрами. */
 +    private fun probeH2(ssl: SSLSocket, target: Target, timeoutMs: Int, log: (String) -> Unit): AttemptResult {
 +        val authority = target.authority ?: "${target.sni}:${target.port}"
-+        val headersPayload = buildConnectUdpHeaders(authority, target.protocol, target.extraHeaders)
-+        val effTimeoutMs = target.readTimeoutMs ?: timeoutMs
-+        val settingsPayload = if (target.connectProtocolSetting) {
-+            byteArrayOf(0, 8, 0, 0, 0, 1) // ENABLE_CONNECT_PROTOCOL (0x8) = 1
++        val headersPayload = if (target.indexedHeaders) {
++            buildConnectIndexedHeaders(authority, target.protocol, target.extraHeaders)
 +        } else {
-+            ByteArray(0)
++            buildConnectUdpHeaders(authority, target.protocol, target.extraHeaders)
++        }
++        val effTimeoutMs = target.readTimeoutMs ?: timeoutMs
++        val settingsPayload = when {
++            target.fullGoSettings -> fullGoSettingsPayload()
++            target.connectProtocolSetting -> byteArrayOf(0, 8, 0, 0, 0, 1) // ENABLE_CONNECT_PROTOCOL (0x8) = 1
++            else -> ByteArray(0)
 +        }
 +        val settingsFrame = frame(type = 4, flags = 0, streamId = 0, payload = settingsPayload)
 +        val headersFrame = frame(type = 1, flags = 0x4, streamId = 1, payload = headersPayload)
@@ -926,6 +1056,11 @@ index 0000000..164f34d
 +            val (pre, _) = readUntilIdle(ssl.inputStream, 900)
 +            ssl.soTimeout = effTimeoutMs
 +            preludeData = pre
++            if (target.settingsAck) {
++                io.write(frame(type = 4, flags = 0x1, streamId = 0, payload = ByteArray(0)))
++                io.flush()
++                log("→ SETTINGS ACK на серверные SETTINGS отправлен")
++            }
 +            io.write(frame(type = 8, flags = 0, streamId = 0,
 +                payload = byteArrayOf(0x3F, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()))) // WINDOW_UPDATE +2^30-1
 +            io.flush()
@@ -937,7 +1072,9 @@ index 0000000..164f34d
 +            io.flush()
 +            log("→ УШЛО (HTTP/2, прелюдия Go): preface + SETTINGS " +
 +                (if (target.connectProtocolSetting) "(ENABLE_CONNECT_PROTOCOL=1) " else "") +
-+                "+ ожидание серверных SETTINGS (${preludeData.size} байт) + WINDOW_UPDATE" +
++                "+ ожидание серверных SETTINGS (${preludeData.size} байт) " +
++                (if (target.settingsAck) "+ SETTINGS ACK " else "") +
++                "+ WINDOW_UPDATE" +
 +                (if (target.priorityFrame) " + PRIORITY stream=1" else "") +
 +                " + HEADERS stream=1: :method=CONNECT, :protocol=${target.protocol}, :scheme=https, " +
 +                ":authority=$authority, :path=/" +
@@ -1505,6 +1642,41 @@ index 0000000..164f34d
 +     * все поля — literal without indexing с новым именем и сырыми (не Huffman) строками,
 +     * чтобы журнальный hex был читаемым и серверу не нужна была динамика.
 +     */
++    /**
++     * HEADERS extended CONNECT в стиле Go-транспорта: :method CONNECT (индекс 8), :scheme https
++     * (индекс 7) и :path / (индекс 4) — индексированные поля статической таблицы, остальное
++     * (включая :protocol, если задан) — literal without indexing новым именем.
++     */
++    fun buildConnectIndexedHeaders(
++        authority: String,
++        protocol: String = "connect-udp",
++        extraHeaders: List<Pair<String, String>> = emptyList()
++    ): ByteArray {
++        val out = ByteArrayOutputStream()
++        out.write(0x88) // индексированное поле 8: :method = CONNECT
++        out.write(0x87) // индексированное поле 7: :scheme = https
++        out.write(0x84) // индексированное поле 4: :path = /
++        if (protocol.isNotEmpty()) out.write(hpackLiteralWithoutIndexing(":protocol", protocol))
++        out.write(hpackLiteralWithoutIndexing(":authority", authority))
++        extraHeaders.forEach { (name, value) -> out.write(hpackLiteralWithoutIndexing(name, value)) }
++        return out.toByteArray()
++    }
++
++    /** Полный набор клиентских SETTINGS как у Go http2-транспорта (6 записей, включая 0x8=1). */
++    fun fullGoSettingsPayload(): ByteArray {
++        val entries = listOf(1 to 4096, 3 to 250, 4 to 1048576, 5 to 16384, 6 to 1048576, 8 to 1)
++        val out = ByteArrayOutputStream()
++        for ((id, value) in entries) {
++            out.write((id shr 8) and 0xFF)
++            out.write(id and 0xFF)
++            out.write((value shr 24) and 0xFF)
++            out.write((value shr 16) and 0xFF)
++            out.write((value shr 8) and 0xFF)
++            out.write(value and 0xFF)
++        }
++        return out.toByteArray()
++    }
++
 +    fun buildConnectUdpHeaders(
 +        authority: String,
 +        protocol: String = "connect-udp",
@@ -1512,7 +1684,7 @@ index 0000000..164f34d
 +    ): ByteArray {
 +        val out = ByteArrayOutputStream()
 +        out.write(hpackLiteralWithoutIndexing(":method", "CONNECT"))
-+        out.write(hpackLiteralWithoutIndexing(":protocol", protocol))
++        if (protocol.isNotEmpty()) out.write(hpackLiteralWithoutIndexing(":protocol", protocol))
 +        out.write(hpackLiteralWithoutIndexing(":scheme", "https"))
 +        out.write(hpackLiteralWithoutIndexing(":authority", authority))
 +        out.write(hpackLiteralWithoutIndexing(":path", "/"))
@@ -1589,7 +1761,7 @@ index 0000000..164f34d
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..b1d380f 100644
+index e2d0ab1..d93fefc 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -1625,7 +1797,7 @@ index e2d0ab1..b1d380f 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,184 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,204 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -1798,6 +1970,26 @@ index e2d0ab1..b1d380f 100644
 +        val headersWire = MasqueProbe.frame(1, 0x4, 1, byteArrayOf(0x88.toByte())) +
 +            MasqueProbe.frame(3, 0, 1, byteArrayOf(0, 0, 0, 1))
 +        val rstAttempt = MasqueProbe.AttemptResult("test", headersWire)
++        val indexed = MasqueProbe.buildConnectIndexedHeaders("cloudflareaccess.com:443", "connect-ip")
++        val indexedText = String(indexed, Charsets.ISO_8859_1)
++        check(
++            "masque-probe: индексированный HPACK (:method CONNECT/:scheme https/:path /)",
++            indexed[0] == 0x88.toByte() && indexed[1] == 0x87.toByte() && indexed[2] == 0x84.toByte() &&
++                ":protocol" in indexedText && "connect-ip" in indexedText
++        )
++        val plainText = String(
++            MasqueProbe.buildConnectUdpHeaders("cloudflareaccess.com:443", ""), Charsets.ISO_8859_1
++        )
++        check(
++            "masque-probe: plain CONNECT без :protocol",
++            ":protocol" !in plainText && ":method" in plainText && "CONNECT" in plainText
++        )
++        val fullSettings = MasqueProbe.fullGoSettingsPayload()
++        check(
++            "masque-probe: полные Go-SETTINGS (6 записей, последняя = ENABLE_CONNECT_PROTOCOL)",
++            fullSettings.size == 36 && fullSettings[30] == 0.toByte() &&
++                fullSettings[31] == 8.toByte() && fullSettings[35] == 1.toByte()
++        )
 +        check(
 +            "masque-probe: уровень попытки по кадрам (HEADERS раньше RST)",
 +            MasqueProbe.levelOf(

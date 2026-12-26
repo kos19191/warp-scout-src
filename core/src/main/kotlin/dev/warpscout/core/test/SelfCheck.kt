@@ -590,6 +590,26 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val headersWire = MasqueProbe.frame(1, 0x4, 1, byteArrayOf(0x88.toByte())) +
             MasqueProbe.frame(3, 0, 1, byteArrayOf(0, 0, 0, 1))
         val rstAttempt = MasqueProbe.AttemptResult("test", headersWire)
+        val indexed = MasqueProbe.buildConnectIndexedHeaders("cloudflareaccess.com:443", "connect-ip")
+        val indexedText = String(indexed, Charsets.ISO_8859_1)
+        check(
+            "masque-probe: индексированный HPACK (:method CONNECT/:scheme https/:path /)",
+            indexed[0] == 0x88.toByte() && indexed[1] == 0x87.toByte() && indexed[2] == 0x84.toByte() &&
+                ":protocol" in indexedText && "connect-ip" in indexedText
+        )
+        val plainText = String(
+            MasqueProbe.buildConnectUdpHeaders("cloudflareaccess.com:443", ""), Charsets.ISO_8859_1
+        )
+        check(
+            "masque-probe: plain CONNECT без :protocol",
+            ":protocol" !in plainText && ":method" in plainText && "CONNECT" in plainText
+        )
+        val fullSettings = MasqueProbe.fullGoSettingsPayload()
+        check(
+            "masque-probe: полные Go-SETTINGS (6 записей, последняя = ENABLE_CONNECT_PROTOCOL)",
+            fullSettings.size == 36 && fullSettings[30] == 0.toByte() &&
+                fullSettings[31] == 8.toByte() && fullSettings[35] == 1.toByte()
+        )
         check(
             "masque-probe: уровень попытки по кадрам (HEADERS раньше RST)",
             MasqueProbe.levelOf(

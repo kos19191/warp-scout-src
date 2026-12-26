@@ -839,11 +839,19 @@ class MainActivity : AppCompatActivity() {
             sink().log("MASQUE-пробник: запуск. Туннель сейчас " +
                 if (tunnel.isUp) "ПОДНЯТ — внимание: проба может идти через него, результат искажён"
                 else "опущен — проба идёт по чистой сети, как задумано")
+            // Полный журнал проверки копится отдельно: экранный журнал обрезан (30 КБ), и длинная
+            // глобальная проверка в него не влезала — начало вытеснялось хвостом (полевой журнал
+            // beta11: в экспорт попадала только последняя треть). Транскрипт пишется в файл и
+            // прикладывается к экспорту журнала целиком (раздел «MASQUE-пробник» в файле лога).
+            val transcript = StringBuilder()
             Thread({
                 try {
                     dev.warpscout.core.net.MasqueProbe.run(
                         tunnelUp = tunnel.isUp,
-                        log = { line -> sink().log(line) },
+                        log = { line ->
+                            synchronized(transcript) { transcript.append(line).append('\n') }
+                            sink().log(line)
+                        },
                         onResult = { verdict ->
                             prefs.masqueProbeStatus = verdict
                             runOnUiThread {
@@ -854,6 +862,16 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     sink().log("MASQUE-пробник: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
                 } finally {
+                    val savedChars = runCatching {
+                        val text = synchronized(transcript) { transcript.toString() }
+                        java.io.File(filesDir, "masque-probe.txt").writeText(text)
+                        text.length
+                    }.getOrNull()
+                    sink().log(
+                        "MASQUE-пробник: полный журнал проверки сохранён в masque-probe.txt" +
+                            (if (savedChars != null) " ($savedChars символов)" else " (НЕ удалось сохранить!)") +
+                            " — прикладывается к экспорту журнала целиком"
+                    )
                     masqueProbeRunning.set(false)
                 }
             }, "ws-masque-probe").apply { isDaemon = true; start() }
