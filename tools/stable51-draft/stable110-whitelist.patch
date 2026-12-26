@@ -373,10 +373,10 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..102cf6d
+index 0000000..c211a68
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1719 @@
+@@ -0,0 +1,1729 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -1995,8 +1995,13 @@ index 0000000..102cf6d
 +                        val v = readString() ?: return null
 +                        return v.toIntOrNull()
 +                    }
-+                    if (nameIdx == 0) readString() ?: return null
-+                    readString() ?: return null
++                    if (nameIdx == 0) {
++                        val name = readString() ?: return null
++                        val v = readString() ?: return null
++                        if (name == ":status") return v.toIntOrNull()
++                    } else {
++                        readString() ?: return null
++                    }
 +                }
 +                b0 and 0xE0 == 0x20 -> return null // dynamic table size update — дальше не ищем
 +                else -> {
@@ -2005,8 +2010,13 @@ index 0000000..102cf6d
 +                        val v = readString() ?: return null
 +                        return v.toIntOrNull()
 +                    }
-+                    if (nameIdx == 0) readString() ?: return null
-+                    readString() ?: return null
++                    if (nameIdx == 0) {
++                        val name = readString() ?: return null
++                        val v = readString() ?: return null
++                        if (name == ":status") return v.toIntOrNull()
++                    } else {
++                        readString() ?: return null
++                    }
 +                }
 +            }
 +        }

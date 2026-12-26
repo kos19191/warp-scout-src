@@ -1616,8 +1616,13 @@ object MasqueProbe {
                         val v = readString() ?: return null
                         return v.toIntOrNull()
                     }
-                    if (nameIdx == 0) readString() ?: return null
-                    readString() ?: return null
+                    if (nameIdx == 0) {
+                        val name = readString() ?: return null
+                        val v = readString() ?: return null
+                        if (name == ":status") return v.toIntOrNull()
+                    } else {
+                        readString() ?: return null
+                    }
                 }
                 b0 and 0xE0 == 0x20 -> return null // dynamic table size update — дальше не ищем
                 else -> {
@@ -1626,8 +1631,13 @@ object MasqueProbe {
                         val v = readString() ?: return null
                         return v.toIntOrNull()
                     }
-                    if (nameIdx == 0) readString() ?: return null
-                    readString() ?: return null
+                    if (nameIdx == 0) {
+                        val name = readString() ?: return null
+                        val v = readString() ?: return null
+                        if (name == ":status") return v.toIntOrNull()
+                    } else {
+                        readString() ?: return null
+                    }
                 }
             }
         }
