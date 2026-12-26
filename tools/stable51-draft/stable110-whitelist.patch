@@ -337,7 +337,7 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..47ff7dc
+index 0000000..a297e55
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 @@ -0,0 +1,814 @@
@@ -874,7 +874,7 @@ index 0000000..47ff7dc
 +
 +    // --------------------------------- одноразовое устройство (доп. попытки с сертом)
 +
-+    private class EnrolledDevice(val cert: ClientCert, val deviceId: String, val peerPubKeyB64: String?)
++    internal class EnrolledDevice(val cert: ClientCert, val deviceId: String, val peerPubKeyB64: String?)
 +
 +    /**
 +     * Одноразовое устройство для дополнительной MASQUE-пробы — тот же путь, что у открытого

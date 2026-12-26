@@ -531,7 +531,7 @@ object MasqueProbe {
 
     // --------------------------------- одноразовое устройство (доп. попытки с сертом)
 
-    private class EnrolledDevice(val cert: ClientCert, val deviceId: String, val peerPubKeyB64: String?)
+    internal class EnrolledDevice(val cert: ClientCert, val deviceId: String, val peerPubKeyB64: String?)
 
     /**
      * Одноразовое устройство для дополнительной MASQUE-пробы — тот же путь, что у открытого
