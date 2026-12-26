@@ -1967,7 +1967,7 @@ index 0000000..f6b7696
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..e85e937 100644
+index e2d0ab1..43b2830 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -2208,7 +2208,7 @@ index e2d0ab1..e85e937 100644
 +                probePacket[5] == 8.toByte() && probePacket.size == 36
 +        )
 +        val vnReply = byteArrayOf(0xC0.toByte(), 0, 0, 0, 0, 4, 9, 9, 9, 9, 2, 7, 7,
-+            0, 0, 0, 1, 0, 0, 0x6b, 0x33, 0x43, 0xcf.toByte())
++            0, 0, 0, 1, 0x6b, 0x33, 0x43, 0xcf.toByte())
 +        val vnDesc = MasqueProbe.describeQuicResponse(vnReply)
 +        check(
 +            "masque-probe: разбор VersionNegotiation",

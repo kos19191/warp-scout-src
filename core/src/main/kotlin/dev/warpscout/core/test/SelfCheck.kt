@@ -622,7 +622,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 probePacket[5] == 8.toByte() && probePacket.size == 36
         )
         val vnReply = byteArrayOf(0xC0.toByte(), 0, 0, 0, 0, 4, 9, 9, 9, 9, 2, 7, 7,
-            0, 0, 0, 1, 0, 0, 0x6b, 0x33, 0x43, 0xcf.toByte())
+            0, 0, 0, 1, 0x6b, 0x33, 0x43, 0xcf.toByte())
         val vnDesc = MasqueProbe.describeQuicResponse(vnReply)
         check(
             "masque-probe: разбор VersionNegotiation",
