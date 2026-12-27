@@ -435,12 +435,12 @@ object QuicHandshakeProbe {
         var padding = 0
         while (true) {
             val lengthVal = pnLen + frames.size + padding + 16
-            val total = headBytes.size + varintLen(lengthVal) + pnLen + frames.size + padding + 16
+            val total = headBytes.size + varintLen(lengthVal.toLong()) + pnLen + frames.size + padding + 16
             if (total >= padTo) break
             padding++
         }
         val lengthVal = pnLen + frames.size + padding + 16
-        val aad = headBytes + MasqueProbe.quicVarint(lengthVal) + pnB
+        val aad = headBytes + MasqueProbe.quicVarint(lengthVal.toLong()) + pnB
         val plainPayload = frames + ByteArray(padding)
         val ct = Crypto.aesGcm(keys.key, packetNonce(keys.iv, pn), plainPayload, aad)
         val packet = (aad + ct).copyOf()
@@ -781,7 +781,7 @@ object QuicHandshakeProbe {
      * устройство MASQUE-пробника (для клиентского серта на этапе «сервер
      * попросил серт»); null — останавливаемся до mTLS.
      */
-    fun run(
+    internal fun run(
         ip: String,
         port: Int,
         sni: String,
@@ -999,6 +999,30 @@ object QuicHandshakeProbe {
             }
         }
 
+        fun processHandshakePacket(packet: ByteArray) {
+            val keys = serverHsKeys ?: run {
+                bufferedHandshakePackets += packet
+                return
+            }
+            val opened = openLongPacket(packet, keys, largestHandshakePn)
+            if (opened == null) {
+                if (!undecryptableLogged) {
+                    undecryptableLogged = true
+                    log("← [$tag] Handshake-пакет сервера не расшифровался нашими ключами " +
+                        "(hp/AEAD) — дальше по этой попытке не идём")
+                }
+                return
+            }
+            largestHandshakePn = maxOf(largestHandshakePn, opened.pn)
+            receivedHandshakePns += opened.pn
+            parseFrames(
+                opened.payload,
+                onCrypto = { off, data -> handshakeCrypto.add(off.toInt(), data); tryParseServerFlight() },
+                onAck = { acked -> ackedByServer += acked }
+            )
+            tryParseServerFlight()
+        }
+
         fun tryParseServerHello() {
             if (shInfo != null) return
             val msgs = parseTlsMessages(initialCrypto.contiguous())
@@ -1037,30 +1061,6 @@ object QuicHandshakeProbe {
             val pending = bufferedHandshakePackets.toList()
             bufferedHandshakePackets.clear()
             pending.forEach { processHandshakePacket(it) }
-        }
-
-        fun processHandshakePacket(packet: ByteArray) {
-            val keys = serverHsKeys ?: run {
-                bufferedHandshakePackets += packet
-                return
-            }
-            val opened = openLongPacket(packet, keys, largestHandshakePn)
-            if (opened == null) {
-                if (!undecryptableLogged) {
-                    undecryptableLogged = true
-                    log("← [$tag] Handshake-пакет сервера не расшифровался нашими ключами " +
-                        "(hp/AEAD) — дальше по этой попытке не идём")
-                }
-                return
-            }
-            largestHandshakePn = maxOf(largestHandshakePn, opened.pn)
-            receivedHandshakePns += opened.pn
-            parseFrames(
-                opened.payload,
-                onCrypto = { off, data -> handshakeCrypto.add(off.toInt(), data); tryParseServerFlight() },
-                onAck = { acked -> ackedByServer += acked }
-            )
-            tryParseServerFlight()
         }
 
         fun processInitialPacket(packet: ByteArray) {
