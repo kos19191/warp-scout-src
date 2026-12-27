@@ -267,7 +267,14 @@ object QuicHandshakeProbe {
                         }
                         r += 1
                     }
-                    if (type == 0x03L) i += 3 // ECN counts: ECT0/ECT1/CE
+                    if (type == 0x03L) { // ECN counts — это ТРИ VARINT, а не три байта
+                        val ect0 = readVarint(payload, i) ?: return
+                        i = ect0.second
+                        val ect1 = readVarint(payload, i) ?: return
+                        i = ect1.second
+                        val ce = readVarint(payload, i) ?: return
+                        i = ce.second
+                    }
                     if (i > payload.size) return
                     onAck(acked)
                 }
@@ -855,6 +862,10 @@ object QuicHandshakeProbe {
         var serverFlightParsed = 0
         val ackedByServer = mutableSetOf<Long>()
         var undecryptableLogged = false
+        var initialPktLogCount = 0
+        var handshakePktLogCount = 0
+        var lastAckedInitialMax = -1L
+        var lastContigLogged = -1
 
         fun sendInitialPacket(headerNote: String) {
             val frames = cryptoFrame(chMsg, 0)
@@ -1021,6 +1032,10 @@ object QuicHandshakeProbe {
             }
             largestHandshakePn = maxOf(largestHandshakePn, opened.pn)
             receivedHandshakePns += opened.pn
+            if (handshakePktLogCount < 12) {
+                handshakePktLogCount += 1
+                log("← [$tag] Handshake pn=${opened.pn} расшифрован, payload ${opened.payload.size} байт")
+            }
             parseFrames(
                 opened.payload,
                 onCrypto = { off, data -> handshakeCrypto.add(off.toInt(), data); tryParseServerFlight() },
@@ -1031,7 +1046,12 @@ object QuicHandshakeProbe {
 
         fun tryParseServerHello() {
             if (shInfo != null) return
-            val msgs = parseTlsMessages(initialCrypto.contiguous())
+            val contigNow = initialCrypto.contiguous()
+            if (contigNow.size > lastContigLogged) {
+                lastContigLogged = contigNow.size
+                log("← [$tag] Initial CRYPTO-поток: ${contigNow.size} байт непрерывно")
+            }
+            val msgs = parseTlsMessages(contigNow)
             val sh = msgs.firstOrNull { it[0].toInt() == 2 } ?: return
             val info = parseServerHello(sh) ?: run {
                 log("← [$tag] ServerHello не разобрался (битая длина?) — сырьё в Crypto-потоке есть")
@@ -1084,6 +1104,10 @@ object QuicHandshakeProbe {
             }
             largestInitialPn = maxOf(largestInitialPn, opened.pn)
             receivedInitialPns += opened.pn
+            if (initialPktLogCount < 12) {
+                initialPktLogCount += 1
+                log("← [$tag] Initial pn=${opened.pn} расшифрован, payload ${opened.payload.size} байт")
+            }
             initialDecrypted = true
             if (level == "NO_RESPONSE" || level == "RETRY_ONLY") level = "INITIAL_DECRYPTED"
             parseFrames(
@@ -1093,6 +1117,12 @@ object QuicHandshakeProbe {
                     tryParseServerHello()
                 }
             )
+            // ACK шлём сразу по получении Initial-пакетов, не дожидаясь ServerHello:
+            // иначе сервер может держать полёт и повторные передачи (beta22: SH не добывался).
+            if (largestInitialPn != lastAckedInitialMax) {
+                lastAckedInitialMax = largestInitialPn
+                runCatching { sendInitialAckOnly() }
+            }
         }
 
         fun processDatagram(data: ByteArray) {
@@ -1207,8 +1237,11 @@ object QuicHandshakeProbe {
             if (shInfo == null) {
                 return Outcome(
                     level,
-                    "датаграммы были (Retry=$sawRetry), но ServerHello не добыли — " +
-                        "Initial не расшифровался или поток CRYPTO неполон"
+                    "датаграммы были (Retry=$sawRetry), но ServerHello не добыли; " +
+                        "InitialCRYPTO=${initialCrypto.contiguous().size}Б, " +
+                        "HandshakeCRYPTO=${handshakeCrypto.contiguous().size}Б, " +
+                        "в буфере Handshake-пакетов=${bufferedHandshakePackets.size}, " +
+                        "коротких(1-RTT)=${bufferedShortPackets.size}"
                 )
             }
 

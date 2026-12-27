@@ -764,6 +764,18 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             qhsAckBack == setOf(0L, 1L, 2L, 5L, 9L, 10L),
             qhsAckBack.toString()
         )
+        // ACK с ECN: поля ECN — varint'ы (второй из них двухбайтный), после ACK идёт CRYPTO.
+        val ecnAck = byteArrayOf(0x03) + MasqueProbe.quicVarint(5) + MasqueProbe.quicVarint(0) +
+            MasqueProbe.quicVarint(0) + MasqueProbe.quicVarint(2) +
+            MasqueProbe.quicVarint(7) + MasqueProbe.quicVarint(300) + MasqueProbe.quicVarint(0)
+        val afterEcn = ecnAck + QuicHandshakeProbe.cryptoFrame(byteArrayOf(1, 2, 3), 0)
+        var ecnAckBack: Set<Long> = emptySet()
+        var ecnCrypto = ByteArray(0)
+        QuicHandshakeProbe.parseFrames(afterEcn, onCrypto = { _, d -> ecnCrypto = d }, onAck = { ecnAckBack = it })
+        check(
+            "quic-hs: ACK type 0x03 (ECN-varint'ы) не съедает следующий CRYPTO",
+            ecnAckBack == setOf(3L, 4L, 5L) && ecnCrypto.contentEquals(byteArrayOf(1, 2, 3))
+        )
         fun fakeSh(random: ByteArray): ByteArray {
             val share = java.io.ByteArrayOutputStream()
             fun w16(v: Int) { share.write((v ushr 8) and 0xFF); share.write(v and 0xFF) }
