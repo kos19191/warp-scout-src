@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..a4d145e 100644
+index c3c7e7a..b36cc3f 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..a4d145e 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 301
-+        versionName = "1.11.0-beta21"
++        versionCode = 302
++        versionName = "1.11.0-beta22"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -465,10 +465,10 @@ index 36ab599..6231cb6 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..e46b987
+index 0000000..8bd4a74
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1963 @@
+@@ -0,0 +1,1968 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -1131,7 +1131,11 @@ index 0000000..e46b987
 +        // Минимальный первый шаг QUIC-стека без HTTP/3: настоящий Initial с ClientHello,
 +        // Retry, ServerHello, серверный полёт и клиентский серт устройства — см. QuicHandshakeProbe.
 +        var quicHsBest = "не запускался"
-+        run {
++        // ВНИМАНИЕ: голый run { } здесь НЕЛЬЗЯ — внутри MasqueProbe.run он разрешается
++        // в рекурсивный вызов самого MasqueProbe.run (у того все параметры с дефолтами,
++        // лямбда уходит в onResult) и пробник после этапа D молча стартовал заново
++        // (полевой журнал beta21: «зависло и дальше не идёт» на границе D→E).
++        fun stageE() {
 +            log("")
 +            log("=== ЭТАП E. QUIC HANDSHAKE: Initial с настоящим ClientHello + mTLS (без HTTP/3) ===")
 +            log("Проверяем на чистом Kotlin: пропускает ли сеть QUIC Initial с белым SNI ($FRONT_SNI),")
@@ -1154,6 +1158,7 @@ index 0000000..e46b987
 +            }
 +            if (hsOutcomes.isNotEmpty()) quicHsBest = hsOutcomes.joinToString(" | ")
 +        }
++        stageE()
 +
 +        // Сохранённое устройство, не принятое ни на одном варианте (отозвано/истекло), чистим:
 +        // следующий запуск зарегистрирует заново, вместо вечного переиспользования мёртвого серта.
