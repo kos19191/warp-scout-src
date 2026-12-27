@@ -515,7 +515,7 @@ object QuicHandshakeProbe {
         byteArrayOf(type.toByte()) + len24(body.size) + body
 
     /** QUIC transport parameters для ClientHello (RFC 9000 §18 / RFC 9001 §8.2). */
-    internal fun buildTransportParameters(scid: ByteArray): ByteArray {
+    internal fun buildTransportParameters(scid: ByteArray, origDcid: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
         fun intParam(id: Long, value: Long) {
             val v = MasqueProbe.quicVarint(value)
@@ -523,18 +523,26 @@ object QuicHandshakeProbe {
             out.write(MasqueProbe.quicVarint(v.size.toLong()))
             out.write(v)
         }
-        intParam(0x00, 0x1000000) // initial_max_data
-        intParam(0x01, 0x1000000) // initial_max_stream_data_bidi_local
-        intParam(0x02, 0x1000000) // initial_max_stream_data_bidi_remote
-        intParam(0x03, 0x1000000) // initial_max_stream_data_uni
-        intParam(0x04, 100)       // initial_max_streams_bidi
-        intParam(0x05, 100)       // initial_max_streams_uni
-        out.write(MasqueProbe.quicVarint(0x08)) // disable_active_migration = пусто
+        fun bytesParam(id: Long, value: ByteArray) {
+            out.write(MasqueProbe.quicVarint(id))
+            out.write(MasqueProbe.quicVarint(value.size.toLong()))
+            out.write(value)
+        }
+        // ID — финальный RFC 9000 §18.2 / реестр IANA, НЕ драфт-нумерация. До beta24 здесь стояли
+        // до-RFC коды (0x00=initial_max_data и т.п.): conforming-сервер читал 0x00 как обязательный
+        // original_destination_connection_id, получал мусор, валидация TP падала — сервер ACKал пакет
+        // и молчал без ServerHello (полевой лог beta23: ACK-only Initial ×6 прогонов).
+        bytesParam(0x00, origDcid)  // original_destination_connection_id — DCID первого Initial
+        intParam(0x04, 0x1000000)   // initial_max_data
+        intParam(0x05, 0x1000000)   // initial_max_stream_data_bidi_local
+        intParam(0x06, 0x1000000)   // initial_max_stream_data_bidi_remote
+        intParam(0x07, 0x1000000)   // initial_max_stream_data_uni
+        intParam(0x08, 100)         // initial_max_streams_bidi
+        intParam(0x09, 100)         // initial_max_streams_uni
+        out.write(MasqueProbe.quicVarint(0x0c)) // disable_active_migration = пусто
         out.write(MasqueProbe.quicVarint(0))
-        out.write(MasqueProbe.quicVarint(0x0e)) // initial_source_connection_id
-        out.write(MasqueProbe.quicVarint(scid.size.toLong()))
-        out.write(scid)
-        intParam(0x0f, 4)         // active_connection_id_limit
+        intParam(0x0e, 4)           // active_connection_id_limit
+        bytesParam(0x0f, scid)      // initial_source_connection_id
         return out.toByteArray()
     }
 
@@ -544,7 +552,7 @@ object QuicHandshakeProbe {
      * на неподелённую группу), transport_parameters. [point] — 65-байтная
      * несжатая точка P-256 клиентского ключа.
      */
-    internal fun buildClientHello(sni: String, scid: ByteArray, point: ByteArray): ByteArray {
+    internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray): ByteArray {
         val rnd = SecureRandom()
         fun extension(type: Int, data: ByteArray): ByteArray {
             val out = ByteArrayOutputStream()
@@ -617,7 +625,7 @@ object QuicHandshakeProbe {
             exts.write(extension(16, data.toByteArray()))
         }
         // QUIC transport parameters
-        exts.write(extension(57, buildTransportParameters(scid)))
+        exts.write(extension(57, buildTransportParameters(scid, origDcid)))
 
         val extBytes = exts.toByteArray()
         val body = ByteArrayOutputStream()
@@ -808,7 +816,7 @@ object QuicHandshakeProbe {
         val clientDcid0 = ByteArray(8).also { rnd.nextBytes(it) }
         val scid = ByteArray(8).also { rnd.nextBytes(it) }
         val keyPair = newEcKeyPair()
-        val chMsg = buildClientHello(sni, scid, ecPointBytes(keyPair.public))
+        val chMsg = buildClientHello(sni, scid, clientDcid0, ecPointBytes(keyPair.public))
 
         var level = "NO_RESPONSE"
         var sawRetry = false
@@ -866,6 +874,11 @@ object QuicHandshakeProbe {
         var handshakePktLogCount = 0
         var lastAckedInitialMax = -1L
         var lastContigLogged = -1
+        val ackedByServerInitial = mutableSetOf<Long>()
+        var serverAckLogged = false
+        var ackSendFailLogged = false
+        var firstShortInfo: String? = null
+        var probeCount = 0
 
         fun sendInitialPacket(headerNote: String) {
             val frames = cryptoFrame(chMsg, 0)
@@ -885,7 +898,30 @@ object QuicHandshakeProbe {
                 0, currentDcid, scid, currentToken, nextInitialPn, 4, frames, 1200, clientInitialKeys
             )
             nextInitialPn += 1
+            try {
+                socket.send(DatagramPacket(packet, packet.size))
+            } catch (e: Exception) {
+                if (!ackSendFailLogged) {
+                    ackSendFailLogged = true
+                    log("→ [$tag] ACK Initial не ушёл: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }
+
+        /** PTO-проба: ACK + PING + повторный CRYPTO всего ClientHello с offset 0 (срывает дедлок «сервер ACKнул, но молчит»). */
+        fun sendInitialProbe() {
+            val frames = ByteArrayOutputStream()
+            frames.write(buildAckFrame(receivedInitialPns))
+            frames.write(0x01) // PING
+            frames.write(cryptoFrame(chMsg, 0))
+            val packet = sealLongPacket(
+                0, currentDcid, scid, currentToken, nextInitialPn, 4, frames.toByteArray(), 1200, clientInitialKeys
+            )
+            val pnUsed = nextInitialPn
+            nextInitialPn += 1
             socket.send(DatagramPacket(packet, packet.size))
+            probeCount += 1
+            log("→ [$tag] PTO-проба #$probeCount ушла (ACK+PING+CRYPTO повторно, pn=$pnUsed)")
         }
 
         /**
@@ -1115,6 +1151,13 @@ object QuicHandshakeProbe {
                 onCrypto = { off, data ->
                     initialCrypto.add(off.toInt(), data)
                     tryParseServerHello()
+                },
+                onAck = { acked ->
+                    ackedByServerInitial += acked
+                    if (!serverAckLogged) {
+                        serverAckLogged = true
+                        log("← [$tag] ACK Initial от сервера: pn=$acked (наши принятые от него Initial: $receivedInitialPns)")
+                    }
                 }
             )
             // ACK шлём сразу по получении Initial-пакетов, не дожидаясь ServerHello:
@@ -1131,6 +1174,10 @@ object QuicHandshakeProbe {
                 val b0 = packet[0].toInt() and 0xFF
                 if (b0 and 0x80 == 0) {
                     bufferedShortPackets += packet
+                    if (firstShortInfo == null) {
+                        firstShortInfo = "${packet.size}Б hex=${Crypto.hex(packet.copyOf(minOf(8, packet.size)))}"
+                        log("← [$tag] короткий пакет: $firstShortInfo — до ключей 1-RTT взяться неоткуда (Stateless Reset от сервера?)")
+                    }
                     if (tryShortPacket(packet)) appTrafficOk = true
                     continue
                 }
@@ -1210,8 +1257,25 @@ object QuicHandshakeProbe {
                 pending.forEach { processInitialPacket(it) }
             }
 
-            collectUntil(System.currentTimeMillis() + timeoutMs) {
-                serverFinishedVerified || finishedMismatch || level == "HELLO_RETRY"
+            // Сбор срезами по 1.5 c: сервер ACKнул Initial, но полёт не рождается (beta23) —
+            // повторяем пробу как настоящий клиент по PTO: ACK+PING+повторный CRYPTO.
+            val collectDeadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < collectDeadline && !isCancelled() &&
+                !serverFinishedVerified && !finishedMismatch && level != "HELLO_RETRY" && shInfo == null
+            ) {
+                collectUntil(minOf(collectDeadline, System.currentTimeMillis() + 1500)) {
+                    serverFinishedVerified || finishedMismatch || level == "HELLO_RETRY" || shInfo != null
+                }
+                if (shInfo == null && !serverFinishedVerified && !finishedMismatch &&
+                    level != "HELLO_RETRY" && System.currentTimeMillis() < collectDeadline
+                ) {
+                    try {
+                        sendInitialProbe()
+                    } catch (e: Exception) {
+                        log("→ [$tag] PTO-проба не ушла: ${e.javaClass.simpleName}: ${e.message}")
+                        break
+                    }
+                }
             }
             // Подтверждаем получение Initial ACK-ом — сервер может иначе держать полёт.
             if (shInfo != null && !serverFinishedVerified) {
@@ -1241,7 +1305,9 @@ object QuicHandshakeProbe {
                         "InitialCRYPTO=${initialCrypto.contiguous().size}Б, " +
                         "HandshakeCRYPTO=${handshakeCrypto.contiguous().size}Б, " +
                         "в буфере Handshake-пакетов=${bufferedHandshakePackets.size}, " +
-                        "коротких(1-RTT)=${bufferedShortPackets.size}"
+                        "коротких(1-RTT)=${bufferedShortPackets.size}, " +
+                        "ACK Initial от сервера max=${ackedByServerInitial.maxOrNull() ?: -1}, " +
+                        "PTO-проб=$probeCount, первый короткий=${firstShortInfo ?: "нет"}"
                 )
             }
 

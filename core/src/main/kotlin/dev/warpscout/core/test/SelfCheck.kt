@@ -723,12 +723,37 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val qhsKeys = QuicHandshakeProbe.initialKeys(qhsDcid, true)
         val qhsKp = QuicHandshakeProbe.newEcKeyPair()
         val qhsPoint = QuicHandshakeProbe.ecPointBytes(qhsKp.public)
-        val qhsCh = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsPoint)
+        val qhsCh = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint)
         check(
             "quic-hs: ClientHello настоящий (type=1, SNI, одна точка P-256)",
             qhsCh[0] == 1.toByte() && qhsPoint.size == 65 &&
                 String(qhsCh, Charsets.ISO_8859_1).contains("ivi.ru") &&
                 QuicHandshakeProbe.parseTlsMessages(qhsCh).size == 1
+        )
+        // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
+        // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
+        // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
+        // читал мусор: ACK Initial был, полёта не было (лог beta23, INITIAL_DECRYPTED ×6).
+        val qhsTp = QuicHandshakeProbe.buildTransportParameters(qhsScid, qhsDcid)
+        val tpById = mutableMapOf<Long, ByteArray>()
+        run {
+            var tpOff = 0
+            while (tpOff < qhsTp.size) {
+                val (tpId, afterId) = QuicHandshakeProbe.readVarint(qhsTp, tpOff) ?: break
+                val (tpLen, afterLen) = QuicHandshakeProbe.readVarint(qhsTp, afterId) ?: break
+                if (afterLen + tpLen > qhsTp.size) break
+                tpById[tpId] = qhsTp.copyOfRange(afterLen, afterLen + tpLen.toInt())
+                tpOff = afterLen + tpLen.toInt()
+            }
+        }
+        check(
+            "quic-hs: TP по RFC9000 (0x00=original_dcid, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data)",
+            (tpById[0x00L] ?: ByteArray(0)).contentEquals(qhsDcid) &&
+                (tpById[0x0fL] ?: ByteArray(0)).contentEquals(qhsScid) &&
+                QuicHandshakeProbe.readVarint(tpById[0x0eL] ?: ByteArray(0), 0)?.first == 4L &&
+                QuicHandshakeProbe.readVarint(tpById[0x04L] ?: ByteArray(0), 0)?.first == 0x1000000L &&
+                QuicHandshakeProbe.readVarint(tpById[0x08L] ?: ByteArray(0), 0)?.first == 100L,
+            tpById.keys.toString()
         )
         val qhsPacket = QuicHandshakeProbe.sealLongPacket(
             0, qhsDcid, qhsScid, ByteArray(0), 0, 4,
