@@ -866,7 +866,12 @@ class MainActivity : AppCompatActivity() {
                 } finally {
                     val savedChars = runCatching {
                         val text = synchronized(transcript) { transcript.toString() }
-                        java.io.File(filesDir, "masque-probe.txt").writeText(text)
+                        val f = java.io.File(filesDir, "masque-probe.txt")
+                        if (f.length() > 2_000_000L) f.delete() // старые запуски не копим бесконечно
+                        // Дописываем запуски друг за другом, а НЕ перезаписываем (beta20: tunnel-up
+                        // запуск с регистрацией устройства терялся, когда следом шёл tunnel-down
+                        // на сохранённом): заголовок отделяет запуски, экспорт видит всё целиком.
+                        f.appendText("\n=== MASQUE-ПРОБНИК: запуск ${java.util.Date()} ===\n" + text)
                         text.length
                     }.getOrNull()
                     sink().log(
@@ -915,7 +920,9 @@ class MainActivity : AppCompatActivity() {
                 } finally {
                     val savedChars = runCatching {
                         val text = synchronized(transcript) { transcript.toString() }
-                        java.io.File(filesDir, "perimeter-probe.txt").writeText(text)
+                        val f = java.io.File(filesDir, "perimeter-probe.txt")
+                        if (f.length() > 2_000_000L) f.delete() // старые запуски не копим бесконечно
+                        f.appendText("\n=== ЗОНД ПЕРИМЕТРА: запуск ${java.util.Date()} ===\n" + text)
                         text.length
                     }.getOrNull()
                     sink().log(

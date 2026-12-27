@@ -45,13 +45,19 @@ object PerimeterProbe {
         val foreignUdp: Boolean,
         val dohRu: Boolean,
         val dohForeign: Boolean,
-        val systemDnsForeign: Boolean
+        val systemDnsForeign: Boolean,
+        /** Жив ли заграничный контроль с нейтральным SNI (false при белом живом = SNI-фильтрация). */
+        val foreignNeutralSni: Boolean = true
     )
 
     /** Вердикт одной строкой по флагам: какая картина у сети и что из этого следует. */
     fun classify(f: Flags): String = when {
         f.ruTotal > 0 && f.ruOk == 0 && !f.dohRu ->
             "ПЕРИМЕТР: НЕ ДОСТИЖИМО ДАЖЕ RU — похоже на локальный блэкаут; проверьте саму сеть (Wi-Fi/мобильная связь)"
+        f.foreignTcp && !f.foreignNeutralSni && f.foreignUdp ->
+            "СЦЕНАРИЙ A (БЕЛЫЕ ТОЛЬКО SNI, UDP ЖИВ): заграница по IP достижима, но TLS идёт лишь с белым SNI — стратегия: QUIC/AWG с белым SNI (ivi.ru…) или иной не-TCP/TLS транспорт"
+        f.foreignTcp && !f.foreignNeutralSni && !f.foreignUdp ->
+            "СЦЕНАРИЙ B (БЕЛЫЕ ТОЛЬКО SNI, UDP МЁРТВ): только TCP/443 с белым SNI — стратегия: whitelist-режим (маскировка на 443); WireGuard/QUIC по UDP хода не имеют"
         f.foreignTcp && f.foreignUdp ->
             "ПЕРИМЕТР ОТКРЫТ: заграничные IP живы по TCP и UDP — штатный подбор WARP должен работать"
         f.foreignTcp && !f.foreignUdp ->
@@ -59,7 +65,7 @@ object PerimeterProbe {
         !f.foreignTcp && f.foreignUdp ->
             "TCP ЗА ГРАНИЦУ РЕЖЕТСЯ, UDP/443 ЖИВ: кандидат — QUIC/MASQUE по UDP; TCP-подбор к загранице мёртв"
         else ->
-            "ТОЛЬКО RU: заграничные IP недостижимы ни по TCP, ни по UDP (изоляция по IP); без RU-моста наружу не выйти"
+            "СЦЕНАРИЙ C (ИЗОЛЯЦИЯ RU AS): ТОЛЬКО RU — заграничные IP недостижимы ни по TCP, ни по UDP (изоляция по IP); без импортированного RU-моста наружу не выйти"
     }
 
     private object TrustAll : X509TrustManager {
@@ -177,6 +183,8 @@ object PerimeterProbe {
 
         log("--- Заграничный контроль ($FOREIGN_IP) ---")
         val foreignTcp = tlsProbe(FOREIGN_IP, FOREIGN_SNI, log)
+        log("--- Заграничный контроль с нейтральным SNI (отличить SNI-фильтрацию от изоляции по IP) ---")
+        val foreignNeutral = tlsProbe(FOREIGN_IP, "example.com", log)
         val foreignUdp = quicVnProbe(FOREIGN_IP, log)
 
         log("--- DNS ---")
@@ -194,11 +202,12 @@ object PerimeterProbe {
             foreignUdp = foreignUdp,
             dohRu = dohRu,
             dohForeign = dohForeign,
-            systemDnsForeign = dnsForeignHost
+            systemDnsForeign = dnsForeignHost,
+            foreignNeutralSni = foreignNeutral
         )
         val verdict = classify(flags)
         log("=== ИТОГ ЗОНДА ПЕРИМЕТРА ===")
-        log("• RU-целей живо: $ruOk из ${RU_HOSTS.size}; заграница TCP=${if (foreignTcp) "жив" else "нет"}, UDP/QUIC=${if (foreignUdp) "жив" else "нет"}; DoH RU=${if (dohRu) "жив" else "нет"}, заграница=${if (dohForeign) "жив" else "нет"}")
+        log("• RU-целей живо: $ruOk из ${RU_HOSTS.size}; заграница TCP=${if (foreignTcp) "жив" else "нет"}, UDP/QUIC=${if (foreignUdp) "жив" else "нет"}, нейтральный SNI=${if (foreignNeutral) "жив" else "нет"}; DoH RU=${if (dohRu) "жив" else "нет"}, заграница=${if (dohForeign) "жив" else "нет"}")
         log("ВЕРДИКТ: $verdict")
         if (!foreignTcp && !foreignUdp && ruOk > 0) {
             log("Пояснение: при такой картине наружу ведёт только RU-мост; своего сервера у проекта нет —")

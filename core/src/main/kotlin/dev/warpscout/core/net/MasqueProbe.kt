@@ -656,6 +656,34 @@ object MasqueProbe {
             log("→ QUIC отвечает на: ${quicLive.joinToString("; ")}")
         }
 
+        // ---------------- Этап E: QUIC-хэндшейк (beta21) ----------------
+        // Минимальный первый шаг QUIC-стека без HTTP/3: настоящий Initial с ClientHello,
+        // Retry, ServerHello, серверный полёт и клиентский серт устройства — см. QuicHandshakeProbe.
+        var quicHsBest = "не запускался"
+        run {
+            log("")
+            log("=== ЭТАП E. QUIC HANDSHAKE: Initial с настоящим ClientHello + mTLS (без HTTP/3) ===")
+            log("Проверяем на чистом Kotlin: пропускает ли сеть QUIC Initial с белым SNI ($FRONT_SNI),")
+            log("принимает ли QUIC-шлюз такой ClientHello, доходит ли рукопожатие до серверного полёта")
+            log("и клиентского серта устройства. Это разведка перед решением о QUIC-стеке, не сам стек.")
+            val hsIp = device?.endpointIp?.takeIf { it.isNotBlank() } ?: DEFAULT_IP
+            val hsAttempts = listOf(hsIp to FRONT_SNI, hsIp to ZT_SNI, "162.159.198.1" to FRONT_SNI).distinct()
+            val hsOutcomes = mutableListOf<String>()
+            for ((ip, sni) in hsAttempts) {
+                if (isCancelled()) break
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$ip SNI=$sni → ${outcome.level}"
+                log("→ QUIC-HS итог [$ip SNI=$sni]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
+            if (hsOutcomes.isNotEmpty()) quicHsBest = hsOutcomes.joinToString(" | ")
+        }
+
         // Сохранённое устройство, не принятое ни на одном варианте (отозвано/истекло), чистим:
         // следующий запуск зарегистрирует заново, вместо вечного переиспользования мёртвого серта.
         if (reusedSaved) {
@@ -748,6 +776,9 @@ object MasqueProbe {
             else -> {
                 log("Следующий шаг: по журналу выше видно, на каком этапе умирают попытки (TCP/TLS/ответ) — от этого зависит доработка.")
             }
+        }
+        if (quicHsBest != "не запускался") {
+            log("QUIC-хэндшейк (этап E): $quicHsBest")
         }
         onResult(verdict)
     }

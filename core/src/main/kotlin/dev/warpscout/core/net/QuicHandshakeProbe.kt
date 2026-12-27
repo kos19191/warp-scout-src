@@ -1,0 +1,1283 @@
+package dev.warpscout.core.net
+
+import dev.warpscout.core.crypto.Crypto
+import java.io.ByteArrayOutputStream
+import java.math.BigInteger
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.cert.CertificateFactory
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Минимальный QUIC-хэндшейк (beta21, этап E MASQUE-пробника): настоящий Initial
+ * с настоящим TLS 1.3 ClientHello, ответ на Retry, расшифровка серверных
+ * Initial/Handshake пакетов, разбор ServerHello и серверного полёта
+ * (EncryptedExtensions, CertificateRequest, Certificate, CertificateVerify,
+ * Finished), проверка серверного Finished и — если сервер попросил клиентский
+ * серт и устройство зарегистрировано — отправка клиентских Certificate /
+ * CertificateVerify / Finished. HTTP/3-слоя здесь НЕТ: это только рукопожатие
+ * внутри QUIC Initial/Handshake пакетов.
+ *
+ * Зачем: полевые журналы beta7–beta20 показали, что MASQUE по TCP/H2 сервер
+ * ресетит на CONNECT во всех формах, а по UDP/443 QUIC отвечает (этап D).
+ * Следующий вопрос разведки: пропускает ли сеть QUIC Initial с белым SNI
+ * (SNI в Initial зашифрован, но DPI умеет его вскрывать — ключи выводятся
+ * из открытого DCID), принимает ли QUIC-шлюз такой SNI, и доходит ли дело
+ * до клиентского серта. Ответ на это решает, имеет ли смысл дальнейший
+ * QUIC-стек (gomobile/usque или свой) и на каком SNI его строить.
+ * Уровни исхода — [Outcome.level]: тишина / только Retry / Initial
+ * расшифровался / ServerHello разобран / полёт сервера расшифрован /
+ * сервер попросил серт / клиентские серт+Finished ушли / сервер подтвердил.
+ *
+ * Чистые помощники (varint, ACK, ClientHello, seal/open пакетов, подписант)
+ * помечены internal и покрыты SelfCheck — как и остальной пробник, этот код
+ * сеть для проверок не требует.
+ */
+object QuicHandshakeProbe {
+
+    /** Salt Initial-ключей QUIC v1 (RFC 9001 §5.2) — тот же, что в QuicMask. */
+    private val INITIAL_SALT_V1 = byteArrayOf(
+        0x38, 0x76, 0x2c, 0xf7.toByte(), 0xf5.toByte(), 0x59, 0x34, 0xb3.toByte(), 0x4d, 0x17,
+        0x9a.toByte(), 0xe6.toByte(), 0xa4.toByte(), 0xc8.toByte(), 0x0c, 0xad.toByte(),
+        0xcc.toByte(), 0xbb.toByte(), 0x7f, 0x0a
+    )
+
+    private const val QUIC_VERSION_1 = 1
+    private const val GROUP_SECP256R1 = 0x0017
+
+    /** Исход одной QUIC-HS попытки: достигнутый уровень + факты одной строкой. */
+    internal class Outcome(val level: String, val detail: String) {
+        override fun toString(): String = "$level: $detail"
+    }
+
+    /** Ключи одного пространства пакетов (Initial / Handshake / 1-RTT). */
+    internal class TrafficKeys(val key: ByteArray, val iv: ByteArray, val hp: ByteArray)
+
+    internal fun hkdfExtract(salt: ByteArray, ikm: ByteArray): ByteArray = Crypto.hmacSha256(salt, ikm)
+
+    /** Derive-Secret (TLS 1.3): Expand-Label с контекстом = хэш транскрипта. */
+    internal fun deriveSecret(secret: ByteArray, label: String, transcriptHash: ByteArray): ByteArray =
+        Crypto.tlsDeriveSecret(secret, 32, label, transcriptHash)
+
+    internal fun finishedKey(trafficSecret: ByteArray): ByteArray =
+        Crypto.tlsDeriveSecret(trafficSecret, 32, "finished")
+
+    internal fun trafficKeys(trafficSecret: ByteArray): TrafficKeys = TrafficKeys(
+        Crypto.tlsDeriveSecret(trafficSecret, 16, "quic key"),
+        Crypto.tlsDeriveSecret(trafficSecret, 12, "quic iv"),
+        Crypto.tlsDeriveSecret(trafficSecret, 16, "quic hp")
+    )
+
+    /** Initial-ключи QUIC v1 из DCID пакета (RFC 9001 §5.2). */
+    internal fun initialKeys(dcid: ByteArray, client: Boolean): TrafficKeys {
+        val secret = Crypto.tlsDeriveSecret(
+            hkdfExtract(INITIAL_SALT_V1, dcid), 32, if (client) "client in" else "server in"
+        )
+        return trafficKeys(secret)
+    }
+
+    internal fun sha256Of(parts: List<ByteArray>): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        parts.forEach { md.update(it) }
+        return md.digest()
+    }
+
+    private fun aesGcmDecrypt(key: ByteArray, iv: ByteArray, ct: ByteArray, aad: ByteArray): ByteArray? {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        c.updateAAD(aad)
+        return runCatching { c.doFinal(ct) }.getOrNull()
+    }
+
+    /** nonce пакета: базовый iv, XOR-нутый с номером пакета (12 байт, big-endian справа). */
+    internal fun packetNonce(iv: ByteArray, pn: Long): ByteArray {
+        val out = iv.copyOf()
+        var idx = out.size - 1
+        var p = pn
+        while (idx >= 0 && p != 0L) {
+            out[idx] = (out[idx].toInt() xor (p and 0xFF).toInt()).toByte()
+            p = p ushr 8
+            idx--
+        }
+        return out
+    }
+
+    /** Varint наоборот: значение + позиция после него; null на обрезанном входе. */
+    internal fun readVarint(data: ByteArray, off: Int): Pair<Long, Int>? {
+        if (off < 0 || off >= data.size) return null
+        val len = 1 shl ((data[off].toInt() and 0xFF) ushr 6)
+        if (off + len > data.size) return null
+        var value = (data[off].toInt() and 0x3F).toLong()
+        for (i in 1 until len) {
+            value = (value shl 8) or (data[off + i].toInt() and 0xFF).toLong()
+        }
+        return value to (off + len)
+    }
+
+    internal fun varintLen(value: Long): Int = when {
+        value < 64L -> 1
+        value < 16384L -> 2
+        value < 1073741824L -> 4
+        else -> 8
+    }
+
+    /** Декодирование номера пакета по largest принятого (RFC 9000 §17.1). */
+    internal fun decodePacketNumber(largest: Long, masked: Long, pnLen: Int): Long {
+        val pnBits = pnLen * 8
+        val pnMask = -1L ushr (64 - pnBits)
+        val window = 1L shl (pnBits - 1)
+        val expected = largest + 1
+        var candidate = (expected and pnMask.inv()) or masked
+        if (candidate <= expected - window) {
+            candidate += 1L shl pnBits
+        } else if (candidate > expected + window) {
+            candidate -= 1L shl pnBits
+        }
+        return candidate
+    }
+
+    private fun pnBytes(pn: Long, pnLen: Int): ByteArray =
+        ByteArray(pnLen) { i -> ((pn shr (8 * (pnLen - 1 - i))) and 0xFF).toByte() }
+
+    // ------------------------------------------------------------------- кадры
+
+    /** CRYPTO-кадр: type 0x06 + offset + длина + данные (как у настоящего клиента). */
+    internal fun cryptoFrame(data: ByteArray, offset: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(0x06)
+        out.write(MasqueProbe.quicVarint(offset))
+        out.write(MasqueProbe.quicVarint(data.size.toLong()))
+        out.write(data)
+        return out.toByteArray()
+    }
+
+    /**
+     * ACK-кадр по набору полученных номеров: диапазоны от большего к меньшему
+     * (Largest, delay=0, FirstRange, затем Gap/Range пары). Gap по RFC 9000 §19.3.1.
+     */
+    internal fun buildAckFrame(acked: Collection<Long>): ByteArray {
+        if (acked.isEmpty()) return ByteArray(0)
+        val sorted = acked.sorted()
+        val ranges = mutableListOf<Pair<Long, Long>>()
+        var start = sorted[0]
+        var prev = sorted[0]
+        for (v in sorted.drop(1)) {
+            if (v == prev + 1) {
+                prev = v
+            } else {
+                ranges += start to prev
+                start = v
+                prev = v
+            }
+        }
+        ranges += start to prev
+        val desc = ranges.asReversed()
+        val out = ByteArrayOutputStream()
+        out.write(MasqueProbe.quicVarint(0x02))
+        out.write(MasqueProbe.quicVarint(desc[0].second))
+        out.write(MasqueProbe.quicVarint(0)) // ack_delay
+        out.write(MasqueProbe.quicVarint((desc.size - 1).toLong()))
+        out.write(MasqueProbe.quicVarint(desc[0].second - desc[0].first))
+        for (i in 1 until desc.size) {
+            val gap = desc[i - 1].first - desc[i].second - 2
+            out.write(MasqueProbe.quicVarint(gap))
+            out.write(MasqueProbe.quicVarint(desc[i].second - desc[i].first))
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Разбор кадров payload одного пакета. Неизвестный тип кадра — стоп разбора
+     * этого пакета (пробник не обязан понимать кан-даты/стримы 1-RTT). ACK
+     * разбирается полностью и отдаётся набором подтверждённых номеров.
+     */
+    internal fun parseFrames(
+        payload: ByteArray,
+        onCrypto: (offset: Long, data: ByteArray) -> Unit = { _, _ -> },
+        onAck: (acked: Set<Long>) -> Unit = {},
+        onHandshakeDone: () -> Unit = {}
+    ) {
+        var i = 0
+        while (i < payload.size) {
+            val first = payload[i].toInt() and 0xFF
+            if (first == 0x00) { // PADDING — по одному байту
+                i += 1
+                continue
+            }
+            val (type, afterType) = readVarint(payload, i) ?: return
+            i = afterType
+            when (type) {
+                0x01L -> Unit // PING — без полей
+                0x02L, 0x03L -> { // ACK (0x03 — с полями ECN)
+                    val largest = readVarint(payload, i) ?: return
+                    i = largest.second
+                    val delay = readVarint(payload, i) ?: return
+                    i = delay.second
+                    val countRv = readVarint(payload, i) ?: return
+                    i = countRv.second
+                    val firstRv = readVarint(payload, i) ?: return
+                    i = firstRv.second
+                    if (countRv.first > 1_000_000L) return
+                    val acked = mutableSetOf<Long>()
+                    var rangeEnd = largest.first
+                    var rangeStart = maxOf(0L, rangeEnd - firstRv.first)
+                    var guard = 0L
+                    while (rangeStart <= rangeEnd && guard < 1_000_000L) {
+                        acked += rangeStart
+                        rangeStart += 1
+                        guard += 1
+                    }
+                    var r = 0L
+                    while (r < countRv.first) {
+                        val gapRv = readVarint(payload, i) ?: return
+                        i = gapRv.second
+                        val lenRv = readVarint(payload, i) ?: return
+                        i = lenRv.second
+                        rangeEnd = rangeStart - 2 - gapRv.first
+                        rangeStart = maxOf(0L, rangeEnd - lenRv.first)
+                        guard = 0
+                        while (rangeStart <= rangeEnd && guard < 1_000_000L) {
+                            acked += rangeStart
+                            rangeStart += 1
+                            guard += 1
+                        }
+                        r += 1
+                    }
+                    if (type == 0x03L) i += 3 // ECN counts: ECT0/ECT1/CE
+                    if (i > payload.size) return
+                    onAck(acked)
+                }
+                0x06L -> { // CRYPTO
+                    val offRv = readVarint(payload, i) ?: return
+                    i = offRv.second
+                    val lenRv = readVarint(payload, i) ?: return
+                    i = lenRv.second
+                    val len = lenRv.first
+                    if (len < 0 || i + len > payload.size) return
+                    onCrypto(offRv.first, payload.copyOfRange(i, i + len.toInt()))
+                    i += len.toInt()
+                }
+                0x1eL -> onHandshakeDone() // HANDSHAKE_DONE
+                else -> return // кадр не для этой разведки — пакет дальше не разбираем
+            }
+        }
+    }
+
+    /** Сборка CRYPTO-потока из кадров с офсетами (куски могут идти не по порядку). */
+    internal class CryptoReassembler {
+        private var buf = ByteArray(0)
+        private var filled = BooleanArray(0)
+
+        fun add(offset: Int, data: ByteArray) {
+            if (offset < 0 || data.isEmpty()) return
+            val need = offset + data.size
+            if (need > buf.size) {
+                val nb = ByteArray(maxOf(need, buf.size * 2 + 64))
+                buf.copyInto(nb)
+                val nf = BooleanArray(nb.size)
+                filled.copyInto(nf)
+                buf = nb
+                filled = nf
+            }
+            data.copyInto(buf, offset)
+            for (j in data.indices) filled[offset + j] = true
+        }
+
+        /** Непрерывный префикс потока с нуля (то, что можно отдавать в TLS-парсер). */
+        fun contiguous(): ByteArray {
+            var i = 0
+            while (i < filled.size && filled[i]) i += 1
+            return buf.copyOf(i)
+        }
+    }
+
+    // ------------------------------------------------------------------- пакеты
+
+    internal class LongHeader(
+        val typeBits: Int, // 0=Initial, 1=0-RTT, 2=Handshake, 3=Retry
+        val version: Int,
+        val dcid: ByteArray,
+        val scid: ByteArray,
+        val token: ByteArray?,
+        val pnStart: Int,
+        /** Абсолютный конец пакета в датаграмме (для Initial/Handshake из поля Length). */
+        val packetEnd: Int
+    )
+
+    /** Разбор заголовка long-header пакета, начинающегося в [start]. Null — обрезан/не он. */
+    internal fun parseLongHeader(data: ByteArray, start: Int = 0): LongHeader? {
+        if (start < 0 || start + 6 > data.size) return null
+        val b0 = data[start].toInt() and 0xFF
+        if (b0 and 0x80 == 0) return null
+        val version = u32(data, start + 1)
+        var off = start + 5
+        val dcidLen = data[off].toInt() and 0xFF
+        off += 1
+        if (off + dcidLen > data.size) return null
+        val dcid = data.copyOfRange(off, off + dcidLen)
+        off += dcidLen
+        if (off >= data.size) return null
+        val scidLen = data[off].toInt() and 0xFF
+        off += 1
+        if (off + scidLen > data.size) return null
+        val scid = data.copyOfRange(off, off + scidLen)
+        off += scidLen
+        val typeBits = (b0 shr 4) and 0x3
+        var token: ByteArray? = null
+        if (typeBits == 3) { // Retry: остаток датаграммы — токен + integrity tag (16)
+            val end = data.size - 16
+            if (end < off) return null
+            token = data.copyOfRange(off, end)
+            return LongHeader(typeBits, version, dcid, scid, token, off, data.size)
+        }
+        if (typeBits == 0) { // Initial: token length varint + token
+            val (tokLen, afterLen) = readVarint(data, off) ?: return null
+            off = afterLen
+            if (tokLen < 0 || off + tokLen > data.size) return null
+            token = data.copyOfRange(off, off + tokLen.toInt())
+            off += tokLen.toInt()
+        }
+        val (length, afterLength) = readVarint(data, off) ?: return null
+        val packetEnd = afterLength + length.toInt()
+        return LongHeader(typeBits, version, dcid, scid, token, afterLength, minOf(packetEnd, data.size))
+    }
+
+    /** Retry-ответ: пара (SCID сервера, токен) — его и кладём в следующий Initial. */
+    internal fun parseRetry(packet: ByteArray): Pair<ByteArray, ByteArray>? {
+        val hdr = parseLongHeader(packet) ?: return null
+        if (hdr.typeBits != 3) return null
+        val token = hdr.token ?: return null
+        return hdr.scid to token
+    }
+
+    /** Режем датаграмму на пакеты: Initial/Handshake по полю Length, Retry/VN/1-RTT — остаток. */
+    internal fun splitDatagram(data: ByteArray): List<ByteArray> {
+        val out = mutableListOf<ByteArray>()
+        var off = 0
+        while (off < data.size) {
+            val b0 = data[off].toInt() and 0xFF
+            if (b0 and 0x80 == 0) { // короткий заголовок (1-RTT): длина из заголовка не видна
+                out += data.copyOfRange(off, data.size)
+                break
+            }
+            if (off + 5 > data.size) {
+                out += data.copyOfRange(off, data.size)
+                break
+            }
+            val version = u32(data, off + 1)
+            val typeBits = (b0 shr 4) and 0x3
+            if (version == 0 || typeBits == 3) { // VN / Retry занимают остаток датаграммы
+                out += data.copyOfRange(off, data.size)
+                break
+            }
+            val hdr = parseLongHeader(data, off)
+            if (hdr == null || hdr.packetEnd <= off) {
+                out += data.copyOfRange(off, data.size)
+                break
+            }
+            out += data.copyOfRange(off, hdr.packetEnd)
+            off = hdr.packetEnd
+        }
+        return out
+    }
+
+    /**
+     * Сборка long-header пакета с AEAD и header protection (клиентская сторона).
+     * [typeBits] 0=Initial (с полем токена), 2=Handshake. [padTo] — минимальная
+     * длина датаграммы (Initial клиент обязан паддить до 1200).
+     */
+    internal fun sealLongPacket(
+        typeBits: Int,
+        dcid: ByteArray,
+        scid: ByteArray,
+        token: ByteArray,
+        pn: Long,
+        pnLen: Int,
+        frames: ByteArray,
+        padTo: Int,
+        keys: TrafficKeys
+    ): ByteArray {
+        val head = ByteArrayOutputStream()
+        head.write(0xC0 or (typeBits shl 4) or (pnLen - 1))
+        head.write((QUIC_VERSION_1 ushr 24) and 0xFF)
+        head.write((QUIC_VERSION_1 ushr 16) and 0xFF)
+        head.write((QUIC_VERSION_1 ushr 8) and 0xFF)
+        head.write(QUIC_VERSION_1 and 0xFF)
+        head.write(dcid.size)
+        head.write(dcid)
+        head.write(scid.size)
+        head.write(scid)
+        if (typeBits == 0) {
+            head.write(MasqueProbe.quicVarint(token.size.toLong()))
+            head.write(token)
+        }
+        val headBytes = head.toByteArray()
+        val pnB = pnBytes(pn, pnLen)
+        // Подбор паддинга так, чтобы итог был >= padTo при любой длине поля Length.
+        var padding = 0
+        while (true) {
+            val lengthVal = pnLen + frames.size + padding + 16
+            val total = headBytes.size + varintLen(lengthVal) + pnLen + frames.size + padding + 16
+            if (total >= padTo) break
+            padding++
+        }
+        val lengthVal = pnLen + frames.size + padding + 16
+        val aad = headBytes + MasqueProbe.quicVarint(lengthVal) + pnB
+        val plainPayload = frames + ByteArray(padding)
+        val ct = Crypto.aesGcm(keys.key, packetNonce(keys.iv, pn), plainPayload, aad)
+        val packet = (aad + ct).copyOf()
+        val pnStart = aad.size - pnLen
+        val sampleStart = pnStart + 4
+        require(packet.size >= sampleStart + 16) { "packet too short for hp sample" }
+        val mask = Crypto.aesEcbBlock(keys.hp, packet.copyOfRange(sampleStart, sampleStart + 16))
+        packet[0] = (packet[0].toInt() xor (mask[0].toInt() and 0x0F)).toByte()
+        for (j in 0 until pnLen) {
+            packet[pnStart + j] = (packet[pnStart + j].toInt() xor mask[1 + j].toInt()).toByte()
+        }
+        return packet
+    }
+
+    internal class Opened(val pn: Long, val payload: ByteArray)
+
+    /** Снятие header protection + AEAD-раскрытие long-header пакета. Null — не расшифровался. */
+    internal fun openLongPacket(packet: ByteArray, keys: TrafficKeys, largestSeen: Long): Opened? {
+        val hdr = parseLongHeader(packet) ?: return null
+        val pnStart = hdr.pnStart
+        val sampleStart = pnStart + 4
+        if (packet.size < sampleStart + 16) return null
+        val mask = Crypto.aesEcbBlock(keys.hp, packet.copyOfRange(sampleStart, sampleStart + 16))
+        val firstByte = (packet[0].toInt() xor (mask[0].toInt() and 0x0F)) and 0xFF
+        val pnLen = (firstByte and 0x03) + 1
+        if (pnStart + pnLen > packet.size) return null
+        var masked = 0L
+        for (j in 0 until pnLen) {
+            masked = (masked shl 8) or ((packet[pnStart + j].toInt() xor mask[1 + j].toInt()).toLong() and 0xFF)
+        }
+        val pn = decodePacketNumber(largestSeen, masked, pnLen)
+        val aad = packet.copyOfRange(0, pnStart + pnLen)
+        aad[0] = firstByte.toByte()
+        pnBytes(pn, pnLen).copyInto(aad, pnStart)
+        val ct = packet.copyOfRange(pnStart + pnLen, packet.size)
+        val payload = aesGcmDecrypt(keys.key, packetNonce(keys.iv, pn), ct, aad) ?: return null
+        return Opened(pn, payload)
+    }
+
+    // ------------------------------------------------------------------- TLS 1.3
+
+    private fun u16(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+
+    private fun u32(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 24) or ((b[off + 1].toInt() and 0xFF) shl 16) or
+            ((b[off + 2].toInt() and 0xFF) shl 8) or (b[off + 3].toInt() and 0xFF)
+
+    private fun writeU16(out: ByteArrayOutputStream, v: Int) {
+        out.write((v ushr 8) and 0xFF)
+        out.write(v and 0xFF)
+    }
+
+    private fun len24(v: Int): ByteArray = byteArrayOf(
+        ((v ushr 16) and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte()
+    )
+
+    internal fun tlsMessage(type: Int, body: ByteArray): ByteArray =
+        byteArrayOf(type.toByte()) + len24(body.size) + body
+
+    /** QUIC transport parameters для ClientHello (RFC 9000 §18 / RFC 9001 §8.2). */
+    internal fun buildTransportParameters(scid: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun intParam(id: Long, value: Long) {
+            val v = MasqueProbe.quicVarint(value)
+            out.write(MasqueProbe.quicVarint(id))
+            out.write(MasqueProbe.quicVarint(v.size.toLong()))
+            out.write(v)
+        }
+        intParam(0x00, 0x1000000) // initial_max_data
+        intParam(0x01, 0x1000000) // initial_max_stream_data_bidi_local
+        intParam(0x02, 0x1000000) // initial_max_stream_data_bidi_remote
+        intParam(0x03, 0x1000000) // initial_max_stream_data_uni
+        intParam(0x04, 100)       // initial_max_streams_bidi
+        intParam(0x05, 100)       // initial_max_streams_uni
+        out.write(MasqueProbe.quicVarint(0x08)) // disable_active_migration = пусто
+        out.write(MasqueProbe.quicVarint(0))
+        out.write(MasqueProbe.quicVarint(0x0e)) // initial_source_connection_id
+        out.write(MasqueProbe.quicVarint(scid.size.toLong()))
+        out.write(scid)
+        intParam(0x0f, 4)         // active_connection_id_limit
+        return out.toByteArray()
+    }
+
+    /**
+     * Настоящий TLS 1.3 ClientHello под QUIC: SNI заданный, ALPN h3,
+     * key_share только secp256r1 (сервер не сможет уйти в HelloRetryRequest
+     * на неподелённую группу), transport_parameters. [point] — 65-байтная
+     * несжатая точка P-256 клиентского ключа.
+     */
+    internal fun buildClientHello(sni: String, scid: ByteArray, point: ByteArray): ByteArray {
+        val rnd = SecureRandom()
+        fun extension(type: Int, data: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            writeU16(out, type)
+            writeU16(out, data.size)
+            out.write(data)
+            return out.toByteArray()
+        }
+        val exts = ByteArrayOutputStream()
+        // server_name
+        run {
+            val name = sni.toByteArray(Charsets.US_ASCII)
+            val list = ByteArrayOutputStream()
+            writeU16(list, 0)
+            writeU16(list, name.size)
+            list.write(name)
+            val listBytes = list.toByteArray()
+            val data = ByteArrayOutputStream()
+            writeU16(data, listBytes.size)
+            data.write(listBytes)
+            exts.write(extension(0, data.toByteArray()))
+        }
+        // supported_groups: только secp256r1 (см. выше про HelloRetryRequest)
+        run {
+            val groups = ByteArrayOutputStream()
+            writeU16(groups, GROUP_SECP256R1)
+            val gb = groups.toByteArray()
+            val data = ByteArrayOutputStream()
+            writeU16(data, gb.size)
+            data.write(gb)
+            exts.write(extension(10, data.toByteArray()))
+        }
+        // signature_algorithms
+        run {
+            val algs = intArrayOf(0x0403, 0x0807, 0x0804, 0x0401, 0x0503, 0x0501)
+            val list = ByteArrayOutputStream()
+            algs.forEach { writeU16(list, it) }
+            val lb = list.toByteArray()
+            val data = ByteArrayOutputStream()
+            writeU16(data, lb.size)
+            data.write(lb)
+            exts.write(extension(13, data.toByteArray()))
+        }
+        // supported_versions: только TLS 1.3
+        exts.write(extension(43, byteArrayOf(2, 0x03, 0x04)))
+        // psk_key_exchange_modes: 1 (psk_dhe_ke)
+        exts.write(extension(45, byteArrayOf(1)))
+        // key_share
+        run {
+            val share = ByteArrayOutputStream()
+            writeU16(share, GROUP_SECP256R1)
+            writeU16(share, point.size)
+            share.write(point)
+            val sb = share.toByteArray()
+            val data = ByteArrayOutputStream()
+            writeU16(data, sb.size)
+            data.write(sb)
+            exts.write(extension(51, data.toByteArray()))
+        }
+        // ALPN: h3
+        run {
+            val list = ByteArrayOutputStream()
+            list.write(2)
+            list.write('h'.code)
+            list.write('3'.code)
+            val lb = list.toByteArray()
+            val data = ByteArrayOutputStream()
+            writeU16(data, lb.size)
+            data.write(lb)
+            exts.write(extension(16, data.toByteArray()))
+        }
+        // QUIC transport parameters
+        exts.write(extension(57, buildTransportParameters(scid)))
+
+        val extBytes = exts.toByteArray()
+        val body = ByteArrayOutputStream()
+        body.write(0x03)
+        body.write(0x03) // legacy_version TLS 1.2
+        body.write(ByteArray(32).also { rnd.nextBytes(it) }) // random
+        body.write(32)
+        body.write(ByteArray(32).also { rnd.nextBytes(it) }) // legacy_session_id
+        writeU16(body, 6)
+        writeU16(body, 0x1301)
+        writeU16(body, 0x1302)
+        writeU16(body, 0x1303)
+        body.write(1)
+        body.write(0) // compression_methods: null
+        writeU16(body, extBytes.size)
+        body.write(extBytes)
+        return tlsMessage(1, body.toByteArray())
+    }
+
+    internal class ServerHelloInfo(
+        val cipher: Int,
+        val group: Int,
+        val point: ByteArray,
+        val helloRetry: Boolean
+    )
+
+    /** Разбор ServerHello (сообщение целиком, с 4-байтным заголовком). Null — не SH. */
+    internal fun parseServerHello(msg: ByteArray): ServerHelloInfo? {
+        if (msg.size < 4 || msg[0].toInt() != 2) return null
+        val bodyLen = ((msg[1].toInt() and 0xFF) shl 16) or ((msg[2].toInt() and 0xFF) shl 8) or
+            (msg[3].toInt() and 0xFF)
+        if (4 + bodyLen > msg.size || bodyLen < 2 + 32 + 1 + 2 + 1 + 2) return null
+        var off = 4 + 2 // legacy_version
+        val random = msg.copyOfRange(off, off + 32)
+        off += 32
+        val sidLen = msg[off].toInt() and 0xFF
+        off += 1 + sidLen
+        if (off + 2 + 1 + 2 > msg.size) return null
+        val cipher = u16(msg, off)
+        off += 2 + 1 // compression
+        val extLen = u16(msg, off)
+        off += 2
+        val extEnd = minOf(off + extLen, msg.size)
+        var group = 0
+        var point = ByteArray(0)
+        while (off + 4 <= extEnd) {
+            val etype = u16(msg, off)
+            val elen = u16(msg, off + 2)
+            off += 4
+            if (off + elen > extEnd) break
+            if (etype == 51 && elen >= 4) { // key_share: группа + точка сервера
+                group = u16(msg, off)
+                val plen = u16(msg, off + 2)
+                if (plen == elen - 4) point = msg.copyOfRange(off + 4, off + 4 + plen)
+            }
+            off += elen
+        }
+        val hrrRandom = sha256Of(listOf("HelloRetryRequest".toByteArray(Charsets.US_ASCII)))
+        return ServerHelloInfo(cipher, group, point, random.contentEquals(hrrRandom))
+    }
+
+    /** Режет непрерывный CRYPTO-поток на целые TLS-сообщения (type+len24+body). */
+    internal fun parseTlsMessages(stream: ByteArray): List<ByteArray> {
+        val out = mutableListOf<ByteArray>()
+        var off = 0
+        while (off + 4 <= stream.size) {
+            val len = ((stream[off + 1].toInt() and 0xFF) shl 16) or
+                ((stream[off + 2].toInt() and 0xFF) shl 8) or (stream[off + 3].toInt() and 0xFF)
+            if (len < 0 || off + 4 + len > stream.size) break
+            out += stream.copyOfRange(off, off + 4 + len)
+            off += 4 + len
+        }
+        return out
+    }
+
+    /** Тело Finished-сообщения (verify_data) или null, если это не Finished. */
+    internal fun finishedVerifyData(msg: ByteArray): ByteArray? {
+        if (msg.size < 4 || msg[0].toInt() != 20) return null
+        val len = ((msg[1].toInt() and 0xFF) shl 16) or ((msg[2].toInt() and 0xFF) shl 8) or
+            (msg[3].toInt() and 0xFF)
+        if (4 + len > msg.size) return null
+        return msg.copyOfRange(4, 4 + len)
+    }
+
+    /** Клиентское Certificate (TLS 1.3): пустой контекст, один серт устройства, без расширений. */
+    internal fun buildCertificateMessage(certDer: ByteArray): ByteArray {
+        val entry = ByteArrayOutputStream()
+        entry.write(len24(certDer.size))
+        entry.write(certDer)
+        writeU16(entry, 0) // extensions листа — пусто
+        val entryBytes = entry.toByteArray()
+        val body = ByteArrayOutputStream()
+        body.write(0) // certificate_request_context — пусто
+        body.write(len24(entryBytes.size))
+        body.write(entryBytes)
+        return tlsMessage(11, body.toByteArray())
+    }
+
+    internal fun buildFinishedMessage(trafficSecret: ByteArray, transcriptHash: ByteArray): ByteArray =
+        tlsMessage(20, Crypto.hmacSha256(finishedKey(trafficSecret), transcriptHash))
+
+    // ------------------------------------------------------------------- EC
+
+    internal fun newEcKeyPair(): KeyPair =
+        KeyPairGenerator.getInstance("EC")
+            .apply { initialize(ECGenParameterSpec("prime256v1")) }
+            .generateKeyPair()
+
+    private fun be32(v: BigInteger): ByteArray {
+        val b = v.toByteArray()
+        return when {
+            b.size == 32 -> b
+            b.size == 33 -> b.copyOfRange(1, 33) // ведущий ноль знака
+            b.size < 32 -> ByteArray(32).also { b.copyInto(it, 32 - b.size) }
+            else -> b.copyOfRange(b.size - 32, b.size)
+        }
+    }
+
+    /** Несжатая точка P-256 публичного ключа (0x04 || X || Y). */
+    internal fun ecPointBytes(public: PublicKey): ByteArray {
+        val w = (public as ECPublicKey).w
+        return byteArrayOf(4) + be32(w.affineX) + be32(w.affineY)
+    }
+
+    internal fun ecPublicFromPoint(point: ByteArray): PublicKey? {
+        if (point.size != 65 || point[0] != 4.toByte()) return null
+        return runCatching {
+            val params = java.security.AlgorithmParameters.getInstance("EC")
+            params.init(ECGenParameterSpec("prime256v1"))
+            val spec = params.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
+            val x = BigInteger(1, point.copyOfRange(1, 33))
+            val y = BigInteger(1, point.copyOfRange(33, 65))
+            KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(ECPoint(x, y), spec))
+        }.getOrNull()
+    }
+
+    /** ECDH P-256; секрет паддим слева до 32 байт (ведущие нули). */
+    internal fun ecdhShared(private: PrivateKey, public: PublicKey): ByteArray {
+        val agreement = KeyAgreement.getInstance("ECDH")
+        agreement.init(private)
+        agreement.doPhase(public, true)
+        val secret = agreement.generateSecret()
+        if (secret.size >= 32) return secret.copyOfRange(secret.size - 32, secret.size)
+        return ByteArray(32).also { secret.copyInto(it, 32 - secret.size) }
+    }
+
+    /** ASN.1 DER сигнатуры ECDSA → сырая r||s по 32 байта (формат TLS). */
+    internal fun ecdsaDerToRaw(der: ByteArray): ByteArray {
+        require(der.size >= 8 && der[0] == 0x30.toByte()) { "bad DER signature" }
+        var off = 2
+        if (der[1].toInt() and 0x80 != 0) off += (der[1].toInt() and 0x7F) // длинная форма длины
+        require(der[off] == 0x02.toByte()) { "DER: ожидал INTEGER r" }
+        val rLen = der[off + 1].toInt() and 0xFF
+        val r = der.copyOfRange(off + 2, off + 2 + rLen)
+        off += 2 + rLen
+        require(der[off] == 0x02.toByte()) { "DER: ожидал INTEGER s" }
+        val sLen = der[off + 1].toInt() and 0xFF
+        val s = der.copyOfRange(off + 2, off + 2 + sLen)
+        return be32(BigInteger(1, r)) + be32(BigInteger(1, s))
+    }
+
+    /** Подпись CertificateVerify клиентом (ECDSA-SHA256, сырые r||s). */
+    internal fun signCertificateVerify(key: PrivateKey, signingInput: ByteArray): ByteArray {
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(key)
+        signer.update(signingInput)
+        return ecdsaDerToRaw(signer.sign())
+    }
+
+    // ------------------------------------------------------------------- прогон
+
+    /**
+     * Одна QUIC-HS попытка на [ip]:[port] с SNI [sni]. [device] — одноразовое
+     * устройство MASQUE-пробника (для клиентского серта на этапе «сервер
+     * попросил серт»); null — останавливаемся до mTLS.
+     */
+    fun run(
+        ip: String,
+        port: Int,
+        sni: String,
+        device: MasqueProbe.EnrolledDevice?,
+        log: (String) -> Unit,
+        isCancelled: () -> Boolean = { false },
+        timeoutMs: Int = 9000
+    ): Outcome {
+        val tag = "QUIC-HS $ip SNI=$sni"
+        val rnd = SecureRandom()
+        val clientDcid0 = ByteArray(8).also { rnd.nextBytes(it) }
+        val scid = ByteArray(8).also { rnd.nextBytes(it) }
+        val keyPair = newEcKeyPair()
+        val chMsg = buildClientHello(sni, scid, ecPointBytes(keyPair.public))
+
+        var level = "NO_RESPONSE"
+        var sawRetry = false
+        var retryToken: ByteArray? = null
+        var sawVn = false
+        var sawDatagram = false
+        var initialDecrypted = false
+        var shInfo: ServerHelloInfo? = null
+        var shMsg: ByteArray? = null
+        var eeSeen = false
+        var certRequested = false
+        var certInfo = ""
+        var serverFinishedVerified = false
+        var finishedMismatch = false
+        var handshakeDoneSeen = false
+        var appTrafficOk = false
+
+        val socket = DatagramSocket()
+        try {
+            socket.connect(InetSocketAddress(InetAddress.getByName(ip), port))
+        } catch (e: Exception) {
+            log("→ [$tag] не подняли UDP-сокет: ${e.javaClass.simpleName}: ${e.message}")
+            runCatching { socket.close() }
+            return Outcome("NO_RESPONSE", "сокет не поднялся: ${e.message}")
+        }
+
+        // Состояние соединения (локальные var мутируются обработчиками ниже).
+        var currentDcid: ByteArray = clientDcid0
+        var currentToken = ByteArray(0)
+        var clientInitialKeys = initialKeys(clientDcid0, true)
+        var serverInitialKeys: TrafficKeys? = null
+        var nextInitialPn = 0L
+        var largestInitialPn = -1L
+        var largestHandshakePn = -1L
+        var largestApPn = -1L
+        var serverScidFromPacket: ByteArray? = null
+        val receivedInitialPns = mutableSetOf<Long>()
+        val receivedHandshakePns = mutableSetOf<Long>()
+        val initialCrypto = CryptoReassembler()
+        val handshakeCrypto = CryptoReassembler()
+        val bufferedInitialPackets = mutableListOf<ByteArray>()
+        val bufferedHandshakePackets = mutableListOf<ByteArray>()
+        val bufferedShortPackets = mutableListOf<ByteArray>()
+        var clientHsKeys: TrafficKeys? = null
+        var serverHsKeys: TrafficKeys? = null
+        var hsSecretHolder: ByteArray? = null
+        var serverHsTrafficSecret: ByteArray? = null
+        var clientHsTrafficSecret: ByteArray? = null
+        var apKeysCache: TrafficKeys? = null
+        val serverFlightMsgs = mutableListOf<ByteArray>()
+        var serverFlightParsed = 0
+        val ackedByServer = mutableSetOf<Long>()
+        var undecryptableLogged = false
+
+        fun sendInitialPacket(headerNote: String) {
+            val frames = cryptoFrame(chMsg, 0)
+            val packet = sealLongPacket(
+                0, currentDcid, scid, currentToken, nextInitialPn, 4, frames, 1200, clientInitialKeys
+            )
+            val pnUsed = nextInitialPn
+            nextInitialPn += 1
+            socket.send(DatagramPacket(packet, packet.size))
+            log("→ [$tag] Initial ушёл ($headerNote, ${packet.size} байт, pn=$pnUsed)")
+        }
+
+        fun sendInitialAckOnly() {
+            val frames = buildAckFrame(receivedInitialPns)
+            if (frames.isEmpty()) return
+            val packet = sealLongPacket(
+                0, currentDcid, scid, currentToken, nextInitialPn, 4, frames, 1200, clientInitialKeys
+            )
+            nextInitialPn += 1
+            socket.send(DatagramPacket(packet, packet.size))
+        }
+
+        /**
+         * Попытка расшифровать короткий (1-RTT) пакет application-ключами сервера.
+         * DCID в коротком заголовке — наш SCID (8 байт); pn_len защищён HP, поэтому
+         * перебираем pnStart {1, 1+8}, а AEAD-тег — судья. Успех = ключи приложения
+         * работают (сервер принял наш Finished).
+         */
+        fun tryShortPacket(pkt: ByteArray): Boolean {
+            val hs = hsSecretHolder ?: return false
+            if (apKeysCache == null) {
+                val master = hkdfExtract(hs, ByteArray(32))
+                val sAp = deriveSecret(master, "s ap traffic", sha256Of(listOf()))
+                apKeysCache = trafficKeys(sAp)
+            }
+            val keys = apKeysCache!!
+            for (pnStart in intArrayOf(1, 1 + scid.size)) {
+                if (pkt.size < pnStart + 4 + 16) continue
+                val mask = Crypto.aesEcbBlock(keys.hp, pkt.copyOfRange(pnStart + 4, pnStart + 20))
+                val firstByte = ((pkt[0].toInt() and 0xFF) xor (mask[0].toInt() and 0x0F)) and 0xFF
+                val pnLen = (firstByte and 0x03) + 1
+                if (pnStart + pnLen > pkt.size) continue
+                var masked = 0L
+                for (j in 0 until pnLen) {
+                    masked = (masked shl 8) or
+                        (((pkt[pnStart + j].toInt() and 0xFF) xor (mask[1 + j].toInt() and 0xFF)).toLong())
+                }
+                val pn = decodePacketNumber(largestApPn, masked, pnLen)
+                val aad = pkt.copyOfRange(0, pnStart + pnLen)
+                aad[0] = firstByte.toByte()
+                pnBytes(pn, pnLen).copyInto(aad, pnStart)
+                val ct = pkt.copyOfRange(pnStart + pnLen, pkt.size)
+                val payload = aesGcmDecrypt(keys.key, packetNonce(keys.iv, pn), ct, aad) ?: continue
+                largestApPn = maxOf(largestApPn, pn)
+                parseFrames(
+                    payload,
+                    onAck = { acked -> ackedByServer += acked },
+                    onHandshakeDone = { handshakeDoneSeen = true }
+                )
+                return true
+            }
+            return false
+        }
+
+        fun tryParseServerFlight() {
+            val msgs = parseTlsMessages(handshakeCrypto.contiguous())
+            while (serverFlightParsed < msgs.size) {
+                val msg = msgs[serverFlightParsed]
+                serverFlightMsgs += msg
+                serverFlightParsed += 1
+                when (msg[0].toInt()) {
+                    8 -> {
+                        eeSeen = true
+                        log("← [$tag] EncryptedExtensions (${msg.size - 4} байт тела)")
+                    }
+                    13 -> {
+                        certRequested = true
+                        val algs = runCatching {
+                            var off = 4
+                            val ctxLen = msg[off].toInt() and 0xFF
+                            off += 1 + ctxLen
+                            val listLen = u16(msg, off)
+                            off += 2
+                            val out = mutableListOf<String>()
+                            var p = off
+                            while (p + 2 <= off + listLen && p + 2 <= msg.size) {
+                                out += "0x%04x".format(u16(msg, p))
+                                p += 2
+                            }
+                            out
+                        }.getOrDefault(emptyList())
+                        log("← [$tag] CertificateRequest ЕСТЬ: сиг-алгоритмы сервера: ${algs.joinToString(", ")}")
+                    }
+                    11 -> {
+                        val certLen = runCatching {
+                            var off = 4
+                            val ctxLen = msg[off].toInt() and 0xFF
+                            off += 1 + ctxLen
+                            off += 3 // длина списка сертов (3 байта) — запись одна, ниже её длина
+                            val e0 = msg[off].toInt() and 0xFF
+                            val e1 = msg[off + 1].toInt() and 0xFF
+                            val e2 = msg[off + 2].toInt() and 0xFF
+                            off += 3
+                            val certLenOctets = (e0 shl 16) or (e1 shl 8) or e2
+                            val der = msg.copyOfRange(off, off + certLenOctets)
+                            val cert = CertificateFactory.getInstance("X.509")
+                                .generateCertificate(der.inputStream()) as java.security.cert.X509Certificate
+                            certInfo = "серверный серт ${der.size} байт, subject=${cert.subjectX500Principal.name.take(80)}"
+                            der.size
+                        }.getOrDefault(-1)
+                        log("← [$tag] Certificate сервера (${if (certLen < 0) "размер?" else "$certLen байт"}; $certInfo)")
+                    }
+                    20 -> {
+                        // type=20 — и CertificateVerify, и Finished. Различаем по ТИПИЧНОЙ длине:
+                        // verify_data Finished = 32 байта; CV несёт алгоритм+подпись (длиннее).
+                        val bodyLen = msg.size - 4
+                        if (bodyLen > 34) {
+                            val alg = "0x%04x".format(u16(msg, 4))
+                            val sigLen = runCatching { u16(msg, 6) }.getOrDefault(-1)
+                            log("← [$tag] CertificateVerify (alg=$alg, подпись $sigLen байт)")
+                        } else if (bodyLen == 32) {
+                            val beforeFinished = serverFlightMsgs.dropLast(1)
+                            val th = sha256Of(listOf(chMsg, shMsg!!) + beforeFinished)
+                            val expected = Crypto.hmacSha256(finishedKey(serverHsTrafficSecret!!), th)
+                            val actual = finishedVerifyData(msg)
+                            if (actual != null && expected.contentEquals(actual)) {
+                                serverFinishedVerified = true
+                                level = if (certRequested) "CERT_REQUESTED" else "SERVER_FINISHED_OK"
+                                log("← [$tag] серверный Finished ПРОВЕРЕН (HMAC транскрипта совпал)")
+                            } else {
+                                finishedMismatch = true
+                                log("← [$tag] серверный Finished НЕ совпал с нашим HMAC — " +
+                                    "наша крипта где-то врёт; клиентский серт не шлю")
+                            }
+                        } else {
+                            log("← [$tag] type=20 длиной $bodyLen — ни CV, ни Finished; пропускаю")
+                        }
+                    }
+                    else -> log("← [$tag] серверное сообщение type=${msg[0].toInt()} (${msg.size} байт) — не разбираю")
+                }
+            }
+            if (!serverFinishedVerified && !finishedMismatch && shInfo != null) {
+                level = when {
+                    certRequested -> "CERT_REQUESTED"
+                    eeSeen && level == "SERVER_HELLO" -> "SERVER_FLIGHT"
+                    else -> level
+                }
+            }
+        }
+
+        fun tryParseServerHello() {
+            if (shInfo != null) return
+            val msgs = parseTlsMessages(initialCrypto.contiguous())
+            val sh = msgs.firstOrNull { it[0].toInt() == 2 } ?: return
+            val info = parseServerHello(sh) ?: run {
+                log("← [$tag] ServerHello не разобрался (битая длина?) — сырьё в Crypto-потоке есть")
+                return
+            }
+            shMsg = sh
+            shInfo = info
+            initialDecrypted = true
+            if (info.helloRetry) {
+                level = "HELLO_RETRY"
+                log("← [$tag] сервер ответил HelloRetryRequest (группа 0x${"%04x".format(info.group)}) — " +
+                    "предложенная группа не устроила, второй ClientHello не шлём (диагностика достаточна)")
+                return
+            }
+            level = "SERVER_HELLO"
+            log("← [$tag] ServerHello OK: cipher=0x${"%04x".format(info.cipher)}, " +
+                "группа=0x${"%04x".format(info.group)}, точка сервера ${info.point.size} байт")
+            val serverPub = ecPublicFromPoint(info.point)
+            if (serverPub == null) {
+                log("← [$tag] точку сервера не понял (не P-256?) — handshake-ключи не вывожу")
+                return
+            }
+            val shared = ecdhShared(keyPair.private, serverPub)
+            val earlySecret = hkdfExtract(ByteArray(32), ByteArray(32))
+            val hsSecret = hkdfExtract(earlySecret, shared)
+            hsSecretHolder = hsSecret
+            val th = sha256Of(listOf(chMsg, sh))
+            clientHsTrafficSecret = deriveSecret(hsSecret, "c hs traffic", th)
+            serverHsTrafficSecret = deriveSecret(hsSecret, "s hs traffic", th)
+            clientHsKeys = trafficKeys(clientHsTrafficSecret!!)
+            serverHsKeys = trafficKeys(serverHsTrafficSecret!!)
+            log("→ [$tag] handshake-ключи выведены (ECDH P-256 + TLS 1.3 schedule)")
+            val pending = bufferedHandshakePackets.toList()
+            bufferedHandshakePackets.clear()
+            pending.forEach { processHandshakePacket(it) }
+        }
+
+        fun processHandshakePacket(packet: ByteArray) {
+            val keys = serverHsKeys ?: run {
+                bufferedHandshakePackets += packet
+                return
+            }
+            val opened = openLongPacket(packet, keys, largestHandshakePn)
+            if (opened == null) {
+                if (!undecryptableLogged) {
+                    undecryptableLogged = true
+                    log("← [$tag] Handshake-пакет сервера не расшифровался нашими ключами " +
+                        "(hp/AEAD) — дальше по этой попытке не идём")
+                }
+                return
+            }
+            largestHandshakePn = maxOf(largestHandshakePn, opened.pn)
+            receivedHandshakePns += opened.pn
+            parseFrames(
+                opened.payload,
+                onCrypto = { off, data -> handshakeCrypto.add(off.toInt(), data); tryParseServerFlight() },
+                onAck = { acked -> ackedByServer += acked }
+            )
+            tryParseServerFlight()
+        }
+
+        fun processInitialPacket(packet: ByteArray) {
+            val keys = serverInitialKeys ?: run {
+                bufferedInitialPackets += packet
+                return
+            }
+            val opened = openLongPacket(packet, keys, largestInitialPn)
+            if (opened == null) {
+                if (!undecryptableLogged) {
+                    undecryptableLogged = true
+                    log("← [$tag] Initial-пакет сервера не расшифровался (hp/AEAD ключами от DCID=${Crypto.hex(currentDcid)})")
+                }
+                return
+            }
+            largestInitialPn = maxOf(largestInitialPn, opened.pn)
+            receivedInitialPns += opened.pn
+            initialDecrypted = true
+            if (level == "NO_RESPONSE" || level == "RETRY_ONLY") level = "INITIAL_DECRYPTED"
+            parseFrames(
+                opened.payload,
+                onCrypto = { off, data ->
+                    initialCrypto.add(off.toInt(), data)
+                    tryParseServerHello()
+                }
+            )
+        }
+
+        fun processDatagram(data: ByteArray) {
+            sawDatagram = true
+            for (packet in splitDatagram(data)) {
+                val b0 = packet[0].toInt() and 0xFF
+                if (b0 and 0x80 == 0) {
+                    bufferedShortPackets += packet
+                    if (tryShortPacket(packet)) appTrafficOk = true
+                    continue
+                }
+                val hdr = parseLongHeader(packet) ?: continue
+                if (hdr.version == 0) {
+                    sawVn = true
+                    continue
+                }
+                if (hdr.scid.isNotEmpty() && serverScidFromPacket == null) {
+                    serverScidFromPacket = hdr.scid
+                }
+                when (hdr.typeBits) {
+                    0 -> processInitialPacket(packet)
+                    2 -> processHandshakePacket(packet)
+                    3 -> {
+                        val retry = parseRetry(packet)
+                        if (retry != null && !sawRetry) {
+                            sawRetry = true
+                            retryToken = retry.second
+                            level = "RETRY_ONLY"
+                            log("← [$tag] Retry получен: SCID сервера ${Crypto.hex(retry.first)}, " +
+                                "токен ${retry.second.size} байт — повторю Initial с ним")
+                        }
+                    }
+                    else -> Unit // 0-RTT не ожидаем
+                }
+            }
+        }
+
+        /** Сбор датаграмм до дедлайна; [stopWhen] — ранний выход, когда цель достигнута. */
+        fun collectUntil(deadlineMs: Long, stopWhen: () -> Boolean) {
+            val buf = ByteArray(16384)
+            while (System.currentTimeMillis() < deadlineMs && !isCancelled()) {
+                if (stopWhen()) return
+                socket.soTimeout = 400
+                try {
+                    val dp = DatagramPacket(buf, buf.size)
+                    socket.receive(dp)
+                    processDatagram(dp.data.copyOf(dp.length))
+                } catch (e: SocketTimeoutException) {
+                    // просто следующий круг
+                } catch (e: Exception) {
+                    if (!isCancelled()) {
+                        log("→ [$tag] приём: ${e.javaClass.simpleName}: ${e.message}")
+                    }
+                    return
+                }
+            }
+        }
+
+        try {
+            log("→ [$tag] QUIC-HS старт: ClientHello ${chMsg.size} байт (SNI=$sni, ALPN=h3, secp256r1 key_share)")
+            sendInitialPacket("первый Initial, DCID случайный")
+            collectUntil(System.currentTimeMillis() + 2500) { sawRetry || sawVn || shInfo != null }
+
+            if (sawVn) {
+                return Outcome("VN_ONLY", "сервер ответил только VersionNegotiation на наш Initial — пакеты не приняты")
+            }
+
+            if (sawRetry) {
+                val retryDcid = serverScidFromPacket
+                val token = retryToken
+                if (retryDcid != null && token != null) {
+                    currentDcid = retryDcid
+                    currentToken = token
+                    clientInitialKeys = initialKeys(currentDcid, true)
+                    serverInitialKeys = initialKeys(currentDcid, false)
+                    bufferedInitialPackets.clear() // ключи от старого DCID больше не годятся
+                    sendInitialPacket("второй Initial после Retry, DCID=SCID сервера")
+                } else {
+                    log("→ [$tag] Retry распознан, но SCID/токен не извлеклись — второй Initial не шлю")
+                }
+            } else if (serverInitialKeys == null) {
+                serverInitialKeys = initialKeys(clientDcid0, false)
+                val pending = bufferedInitialPackets.toList()
+                bufferedInitialPackets.clear()
+                pending.forEach { processInitialPacket(it) }
+            }
+
+            collectUntil(System.currentTimeMillis() + timeoutMs) {
+                serverFinishedVerified || finishedMismatch || level == "HELLO_RETRY"
+            }
+            // Подтверждаем получение Initial ACK-ом — сервер может иначе держать полёт.
+            if (shInfo != null && !serverFinishedVerified) {
+                runCatching { sendInitialAckOnly() }
+                collectUntil(System.currentTimeMillis() + 3000) { serverFinishedVerified || finishedMismatch }
+            }
+
+            if (level == "HELLO_RETRY") {
+                return Outcome(level, "сервер ответил HelloRetryRequest — группу/параметры ClientHello надо менять")
+            }
+            if (finishedMismatch) {
+                return Outcome(
+                    "FINISHED_MISMATCH",
+                    "ServerHello/полёт получены ($certInfo), но проверка серверного Finished не сошлась — mTLS не проверялся"
+                )
+            }
+            if (!sawDatagram) {
+                return Outcome(level, "тишина: ни Retry, ни Initial за ${timeoutMs} мс — UDP/443 не проходит или пакет отброшен молча")
+            }
+            if (sawRetry && shInfo == null && !initialDecrypted) {
+                return Outcome(level, "был только Retry; после второго Initial сервер молчит или Initial не расшифровался")
+            }
+            if (shInfo == null) {
+                return Outcome(
+                    level,
+                    "датаграммы были (Retry=$sawRetry), но ServerHello не добыли — " +
+                        "Initial не расшифровался или поток CRYPTO неполон"
+                )
+            }
+
+            // mTLS: только если сервер попросил серт, Finished верен и устройство есть.
+            if (serverFinishedVerified && device != null) {
+                if (!certRequested) {
+                    log("← [$tag] сервер Finished прислал без CertificateRequest — клиентский серт ему здесь не нужен")
+                    return Outcome(level, "handshake дошёл до серверного Finished без запроса серта; $certInfo")
+                }
+                val certDer = device.cert.chain.firstOrNull()?.encoded
+                if (certDer == null) {
+                    return Outcome(level, "сервер просит серт, но устройство без цепочки — mTLS не проверялся; $certInfo")
+                }
+                val certMsg = buildCertificateMessage(certDer)
+                val thClean = sha256Of(listOf(chMsg, shMsg!!) + serverFlightMsgs)
+                val cvContext = "TLS 1.3, client CertificateVerify".toByteArray(Charsets.US_ASCII)
+                val signingInput = ByteArray(64) { 0x20 } + cvContext + byteArrayOf(0) + thClean
+                val cvSig = signCertificateVerify(device.cert.key, signingInput)
+                val cvBody = ByteArrayOutputStream()
+                cvBody.write((0x0403 ushr 8) and 0xFF)
+                cvBody.write(0x0403 and 0xFF)
+                cvBody.write((cvSig.size ushr 8) and 0xFF)
+                cvBody.write(cvSig.size and 0xFF)
+                cvBody.write(cvSig)
+                val cvMsg = tlsMessage(20, cvBody.toByteArray())
+                val thClient = sha256Of(listOf(chMsg, shMsg!!) + serverFlightMsgs + listOf(certMsg, cvMsg))
+                val finMsg = buildFinishedMessage(clientHsTrafficSecret!!, thClient)
+                val payload = ByteArrayOutputStream()
+                payload.write(buildAckFrame(receivedInitialPns))
+                payload.write(buildAckFrame(receivedHandshakePns))
+                payload.write(cryptoFrame(certMsg, chMsg.size.toLong()))
+                payload.write(cryptoFrame(cvMsg, (chMsg.size + certMsg.size).toLong()))
+                payload.write(cryptoFrame(finMsg, (chMsg.size + certMsg.size + cvMsg.size).toLong()))
+                val dcidHs = serverScidFromPacket ?: currentDcid
+                val packet = sealLongPacket(
+                    2, dcidHs, scid, ByteArray(0), 0, 4, payload.toByteArray(), 0, clientHsKeys!!
+                )
+                socket.send(DatagramPacket(packet, packet.size))
+                level = "MTLS_SENT"
+                log("→ [$tag] клиентские серт+CV+Finished ушли Handshake-пакетом (${packet.size} байт): " +
+                    "сертификат устройства ${certDer.size} байт, подпись ${cvSig.size} байт — жду подтверждения сервера")
+                collectUntil(System.currentTimeMillis() + 4000) {
+                    (0L in ackedByServer) || handshakeDoneSeen || appTrafficOk
+                }
+                if (handshakeDoneSeen || appTrafficOk) {
+                    level = "APP_KEYS_OK"
+                    log("← [$tag] сервер прислал расшифровываемый 1-RTT (HANDSHAKE_DONE=${handshakeDoneSeen}) — " +
+                        "handshake принят целиком, ключи приложения работают")
+                } else if (0L in ackedByServer) {
+                    level = "MTLS_ACKED"
+                    log("← [$tag] сервер подтвердил ACK-ом наш Handshake-пакет (pn=0): клиентский серт принят")
+                }
+                return Outcome(level, "SNI=$sni; $certInfo; итог mTLS-пробы: $level")
+            }
+
+            if (serverFinishedVerified) {
+                return Outcome(
+                    level,
+                    "handshake верен до серверного Finished" +
+                        (if (certRequested) " (сервер просил серт)" else "") +
+                        "; устройства для mTLS нет — $certInfo"
+                )
+            }
+
+            return Outcome(
+                level,
+                "ServerHello${if (eeSeen) " + EncryptedExtensions" else ""} получены" +
+                    (if (certRequested) ", сервер просил серт" else "") +
+                    ", но серверный Finished не собран/не проверен за отведённое время; $certInfo"
+            )
+        } catch (e: Exception) {
+            log("→ [$tag] ошибка прогона: ${e.javaClass.simpleName}: ${e.message}")
+            return Outcome(level, "обрыв прогона: ${e.javaClass.simpleName}: ${e.message}")
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+}
