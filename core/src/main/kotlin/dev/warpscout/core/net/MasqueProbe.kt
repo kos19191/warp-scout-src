@@ -660,7 +660,11 @@ object MasqueProbe {
         // Минимальный первый шаг QUIC-стека без HTTP/3: настоящий Initial с ClientHello,
         // Retry, ServerHello, серверный полёт и клиентский серт устройства — см. QuicHandshakeProbe.
         var quicHsBest = "не запускался"
-        run {
+        // ВНИМАНИЕ: голый run { } здесь НЕЛЬЗЯ — внутри MasqueProbe.run он разрешается
+        // в рекурсивный вызов самого MasqueProbe.run (у того все параметры с дефолтами,
+        // лямбда уходит в onResult) и пробник после этапа D молча стартовал заново
+        // (полевой журнал beta21: «зависло и дальше не идёт» на границе D→E).
+        fun stageE() {
             log("")
             log("=== ЭТАП E. QUIC HANDSHAKE: Initial с настоящим ClientHello + mTLS (без HTTP/3) ===")
             log("Проверяем на чистом Kotlin: пропускает ли сеть QUIC Initial с белым SNI ($FRONT_SNI),")
@@ -683,6 +687,7 @@ object MasqueProbe {
             }
             if (hsOutcomes.isNotEmpty()) quicHsBest = hsOutcomes.joinToString(" | ")
         }
+        stageE()
 
         // Сохранённое устройство, не принятое ни на одном варианте (отозвано/истекло), чистим:
         // следующий запуск зарегистрирует заново, вместо вечного переиспользования мёртвого серта.
