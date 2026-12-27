@@ -225,6 +225,9 @@ object MasqueProbe {
     /** Родной SNI настоящего MASQUE-подключения (официальный клиент и usque). */
     const val CONSUMER_SNI = "consumer-masque.cloudflareclient.com"
 
+    /** Zero Trust SNI: с ним спека Nova-Android фиксировала редкое успешное открытие CONNECT-IP. */
+    const val ZT_SNI = "zt-masque.cloudflareclient.com"
+
     /** :authority настоящего MASQUE-запроса (ConnectURI официального клиента). */
     const val CONNECT_AUTHORITY = "cloudflareaccess.com:443"
 
@@ -434,8 +437,10 @@ object MasqueProbe {
             log("если вариант дойдёт до 2xx — сразу углубление с него капсулами. Одиночный TLS-провал —")
             log("повтор варианта после короткой паузы; SNI пропускается только после трёх провалов подряд.")
 
+            val enrolledIp = device.endpointIp ?: DEFAULT_IP
+
             fun variantsFor(sni: String): List<Pair<String, Target>> {
-                val base = Target(DEFAULT_IP, DEFAULT_PORT, sni, "h2", authority = CONNECT_AUTHORITY,
+                val base = Target(enrolledIp, DEFAULT_PORT, sni, "h2", authority = CONNECT_AUTHORITY,
                     protocol = "connect-ip", extraHeaders = masqueHeaders, connectProtocolSetting = true,
                     goPrelude = true)
                 // Точная семантика прежней рабочей реализации (см. buildLegacyMasqueHeaders):
@@ -563,7 +568,8 @@ object MasqueProbe {
                 }
             }
 
-            val sniOrder = listOf(FRONT_SNI, CONSUMER_SNI, CONTROL_SNI)
+            log("→ IP enrolled-матрицы: $enrolledIp (эндпоинт устройства из enroll; хардкод по умолчанию — $DEFAULT_IP)")
+            val sniOrder = listOf(FRONT_SNI, CONSUMER_SNI, ZT_SNI, CONTROL_SNI)
             for ((sniIndex, sni) in sniOrder.withIndex()) {
                 var consecutiveDead = 0
                 for ((name, target) in variantsFor(sni)) {
@@ -594,13 +600,13 @@ object MasqueProbe {
                 log("=== ЭТАП C3. HTTP/1.1 CONNECT С СЕРТОМ (authority) ===")
                 val h1Variants = listOf(
                     "authority = IP эндпоинта" to
-                        Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "http/1.1",
-                            authority = "$DEFAULT_IP:$DEFAULT_PORT"),
+                        Target(enrolledIp, DEFAULT_PORT, FRONT_SNI, "http/1.1",
+                            authority = "$enrolledIp:$DEFAULT_PORT"),
                     "authority = engage.cloudflareclient.com" to
-                        Target(DEFAULT_IP, DEFAULT_PORT, FRONT_SNI, "http/1.1",
+                        Target(enrolledIp, DEFAULT_PORT, FRONT_SNI, "http/1.1",
                             authority = "$CONTROL_SNI:$DEFAULT_PORT"),
                     "SNI engage, authority по SNI" to
-                        Target(DEFAULT_IP, DEFAULT_PORT, CONTROL_SNI, "http/1.1")
+                        Target(enrolledIp, DEFAULT_PORT, CONTROL_SNI, "http/1.1")
                 )
                 for ((name, target) in h1Variants) {
                     if (isCancelled()) break
@@ -1186,13 +1192,20 @@ object MasqueProbe {
 
     // --------------------------------- одноразовое устройство (доп. попытки с сертом)
 
-    internal class EnrolledDevice(val cert: ClientCert, val deviceId: String, val peerPubKeyB64: String?)
+    internal class EnrolledDevice(
+        val cert: ClientCert,
+        val deviceId: String,
+        val peerPubKeyB64: String?,
+        /** IP эндпоинта этого устройства из enroll-ответа (config.peers[0].endpoint) — свой адрес. */
+        val endpointIp: String? = null
+    )
 
-    /** Сохраняемое устройство одной строкой на поле: id / серт DER / ключ PKCS8 (Base64). */
+    /** Сохраняемое устройство строками: id / серт DER / ключ PKCS8 (Base64) / IP эндпоинта (опц.). */
     internal fun serializeDevice(device: EnrolledDevice): String = listOf(
         device.deviceId,
         Crypto.base64(device.cert.chain.first().encoded),
-        Crypto.base64(device.cert.key.encoded)
+        Crypto.base64(device.cert.key.encoded),
+        device.endpointIp ?: ""
     ).joinToString("\n")
 
     /** Обратная сборка устройства из [serializeDevice]; любая битость — null (зарегистрируем заново). */
@@ -1210,13 +1223,18 @@ object MasqueProbe {
             java.security.KeyFactory.getInstance("EC")
                 .generatePrivate(java.security.spec.PKCS8EncodedKeySpec(keyBytes))
         }.getOrNull() ?: return null
-        return EnrolledDevice(ClientCert(arrayOf(cert), key), parts[0], null)
+        val endpointIp = parts.getOrNull(3)?.takeIf {
+            Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(it)
+        }
+        return EnrolledDevice(ClientCert(arrayOf(cert), key), parts[0], null, endpointIp)
     }
 
     /**
      * Одноразовое устройство для дополнительной MASQUE-пробы — тот же путь, что у открытого
      * клиента usque: POST /reg создаёт анонимный аккаунт Cloudflare, PATCH /reg/{id} с Bearer
-     * прописывает в него EC-ключ этой проверки (key_type secp256r1, tunnel_type masque).
+     * прописывает в него EC-ключ этой проверки (key_type secp256r1, tunnel_type masque) и сразу
+     * включает обслуживание устройства (warp_enabled=true — без него зарегистрированный ключ
+     * сервер не обслуживает: замер Nova-Android, beta19).
      * Полевые журналы beta3–beta5: без серта эндпоинт закрывает соединение alert
      * `certificate_required`, а с незарегистрированным самоподписанным — `certificate_unknown`:
      * сервер сверяет публичный ключ клиентского серта с зарегистрированными устройствами
@@ -1306,19 +1324,37 @@ object MasqueProbe {
             ?: throw IllegalStateException("в ответе /reg нет id: ${body1.take(220)}")
         val token = jsonStringField(body1, "token")
             ?: throw IllegalStateException("в ответе /reg нет token: ${body1.take(220)}")
-        log("→ Одноразовый аккаунт создан (id=$deviceId); прописываю EC-ключ пробы...")
+        log("→ Одноразовый аккаунт создан (id=$deviceId, type=${jsonStringField(body1, "type") ?: "?"}, " +
+            "warp_enabled=${jsonBoolField(body1, "warp_enabled")}); прописываю EC-ключ пробы...")
+        // warp_enabled=true СРАЗУ в enroll: спека Nova-Android (замер 2026-08) показала, что без
+        // этого поля enroll возвращает warp_enabled=false — устройство зарегистрировано, но НЕ
+        // обслуживается (CONNECT-IP: молчание/RST/access_denied при живом TLS). Поле "warp":true
+        // сервер молча игнорирует — работает именно warp_enabled.
         val enrollBody = "{\"key\":\"" + Crypto.base64(kp.public.encoded) + "\"," +
-            "\"key_type\":\"secp256r1\",\"tunnel_type\":\"masque\"}"
+            "\"key_type\":\"secp256r1\",\"tunnel_type\":\"masque\",\"warp_enabled\":true}"
         val (code2, body2) = apiCall("PATCH", "/reg/$deviceId", enrollBody, bearer = token)
         if (code2 != 200) throw IllegalStateException("PATCH /reg/$deviceId ответил HTTP $code2: ${body2.take(220)}")
         val peerPubKeyB64 = jsonStringField(body2, "public_key")
-        log("→ Ключ устройства прописан; ключ эндпоинта из ответа enroll: ${peerPubKeyB64 ?: "(нет в ответе)"}")
+        val warpAfterEnroll = jsonBoolField(body2, "warp_enabled")
+        log("→ Ключ устройства прописан; warp_enabled после enroll=$warpAfterEnroll, " +
+            "enabled=${jsonBoolField(body2, "enabled")}, ключ эндпоинта: ${peerPubKeyB64 ?: "(нет в ответе)"}")
+        if (warpAfterEnroll != true) {
+            log("→ warp_enabled не включён enroll'ом — отправляю отдельный PATCH {\"warp_enabled\":true}...")
+            val (code3, body3) = apiCall("PATCH", "/reg/$deviceId", "{\"warp_enabled\":true}", bearer = token)
+            log("→ Ответ на включение WARP: HTTP $code3, warp_enabled=${jsonBoolField(body3, "warp_enabled")}" +
+                if (code3 == 200) "" else ": ${body3.take(160)}")
+        }
+        // Свой IP эндпоинта устройства (config.peers[0].endpoint.v4 вида "162.159.198.2:0"):
+        // чужие/сканированные адреса этому аккаунту не выдавались и отвечают access_denied (Nova).
+        val endpointIp = Regex("\"v4\"\s*:\s*\"(\\d{1,3}(?:\\.\\d{1,3}){3}):\\d+\"")
+            .find(body2)?.groupValues?.get(1)
+        log("→ Эндпоинт устройства из enroll: ${endpointIp ?: "(не распарсился, будет $DEFAULT_IP)"}")
         val cert = ClientCert(
             arrayOf(selfSignedEcCertificate(kp,
                 notAfterMs = System.currentTimeMillis() + 365L * 24 * 3600 * 1000)),
             kp.private
         )
-        return EnrolledDevice(cert, deviceId, peerPubKeyB64)
+        return EnrolledDevice(cert, deviceId, peerPubKeyB64, endpointIp)
     }
 
     /** HTTP к API регистрации: те же заголовки, что у официального Android-клиента. */
@@ -1432,6 +1468,11 @@ object MasqueProbe {
     /** Грубое извлечение строкового поля из JSON ответа API — для разведки достаточно. */
     private fun jsonStringField(body: String, field: String): String? =
         Regex("\"" + Regex.escape(field) + "\"\\s*:\\s*\"([^\"]*)\"").find(body)?.groupValues?.get(1)
+
+    /** Булево поле JSON простым поиском (для warp_enabled/enabled в ответах регистрации). */
+    internal fun jsonBoolField(body: String, field: String): Boolean? =
+        Regex("\"" + Regex.escape(field) + "\"\\s*:\\s*(true|false)").find(body)
+            ?.groupValues?.get(1)?.let { it == "true" }
 
     /**
      * Клиентский серт пробы: самоподписанный EC по шаблону настоящего клиента (usque

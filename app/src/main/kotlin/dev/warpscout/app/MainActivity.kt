@@ -859,7 +859,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         ,
-                        savedDeviceFile = java.io.File(filesDir, "masque-device.txt")
+                        savedDeviceFile = java.io.File(filesDir, "masque-device2.txt") // v2: устройства от beta16/17 без warp_enabled не обслуживаются
                     )
                 } catch (e: Exception) {
                     sink().log("MASQUE-пробник: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")

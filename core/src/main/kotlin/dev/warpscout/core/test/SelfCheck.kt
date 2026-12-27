@@ -568,14 +568,21 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             probeCert.notAfter.after(java.util.Date())
         )
         val savedDevice = MasqueProbe.EnrolledDevice(
-            MasqueProbe.ClientCert(arrayOf(probeCert), ecKp.private), "device-42", null
+            MasqueProbe.ClientCert(arrayOf(probeCert), ecKp.private), "device-42", null, "162.159.198.2"
         )
         val restoredDevice = MasqueProbe.deserializeDevice(MasqueProbe.serializeDevice(savedDevice))
         check(
             "masque-probe: сохранённое устройство — round-trip (id/сертификат/ключ)",
             restoredDevice?.deviceId == "device-42" &&
                 restoredDevice.cert.chain.first().publicKey.encoded.contentEquals(ecKp.public.encoded) &&
-                restoredDevice.cert.key.encoded.contentEquals(ecKp.private.encoded)
+                restoredDevice.cert.key.encoded.contentEquals(ecKp.private.encoded) &&
+                restoredDevice.endpointIp == "162.159.198.2"
+        )
+        check(
+            "masque-probe: jsonBoolField читает warp_enabled",
+            MasqueProbe.jsonBoolField("{\"warp_enabled\":true}", "warp_enabled") == true &&
+                MasqueProbe.jsonBoolField("{\"warp_enabled\": false}", "warp_enabled") == false &&
+                MasqueProbe.jsonBoolField("{}", "warp_enabled") == null
         )
         check(
             "masque-probe: битое сохранённое устройство — null, не падение",
