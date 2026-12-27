@@ -1346,7 +1346,7 @@ object MasqueProbe {
         }
         // Свой IP эндпоинта устройства (config.peers[0].endpoint.v4 вида "162.159.198.2:0"):
         // чужие/сканированные адреса этому аккаунту не выдавались и отвечают access_denied (Nova).
-        val endpointIp = Regex("\"v4\"\s*:\s*\"(\\d{1,3}(?:\\.\\d{1,3}){3}):\\d+\"")
+        val endpointIp = Regex("""v4"\s*:\s*"(\d{1,3}(?:\.\d{1,3}){3}):\d+""").find(body2)?.groupValues?.get(1)
             .find(body2)?.groupValues?.get(1)
         log("→ Эндпоинт устройства из enroll: ${endpointIp ?: "(не распарсился, будет $DEFAULT_IP)"}")
         val cert = ClientCert(
