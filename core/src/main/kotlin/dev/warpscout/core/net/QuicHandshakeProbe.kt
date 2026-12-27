@@ -237,12 +237,16 @@ object QuicHandshakeProbe {
                     i = firstRv.second
                     if (countRv.first > 1_000_000L) return
                     val acked = mutableSetOf<Long>()
+                    // Каждый диапазон: [start..end]; следующий end = prevStart - 2 - gap
+                    // (prevStart — СТАРТ предыдущего, более старшего диапазона).
                     var rangeEnd = largest.first
                     var rangeStart = maxOf(0L, rangeEnd - firstRv.first)
+                    var prevStart = rangeStart
                     var guard = 0L
-                    while (rangeStart <= rangeEnd && guard < 1_000_000L) {
-                        acked += rangeStart
-                        rangeStart += 1
+                    var cur = rangeStart
+                    while (cur <= rangeEnd && guard < 1_000_000L) {
+                        acked += cur
+                        cur += 1
                         guard += 1
                     }
                     var r = 0L
@@ -251,12 +255,14 @@ object QuicHandshakeProbe {
                         i = gapRv.second
                         val lenRv = readVarint(payload, i) ?: return
                         i = lenRv.second
-                        rangeEnd = rangeStart - 2 - gapRv.first
+                        rangeEnd = prevStart - 2 - gapRv.first
                         rangeStart = maxOf(0L, rangeEnd - lenRv.first)
+                        prevStart = rangeStart
                         guard = 0
-                        while (rangeStart <= rangeEnd && guard < 1_000_000L) {
-                            acked += rangeStart
-                            rangeStart += 1
+                        cur = rangeStart
+                        while (cur <= rangeEnd && guard < 1_000_000L) {
+                            acked += cur
+                            cur += 1
                             guard += 1
                         }
                         r += 1
