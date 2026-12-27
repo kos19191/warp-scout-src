@@ -710,7 +710,7 @@ object QuicHandshakeProbe {
 
     internal fun newEcKeyPair(): KeyPair =
         KeyPairGenerator.getInstance("EC")
-            .apply { initialize(ECGenParameterSpec("prime256v1")) }
+            .apply { initialize(ECGenParameterSpec("secp256r1")) }
             .generateKeyPair()
 
     private fun be32(v: BigInteger): ByteArray {
@@ -733,7 +733,7 @@ object QuicHandshakeProbe {
         if (point.size != 65 || point[0] != 4.toByte()) return null
         return runCatching {
             val params = java.security.AlgorithmParameters.getInstance("EC")
-            params.init(ECGenParameterSpec("prime256v1"))
+            params.init(ECGenParameterSpec("secp256r1"))
             val spec = params.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
             val x = BigInteger(1, point.copyOfRange(1, 33))
             val y = BigInteger(1, point.copyOfRange(33, 65))
