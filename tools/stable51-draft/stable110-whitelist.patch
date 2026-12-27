@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..707b940 100644
+index c3c7e7a..fa62852 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..707b940 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 303
-+        versionName = "1.11.0-beta23"
++        versionCode = 304
++        versionName = "1.11.0-beta24"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -2663,10 +2663,10 @@ index 0000000..1a086e3
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..dc19ba5
+index 0000000..ca3ea0a
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,1322 @@
+@@ -0,0 +1,1388 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -3184,7 +3184,7 @@ index 0000000..dc19ba5
 +        byteArrayOf(type.toByte()) + len24(body.size) + body
 +
 +    /** QUIC transport parameters для ClientHello (RFC 9000 §18 / RFC 9001 §8.2). */
-+    internal fun buildTransportParameters(scid: ByteArray): ByteArray {
++    internal fun buildTransportParameters(scid: ByteArray, origDcid: ByteArray): ByteArray {
 +        val out = ByteArrayOutputStream()
 +        fun intParam(id: Long, value: Long) {
 +            val v = MasqueProbe.quicVarint(value)
@@ -3192,18 +3192,26 @@ index 0000000..dc19ba5
 +            out.write(MasqueProbe.quicVarint(v.size.toLong()))
 +            out.write(v)
 +        }
-+        intParam(0x00, 0x1000000) // initial_max_data
-+        intParam(0x01, 0x1000000) // initial_max_stream_data_bidi_local
-+        intParam(0x02, 0x1000000) // initial_max_stream_data_bidi_remote
-+        intParam(0x03, 0x1000000) // initial_max_stream_data_uni
-+        intParam(0x04, 100)       // initial_max_streams_bidi
-+        intParam(0x05, 100)       // initial_max_streams_uni
-+        out.write(MasqueProbe.quicVarint(0x08)) // disable_active_migration = пусто
++        fun bytesParam(id: Long, value: ByteArray) {
++            out.write(MasqueProbe.quicVarint(id))
++            out.write(MasqueProbe.quicVarint(value.size.toLong()))
++            out.write(value)
++        }
++        // ID — финальный RFC 9000 §18.2 / реестр IANA, НЕ драфт-нумерация. До beta24 здесь стояли
++        // до-RFC коды (0x00=initial_max_data и т.п.): conforming-сервер читал 0x00 как обязательный
++        // original_destination_connection_id, получал мусор, валидация TP падала — сервер ACKал пакет
++        // и молчал без ServerHello (полевой лог beta23: ACK-only Initial ×6 прогонов).
++        bytesParam(0x00, origDcid)  // original_destination_connection_id — DCID первого Initial
++        intParam(0x04, 0x1000000)   // initial_max_data
++        intParam(0x05, 0x1000000)   // initial_max_stream_data_bidi_local
++        intParam(0x06, 0x1000000)   // initial_max_stream_data_bidi_remote
++        intParam(0x07, 0x1000000)   // initial_max_stream_data_uni
++        intParam(0x08, 100)         // initial_max_streams_bidi
++        intParam(0x09, 100)         // initial_max_streams_uni
++        out.write(MasqueProbe.quicVarint(0x0c)) // disable_active_migration = пусто
 +        out.write(MasqueProbe.quicVarint(0))
-+        out.write(MasqueProbe.quicVarint(0x0e)) // initial_source_connection_id
-+        out.write(MasqueProbe.quicVarint(scid.size.toLong()))
-+        out.write(scid)
-+        intParam(0x0f, 4)         // active_connection_id_limit
++        intParam(0x0e, 4)           // active_connection_id_limit
++        bytesParam(0x0f, scid)      // initial_source_connection_id
 +        return out.toByteArray()
 +    }
 +
@@ -3213,7 +3221,7 @@ index 0000000..dc19ba5
 +     * на неподелённую группу), transport_parameters. [point] — 65-байтная
 +     * несжатая точка P-256 клиентского ключа.
 +     */
-+    internal fun buildClientHello(sni: String, scid: ByteArray, point: ByteArray): ByteArray {
++    internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray): ByteArray {
 +        val rnd = SecureRandom()
 +        fun extension(type: Int, data: ByteArray): ByteArray {
 +            val out = ByteArrayOutputStream()
@@ -3286,7 +3294,7 @@ index 0000000..dc19ba5
 +            exts.write(extension(16, data.toByteArray()))
 +        }
 +        // QUIC transport parameters
-+        exts.write(extension(57, buildTransportParameters(scid)))
++        exts.write(extension(57, buildTransportParameters(scid, origDcid)))
 +
 +        val extBytes = exts.toByteArray()
 +        val body = ByteArrayOutputStream()
@@ -3477,7 +3485,7 @@ index 0000000..dc19ba5
 +        val clientDcid0 = ByteArray(8).also { rnd.nextBytes(it) }
 +        val scid = ByteArray(8).also { rnd.nextBytes(it) }
 +        val keyPair = newEcKeyPair()
-+        val chMsg = buildClientHello(sni, scid, ecPointBytes(keyPair.public))
++        val chMsg = buildClientHello(sni, scid, clientDcid0, ecPointBytes(keyPair.public))
 +
 +        var level = "NO_RESPONSE"
 +        var sawRetry = false
@@ -3535,6 +3543,11 @@ index 0000000..dc19ba5
 +        var handshakePktLogCount = 0
 +        var lastAckedInitialMax = -1L
 +        var lastContigLogged = -1
++        val ackedByServerInitial = mutableSetOf<Long>()
++        var serverAckLogged = false
++        var ackSendFailLogged = false
++        var firstShortInfo: String? = null
++        var probeCount = 0
 +
 +        fun sendInitialPacket(headerNote: String) {
 +            val frames = cryptoFrame(chMsg, 0)
@@ -3554,7 +3567,30 @@ index 0000000..dc19ba5
 +                0, currentDcid, scid, currentToken, nextInitialPn, 4, frames, 1200, clientInitialKeys
 +            )
 +            nextInitialPn += 1
++            try {
++                socket.send(DatagramPacket(packet, packet.size))
++            } catch (e: Exception) {
++                if (!ackSendFailLogged) {
++                    ackSendFailLogged = true
++                    log("→ [$tag] ACK Initial не ушёл: ${e.javaClass.simpleName}: ${e.message}")
++                }
++            }
++        }
++
++        /** PTO-проба: ACK + PING + повторный CRYPTO всего ClientHello с offset 0 (срывает дедлок «сервер ACKнул, но молчит»). */
++        fun sendInitialProbe() {
++            val frames = ByteArrayOutputStream()
++            frames.write(buildAckFrame(receivedInitialPns))
++            frames.write(0x01) // PING
++            frames.write(cryptoFrame(chMsg, 0))
++            val packet = sealLongPacket(
++                0, currentDcid, scid, currentToken, nextInitialPn, 4, frames.toByteArray(), 1200, clientInitialKeys
++            )
++            val pnUsed = nextInitialPn
++            nextInitialPn += 1
 +            socket.send(DatagramPacket(packet, packet.size))
++            probeCount += 1
++            log("→ [$tag] PTO-проба #$probeCount ушла (ACK+PING+CRYPTO повторно, pn=$pnUsed)")
 +        }
 +
 +        /**
@@ -3784,6 +3820,13 @@ index 0000000..dc19ba5
 +                onCrypto = { off, data ->
 +                    initialCrypto.add(off.toInt(), data)
 +                    tryParseServerHello()
++                },
++                onAck = { acked ->
++                    ackedByServerInitial += acked
++                    if (!serverAckLogged) {
++                        serverAckLogged = true
++                        log("← [$tag] ACK Initial от сервера: pn=$acked (наши принятые от него Initial: $receivedInitialPns)")
++                    }
 +                }
 +            )
 +            // ACK шлём сразу по получении Initial-пакетов, не дожидаясь ServerHello:
@@ -3800,6 +3843,10 @@ index 0000000..dc19ba5
 +                val b0 = packet[0].toInt() and 0xFF
 +                if (b0 and 0x80 == 0) {
 +                    bufferedShortPackets += packet
++                    if (firstShortInfo == null) {
++                        firstShortInfo = "${packet.size}Б hex=${Crypto.hex(packet.copyOf(minOf(8, packet.size)))}"
++                        log("← [$tag] короткий пакет: $firstShortInfo — до ключей 1-RTT взяться неоткуда (Stateless Reset от сервера?)")
++                    }
 +                    if (tryShortPacket(packet)) appTrafficOk = true
 +                    continue
 +                }
@@ -3879,8 +3926,25 @@ index 0000000..dc19ba5
 +                pending.forEach { processInitialPacket(it) }
 +            }
 +
-+            collectUntil(System.currentTimeMillis() + timeoutMs) {
-+                serverFinishedVerified || finishedMismatch || level == "HELLO_RETRY"
++            // Сбор срезами по 1.5 c: сервер ACKнул Initial, но полёт не рождается (beta23) —
++            // повторяем пробу как настоящий клиент по PTO: ACK+PING+повторный CRYPTO.
++            val collectDeadline = System.currentTimeMillis() + timeoutMs
++            while (System.currentTimeMillis() < collectDeadline && !isCancelled() &&
++                !serverFinishedVerified && !finishedMismatch && level != "HELLO_RETRY" && shInfo == null
++            ) {
++                collectUntil(minOf(collectDeadline, System.currentTimeMillis() + 1500)) {
++                    serverFinishedVerified || finishedMismatch || level == "HELLO_RETRY" || shInfo != null
++                }
++                if (shInfo == null && !serverFinishedVerified && !finishedMismatch &&
++                    level != "HELLO_RETRY" && System.currentTimeMillis() < collectDeadline
++                ) {
++                    try {
++                        sendInitialProbe()
++                    } catch (e: Exception) {
++                        log("→ [$tag] PTO-проба не ушла: ${e.javaClass.simpleName}: ${e.message}")
++                        break
++                    }
++                }
 +            }
 +            // Подтверждаем получение Initial ACK-ом — сервер может иначе держать полёт.
 +            if (shInfo != null && !serverFinishedVerified) {
@@ -3910,7 +3974,9 @@ index 0000000..dc19ba5
 +                        "InitialCRYPTO=${initialCrypto.contiguous().size}Б, " +
 +                        "HandshakeCRYPTO=${handshakeCrypto.contiguous().size}Б, " +
 +                        "в буфере Handshake-пакетов=${bufferedHandshakePackets.size}, " +
-+                        "коротких(1-RTT)=${bufferedShortPackets.size}"
++                        "коротких(1-RTT)=${bufferedShortPackets.size}, " +
++                        "ACK Initial от сервера max=${ackedByServerInitial.maxOrNull() ?: -1}, " +
++                        "PTO-проб=$probeCount, первый короткий=${firstShortInfo ?: "нет"}"
 +                )
 +            }
 +
@@ -3990,7 +4056,7 @@ index 0000000..dc19ba5
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..c5c6721 100644
+index e2d0ab1..fab34a6 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -4028,7 +4094,7 @@ index e2d0ab1..c5c6721 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2928,415 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2928,440 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -4332,12 +4398,37 @@ index e2d0ab1..c5c6721 100644
 +        val qhsKeys = QuicHandshakeProbe.initialKeys(qhsDcid, true)
 +        val qhsKp = QuicHandshakeProbe.newEcKeyPair()
 +        val qhsPoint = QuicHandshakeProbe.ecPointBytes(qhsKp.public)
-+        val qhsCh = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsPoint)
++        val qhsCh = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint)
 +        check(
 +            "quic-hs: ClientHello настоящий (type=1, SNI, одна точка P-256)",
 +            qhsCh[0] == 1.toByte() && qhsPoint.size == 65 &&
 +                String(qhsCh, Charsets.ISO_8859_1).contains("ivi.ru") &&
 +                QuicHandshakeProbe.parseTlsMessages(qhsCh).size == 1
++        )
++        // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
++        // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
++        // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
++        // читал мусор: ACK Initial был, полёта не было (лог beta23, INITIAL_DECRYPTED ×6).
++        val qhsTp = QuicHandshakeProbe.buildTransportParameters(qhsScid, qhsDcid)
++        val tpById = mutableMapOf<Long, ByteArray>()
++        run {
++            var tpOff = 0
++            while (tpOff < qhsTp.size) {
++                val (tpId, afterId) = QuicHandshakeProbe.readVarint(qhsTp, tpOff) ?: break
++                val (tpLen, afterLen) = QuicHandshakeProbe.readVarint(qhsTp, afterId) ?: break
++                if (afterLen + tpLen > qhsTp.size) break
++                tpById[tpId] = qhsTp.copyOfRange(afterLen, afterLen + tpLen.toInt())
++                tpOff = afterLen + tpLen.toInt()
++            }
++        }
++        check(
++            "quic-hs: TP по RFC9000 (0x00=original_dcid, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data)",
++            (tpById[0x00L] ?: ByteArray(0)).contentEquals(qhsDcid) &&
++                (tpById[0x0fL] ?: ByteArray(0)).contentEquals(qhsScid) &&
++                QuicHandshakeProbe.readVarint(tpById[0x0eL] ?: ByteArray(0), 0)?.first == 4L &&
++                QuicHandshakeProbe.readVarint(tpById[0x04L] ?: ByteArray(0), 0)?.first == 0x1000000L &&
++                QuicHandshakeProbe.readVarint(tpById[0x08L] ?: ByteArray(0), 0)?.first == 100L,
++            tpById.keys.toString()
 +        )
 +        val qhsPacket = QuicHandshakeProbe.sealLongPacket(
 +            0, qhsDcid, qhsScid, ByteArray(0), 0, 4,

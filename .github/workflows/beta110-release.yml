@@ -112,12 +112,12 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '303' ]
+          [ "$(ver "$APK")" = '304' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
-          info "$APK" | grep -F "versionName='1.11.0-beta23'"
-          cp "$APK" out/WilyScout-1.11.0-beta23.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta23.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta24'"
+          cp "$APK" out/WilyScout-1.11.0-beta24.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta24.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -133,16 +133,16 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta23
+      - name: Create draft release v1.11.0-beta24
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta23.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta24.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta23.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 302).
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta24.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 302).
 
           ## Маскировка handshake под разрешённые домены
           - Переключатель и кнопка проверки MASQUE живут в разделе «Экспериментальное»: вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране. Состояние переключателей синхронизируется между экранами.
@@ -173,10 +173,10 @@ jobs:
           ## Перед установкой
           - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
 
-          SHA256 WilyScout-1.11.0-beta23.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta24.apk: PLACEHOLDER_SHA
 
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta23 >/dev/null 2>&1 && gh release delete v1.11.0-beta23 --yes || true
-          gh release create v1.11.0-beta23 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta23.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta23 SHA256 $SHA"
+          gh release view v1.11.0-beta24 >/dev/null 2>&1 && gh release delete v1.11.0-beta24 --yes || true
+          gh release create v1.11.0-beta24 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta24.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta24 SHA256 $SHA"
