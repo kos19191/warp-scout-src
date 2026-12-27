@@ -112,12 +112,12 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '299' ]
+          [ "$(ver "$APK")" = '300' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
-          info "$APK" | grep -F "versionName='1.11.0-beta19'"
-          cp "$APK" out/WilyScout-1.11.0-beta19.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta19.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta20'"
+          cp "$APK" out/WilyScout-1.11.0-beta20.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta20.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -133,16 +133,16 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta19
+      - name: Create draft release v1.11.0-beta20
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta19.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta20.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta19.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 299).
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta20.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 300).
 
           ## Маскировка handshake под разрешённые домены
           - Переключатель и кнопка проверки MASQUE живут в разделе «Экспериментальное»: вверху вкладки «Подбор» в расширенном режиме и на упрощённом экране. Состояние переключателей синхронизируется между экранами.
@@ -161,6 +161,7 @@ jobs:
           Beta17 добавляет в матрицу точную форму запроса прежней рабочей реализации MASQUE из ветки beta4-10.x (без :protocol, authority без «:443», пустой SETTINGS, без прелюдии) — её целиком пробник раньше не повторял.
           Beta18 добавляет «Зонд периметра (RU)» — классификацию сети при изоляционных режимах (заграница TCP/UDP, TLS по whitelist-SNI, RU-цели, DNS/DoH RU и заграничный): чистую разведку, туннель не трогает, сервер проекту не нужен.
           По чужим инженерным разборам (Nova-Android, usque) найдена недостававшая часть регистрации MASQUE: enroll без warp_enabled=true возвращает устройство, которое сервер не обслуживает (CONNECT — тишина/RST при живом TLS). Beta19 включает warp_enabled сразу при enroll, логирует его значение и свой IP эндпоинта устройства, и пробует SNI zt-masque. Прежние сохранённые устройства (без warp_enabled) игнорируются — зарегистрируется новое устройство v2.
+          Beta19 (устройство v2, warp_enabled включён) CONNECT всё равно не открыл: RST на всех формах, включая SNI zt-masque. Beta20 меняет версию API регистрации на v0a4471/a-6.35-4471 — ту, что используют все работающие открытые клиенты (usque, Aether, ByeByeRKN, garthnet); пробник с beta7 сидел на v0a4616.
 
           ## Прокси в LAN / по Wi-Fi
           - Экран «Прокси в LAN / по Wi-Fi»: SOCKS5 и HTTP/CONNECT, PAC и локальная памятка, QR-ссылки для Telegram и других клиентов.
@@ -172,10 +173,10 @@ jobs:
           ## Перед установкой
           - Ручная проверка на двух устройствах в одной Wi-Fi/LAN: подключение к SOCKS5/HTTP, PAC, QR и сброс статистики. CI проверяет только офлайн-тесты и сборку APK.
 
-          SHA256 WilyScout-1.11.0-beta19.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta20.apk: PLACEHOLDER_SHA
 
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta19 >/dev/null 2>&1 && gh release delete v1.11.0-beta19 --yes || true
-          gh release create v1.11.0-beta19 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta19.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta19 SHA256 $SHA"
+          gh release view v1.11.0-beta20 >/dev/null 2>&1 && gh release delete v1.11.0-beta20 --yes || true
+          gh release create v1.11.0-beta20 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta20.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta20 SHA256 $SHA"

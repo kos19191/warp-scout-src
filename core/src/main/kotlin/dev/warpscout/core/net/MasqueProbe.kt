@@ -231,8 +231,11 @@ object MasqueProbe {
     /** :authority настоящего MASQUE-запроса (ConnectURI официального клиента). */
     const val CONNECT_AUTHORITY = "cloudflareaccess.com:443"
 
-    /** Регистрация одноразового устройства для доп. попыток — как у официального клиента (API a-6.81-4616). */
-    private const val CF_API = "https://api.cloudflareclient.com/v0a4616"
+    /** Регистрация одноразового устройства для доп. попыток — путь usque (API a-6.35-4471, beta20). */
+    // Версия API — как у всех работающих открытых клиентов (usque, Aether, ByeByeRKN, garthnet):
+    // v0a4471/a-6.35-4471. Пробник с beta7 сидел на v0a4616 (официальный клиент) — устройства
+    // с него TLS принимались, но CONNECT сервер ресетил во всех формах; beta20 проверяет 4471.
+    private const val CF_API = "https://api.cloudflareclient.com/v0a4471"
 
     fun defaultTargets(): List<Target> = listOf(
         // Порядок — по полевым журналам: beta4 на чистом пути (туннель опущен) показал, что
@@ -1363,7 +1366,7 @@ object MasqueProbe {
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
             setRequestProperty("User-Agent", "WARP for Android")
-            setRequestProperty("CF-Client-Version", "a-6.81-4616")
+            setRequestProperty("CF-Client-Version", "a-6.35-4471")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             if (bearer != null) setRequestProperty("Authorization", "Bearer $bearer")
             if (json != null) {
@@ -1416,7 +1419,7 @@ object MasqueProbe {
             append("$method $path HTTP/1.1\r\n")
             append("Host: $host\r\n")
             append("User-Agent: WARP for Android\r\n")
-            append("CF-Client-Version: a-6.81-4616\r\n")
+            append("CF-Client-Version: a-6.35-4471\r\n")
             append("Content-Type: application/json; charset=UTF-8\r\n")
             if (bearer != null) append("Authorization: Bearer $bearer\r\n")
             append("Content-Length: ${body.size}\r\n")
