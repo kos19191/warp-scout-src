@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..78bea06 100644
+index c3c7e7a..0c6d938 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..78bea06 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 307
-+        versionName = "1.11.0-beta27"
++        versionCode = 308
++        versionName = "1.11.0-beta28"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -1288,10 +1288,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..ece8337
+index 0000000..55a6c5e
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,1438 @@
+@@ -0,0 +1,1441 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -1874,7 +1874,10 @@ index 0000000..ece8337
 +        run {
 +            val name = sni.toByteArray(Charsets.US_ASCII)
 +            val list = ByteArrayOutputStream()
-+            writeU16(list, 0)
++            // name_type — ОДИН байт (u8). Раньше писался writeU16: лишний ноль сдвигает длину
++            // имени, BoringSSL читает host_name длиной 0 и остаток списка — decode_error (0x132)
++            // на каждой попытке с beta21 (beta27: SNI ext в журнале, данные …000a 00 0000 06…).
++            list.write(0)
 +            writeU16(list, name.size)
 +            list.write(name)
 +            val listBytes = list.toByteArray()
@@ -2731,7 +2734,7 @@ index 0000000..ece8337
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..de1c8ec 100644
+index e2d0ab1..ca71ff0 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -2766,7 +2769,7 @@ index e2d0ab1..de1c8ec 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,258 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,271 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -2884,6 +2887,19 @@ index e2d0ab1..de1c8ec 100644
 +            "quic-hs: legacy_session_id пуст (RFC 9001 §8.4, compat-mode в QUIC запрещён)",
 +            qhsCh[38] == 0.toByte()
 +        )
++        // SNI ext внутри: list_len=9, name_type — ОДИН байт 0x00, затем u16 длина и имя.
++        // До beta28 name_type писался writeU16: лишний ноль давал длину имени 0 и хвост мусора —
++        // BoringSSL отвечал на каждый Initial CONNECTION_CLOSE 0x132 decode_error (beta21–beta27).
++        val sniExtOk = run {
++            val want = byteArrayOf(0x00, 0x0b, 0x00, 0x09, 0x00, 0x00, 0x06) +
++                "ivi.ru".toByteArray(Charsets.US_ASCII)
++            var found = false
++            for (i in 0..qhsCh.size - want.size) {
++                if (qhsCh.copyOfRange(i, i + want.size).contentEquals(want)) { found = true; break }
++            }
++            found
++        }
++        check("quic-hs: SNI ext точен (name_type — 1 байт, длина имени на месте)", sniExtOk)
 +        // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
 +        // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
 +        // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
