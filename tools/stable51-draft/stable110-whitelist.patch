@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..0c6d938 100644
+index c3c7e7a..0b39cf9 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..0c6d938 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 308
-+        versionName = "1.11.0-beta28"
++        versionCode = 309
++        versionName = "1.11.0-beta29"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -391,10 +391,10 @@ index 36ab599..c4023dd 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..a4dcc6f
+index 0000000..9431dc3
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,667 @@
+@@ -0,0 +1,685 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -576,6 +576,24 @@ index 0000000..a4dcc6f
 +                }
 +                hsOutcomes += "$ip SNI=$sni → ${outcome.level}"
 +                log("→ QUIC-HS итог [$ip SNI=$sni]: ${outcome.level} — ${outcome.detail}")
++                sleepUnlessCancelled(1000)
++            }
++            // beta29: бисекция ClientHello. Базовый CH строго чист (beta28-журнал: все поля и ext
++            // по длинам сходятся, точка на кривой), но BoringSSL всё равно режет decode_error 0x132 —
++            // значит, семантика какого-то одного элемента. Каждый вариант меняет ровно один элемент;
++            // смена кода CONNECTION_CLOSE или ServerHello/HRR укажет виновный. Варианты — на hsIp/FRONT_SNI.
++            log("→ beta29: бисекция ClientHello — варианты 1..8 по одному элементу: NO_TP, NO_ALPN, NO_PSKMODES, GROUPS_X25519, NO_SIGALGS, NO_SNI, CIPHER_1301, TP_MINIMAL")
++            for (v in 1..8) {
++                if (isCancelled()) break
++                val vName = QuicHandshakeProbe.chVariantName(v)
++                val outcome = runCatching {
++                    QuicHandshakeProbe.run(hsIp, DEFAULT_PORT, FRONT_SNI, device, { line -> log(line) }, isCancelled, variant = v)
++                }.getOrElse { e ->
++                    log("→ QUIC-HS V$v $vName: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
++                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
++                }
++                hsOutcomes += "$hsIp SNI=$FRONT_SNI V$v($vName) → ${outcome.level}"
++                log("→ QUIC-HS итог [V$v $vName]: ${outcome.level} — ${outcome.detail}")
 +                sleepUnlessCancelled(1000)
 +            }
 +            if (hsOutcomes.isNotEmpty()) quicHsBest = hsOutcomes.joinToString(" | ")
@@ -1288,10 +1306,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..55a6c5e
+index 0000000..1ff2f20
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,1441 @@
+@@ -0,0 +1,1475 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -1823,7 +1841,7 @@ index 0000000..55a6c5e
 +        byteArrayOf(type.toByte()) + len24(body.size) + body
 +
 +    /** QUIC transport parameters для ClientHello (RFC 9000 §18 / RFC 9001 §8.2). */
-+    internal fun buildTransportParameters(scid: ByteArray, origDcid: ByteArray): ByteArray {
++    internal fun buildTransportParameters(scid: ByteArray, origDcid: ByteArray, minimal: Boolean = false): ByteArray {
 +        val out = ByteArrayOutputStream()
 +        fun intParam(id: Long, value: Long) {
 +            val v = MasqueProbe.quicVarint(value)
@@ -1841,6 +1859,7 @@ index 0000000..55a6c5e
 +        // original_destination_connection_id, получал мусор, валидация TP падала — сервер ACKал пакет
 +        // и молчал без ServerHello (полевой лог beta23: ACK-only Initial ×6 прогонов).
 +        bytesParam(0x00, origDcid)  // original_destination_connection_id — DCID первого Initial
++        if (!minimal) { // beta29 V8: только обязательные id 0 + 0x0f, без лимитов потоков/майграции
 +        intParam(0x04, 0x1000000)   // initial_max_data
 +        intParam(0x05, 0x1000000)   // initial_max_stream_data_bidi_local
 +        intParam(0x06, 0x1000000)   // initial_max_stream_data_bidi_remote
@@ -1850,8 +1869,23 @@ index 0000000..55a6c5e
 +        out.write(MasqueProbe.quicVarint(0x0c)) // disable_active_migration = пусто
 +        out.write(MasqueProbe.quicVarint(0))
 +        intParam(0x0e, 4)           // active_connection_id_limit
++        }
 +        bytesParam(0x0f, scid)      // initial_source_connection_id
 +        return out.toByteArray()
++    }
++
++    /** Имя bisection-варианта ClientHello (beta29) для журнала; 0 — базовый (с фиксом SNI beta28). */
++    internal fun chVariantName(variant: Int): String = when (variant) {
++        0 -> "BASE"
++        1 -> "NO_TP"
++        2 -> "NO_ALPN"
++        3 -> "NO_PSKMODES"
++        4 -> "GROUPS_X25519"
++        5 -> "NO_SIGALGS"
++        6 -> "NO_SNI"
++        7 -> "CIPHER_1301"
++        8 -> "TP_MINIMAL"
++        else -> "V$variant"
 +    }
 +
 +    /**
@@ -1859,8 +1893,12 @@ index 0000000..55a6c5e
 +     * key_share только secp256r1 (сервер не сможет уйти в HelloRetryRequest
 +     * на неподелённую группу), transport_parameters. [point] — 65-байтная
 +     * несжатая точка P-256 клиентского ключа.
++     * [variant] (beta29-бисекция decode_error 0x132): 1 — без TP-ext, 2 — без ALPN, 3 — без
++     * psk_key_exchange_modes, 4 — supported_groups [x25519, secp256r1, secp384r1] при доле P-256,
++     * 5 — без signature_algorithms, 6 — без SNI, 7 — только шифр 0x1301, 8 — TP только id 0/15.
++     * Базовый (0) строго валиден по полям (beta28), но BoringSSL всё равно режет 0x132.
 +     */
-+    internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray): ByteArray {
++    internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray, variant: Int = 0): ByteArray {
 +        val rnd = SecureRandom()
 +        fun extension(type: Int, data: ByteArray): ByteArray {
 +            val out = ByteArrayOutputStream()
@@ -1871,7 +1909,7 @@ index 0000000..55a6c5e
 +        }
 +        val exts = ByteArrayOutputStream()
 +        // server_name
-+        run {
++        if (variant != 6) run {
 +            val name = sni.toByteArray(Charsets.US_ASCII)
 +            val list = ByteArrayOutputStream()
 +            // name_type — ОДИН байт (u8). Раньше писался writeU16: лишний ноль сдвигает длину
@@ -1889,7 +1927,11 @@ index 0000000..55a6c5e
 +        // supported_groups: только secp256r1 (см. выше про HelloRetryRequest)
 +        run {
 +            val groups = ByteArrayOutputStream()
-+            writeU16(groups, GROUP_SECP256R1)
++            // V4: группы x25519+secp256r1+secp384r1 при доле только P-256 — сервер либо примет
++            // долю, либо уйдёт в HelloRetryRequest (и то и другое = CH принят, прогресс виден).
++            val groupList = if (variant == 4) intArrayOf(0x001d, GROUP_SECP256R1, 0x0018)
++                else intArrayOf(GROUP_SECP256R1)
++            groupList.forEach { writeU16(groups, it) }
 +            val gb = groups.toByteArray()
 +            val data = ByteArrayOutputStream()
 +            writeU16(data, gb.size)
@@ -1897,7 +1939,7 @@ index 0000000..55a6c5e
 +            exts.write(extension(10, data.toByteArray()))
 +        }
 +        // signature_algorithms
-+        run {
++        if (variant != 5) run {
 +            val algs = intArrayOf(0x0403, 0x0807, 0x0804, 0x0401, 0x0503, 0x0501)
 +            val list = ByteArrayOutputStream()
 +            algs.forEach { writeU16(list, it) }
@@ -1910,7 +1952,7 @@ index 0000000..55a6c5e
 +        // supported_versions: только TLS 1.3
 +        exts.write(extension(43, byteArrayOf(2, 0x03, 0x04)))
 +        // psk_key_exchange_modes: 1 (psk_dhe_ke)
-+        exts.write(extension(45, byteArrayOf(1)))
++        if (variant != 3) exts.write(extension(45, byteArrayOf(1)))
 +        // key_share
 +        run {
 +            val share = ByteArrayOutputStream()
@@ -1924,7 +1966,7 @@ index 0000000..55a6c5e
 +            exts.write(extension(51, data.toByteArray()))
 +        }
 +        // ALPN: h3
-+        run {
++        if (variant != 2) run {
 +            val list = ByteArrayOutputStream()
 +            list.write(2)
 +            list.write('h'.code)
@@ -1935,8 +1977,12 @@ index 0000000..55a6c5e
 +            data.write(lb)
 +            exts.write(extension(16, data.toByteArray()))
 +        }
-+        // QUIC transport parameters
-+        exts.write(extension(57, buildTransportParameters(scid, origDcid)))
++        // QUIC transport parameters (beta29-бисекция: V1 — без ext 57, V8 — только id 0/15)
++        when (variant) {
++            1 -> Unit
++            8 -> exts.write(extension(57, buildTransportParameters(scid, origDcid, minimal = true)))
++            else -> exts.write(extension(57, buildTransportParameters(scid, origDcid)))
++        }
 +
 +        val extBytes = exts.toByteArray()
 +        val body = ByteArrayOutputStream()
@@ -1947,10 +1993,15 @@ index 0000000..55a6c5e
 +        // обязан счесть нарушением: BoringSSL отвечает CONNECTION_CLOSE crypto decode_error
 +        // (полевой лог beta25: код 0x132 в Initial на каждый наш пакет, с beta21).
 +        body.write(0)
-+        writeU16(body, 6)
-+        writeU16(body, 0x1301)
-+        writeU16(body, 0x1302)
-+        writeU16(body, 0x1303)
++        if (variant == 7) { // V7: только TLS_AES_128_GCM_SHA256
++            writeU16(body, 2)
++            writeU16(body, 0x1301)
++        } else {
++            writeU16(body, 6)
++            writeU16(body, 0x1301)
++            writeU16(body, 0x1302)
++            writeU16(body, 0x1303)
++        }
 +        body.write(1)
 +        body.write(0) // compression_methods: null
 +        writeU16(body, extBytes.size)
@@ -2122,14 +2173,15 @@ index 0000000..55a6c5e
 +        device: MasqueProbe.EnrolledDevice?,
 +        log: (String) -> Unit,
 +        isCancelled: () -> Boolean = { false },
-+        timeoutMs: Int = 9000
++        timeoutMs: Int = 9000,
++        variant: Int = 0
 +    ): Outcome {
-+        val tag = "QUIC-HS $ip SNI=$sni"
++        val tag = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
 +        val rnd = SecureRandom()
 +        val clientDcid0 = ByteArray(8).also { rnd.nextBytes(it) }
 +        val scid = ByteArray(8).also { rnd.nextBytes(it) }
 +        val keyPair = newEcKeyPair()
-+        val chMsg = buildClientHello(sni, scid, clientDcid0, ecPointBytes(keyPair.public))
++        val chMsg = buildClientHello(sni, scid, clientDcid0, ecPointBytes(keyPair.public), variant)
 +
 +        var level = "NO_RESPONSE"
 +        var sawRetry = false
@@ -2734,7 +2786,7 @@ index 0000000..55a6c5e
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..ca71ff0 100644
+index e2d0ab1..edb0820 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -2769,7 +2821,7 @@ index e2d0ab1..ca71ff0 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,271 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,302 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -2900,6 +2952,37 @@ index e2d0ab1..ca71ff0 100644
 +            found
 +        }
 +        check("quic-hs: SNI ext точен (name_type — 1 байт, длина имени на месте)", sniExtOk)
++        // beta29-бисекция ClientHello: каждый вариант меняет один элемент — векторы фиксируют состав,
++        // чтобы полевой прогон отличал «вариант не применился» от «сервер ответил так же».
++        fun extMapOf(ch: ByteArray): Map<Int, ByteArray> {
++            fun u16q(b: ByteArray, off: Int): Int =
++                ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
++            var off = 4 + 2 + 32 // индекс длины legacy_session_id (пуста в QUIC)
++            off += 1 + (ch[off].toInt() and 0xFF) // session_id
++            val csLen = u16q(ch, off); off += 2 + csLen
++            off += 1 + (ch[off].toInt() and 0xFF) // compression_methods
++            val extLen = u16q(ch, off); off += 2
++            val end = off + extLen
++            val m = linkedMapOf<Int, ByteArray>()
++            while (off + 4 <= end) {
++                val t = u16q(ch, off); val l = u16q(ch, off + 2); off += 4
++                m[t] = ch.copyOfRange(off, off + l); off += l
++            }
++            return m
++        }
++        fun chVar(v: Int): ByteArray = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint, v)
++        check("quic-hs var1 NO_TP: ext 57 отсутствует, CH целый",
++            57 !in extMapOf(chVar(1)) && QuicHandshakeProbe.parseTlsMessages(chVar(1)).size == 1)
++        check("quic-hs var2 NO_ALPN: ext 16 отсутствует", 16 !in extMapOf(chVar(2)))
++        check("quic-hs var3 NO_PSKMODES: ext 45 отсутствует", 45 !in extMapOf(chVar(3)))
++        check("quic-hs var4 GROUPS_X25519: группы 29/23/24",
++            extMapOf(chVar(4))[10]?.contentEquals(byteArrayOf(0, 6, 0, 0x1d, 0, 0x17, 0, 0x18)) == true)
++        check("quic-hs var5 NO_SIGALGS: ext 13 отсутствует", 13 !in extMapOf(chVar(5)))
++        check("quic-hs var6 NO_SNI: ext 0 отсутствует", 0 !in extMapOf(chVar(6)))
++        check("quic-hs var7 CIPHER_1301: список шифров — один 0x1301",
++            ((chVar(7)[39].toInt() and 0xFF) shl 8 or (chVar(7)[40].toInt() and 0xFF)) == 2)
++        check("quic-hs var8 TP_MINIMAL: TP ext — только id 0 и 15 (20 байт)",
++            extMapOf(chVar(8))[57]?.size == 20)
 +        // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
 +        // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
 +        // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
