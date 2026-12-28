@@ -688,6 +688,10 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 String(qhsCh, Charsets.ISO_8859_1).contains("ivi.ru") &&
                 QuicHandshakeProbe.parseTlsMessages(qhsCh).size == 1
         )
+        check(
+            "quic-hs: legacy_session_id пуст (RFC 9001 §8.4, compat-mode в QUIC запрещён)",
+            qhsCh[38] == 0.toByte()
+        )
         // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
         // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
         // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
@@ -758,6 +762,17 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check(
             "quic-hs: ACK type 0x03 (ECN-varint'ы) не съедает следующий CRYPTO",
             ecnAckBack == setOf(3L, 4L, 5L) && ecnCrypto.contentEquals(byteArrayOf(1, 2, 3))
+        )
+        // CONNECTION_CLOSE: серверный отказ читается в Initial (beta25: код 0x132, crypto alert 50).
+        var closeCode = -1L
+        QuicHandshakeProbe.parseFrames(
+            byteArrayOf(0x1c, 0x41, 0x32, 0x00, 0x00),
+            onConnectionClose = { code, _, _ -> closeCode = code }
+        )
+        check(
+            "quic-hs: CONNECTION_CLOSE парсится (код 0x132, пустая причина)",
+            closeCode == 0x132L,
+            closeCode.toString()
         )
         fun fakeSh(random: ByteArray): ByteArray {
             val share = java.io.ByteArrayOutputStream()

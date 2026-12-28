@@ -213,7 +213,8 @@ object QuicHandshakeProbe {
         payload: ByteArray,
         onCrypto: (offset: Long, data: ByteArray) -> Unit = { _, _ -> },
         onAck: (acked: Set<Long>) -> Unit = {},
-        onHandshakeDone: () -> Unit = {}
+        onHandshakeDone: () -> Unit = {},
+        onConnectionClose: (code: Long, frameType: Long, reason: String) -> Unit = { _, _, _ -> }
     ) {
         var i = 0
         while (i < payload.size) {
@@ -289,6 +290,19 @@ object QuicHandshakeProbe {
                     i += len.toInt()
                 }
                 0x1eL -> onHandshakeDone() // HANDSHAKE_DONE
+                0x1cL, 0x1dL -> { // CONNECTION_CLOSE (transport / application)
+                    val codeRv = readVarint(payload, i) ?: return
+                    i = codeRv.second
+                    val ftRv = readVarint(payload, i) ?: return
+                    i = ftRv.second
+                    val lenRv = readVarint(payload, i) ?: return
+                    i = lenRv.second
+                    val rlen = lenRv.first
+                    if (rlen < 0 || i + rlen > payload.size) return
+                    val reason = String(payload.copyOfRange(i, i + rlen.toInt()), Charsets.UTF_8)
+                    onConnectionClose(codeRv.first, ftRv.first, reason)
+                    i += rlen.toInt()
+                }
                 else -> return // кадр не для этой разведки — пакет дальше не разбираем
             }
         }
@@ -632,8 +646,10 @@ object QuicHandshakeProbe {
         body.write(0x03)
         body.write(0x03) // legacy_version TLS 1.2
         body.write(ByteArray(32).also { rnd.nextBytes(it) }) // random
-        body.write(32)
-        body.write(ByteArray(32).also { rnd.nextBytes(it) }) // legacy_session_id
+        // legacy_session_id: в QUIC middlebox-compat запрещён (RFC 9001 §8.4) — непустой сервер
+        // обязан счесть нарушением: BoringSSL отвечает CONNECTION_CLOSE crypto decode_error
+        // (полевой лог beta25: код 0x132 в Initial на каждый наш пакет, с beta21).
+        body.write(0)
         writeU16(body, 6)
         writeU16(body, 0x1301)
         writeU16(body, 0x1302)
@@ -881,6 +897,7 @@ object QuicHandshakeProbe {
         var probeCount = 0
         var datagramLogCount = 0
         var initPayloadHexLogged = false
+        var serverClose: String? = null
 
         fun sendInitialPacket(headerNote: String) {
             val frames = cryptoFrame(chMsg, 0)
@@ -1054,6 +1071,13 @@ object QuicHandshakeProbe {
             }
         }
 
+        fun onServerClose(code: Long, frameType: Long, reason: String) {
+            if (serverClose == null) {
+                serverClose = "code=0x${code.toString(16)} ($code) frameType=$frameType reason=\"$reason\""
+                log("← [$tag] сервер прислал CONNECTION_CLOSE: $serverClose")
+            }
+        }
+
         fun processHandshakePacket(packet: ByteArray) {
             val keys = serverHsKeys ?: run {
                 bufferedHandshakePackets += packet
@@ -1077,7 +1101,8 @@ object QuicHandshakeProbe {
             parseFrames(
                 opened.payload,
                 onCrypto = { off, data -> handshakeCrypto.add(off.toInt(), data); tryParseServerFlight() },
-                onAck = { acked -> ackedByServer += acked }
+                onAck = { acked -> ackedByServer += acked },
+                onConnectionClose = { code, ft, reason -> onServerClose(code, ft, reason) }
             )
             tryParseServerFlight()
         }
@@ -1164,7 +1189,8 @@ object QuicHandshakeProbe {
                         serverAckLogged = true
                         log("← [$tag] ACK Initial от сервера: pn=$acked (наши принятые от него Initial: $receivedInitialPns)")
                     }
-                }
+                },
+                onConnectionClose = { code, ft, reason -> onServerClose(code, ft, reason) }
             )
             // ACK шлём сразу по получении Initial-пакетов, не дожидаясь ServerHello:
             // иначе сервер может держать полёт и повторные передачи (beta22: SH не добывался).
@@ -1189,6 +1215,7 @@ object QuicHandshakeProbe {
                 sliceOff += packet.size
                 val b0 = packet[0].toInt() and 0xFF
                 if (b0 and 0x80 == 0) {
+                    if (packet.all { it == 0.toByte() }) continue // zero-padding датаграммы до 1200, не пакет
                     bufferedShortPackets += packet
                     if (firstShortInfo == null) {
                         firstShortInfo = "${packet.size}Б hex=${Crypto.hex(packet.copyOf(minOf(8, packet.size)))}"
@@ -1246,6 +1273,7 @@ object QuicHandshakeProbe {
 
         try {
             log("→ [$tag] QUIC-HS старт: ClientHello ${chMsg.size} байт (SNI=$sni, ALPN=h3, secp256r1 key_share)")
+            log("→ [$tag] ClientHello hex: ${Crypto.hex(chMsg)}")
             sendInitialPacket("первый Initial, DCID случайный")
             collectUntil(System.currentTimeMillis() + 2500) { sawRetry || sawVn || shInfo != null }
 
@@ -1277,12 +1305,12 @@ object QuicHandshakeProbe {
             // повторяем пробу как настоящий клиент по PTO: ACK+PING+повторный CRYPTO.
             val collectDeadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < collectDeadline && !isCancelled() &&
-                !serverFinishedVerified && !finishedMismatch && level != "HELLO_RETRY" && shInfo == null
+                !serverFinishedVerified && !finishedMismatch && level != "HELLO_RETRY" && shInfo == null && serverClose == null
             ) {
                 collectUntil(minOf(collectDeadline, System.currentTimeMillis() + 1500)) {
-                    serverFinishedVerified || finishedMismatch || level == "HELLO_RETRY" || shInfo != null
+                    serverFinishedVerified || finishedMismatch || level == "HELLO_RETRY" || shInfo != null || serverClose != null
                 }
-                if (shInfo == null && !serverFinishedVerified && !finishedMismatch &&
+                if (shInfo == null && serverClose == null && !serverFinishedVerified && !finishedMismatch &&
                     level != "HELLO_RETRY" && System.currentTimeMillis() < collectDeadline
                 ) {
                     try {
@@ -1313,6 +1341,12 @@ object QuicHandshakeProbe {
             }
             if (sawRetry && shInfo == null && !initialDecrypted) {
                 return Outcome(level, "был только Retry; после второго Initial сервер молчит или Initial не расшифровался")
+            }
+            if (serverClose != null && shInfo == null) {
+                return Outcome(
+                    "SERVER_CLOSE",
+                    "сервер закрыл рукопожатие CONNECTION_CLOSE в Initial: $serverClose"
+                )
             }
             if (shInfo == null) {
                 return Outcome(
