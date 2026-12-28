@@ -640,7 +640,11 @@ object QuicHandshakeProbe {
         // supported_versions: только TLS 1.3
         exts.write(extension(43, byteArrayOf(2, 0x03, 0x04)))
         // psk_key_exchange_modes: 1 (psk_dhe_ke)
-        if (variant != 3) exts.write(extension(45, byteArrayOf(1)))
+        // psk_key_exchange_modes — НЕ голый байт, а length-prefixed список (RFC 8446 §4.2.9):
+        // длина=1, режим=1 (psk_dhe_ke). До beta30 слали только [1]: BoringSSL читал длину 1,
+        // режима за ней не было → decode_error 0x132 (beta29-бисекция: с таким ext45 — close 0x132,
+        // без ext45 — тишина сервера: в QUIC расширение обязательно). Корректно: [1, 1].
+        if (variant != 3) exts.write(extension(45, byteArrayOf(1, 1)))
         // key_share
         run {
             val share = ByteArrayOutputStream()

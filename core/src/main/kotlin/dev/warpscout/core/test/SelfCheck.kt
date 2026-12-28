@@ -584,6 +584,10 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             ((chVar(7)[39].toInt() and 0xFF) shl 8 or (chVar(7)[40].toInt() and 0xFF)) == 2)
         check("quic-hs var8 TP_MINIMAL: TP ext — только id 0 и 15 (20 байт)",
             extMapOf(chVar(8))[57]?.size == 20)
+        // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
+        // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
+        check("quic-hs: psk_key_exchange_modes точен ([len=1, psk_dhe_ke])",
+            extMapOf(qhsCh)[45]?.contentEquals(byteArrayOf(1, 1)) == true)
         // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
         // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
         // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
