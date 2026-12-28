@@ -427,82 +427,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
      * обязан остаться прежним.
      */
     /**
-     * MASQUE-пробник: сеть не трогаем, проверяем только чистые помощники, которыми пробник
-     * собирает запросы и разбирает ответы, — префабула HTTP/2, кадры, HPACK-литералы,
-     * журнальные hex/строки. Если здесь что-то сломается, пробник в поле соврёт молча.
+     * MASQUE-пробник (beta27: остался только этап E): сеть не трогаем, проверяем чистые
+     * помощники устройства и QUIC — EC-сертификат пробы, round-trip сохранённого устройства,
+     * QUIC varint/Initial-пробу и разбор VersionNegotiation. Если здесь что-то сломается,
+     * пробник в поле соврёт молча.
      */
     private fun masqueProbeFraming() {
-        val preface = MasqueProbe.http2ClientPreface()
-        check(
-            "masque-probe: preface HTTP/2",
-            preface.size == 24 && String(preface, Charsets.US_ASCII).startsWith("PRI * HTTP/2.0")
-        )
-
-        val settingsPayload = byteArrayOf(0, 3, 0, 0, 0, 100)
-        val wire = MasqueProbe.frame(4, 0, 0, settingsPayload) +
-            MasqueProbe.frame(6, 0, 0, byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
-        val frames = MasqueProbe.parseFrames(wire)
-        check(
-            "masque-probe: кадры round-trip",
-            frames.size == 2 && frames[0].typeName == "SETTINGS" && frames[1].typeName == "PING" &&
-                frames[0].payload.contentEquals(settingsPayload) &&
-                MasqueProbe.consumedBytes(wire) == wire.size
-        )
-        val truncated = MasqueProbe.parseFrames(wire.copyOf(wire.size - 3))
-        check(
-            "masque-probe: неполный хвост кадра отбрасывается",
-            truncated.size == 1 && MasqueProbe.consumedBytes(wire.copyOf(wire.size - 3)) < wire.size - 3
-        )
-
-        val headers = MasqueProbe.buildConnectUdpHeaders("engage.cloudflareclient.com:443")
-        val headersText = String(headers, Charsets.ISO_8859_1)
-        check(
-            "masque-probe: HEADERS CONNECT-UDP",
-            listOf(":method", "CONNECT", ":protocol", "connect-udp", ":scheme", "https",
-                ":authority", "engage.cloudflareclient.com:443", ":path", "/")
-                .all { it in headersText },
-            headersText.length.toString()
-        )
-
-        val headersIpText = String(MasqueProbe.buildConnectUdpHeaders("cloudflareaccess.com:443", "connect-ip"), Charsets.ISO_8859_1)
-        check(
-            "masque-probe: HEADERS CONNECT-IP (enrolled-попытки)",
-            listOf(":protocol", "connect-ip", ":authority", "cloudflareaccess.com:443")
-                .all { it in headersIpText } && "connect-udp" !in headersIpText,
-            headersIpText.length.toString()
-        )
-
-        val headersMasqueText = String(
-            MasqueProbe.buildConnectUdpHeaders(
-                "cloudflareaccess.com:443", "connect-ip",
-                listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
-            ),
-            Charsets.ISO_8859_1
-        )
-        check(
-            "masque-probe: HEADERS с cf-connect-proto/pq-enabled",
-            listOf("cf-connect-proto", "cf-connect-ip", "pq-enabled", "false")
-                .all { it in headersMasqueText },
-            headersMasqueText.length.toString()
-        )
-
-        // HPACK-целое: 300 с префиксом 7 бит = [0x7F, 0xAD, 0x01]; старший бит первого байта —
-        // флаг Huffman (H=0, строка сырая), поэтому не 0xFF (RFC 7541 §5.1, §C.3).
-        val encoded = MasqueProbe.encodeHpackInteger(300, 7)
-        check(
-            "masque-probe: HPACK integer 300/7",
-            encoded.contentEquals(byteArrayOf(0x7F.toByte(), 0xAD.toByte(), 0x01)),
-            MasqueProbe.hex(encoded)
-        )
-
         check(
             "masque-probe: hex с обрезкой",
             MasqueProbe.hex(byteArrayOf(0x0A, 0xFF.toByte())) == "0aff" &&
                 MasqueProbe.hex(byteArrayOf(1, 2, 3), 2) == "0102…(+1 байт)"
-        )
-        check(
-            "masque-probe: печатные строки",
-            MasqueProbe.printableRuns(byteArrayOf(0, 'a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte(), 'd'.code.toByte(), 0)) == "\"abcd\""
         )
         // Клиентский серт пробы: самоподписанный EC по шаблону настоящего клиента —
         // subject=issuer (CN), свой публичный ключ внутри, подпись верна, срок действует.
@@ -565,59 +499,6 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 "СЦЕНАРИЙ C" in PerimeterProbe.classify(perimeterFlags(5, tcp = false, udp = false, neutral = false))
         )
 
-        val capsule = MasqueProbe.capsuleForContext0("ping".toByteArray(Charsets.US_ASCII))
-        check(
-            "masque-probe: капсула context-id 0",
-            capsule[0] == 0.toByte() && capsule.size == 5
-        )
-        val pkt = MasqueProbe.minimalUdpIpPacket()
-        check(
-            "masque-probe: минимальный IP/UDP пакет пробы",
-            pkt.size == 20 + 8 + 10 && pkt[0] == 0x45.toByte() && pkt[9] == 17.toByte() &&
-                pkt[16] == 1.toByte() && pkt[17] == 1.toByte() && pkt[28] == 'w'.code.toByte()
-        )
-        val desc = MasqueProbe.describeTarget(
-            MasqueProbe.Target(MasqueProbe.DEFAULT_IP, 443, MasqueProbe.FRONT_SNI, "h2",
-                authority = MasqueProbe.CONNECT_AUTHORITY, protocol = "connect-ip",
-                connectProtocolSetting = true, goPrelude = true)
-        )
-        check(
-            "masque-probe: описание варианта для журнала",
-            "connect-ip" in desc && "прелюдия Go" in desc && MasqueProbe.FRONT_SNI in desc
-        )
-        val headersWire = MasqueProbe.frame(1, 0x4, 1, byteArrayOf(0x88.toByte())) +
-            MasqueProbe.frame(3, 0, 1, byteArrayOf(0, 0, 0, 1))
-        val rstAttempt = MasqueProbe.AttemptResult("test", headersWire)
-        val indexed = MasqueProbe.buildConnectIndexedHeaders("cloudflareaccess.com:443", "connect-ip")
-        val indexedText = String(indexed, Charsets.ISO_8859_1)
-        check(
-            "masque-probe: индексированный HPACK (:method CONNECT/:scheme https/:path /)",
-            indexed[0] == 0x88.toByte() && indexed[1] == 0x87.toByte() && indexed[2] == 0x84.toByte() &&
-                ":protocol" in indexedText && "connect-ip" in indexedText
-        )
-        val plainText = String(
-            MasqueProbe.buildConnectUdpHeaders("cloudflareaccess.com:443", ""), Charsets.ISO_8859_1
-        )
-        check(
-            "masque-probe: plain CONNECT без :protocol",
-            ":protocol" !in plainText && ":method" in plainText && "CONNECT" in plainText
-        )
-        val legacyHeaders = MasqueProbe.buildLegacyMasqueHeaders(
-            "cloudflareaccess.com",
-            listOf("cf-connect-proto" to "cf-connect-ip", "pq-enabled" to "false")
-        )
-        val legacyText = String(legacyHeaders, Charsets.ISO_8859_1)
-        check(
-            "masque-probe: legacy beta4 HEADERS (порядок, без :protocol и без :443)",
-            ":protocol" !in legacyText &&
-                "cloudflareaccess.com:443" !in legacyText &&
-                legacyText.indexOf(":method") in 0 until legacyText.indexOf(":authority") &&
-                legacyText.indexOf(":authority") < legacyText.indexOf(":path") &&
-                legacyText.indexOf(":path") < legacyText.indexOf(":scheme") &&
-                legacyText.indexOf(":scheme") < legacyText.indexOf("cf-connect-proto") &&
-                "cf-connect-ip" in legacyText && "pq-enabled" in legacyText
-        )
-        val fullSettings = MasqueProbe.fullGoSettingsPayload()
         check(
             "masque-probe: QUIC varint границы",
             MasqueProbe.quicVarint(0).contentEquals(byteArrayOf(0)) &&
@@ -642,39 +523,6 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "VersionNegotiation" in vnDesc && "0x00000001" in vnDesc && "0x6b3343cf" in vnDesc,
             vnDesc
         )
-        check(
-            "masque-probe: полные Go-SETTINGS (6 записей, последняя = ENABLE_CONNECT_PROTOCOL)",
-            fullSettings.size == 36 && fullSettings[30] == 0.toByte() &&
-                fullSettings[31] == 8.toByte() && fullSettings[35] == 1.toByte()
-        )
-        check(
-            "masque-probe: уровень попытки по кадрам (HEADERS раньше RST)",
-            MasqueProbe.levelOf(
-                MasqueProbe.Target(MasqueProbe.DEFAULT_IP, 443, MasqueProbe.FRONT_SNI, "h2"),
-                rstAttempt
-            ) == MasqueProbe.Level.HEADERS_RESP
-        )
-        check(
-            "masque-probe: HPACK :status индексированный (200/400)",
-            MasqueProbe.hpackStatus(byteArrayOf(0x88.toByte())) == 200 &&
-                MasqueProbe.hpackStatus(byteArrayOf(0x8c.toByte())) == 400
-        )
-        val literalStatus = MasqueProbe.hpackLiteralWithoutIndexing(":status", "503")
-        check(
-            "masque-probe: HPACK :status literal",
-            MasqueProbe.hpackStatus(literalStatus) == 503
-        )
-        val errWire = MasqueProbe.frame(1, 0x4, 1, byteArrayOf(0x8c.toByte())) +
-            MasqueProbe.frame(0, 0x1, 1, byteArrayOf(60, 104, 116, 109, 108))
-        val okWire = MasqueProbe.frame(1, 0x4, 1, byteArrayOf(0x88.toByte())) +
-            MasqueProbe.frame(0, 0, 1, byteArrayOf(0, 1, 2, 3))
-        val lvlTarget = MasqueProbe.Target(MasqueProbe.DEFAULT_IP, 443, MasqueProbe.FRONT_SNI, "h2")
-        check(
-            "masque-probe: уровень по :status (400+DATA — ошибка, 200+DATA — канал)",
-            MasqueProbe.levelOf(lvlTarget, MasqueProbe.AttemptResult("x", errWire)) == MasqueProbe.Level.HTTP_ERROR &&
-                MasqueProbe.levelOf(lvlTarget, MasqueProbe.AttemptResult("x", okWire)) == MasqueProbe.Level.DATA_RESP
-        )
-
         // ---- beta21: QUIC-хэндшейк (чистые помощники, без сети) ----
         val qhsDcid = ByteArray(8) { (it + 3).toByte() }
         val qhsScid = ByteArray(8) { (it + 9).toByte() }
