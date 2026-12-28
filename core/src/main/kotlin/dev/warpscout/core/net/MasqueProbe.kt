@@ -181,6 +181,24 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta29: бисекция ClientHello. Базовый CH строго чист (beta28-журнал: все поля и ext
+            // по длинам сходятся, точка на кривой), но BoringSSL всё равно режет decode_error 0x132 —
+            // значит, семантика какого-то одного элемента. Каждый вариант меняет ровно один элемент;
+            // смена кода CONNECTION_CLOSE или ServerHello/HRR укажет виновный. Варианты — на hsIp/FRONT_SNI.
+            log("→ beta29: бисекция ClientHello — варианты 1..8 по одному элементу: NO_TP, NO_ALPN, NO_PSKMODES, GROUPS_X25519, NO_SIGALGS, NO_SNI, CIPHER_1301, TP_MINIMAL")
+            for (v in 1..8) {
+                if (isCancelled()) break
+                val vName = QuicHandshakeProbe.chVariantName(v)
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(hsIp, DEFAULT_PORT, FRONT_SNI, device, { line -> log(line) }, isCancelled, variant = v)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS V$v $vName: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$hsIp SNI=$FRONT_SNI V$v($vName) → ${outcome.level}"
+                log("→ QUIC-HS итог [V$v $vName]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             if (hsOutcomes.isNotEmpty()) quicHsBest = hsOutcomes.joinToString(" | ")
         }
         stageE()

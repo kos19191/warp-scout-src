@@ -529,7 +529,7 @@ object QuicHandshakeProbe {
         byteArrayOf(type.toByte()) + len24(body.size) + body
 
     /** QUIC transport parameters для ClientHello (RFC 9000 §18 / RFC 9001 §8.2). */
-    internal fun buildTransportParameters(scid: ByteArray, origDcid: ByteArray): ByteArray {
+    internal fun buildTransportParameters(scid: ByteArray, origDcid: ByteArray, minimal: Boolean = false): ByteArray {
         val out = ByteArrayOutputStream()
         fun intParam(id: Long, value: Long) {
             val v = MasqueProbe.quicVarint(value)
@@ -547,6 +547,7 @@ object QuicHandshakeProbe {
         // original_destination_connection_id, получал мусор, валидация TP падала — сервер ACKал пакет
         // и молчал без ServerHello (полевой лог beta23: ACK-only Initial ×6 прогонов).
         bytesParam(0x00, origDcid)  // original_destination_connection_id — DCID первого Initial
+        if (!minimal) { // beta29 V8: только обязательные id 0 + 0x0f, без лимитов потоков/майграции
         intParam(0x04, 0x1000000)   // initial_max_data
         intParam(0x05, 0x1000000)   // initial_max_stream_data_bidi_local
         intParam(0x06, 0x1000000)   // initial_max_stream_data_bidi_remote
@@ -556,8 +557,23 @@ object QuicHandshakeProbe {
         out.write(MasqueProbe.quicVarint(0x0c)) // disable_active_migration = пусто
         out.write(MasqueProbe.quicVarint(0))
         intParam(0x0e, 4)           // active_connection_id_limit
+        }
         bytesParam(0x0f, scid)      // initial_source_connection_id
         return out.toByteArray()
+    }
+
+    /** Имя bisection-варианта ClientHello (beta29) для журнала; 0 — базовый (с фиксом SNI beta28). */
+    internal fun chVariantName(variant: Int): String = when (variant) {
+        0 -> "BASE"
+        1 -> "NO_TP"
+        2 -> "NO_ALPN"
+        3 -> "NO_PSKMODES"
+        4 -> "GROUPS_X25519"
+        5 -> "NO_SIGALGS"
+        6 -> "NO_SNI"
+        7 -> "CIPHER_1301"
+        8 -> "TP_MINIMAL"
+        else -> "V$variant"
     }
 
     /**
@@ -565,8 +581,12 @@ object QuicHandshakeProbe {
      * key_share только secp256r1 (сервер не сможет уйти в HelloRetryRequest
      * на неподелённую группу), transport_parameters. [point] — 65-байтная
      * несжатая точка P-256 клиентского ключа.
+     * [variant] (beta29-бисекция decode_error 0x132): 1 — без TP-ext, 2 — без ALPN, 3 — без
+     * psk_key_exchange_modes, 4 — supported_groups [x25519, secp256r1, secp384r1] при доле P-256,
+     * 5 — без signature_algorithms, 6 — без SNI, 7 — только шифр 0x1301, 8 — TP только id 0/15.
+     * Базовый (0) строго валиден по полям (beta28), но BoringSSL всё равно режет 0x132.
      */
-    internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray): ByteArray {
+    internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray, variant: Int = 0): ByteArray {
         val rnd = SecureRandom()
         fun extension(type: Int, data: ByteArray): ByteArray {
             val out = ByteArrayOutputStream()
@@ -577,7 +597,7 @@ object QuicHandshakeProbe {
         }
         val exts = ByteArrayOutputStream()
         // server_name
-        run {
+        if (variant != 6) run {
             val name = sni.toByteArray(Charsets.US_ASCII)
             val list = ByteArrayOutputStream()
             // name_type — ОДИН байт (u8). Раньше писался writeU16: лишний ноль сдвигает длину
@@ -595,7 +615,11 @@ object QuicHandshakeProbe {
         // supported_groups: только secp256r1 (см. выше про HelloRetryRequest)
         run {
             val groups = ByteArrayOutputStream()
-            writeU16(groups, GROUP_SECP256R1)
+            // V4: группы x25519+secp256r1+secp384r1 при доле только P-256 — сервер либо примет
+            // долю, либо уйдёт в HelloRetryRequest (и то и другое = CH принят, прогресс виден).
+            val groupList = if (variant == 4) intArrayOf(0x001d, GROUP_SECP256R1, 0x0018)
+                else intArrayOf(GROUP_SECP256R1)
+            groupList.forEach { writeU16(groups, it) }
             val gb = groups.toByteArray()
             val data = ByteArrayOutputStream()
             writeU16(data, gb.size)
@@ -603,7 +627,7 @@ object QuicHandshakeProbe {
             exts.write(extension(10, data.toByteArray()))
         }
         // signature_algorithms
-        run {
+        if (variant != 5) run {
             val algs = intArrayOf(0x0403, 0x0807, 0x0804, 0x0401, 0x0503, 0x0501)
             val list = ByteArrayOutputStream()
             algs.forEach { writeU16(list, it) }
@@ -616,7 +640,7 @@ object QuicHandshakeProbe {
         // supported_versions: только TLS 1.3
         exts.write(extension(43, byteArrayOf(2, 0x03, 0x04)))
         // psk_key_exchange_modes: 1 (psk_dhe_ke)
-        exts.write(extension(45, byteArrayOf(1)))
+        if (variant != 3) exts.write(extension(45, byteArrayOf(1)))
         // key_share
         run {
             val share = ByteArrayOutputStream()
@@ -630,7 +654,7 @@ object QuicHandshakeProbe {
             exts.write(extension(51, data.toByteArray()))
         }
         // ALPN: h3
-        run {
+        if (variant != 2) run {
             val list = ByteArrayOutputStream()
             list.write(2)
             list.write('h'.code)
@@ -641,8 +665,12 @@ object QuicHandshakeProbe {
             data.write(lb)
             exts.write(extension(16, data.toByteArray()))
         }
-        // QUIC transport parameters
-        exts.write(extension(57, buildTransportParameters(scid, origDcid)))
+        // QUIC transport parameters (beta29-бисекция: V1 — без ext 57, V8 — только id 0/15)
+        when (variant) {
+            1 -> Unit
+            8 -> exts.write(extension(57, buildTransportParameters(scid, origDcid, minimal = true)))
+            else -> exts.write(extension(57, buildTransportParameters(scid, origDcid)))
+        }
 
         val extBytes = exts.toByteArray()
         val body = ByteArrayOutputStream()
@@ -653,10 +681,15 @@ object QuicHandshakeProbe {
         // обязан счесть нарушением: BoringSSL отвечает CONNECTION_CLOSE crypto decode_error
         // (полевой лог beta25: код 0x132 в Initial на каждый наш пакет, с beta21).
         body.write(0)
-        writeU16(body, 6)
-        writeU16(body, 0x1301)
-        writeU16(body, 0x1302)
-        writeU16(body, 0x1303)
+        if (variant == 7) { // V7: только TLS_AES_128_GCM_SHA256
+            writeU16(body, 2)
+            writeU16(body, 0x1301)
+        } else {
+            writeU16(body, 6)
+            writeU16(body, 0x1301)
+            writeU16(body, 0x1302)
+            writeU16(body, 0x1303)
+        }
         body.write(1)
         body.write(0) // compression_methods: null
         writeU16(body, extBytes.size)
@@ -828,14 +861,15 @@ object QuicHandshakeProbe {
         device: MasqueProbe.EnrolledDevice?,
         log: (String) -> Unit,
         isCancelled: () -> Boolean = { false },
-        timeoutMs: Int = 9000
+        timeoutMs: Int = 9000,
+        variant: Int = 0
     ): Outcome {
-        val tag = "QUIC-HS $ip SNI=$sni"
+        val tag = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
         val rnd = SecureRandom()
         val clientDcid0 = ByteArray(8).also { rnd.nextBytes(it) }
         val scid = ByteArray(8).also { rnd.nextBytes(it) }
         val keyPair = newEcKeyPair()
-        val chMsg = buildClientHello(sni, scid, clientDcid0, ecPointBytes(keyPair.public))
+        val chMsg = buildClientHello(sni, scid, clientDcid0, ecPointBytes(keyPair.public), variant)
 
         var level = "NO_RESPONSE"
         var sawRetry = false

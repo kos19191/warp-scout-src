@@ -553,6 +553,37 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             found
         }
         check("quic-hs: SNI ext точен (name_type — 1 байт, длина имени на месте)", sniExtOk)
+        // beta29-бисекция ClientHello: каждый вариант меняет один элемент — векторы фиксируют состав,
+        // чтобы полевой прогон отличал «вариант не применился» от «сервер ответил так же».
+        fun extMapOf(ch: ByteArray): Map<Int, ByteArray> {
+            fun u16q(b: ByteArray, off: Int): Int =
+                ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+            var off = 4 + 2 + 32 + 1
+            off += 1 + (ch[off].toInt() and 0xFF) // session_id
+            val csLen = u16q(ch, off); off += 2 + csLen
+            off += 1 + (ch[off].toInt() and 0xFF) // compression_methods
+            val extLen = u16q(ch, off); off += 2
+            val end = off + extLen
+            val m = linkedMapOf<Int, ByteArray>()
+            while (off + 4 <= end) {
+                val t = u16q(ch, off); val l = u16q(ch, off + 2); off += 4
+                m[t] = ch.copyOfRange(off, off + l); off += l
+            }
+            return m
+        }
+        fun chVar(v: Int): ByteArray = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint, v)
+        check("quic-hs var1 NO_TP: ext 57 отсутствует, CH целый",
+            57 !in extMapOf(chVar(1)) && QuicHandshakeProbe.parseTlsMessages(chVar(1)).size == 1)
+        check("quic-hs var2 NO_ALPN: ext 16 отсутствует", 16 !in extMapOf(chVar(2)))
+        check("quic-hs var3 NO_PSKMODES: ext 45 отсутствует", 45 !in extMapOf(chVar(3)))
+        check("quic-hs var4 GROUPS_X25519: группы 29/23/24",
+            extMapOf(chVar(4))[10]?.contentEquals(byteArrayOf(0, 6, 0, 0x1d, 0, 0x17, 0, 0x18)) == true)
+        check("quic-hs var5 NO_SIGALGS: ext 13 отсутствует", 13 !in extMapOf(chVar(5)))
+        check("quic-hs var6 NO_SNI: ext 0 отсутствует", 0 !in extMapOf(chVar(6)))
+        check("quic-hs var7 CIPHER_1301: список шифров — один 0x1301",
+            ((chVar(7)[39].toInt() and 0xFF) shl 8 or (chVar(7)[40].toInt() and 0xFF)) == 2)
+        check("quic-hs var8 TP_MINIMAL: TP ext — только id 0 и 15 (20 байт)",
+            extMapOf(chVar(8))[57]?.size == 20)
         // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
         // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
         // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
