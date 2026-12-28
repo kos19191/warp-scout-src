@@ -437,7 +437,7 @@ object MasqueProbe {
         }
         ssl.soTimeout = timeoutMs
         ssl.startHandshake()
-        log("→ Фронтинг: TLS до ${ip.hostAddress}:443 с SNI=$sni OK (${certificateInfo(ssl)})")
+        log("→ Фронтинг: TLS до ${ip.hostAddress}:443 с SNI=$sni OK")
         val body = json?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
         val head = buildString {
             append("$method $path HTTP/1.1\r\n")
