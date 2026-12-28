@@ -57,11 +57,11 @@ object PerimeterProbe {
         f.foreignTcp && !f.foreignNeutralSni && f.foreignUdp ->
             "СЦЕНАРИЙ A (БЕЛЫЕ ТОЛЬКО SNI, UDP ЖИВ): заграница по IP достижима, но TLS идёт лишь с белым SNI — стратегия: QUIC/AWG с белым SNI (ivi.ru…) или иной не-TCP/TLS транспорт"
         f.foreignTcp && !f.foreignNeutralSni && !f.foreignUdp ->
-            "СЦЕНАРИЙ B (БЕЛЫЕ ТОЛЬКО SNI, UDP МЁРТВ): только TCP/443 с белым SNI — стратегия: whitelist-режим (маскировка на 443); WireGuard/QUIC по UDP хода не имеют"
+            "СЦЕНАРИЙ B (БЕЛЫЕ ТОЛЬКО SNI, UDP МЁРТВ): только TCP/443 с белым SNI — стратегия: маскировка под разрешённое на 443; WireGuard/QUIC по UDP хода не имеют"
         f.foreignTcp && f.foreignUdp ->
             "ПЕРИМЕТР ОТКРЫТ: заграничные IP живы по TCP и UDP — штатный подбор WARP должен работать"
         f.foreignTcp && !f.foreignUdp ->
-            "TCP ЗА ГРАНИЦУ ПРОХОДИТ, UDP/443 НЕТ: ищите TCP-пути (whitelist-мусор, MASQUE H2); по UDP (WireGuard/QUIC) хода нет"
+            "TCP ЗА ГРАНИЦУ ПРОХОДИТ, UDP/443 НЕТ: ищите TCP-пути (маскировка под разрешённое, MASQUE H2); по UDP (WireGuard/QUIC) хода нет"
         !f.foreignTcp && f.foreignUdp ->
             "TCP ЗА ГРАНИЦУ РЕЖЕТСЯ, UDP/443 ЖИВ: кандидат — QUIC/MASQUE по UDP; TCP-подбор к загранице мёртв"
         else ->

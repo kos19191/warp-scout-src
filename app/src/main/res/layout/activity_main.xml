@@ -493,28 +493,6 @@
                     android:paddingBottom="8dp"
                     android:visibility="gone">
 
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:tag="switchWhitelist"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/switch_whitelist_mode" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="@string/whitelist_mode_hint"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                    <TextView
-                        android:tag="textWhitelistStatus"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:layout_marginBottom="4dp"
-                        android:text="@string/whitelist_status_off"
-                        android:textAppearance="?attr/textAppearanceBodySmall" />
-
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

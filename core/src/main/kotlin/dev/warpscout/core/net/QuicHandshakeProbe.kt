@@ -879,6 +879,8 @@ object QuicHandshakeProbe {
         var ackSendFailLogged = false
         var firstShortInfo: String? = null
         var probeCount = 0
+        var datagramLogCount = 0
+        var initPayloadHexLogged = false
 
         fun sendInitialPacket(headerNote: String) {
             val frames = cryptoFrame(chMsg, 0)
@@ -1144,6 +1146,10 @@ object QuicHandshakeProbe {
                 initialPktLogCount += 1
                 log("← [$tag] Initial pn=${opened.pn} расшифрован, payload ${opened.payload.size} байт")
             }
+            if (!initPayloadHexLogged) {
+                initPayloadHexLogged = true
+                log("← [$tag] Initial payload hex: ${Crypto.hex(opened.payload.copyOf(minOf(16, opened.payload.size)))}")
+            }
             initialDecrypted = true
             if (level == "NO_RESPONSE" || level == "RETRY_ONLY") level = "INITIAL_DECRYPTED"
             parseFrames(
@@ -1170,7 +1176,17 @@ object QuicHandshakeProbe {
 
         fun processDatagram(data: ByteArray) {
             sawDatagram = true
+            val logThis = datagramLogCount < 4
+            if (logThis) {
+                datagramLogCount += 1
+                log("← [$tag] датаграмма #$datagramLogCount: ${data.size}Б hex=${Crypto.hex(data.copyOf(minOf(64, data.size)))}")
+            }
+            var sliceOff = 0
             for (packet in splitDatagram(data)) {
+                if (logThis) {
+                    log("← [$tag] пакет@${sliceOff}: ${packet.size}Б b0=0x${"%02x".format(packet[0].toInt() and 0xFF)}")
+                }
+                sliceOff += packet.size
                 val b0 = packet[0].toInt() and 0xFF
                 if (b0 and 0x80 == 0) {
                     bufferedShortPackets += packet

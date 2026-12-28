@@ -226,9 +226,6 @@ class MainActivity : AppCompatActivity() {
         binding.switchIpv6.isChecked = prefs.enableIpv6
         binding.switchResources.isChecked = prefs.checkResources
         binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
-        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked = prefs.whitelistMode
-        binding.root.findViewWithTag<android.widget.TextView>("textWhitelistStatus")?.text =
-            getString(if (prefs.whitelistMode) R.string.whitelist_status_on else R.string.whitelist_status_off)
         binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text =
             prefs.masqueProbeStatus.ifBlank { getString(R.string.masque_status_not_checked) }
         binding.switchTunnelVerify.isEnabled = tunnel.supported
@@ -282,7 +279,6 @@ class MainActivity : AppCompatActivity() {
         prefs.enableIpv6 = binding.switchIpv6.isChecked
         prefs.checkResources = binding.switchResources.isChecked
         prefs.verifyInTunnel = binding.switchTunnelVerify.isChecked
-        prefs.whitelistMode = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.isChecked == true
         if (binding.dnsSpinner.selectedItemPosition >= 0) prefs.dnsIndex = binding.dnsSpinner.selectedItemPosition
         prefs.poolMode = poolModeOf(binding.poolGroup.checkedButtonId)
         prefs.autoApply = binding.checkAutoApply.isChecked
@@ -810,17 +806,6 @@ class MainActivity : AppCompatActivity() {
         binding.switchIpv6.setOnCheckedChangeListener { _, isChecked ->
             prefs.enableIpv6 = isChecked
             markSettingsDirty("IPv6")
-        }
-        // «Белый список» — параметр очередного скана, а не живого туннеля: пишем сразу, как и poolGroup.
-        // Подпись статуса под переключателем обновляем тут же: видно, включён режим или нет,
-        // а не только по положению самого свитча.
-        fun updateWhitelistStatus() {
-            binding.root.findViewWithTag<android.widget.TextView>("textWhitelistStatus")?.text =
-                getString(if (prefs.whitelistMode) R.string.whitelist_status_on else R.string.whitelist_status_off)
-        }
-        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWhitelist")?.setOnCheckedChangeListener { _, isChecked ->
-            prefs.whitelistMode = isChecked
-            updateWhitelistStatus()
         }
 
         // ── Экспериментальное: MASQUE-пробник ─────────────────────────────────────────────
