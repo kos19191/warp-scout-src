@@ -866,9 +866,11 @@ object QuicHandshakeProbe {
         log: (String) -> Unit,
         isCancelled: () -> Boolean = { false },
         timeoutMs: Int = 9000,
-        variant: Int = 0
+        variant: Int = 0,
+        rfcInitialKeys: Boolean = false
     ): Outcome {
-        val tag = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
+        val tag0 = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
+        val tag = if (rfcInitialKeys) "$tag0 RFCKEYS" else tag0
         val rnd = SecureRandom()
         val clientDcid0 = ByteArray(8).also { rnd.nextBytes(it) }
         val scid = ByteArray(8).also { rnd.nextBytes(it) }
@@ -938,6 +940,9 @@ object QuicHandshakeProbe {
         var probeCount = 0
         var datagramLogCount = 0
         var initPayloadHexLogged = false
+        var altServerInitialKeys: TrafficKeys? = null
+        var altKeysLogged = false
+        var totalDatagrams = 0
         var serverClose: String? = null
 
         fun sendInitialPacket(headerNote: String) {
@@ -1198,7 +1203,16 @@ object QuicHandshakeProbe {
                 bufferedInitialPackets += packet
                 return
             }
-            val opened = openLongPacket(packet, keys, largestInitialPn)
+            var opened = openLongPacket(packet, keys, largestInitialPn)
+            val altKeys = altServerInitialKeys
+            if (opened == null && altKeys != null) {
+                opened = openLongPacket(packet, altKeys, largestInitialPn)
+                if (opened != null && !altKeysLogged) {
+                    altKeysLogged = true
+                    log("← [$tag] Initial сервера расшифровался АЛЬТЕРНАТИВНЫМИ ключами " +
+                        "(от ${if (rfcInitialKeys) "SCID сервера" else "исходного DCID"}) — ветка ключей уточнена полем")
+                }
+            }
             if (opened == null) {
                 if (!undecryptableLogged) {
                     undecryptableLogged = true
@@ -1243,7 +1257,8 @@ object QuicHandshakeProbe {
 
         fun processDatagram(data: ByteArray) {
             sawDatagram = true
-            val logThis = datagramLogCount < 4
+            totalDatagrams += 1
+            val logThis = datagramLogCount < 16
             if (logThis) {
                 datagramLogCount += 1
                 log("← [$tag] датаграмма #$datagramLogCount: ${data.size}Б hex=${Crypto.hex(data.copyOf(minOf(64, data.size)))}")
@@ -1328,8 +1343,18 @@ object QuicHandshakeProbe {
                 if (retryDcid != null && token != null) {
                     currentDcid = retryDcid
                     currentToken = token
-                    clientInitialKeys = initialKeys(currentDcid, true)
-                    serverInitialKeys = initialKeys(currentDcid, false)
+                    if (rfcInitialKeys) {
+                        // RFC 9001 §5.2: ключи Initial выводятся из DCID ПЕРВОГО Initial и после
+                        // Retry НЕ пересчитываются (beta30: с пересчётом от SCID сервера валидный CH
+                        // получал тишину, а битые варианты — точные алерты: похоже, сервер ждёт
+                        // ключи от исходного DCID, а close'ы битых CH шли из пакетов до Retry/этим путём).
+                        altServerInitialKeys = initialKeys(currentDcid, false)
+                        serverInitialKeys = initialKeys(clientDcid0, false)
+                    } else {
+                        clientInitialKeys = initialKeys(currentDcid, true)
+                        serverInitialKeys = initialKeys(currentDcid, false)
+                        altServerInitialKeys = initialKeys(clientDcid0, false)
+                    }
                     bufferedInitialPackets.clear() // ключи от старого DCID больше не годятся
                     sendInitialPacket("второй Initial после Retry, DCID=SCID сервера")
                 } else {
@@ -1381,7 +1406,7 @@ object QuicHandshakeProbe {
                 return Outcome(level, "тишина: ни Retry, ни Initial за ${timeoutMs} мс — UDP/443 не проходит или пакет отброшен молча")
             }
             if (sawRetry && shInfo == null && !initialDecrypted) {
-                return Outcome(level, "был только Retry; после второго Initial сервер молчит или Initial не расшифровался")
+                return Outcome(level, "был только Retry; всего датаграмм получено: $totalDatagrams (1 — сам Retry)")
             }
             if (serverClose != null && shInfo == null) {
                 return Outcome(

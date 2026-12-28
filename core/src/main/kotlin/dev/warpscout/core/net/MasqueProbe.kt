@@ -181,6 +181,21 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta31: RFC-ключи Initial (от исходного DCID, без пересчёта после Retry) — beta30 с
+            // пересчётом валидный CH получал тишину сервера, битые варианты — точные алерты.
+            log("→ beta31: попытки с RFC-ключами Initial (RFC 9001 §5.2) на FRONT/ZT SNI")
+            for ((ip, sni) in listOf(hsIp to FRONT_SNI, hsIp to ZT_SNI)) {
+                if (isCancelled()) break
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled, rfcInitialKeys = true)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS RFCKEYS $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$ip SNI=$sni RFCKEYS → ${outcome.level}"
+                log("→ QUIC-HS итог [$ip SNI=$sni RFCKEYS]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             // beta29: бисекция ClientHello. Базовый CH строго чист (beta28-журнал: все поля и ext
             // по длинам сходятся, точка на кривой), но BoringSSL всё равно режет decode_error 0x132 —
             // значит, семантика какого-то одного элемента. Каждый вариант меняет ровно один элемент;
