@@ -558,7 +558,7 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         fun extMapOf(ch: ByteArray): Map<Int, ByteArray> {
             fun u16q(b: ByteArray, off: Int): Int =
                 ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
-            var off = 4 + 2 + 32 + 1
+            var off = 4 + 2 + 32 // индекс длины legacy_session_id (пуста в QUIC)
             off += 1 + (ch[off].toInt() and 0xFF) // session_id
             val csLen = u16q(ch, off); off += 2 + csLen
             off += 1 + (ch[off].toInt() and 0xFF) // compression_methods
