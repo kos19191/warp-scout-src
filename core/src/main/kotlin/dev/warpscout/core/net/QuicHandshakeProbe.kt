@@ -580,7 +580,10 @@ object QuicHandshakeProbe {
         run {
             val name = sni.toByteArray(Charsets.US_ASCII)
             val list = ByteArrayOutputStream()
-            writeU16(list, 0)
+            // name_type — ОДИН байт (u8). Раньше писался writeU16: лишний ноль сдвигает длину
+            // имени, BoringSSL читает host_name длиной 0 и остаток списка — decode_error (0x132)
+            // на каждой попытке с beta21 (beta27: SNI ext в журнале, данные …000a 00 0000 06…).
+            list.write(0)
             writeU16(list, name.size)
             list.write(name)
             val listBytes = list.toByteArray()

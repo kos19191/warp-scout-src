@@ -540,6 +540,19 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             "quic-hs: legacy_session_id пуст (RFC 9001 §8.4, compat-mode в QUIC запрещён)",
             qhsCh[38] == 0.toByte()
         )
+        // SNI ext внутри: list_len=9, name_type — ОДИН байт 0x00, затем u16 длина и имя.
+        // До beta28 name_type писался writeU16: лишний ноль давал длину имени 0 и хвост мусора —
+        // BoringSSL отвечал на каждый Initial CONNECTION_CLOSE 0x132 decode_error (beta21–beta27).
+        val sniExtOk = run {
+            val want = byteArrayOf(0x00, 0x0b, 0x00, 0x09, 0x00, 0x00, 0x06) +
+                "ivi.ru".toByteArray(Charsets.US_ASCII)
+            var found = false
+            for (i in 0..qhsCh.size - want.size) {
+                if (qhsCh.copyOfRange(i, i + want.size).contentEquals(want)) { found = true; break }
+            }
+            found
+        }
+        check("quic-hs: SNI ext точен (name_type — 1 байт, длина имени на месте)", sniExtOk)
         // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
         // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
         // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
