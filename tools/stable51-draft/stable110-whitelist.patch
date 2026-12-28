@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..0b39cf9 100644
+index c3c7e7a..0b3f478 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..0b39cf9 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 309
-+        versionName = "1.11.0-beta29"
++        versionCode = 310
++        versionName = "1.11.0-beta30"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -1306,10 +1306,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..1ff2f20
+index 0000000..2eab84c
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,1475 @@
+@@ -0,0 +1,1479 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -1952,7 +1952,11 @@ index 0000000..1ff2f20
 +        // supported_versions: только TLS 1.3
 +        exts.write(extension(43, byteArrayOf(2, 0x03, 0x04)))
 +        // psk_key_exchange_modes: 1 (psk_dhe_ke)
-+        if (variant != 3) exts.write(extension(45, byteArrayOf(1)))
++        // psk_key_exchange_modes — НЕ голый байт, а length-prefixed список (RFC 8446 §4.2.9):
++        // длина=1, режим=1 (psk_dhe_ke). До beta30 слали только [1]: BoringSSL читал длину 1,
++        // режима за ней не было → decode_error 0x132 (beta29-бисекция: с таким ext45 — close 0x132,
++        // без ext45 — тишина сервера: в QUIC расширение обязательно). Корректно: [1, 1].
++        if (variant != 3) exts.write(extension(45, byteArrayOf(1, 1)))
 +        // key_share
 +        run {
 +            val share = ByteArrayOutputStream()
@@ -2786,7 +2790,7 @@ index 0000000..1ff2f20
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..edb0820 100644
+index e2d0ab1..253290d 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -2821,7 +2825,7 @@ index e2d0ab1..edb0820 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,302 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,306 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -2983,6 +2987,10 @@ index e2d0ab1..edb0820 100644
 +            ((chVar(7)[39].toInt() and 0xFF) shl 8 or (chVar(7)[40].toInt() and 0xFF)) == 2)
 +        check("quic-hs var8 TP_MINIMAL: TP ext — только id 0 и 15 (20 байт)",
 +            extMapOf(chVar(8))[57]?.size == 20)
++        // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
++        // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
++        check("quic-hs: psk_key_exchange_modes точен ([len=1, psk_dhe_ke])",
++            extMapOf(qhsCh)[45]?.contentEquals(byteArrayOf(1, 1)) == true)
 +        // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
 +        // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
 +        // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
