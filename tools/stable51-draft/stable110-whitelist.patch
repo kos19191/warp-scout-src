@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..0b3f478 100644
+index c3c7e7a..cb32f66 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..0b3f478 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 310
-+        versionName = "1.11.0-beta30"
++        versionCode = 311
++        versionName = "1.11.0-beta31"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -391,10 +391,10 @@ index 36ab599..c4023dd 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..9431dc3
+index 0000000..1cda0b5
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,685 @@
+@@ -0,0 +1,700 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -576,6 +576,21 @@ index 0000000..9431dc3
 +                }
 +                hsOutcomes += "$ip SNI=$sni → ${outcome.level}"
 +                log("→ QUIC-HS итог [$ip SNI=$sni]: ${outcome.level} — ${outcome.detail}")
++                sleepUnlessCancelled(1000)
++            }
++            // beta31: RFC-ключи Initial (от исходного DCID, без пересчёта после Retry) — beta30 с
++            // пересчётом валидный CH получал тишину сервера, битые варианты — точные алерты.
++            log("→ beta31: попытки с RFC-ключами Initial (RFC 9001 §5.2) на FRONT/ZT SNI")
++            for ((ip, sni) in listOf(hsIp to FRONT_SNI, hsIp to ZT_SNI)) {
++                if (isCancelled()) break
++                val outcome = runCatching {
++                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled, rfcInitialKeys = true)
++                }.getOrElse { e ->
++                    log("→ QUIC-HS RFCKEYS $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
++                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
++                }
++                hsOutcomes += "$ip SNI=$sni RFCKEYS → ${outcome.level}"
++                log("→ QUIC-HS итог [$ip SNI=$sni RFCKEYS]: ${outcome.level} — ${outcome.detail}")
 +                sleepUnlessCancelled(1000)
 +            }
 +            // beta29: бисекция ClientHello. Базовый CH строго чист (beta28-журнал: все поля и ext
@@ -1306,10 +1321,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..2eab84c
+index 0000000..2075cd5
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,1479 @@
+@@ -0,0 +1,1504 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -2178,9 +2193,11 @@ index 0000000..2eab84c
 +        log: (String) -> Unit,
 +        isCancelled: () -> Boolean = { false },
 +        timeoutMs: Int = 9000,
-+        variant: Int = 0
++        variant: Int = 0,
++        rfcInitialKeys: Boolean = false
 +    ): Outcome {
-+        val tag = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
++        val tag0 = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
++        val tag = if (rfcInitialKeys) "$tag0 RFCKEYS" else tag0
 +        val rnd = SecureRandom()
 +        val clientDcid0 = ByteArray(8).also { rnd.nextBytes(it) }
 +        val scid = ByteArray(8).also { rnd.nextBytes(it) }
@@ -2250,6 +2267,9 @@ index 0000000..2eab84c
 +        var probeCount = 0
 +        var datagramLogCount = 0
 +        var initPayloadHexLogged = false
++        var altServerInitialKeys: TrafficKeys? = null
++        var altKeysLogged = false
++        var totalDatagrams = 0
 +        var serverClose: String? = null
 +
 +        fun sendInitialPacket(headerNote: String) {
@@ -2510,7 +2530,16 @@ index 0000000..2eab84c
 +                bufferedInitialPackets += packet
 +                return
 +            }
-+            val opened = openLongPacket(packet, keys, largestInitialPn)
++            var opened = openLongPacket(packet, keys, largestInitialPn)
++            val altKeys = altServerInitialKeys
++            if (opened == null && altKeys != null) {
++                opened = openLongPacket(packet, altKeys, largestInitialPn)
++                if (opened != null && !altKeysLogged) {
++                    altKeysLogged = true
++                    log("← [$tag] Initial сервера расшифровался АЛЬТЕРНАТИВНЫМИ ключами " +
++                        "(от ${if (rfcInitialKeys) "SCID сервера" else "исходного DCID"}) — ветка ключей уточнена полем")
++                }
++            }
 +            if (opened == null) {
 +                if (!undecryptableLogged) {
 +                    undecryptableLogged = true
@@ -2555,7 +2584,8 @@ index 0000000..2eab84c
 +
 +        fun processDatagram(data: ByteArray) {
 +            sawDatagram = true
-+            val logThis = datagramLogCount < 4
++            totalDatagrams += 1
++            val logThis = datagramLogCount < 16
 +            if (logThis) {
 +                datagramLogCount += 1
 +                log("← [$tag] датаграмма #$datagramLogCount: ${data.size}Б hex=${Crypto.hex(data.copyOf(minOf(64, data.size)))}")
@@ -2640,8 +2670,18 @@ index 0000000..2eab84c
 +                if (retryDcid != null && token != null) {
 +                    currentDcid = retryDcid
 +                    currentToken = token
-+                    clientInitialKeys = initialKeys(currentDcid, true)
-+                    serverInitialKeys = initialKeys(currentDcid, false)
++                    if (rfcInitialKeys) {
++                        // RFC 9001 §5.2: ключи Initial выводятся из DCID ПЕРВОГО Initial и после
++                        // Retry НЕ пересчитываются (beta30: с пересчётом от SCID сервера валидный CH
++                        // получал тишину, а битые варианты — точные алерты: похоже, сервер ждёт
++                        // ключи от исходного DCID, а close'ы битых CH шли из пакетов до Retry/этим путём).
++                        altServerInitialKeys = initialKeys(currentDcid, false)
++                        serverInitialKeys = initialKeys(clientDcid0, false)
++                    } else {
++                        clientInitialKeys = initialKeys(currentDcid, true)
++                        serverInitialKeys = initialKeys(currentDcid, false)
++                        altServerInitialKeys = initialKeys(clientDcid0, false)
++                    }
 +                    bufferedInitialPackets.clear() // ключи от старого DCID больше не годятся
 +                    sendInitialPacket("второй Initial после Retry, DCID=SCID сервера")
 +                } else {
@@ -2693,7 +2733,7 @@ index 0000000..2eab84c
 +                return Outcome(level, "тишина: ни Retry, ни Initial за ${timeoutMs} мс — UDP/443 не проходит или пакет отброшен молча")
 +            }
 +            if (sawRetry && shInfo == null && !initialDecrypted) {
-+                return Outcome(level, "был только Retry; после второго Initial сервер молчит или Initial не расшифровался")
++                return Outcome(level, "был только Retry; всего датаграмм получено: $totalDatagrams (1 — сам Retry)")
 +            }
 +            if (serverClose != null && shInfo == null) {
 +                return Outcome(
