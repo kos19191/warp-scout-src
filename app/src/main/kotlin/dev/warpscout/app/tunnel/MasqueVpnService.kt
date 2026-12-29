@@ -10,6 +10,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
+import dev.warpscout.core.crypto.Crypto
 import dev.warpscout.app.R
 import dev.warpscout.core.net.MasqueProbe
 import java.io.File
