@@ -59,7 +59,7 @@ class MasqueVpnService : VpnService() {
                         isCancelled = { cancelled.get() },
                         onSocketReady = { sock ->
                             val ok = runCatching { protect(sock) }.getOrDefault(false)
-                            if (!ok) logLine("MASQUE-TUN: protect() сокета не удался — трафик к Cloudflare может закольцеваться в TUN")
+                            logLine("MASQUE-TUN: protect(sock) = $ok")
                         },
                         onTunnelReady = { establishTun() },
                         tunIn = { tunToSession.poll() },
@@ -106,16 +106,24 @@ class MasqueVpnService : VpnService() {
         tunOutStream = FileOutputStream(pfd.fileDescriptor)
         tunUp = true
         startForegroundCompat("MASQUE: туннель работает")
-        logLine("MASQUE-TUN: TUN поднят (172.16.0.2/32, MTU 1280, маршрут 0.0.0.0/0, DNS 1.1.1.1)")
+        logLine("MASQUE-TUN: TUN поднят (172.16.0.2/32, MTU 1280, маршрут 0.0.0.0/0, DNS 1.1.1.1, fd=${pfd.fd})")
         Thread({
             val buf = ByteArray(16384)
             val input = FileInputStream(pfd.fileDescriptor)
+            var readCount = 0
             try {
                 while (!cancelled.get()) {
                     val n = input.read(buf)
                     if (n <= 0) break
                     if ((buf[0].toInt() ushr 4) != 4) continue // beta56: только IPv4
                     tunToSession.offer(buf.copyOf(n))
+                    readCount++
+                    // beta59: первые пакеты из TUN крупно + счётчик чтений
+                    if (readCount <= 3) {
+                        logLine("MASQUE-TUN: TUN-read #$readCount: $n Б hex=${Crypto.hex(buf.copyOf(minOf(48, n)))}")
+                    } else if (readCount % 50 == 0) {
+                        logLine("MASQUE-TUN: TUN-read: всего $readCount пакетов")
+                    }
                 }
             } catch (e: Exception) {
                 if (!cancelled.get()) logLine("MASQUE-TUN: чтение TUN оборвалось: ${e.javaClass.simpleName}: ${e.message}")

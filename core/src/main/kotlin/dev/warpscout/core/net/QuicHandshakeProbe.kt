@@ -1781,7 +1781,7 @@ object QuicHandshakeProbe {
             if (ipOff > 0 && ipOff < payload.size && receivedIpPackets.size < 256) {
                 val ipPkt = payload.copyOfRange(ipOff, payload.size)
                 receivedIpPackets += ipPkt
-                if (!liveTunnel && ipPkt.size >= 20) {
+                if (ipPkt.size >= 20 && (!liveTunnel || datagramCount <= 5)) {
                     fun dotted54(off: Int): String = (0..3).joinToString(".") { (ipPkt[off + it].toInt() and 0xFF).toString() }
                     fun u16at(off: Int): Int = ((ipPkt[off].toInt() and 0xFF) shl 8) or (ipPkt[off + 1].toInt() and 0xFF)
                     val proto54 = ipPkt[9].toInt() and 0xFF
@@ -2463,7 +2463,13 @@ object QuicHandshakeProbe {
                                 val pkt = sealShortPacket(payload, dcidL, keysL, nextApPn++)
                                 socket.send(DatagramPacket(pkt, pkt.size))
                             }
+                            var txHeadLoggedL = 0
                             fun sendIpLiveL(ipPkt: ByteArray) {
+                                // beta59: первые TX-пакеты крупно (диагностика «TUN->сервер»)
+                                if (txHeadLoggedL < 3) {
+                                    txHeadLoggedL++
+                                    log("→ [$tag] MASQUE-TUN: TX#$txHeadLoggedL ${ipPkt.size}Б hex=${Crypto.hex(ipPkt.copyOf(minOf(48, ipPkt.size)))}")
+                                }
                                 val dgBody = MasqueProbe.quicVarint(0) + MasqueProbe.quicVarint(0) + ipPkt
                                 val dgFrame = MasqueProbe.quicVarint(0x31) + MasqueProbe.quicVarint(dgBody.size.toLong()) + dgBody
                                 sendSealedL(ackDirtyL() + dgFrame)
