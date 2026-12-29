@@ -2111,6 +2111,7 @@ object QuicHandshakeProbe {
                 }
                 socket.send(DatagramPacket(flightWire, flightWire.size))
                 level = "MTLS_SENT"
+                log("→ [$tag] flight hex(${packet.size}B): ${Crypto.hex(packet)}")
                 log("→ [$tag] клиентские серт+CV+Finished ушли Handshake-пакетом (${packet.size} байт): " +
                     "сертификат устройства ${certDer?.size ?: 0} байт, подпись ${cvSig.size} байт — жду подтверждения сервера")
                 collectUntil(System.currentTimeMillis() + 4000) {
@@ -2125,20 +2126,56 @@ object QuicHandshakeProbe {
                     log("← [$tag] сервер подтвердил ACK-ом наш Handshake-пакет (pn=0): клиентский серт принят")
                 }
                 if (h3) {
+                    // beta47: HS-PING проба — жива ли Handshake-эпоха у сервера:
+                    // ACK в Handshake-пространстве = сервер НЕ завершил handshake (разрыв потока?);
+                    // тишина = эпоха дропнута (завершён) — тогда 1-RTT/путь/сеть
+                    val hsPnBefore = largestHandshakePn
+                    try {
+                        val probePkt = sealLongPacket(
+                            2, serverInitialScid ?: serverScidFromPacket ?: currentDcid, scid, ByteArray(0), 1, 4,
+                            byteArrayOf(0x01), 0, clientHsKeys!!
+                        )
+                        socket.send(DatagramPacket(probePkt, probePkt.size))
+                        log("→ [$tag] HS-PING проба (Handshake pn=1) ушла: ${probePkt.size}Б")
+                    } catch (e: Exception) {
+                        log("→ [$tag] HS-PING проба не ушла: ${e.javaClass.simpleName}: ${e.message}")
+                    }
+                    collectUntil(System.currentTimeMillis() + 1500) {
+                        largestHandshakePn > hsPnBefore || receivedApPns.isNotEmpty()
+                    }
+                    log("← [$tag] HS-PING проба: largestHandshakePn $hsPnBefore → $largestHandshakePn (ответ=${largestHandshakePn > hsPnBefore})")
                     // beta45: Handshake ACK — префиксом к первому 1-RTT пакету (датаграмма начинается с Long)
                     var ackPrefix: ByteArray? = null
                     try {
                         ackPrefix = sealLongPacket(
-                            2, serverInitialScid ?: serverScidFromPacket ?: currentDcid, scid, ByteArray(0), 1, 4,
+                            2, serverInitialScid ?: serverScidFromPacket ?: currentDcid, scid, ByteArray(0), 2, 4,
                             buildAckFrame(receivedHandshakePns), 0, clientHsKeys!!
                         )
-                        log("→ [$tag] Handshake ACK (pn=1, ack $receivedHandshakePns) — префикс коалесцирования: ${ackPrefix!!.size}Б")
+                        log("→ [$tag] Handshake ACK (pn=2, ack $receivedHandshakePns) — префикс коалесцирования: ${ackPrefix!!.size}Б")
                     } catch (e: Exception) {
                         log("→ [$tag] Handshake ACK не подготовлен: ${e.javaClass.simpleName}: ${e.message}")
                     }
                     sendH3Init(ackPrefix)
-                    collectUntil(System.currentTimeMillis() + 5000) {
+                    collectUntil(System.currentTimeMillis() + 2000) {
                         connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0
+                    }
+                    // beta47: повторные PING, если сервер молчит (потеря/тайминг первого пакета)
+                    for (rep in 1..2) {
+                        if (receivedApPns.isNotEmpty()) break
+                        try {
+                            val keys47 = clientApKeysCache
+                            if (keys47 != null) {
+                                val dcid47 = serverInitialScid ?: serverScidFromPacket ?: currentDcid
+                                val rp = sealShortPacket(byteArrayOf(0x01), dcid47, keys47, nextApPn++)
+                                socket.send(DatagramPacket(rp, rp.size))
+                                log("→ [$tag] повторный PING #$rep (pn=${nextApPn - 1}) ушёл")
+                            }
+                        } catch (e: Exception) {
+                            log("→ [$tag] повторный PING #$rep не ушёл: ${e.javaClass.simpleName}: ${e.message}")
+                        }
+                        collectUntil(System.currentTimeMillis() + 1500) {
+                            connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0
+                        }
                     }
                     log("← [$tag] после H3 init: receivedApPns=$receivedApPns totalDatagrams=$totalDatagrams appTrafficOk=$appTrafficOk handshakeDone=$handshakeDoneSeen bufferedShort=${bufferedShortPackets.size}")
                 }
