@@ -373,7 +373,18 @@ object QuicHandshakeProbe {
                     if (i + 8 > payload.size) return
                     i += 8
                 }
-                0x1cL, 0x1dL -> { // CONNECTION_CLOSE (transport / application)
+                0x1dL -> { // APPLICATION_CLOSE: error_code, reason_len, reason (БЕЗ frame_type!)
+                    val codeRv = readVarint(payload, i) ?: return
+                    i = codeRv.second
+                    val lenRv = readVarint(payload, i) ?: return
+                    i = lenRv.second
+                    val rlen = lenRv.first
+                    if (rlen < 0 || i + rlen > payload.size) return
+                    val reason = String(payload.copyOfRange(i, i + rlen.toInt()), Charsets.UTF_8)
+                    onConnectionClose(codeRv.first, -1L, reason)
+                    i += rlen.toInt()
+                }
+                0x1cL -> { // CONNECTION_CLOSE (transport): error_code, frame_type, reason_len, reason
                     val codeRv = readVarint(payload, i) ?: return
                     i = codeRv.second
                     val ftRv = readVarint(payload, i) ?: return
@@ -828,10 +839,11 @@ object QuicHandshakeProbe {
         out.write(MasqueProbe.quicVarint(0x0c)) // disable_active_migration = пусто
         out.write(MasqueProbe.quicVarint(0))
         intParam(0x0e, 4)           // active_connection_id_limit
-        // beta51: max_datagram_frame_size (RFC 9221). Без него quiche H3 отклоняет наш
-        // SETTINGS H3_DATAGRAM=1 с APPLICATION_CLOSE H3_SETTINGS_ERROR (поле beta50:
-        // "H3_DATAGRAM sent with value 1 but max_datagram_frame_size TP not set")
-        intParam(0x29, 16384)
+        // beta51/52: max_datagram_frame_size — ID 0x0020 по финальному RFC 9221
+        // (quiche transport_params.rs decode/encode: 0x0020; бета51 слала драфтное 0x29 —
+        // сервер уводил в unknown_params, peer TP оставался без значения и quiche H3
+        // закрывал соединение H3_SETTINGS_ERROR на нашем SETTINGS H3_DATAGRAM=1)
+        intParam(0x20, 16384)
         }
         bytesParam(0x0f, scid)      // initial_source_connection_id
         return out.toByteArray()
