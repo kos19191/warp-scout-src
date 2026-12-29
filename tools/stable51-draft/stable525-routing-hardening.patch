@@ -515,7 +515,7 @@ index 7392c17..87891e4 100644
          const val FAMILY_FAILS = 4
          const val SAY_LIMIT = 12
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
-index 0e9b010..1d5083a 100644
+index 0e9b010..60f8b03 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
 @@ -52,6 +52,7 @@ class DpiRelayChecks(private val check: (String, Boolean, String) -> Unit) {
@@ -547,7 +547,7 @@ index 0e9b010..1d5083a 100644
 +            tunnelDst = { dst -> dst.contentEquals(srvIp4) },
 +            udpDirect = { java.net.DatagramSocket() },
 +        )
-+        val echoSrv = java.net.DatagramSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
++        val echoSrv = java.net.DatagramSocket(InetSocketAddress("127.0.0.1", 0))
 +        Thread {
 +            val b = ByteArray(2048)
 +            while (!echoSrv.isClosed) {
