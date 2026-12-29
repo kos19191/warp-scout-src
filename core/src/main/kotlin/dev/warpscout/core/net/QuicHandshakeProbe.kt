@@ -1769,15 +1769,30 @@ object QuicHandshakeProbe {
             val q = readVarint(payload, 0)
             val ctx = q?.let { readVarint(payload, it.second) }
             val ipOff = ctx?.second ?: 0
-            // beta54: складываем IP-датаграммы для дата-плейн проб после CONNECT_200
-            if (ipOff > 0 && ipOff < payload.size && receivedIpPackets.size < 128) {
-                receivedIpPackets += payload.copyOfRange(ipOff, payload.size)
+            var logged54 = false
+            // beta54/55: складываем IP-датаграммы и логируем каждую полностью
+            if (ipOff > 0 && ipOff < payload.size && receivedIpPackets.size < 256) {
+                val ipPkt = payload.copyOfRange(ipOff, payload.size)
+                receivedIpPackets += ipPkt
+                if (ipPkt.size >= 20) {
+                    fun dotted54(off: Int): String = (0..3).joinToString(".") { (ipPkt[off + it].toInt() and 0xFF).toString() }
+                    fun u16at(off: Int): Int = ((ipPkt[off].toInt() and 0xFF) shl 8) or (ipPkt[off + 1].toInt() and 0xFF)
+                    val proto54 = ipPkt[9].toInt() and 0xFF
+                    val extra54 = when (proto54) {
+                        1 -> if (ipPkt.size >= 28) " icmpType=${ipPkt[20].toInt() and 0xFF} icmpCode=${ipPkt[21].toInt() and 0xFF} id=${"%04x".format(u16at(24))}" else ""
+                        17 -> if (ipPkt.size >= 24) " ports=${u16at(20)}->${u16at(22)}" else ""
+                        6 -> if (ipPkt.size >= 34) " ports=${u16at(20)}->${u16at(22)} flags=0x${"%02x".format(ipPkt[33].toInt() and 0xFF)}" else ""
+                        else -> ""
+                    }
+                    log("← [$tag] IP-датаграмма #$datagramCount: ${ipPkt.size}Б proto=$proto54 ${dotted54(12)}->${dotted54(16)}$extra54 hex=${Crypto.hex(ipPkt.copyOf(minOf(48, ipPkt.size)))}")
+                    logged54 = true
+                }
             }
             if (firstDatagramInfo.isEmpty()) {
                 val ipByte = if (ipOff < payload.size) payload[ipOff].toInt() and 0xFF else -1
                 firstDatagramInfo = "quarter=${q?.first} ctx=${ctx?.first} ipByte=0x${"%02x".format(ipByte)} hex=${Crypto.hex(payload.copyOf(minOf(32, payload.size)))}"
             }
-            if (datagramCount <= 3) {
+            if (!logged54 && datagramCount <= 3) {
                 log("← [$tag] H3 DATAGRAM от сервера #$datagramCount: ${payload.size} байт: $firstDatagramInfo")
             }
         }
@@ -2424,7 +2439,7 @@ object QuicHandshakeProbe {
                             log("→ [$tag] PING #$rep50 не ушёл: ${e.javaClass.simpleName}: ${e.message}")
                         }
                     }
-                    // beta54: дата-плейн после CONNECT_200 — ICMP / UDP-DNS / TCP-SYN /
+                    // beta55: дата-плейн после CONNECT_200 — ICMP / UDP-DNS / TCP-SYN /
                     // большой ICMP / бёрст. Ответы ищутся в receivedIpPackets.
                     if (connectStatus == "200" && !plainGet) {
                         try {
@@ -2470,8 +2485,8 @@ object QuicHandshakeProbe {
                                         pos += 2
                                         if (pos + 10 > p.size) continue
                                         val rtype = u16(p, pos)
-                                        val rdlen = u16(p, pos + 10)
-                                        val rdata = pos + 12
+                                        val rdlen = u16(p, pos + 8)
+                                        val rdata = pos + 10
                                         if (rtype == 1 && rdlen == 4 && rdata + 4 <= p.size) {
                                             return (0..3).joinToString(".") { (p[rdata + it].toInt() and 0xFF).toString() }
                                         }
@@ -2482,48 +2497,78 @@ object QuicHandshakeProbe {
                                 fun tcpSynAck54(): Boolean? {
                                     for (p in receivedIpPackets) {
                                         if (p.size < 40 || p[9] != 6.toByte()) continue
-                                        if (u16(p, 22) != 443 || u16(p, 20) != 44123) continue
+                                        if (u16(p, 20) != 443 || u16(p, 22) != 44123) continue
                                         val flags = p[33].toInt() and 0xFF
                                         if ((flags and 0x12) != 0x12) continue
                                         return u32(p, 28) == TCP_PROBE_SEQ.toLong() + 1
                                     }
                                     return null
                                 }
-                                // 1) ICMP (регрессия beta53)
+                                // 1) ICMP (регрессия beta53; окно шире — холодный старт сети)
                                 sendIp54(buildProbeIpPacket(), "ICMP")
-                                collectUntil(System.currentTimeMillis() + 2500) { icmpReply(0xBEEF) }
-                                val icmp54 = icmpReply(0xBEEF)
-                                log("← [$tag] ICMP echo через туннель: ${if (icmp54) "ОТВЕТ" else "нет ответа"}")
-                                // 2) UDP DNS
-                                sendIp54(buildUdpDnsPacket(), "DNS")
-                                collectUntil(System.currentTimeMillis() + 3000) { dnsAnswer54() != null }
-                                val dns54 = dnsAnswer54()
-                                log("← [$tag] DNS через туннель: ${dns54?.let { "ОТВЕТ $it" } ?: "нет ответа"}")
-                                // 3) TCP SYN
-                                sendIp54(buildTcpSynPacket(), "TCP-SYN")
-                                collectUntil(System.currentTimeMillis() + 3000) { tcpSynAck54() != null }
-                                val syn54 = tcpSynAck54()
-                                log("← [$tag] TCP SYN через туннель: ${when (syn54) { true -> "SYN+ACK, ack верен"; false -> "SYN+ACK, ack НЕ верен"; null -> "нет ответа" }}")
-                                // 4) большой ICMP (MTU)
-                                val largeSize = 20 + 8 + 1400
-                                sendIp54(buildSizedIcmpPacket(1400), "ICMP-1400")
-                                collectUntil(System.currentTimeMillis() + 3000) {
-                                    receivedIpPackets.any { it.size == largeSize && it[9] == 1.toByte() && it[20] == 0.toByte() }
+                                collectUntil(System.currentTimeMillis() + 4000) { icmpReply(0xBEEF) }
+                                log("← [$tag] ICMP echo через туннель (шаг 1): ${if (icmpReply(0xBEEF)) "ОТВЕТ" else "пока нет"}")
+                                // 2) UDP DNS (до 3 попыток)
+                                var dns54: String? = dnsAnswer54()
+                                var tries54 = 0
+                                while (dns54 == null && tries54 < 3) {
+                                    sendIp54(buildUdpDnsPacket(), "DNS#${tries54 + 1}")
+                                    collectUntil(System.currentTimeMillis() + 2500) { dnsAnswer54() != null }
+                                    dns54 = dnsAnswer54()
+                                    tries54++
                                 }
-                                val large54 = receivedIpPackets.any { it.size == largeSize && it[9] == 1.toByte() && it[20] == 0.toByte() }
+                                log("← [$tag] DNS через туннель: ${dns54?.let { "ОТВЕТ $it" } ?: "нет ответа"}")
+                                // 3) TCP SYN (до 3 попыток)
+                                var syn54 = tcpSynAck54()
+                                tries54 = 0
+                                while (syn54 == null && tries54 < 3) {
+                                    sendIp54(buildTcpSynPacket(), "TCP-SYN#${tries54 + 1}")
+                                    collectUntil(System.currentTimeMillis() + 2500) { tcpSynAck54() != null }
+                                    syn54 = tcpSynAck54()
+                                    tries54++
+                                }
+                                log("← [$tag] TCP SYN через туннель: ${when (syn54) { true -> "SYN+ACK, ack верен"; false -> "SYN+ACK, ack НЕ верен"; null -> "нет ответа" }}")
+                                // 4) большой ICMP (MTU, до 2 попыток)
+                                val largeSize = 20 + 8 + 1400
+                                fun largeReply54(): Boolean = receivedIpPackets.any { it.size == largeSize && it[9] == 1.toByte() && it[20] == 0.toByte() }
+                                var large54 = largeReply54()
+                                tries54 = 0
+                                while (!large54 && tries54 < 2) {
+                                    sendIp54(buildSizedIcmpPacket(1400), "ICMP-1400#${tries54 + 1}")
+                                    collectUntil(System.currentTimeMillis() + 2500) { largeReply54() }
+                                    large54 = largeReply54()
+                                    tries54++
+                                }
                                 log("← [$tag] ICMP 1400Б через туннель: ${if (large54) "ОТВЕТ ${largeSize}Б" else "нет ответа"}")
-                                // 5) бёрст из 10 ICMP
+                                // 5) бёрст из 10 ICMP с пейсингом; неотвеченные повторяем
                                 for (i54 in 0 until 10) {
                                     sendIp54(buildProbeIpPacket(icmpId = 0x9000 + i54, seq = i54 + 1), "burst#$i54")
+                                    Thread.sleep(120)
                                 }
-                                collectUntil(System.currentTimeMillis() + 3000) { false }
-                                val burst54 = (0 until 10).count { i54 -> icmpReply(0x9000 + i54) }
+                                collectUntil(System.currentTimeMillis() + 4000) { false }
+                                var burst54 = (0 until 10).count { icmpReply(0x9000 + it) }
+                                if (burst54 < 10) {
+                                    log("← [$tag] бёрст: ответов $burst54/10 — повторяю неотвеченные")
+                                    for (i54 in 0 until 10) {
+                                        if (!icmpReply(0x9000 + i54)) {
+                                            sendIp54(buildProbeIpPacket(icmpId = 0x9000 + i54, seq = i54 + 1), "burst-retry#$i54")
+                                            Thread.sleep(120)
+                                        }
+                                    }
+                                    collectUntil(System.currentTimeMillis() + 3000) { false }
+                                    burst54 = (0 until 10).count { icmpReply(0x9000 + it) }
+                                }
                                 log("← [$tag] бёрст ICMP: ответов $burst54/10")
-                                dataplaneInfo = "icmp=${if (icmp54) 1 else 0} dns=${dns54 ?: "-"} tcp=$syn54 large=${if (large54) 1 else 0} burst=$burst54/10"
-                                log("← [$tag] ДАТАПЛЕЙН beta54: $dataplaneInfo")
+                                // финальные вердикты по всему сташу (ответы могли прийти позже своего шага)
+                                val icmpFin = icmpReply(0xBEEF)
+                                val dnsFin = dns54 ?: dnsAnswer54()
+                                val synFin = syn54 ?: tcpSynAck54()
+                                val largeFin = large54 || largeReply54()
+                                dataplaneInfo = "icmp=${if (icmpFin) 1 else 0} dns=${dnsFin ?: "-"} tcp=$synFin large=${if (largeFin) 1 else 0} burst=$burst54/10"
+                                log("← [$tag] ДАТАПЛЕЙН beta55: $dataplaneInfo")
                             }
                         } catch (e: Exception) {
-                            log("→ [$tag] ДАТАПЛЕЙН beta54 не выполнен: ${e.javaClass.simpleName}: ${e.message}")
+                            log("→ [$tag] ДАТАПЛЕЙН beta55 не выполнен: ${e.javaClass.simpleName}: ${e.message}")
                         }
                     }
                     log("← [$tag] после H3 init: receivedApPns=$receivedApPns totalDatagrams=$totalDatagrams appTrafficOk=$appTrafficOk handshakeDone=$handshakeDoneSeen bufferedShort=${bufferedShortPackets.size}")
