@@ -1089,6 +1089,42 @@ object QuicHandshakeProbe {
         return tlsMessage(11, body.toByteArray())
     }
 
+    /** beta53: пробный IPv4 ICMP echo (1.1.1.1) для DATAGRAM-инкапсуляции CONNECT-IP. */
+    internal fun buildProbeIpPacket(srcIp: ByteArray = byteArrayOf(172, 16, 0, 2)): ByteArray {
+        fun checksum(data: ByteArray, offset: Int, len: Int): Int {
+            var sum = 0
+            var i = offset
+            val end = offset + len
+            while (i + 1 < end) {
+                sum += ((data[i].toInt() and 0xFF) shl 8) or (data[i + 1].toInt() and 0xFF)
+                i += 2
+            }
+            if (i < end) sum += (data[i].toInt() and 0xFF) shl 8
+            while (sum ushr 16 != 0) sum = (sum and 0xFFFF) + (sum ushr 16)
+            return sum.inv() and 0xFFFF
+        }
+        val payload = "WARP-SCOUT-PROBE".toByteArray(Charsets.US_ASCII)
+        val icmpLen = 8 + payload.size
+        val totalLen = 20 + icmpLen
+        val out = ByteArray(totalLen)
+        out[0] = 0x45
+        out[2] = (totalLen ushr 8).toByte(); out[3] = totalLen.toByte()
+        out[4] = 0x1B; out[5] = 0x53 // identification
+        out[8] = 64 // TTL
+        out[9] = 1 // ICMP
+        srcIp.copyInto(out, 12)
+        byteArrayOf(1, 1, 1, 1).copyInto(out, 16)
+        val ipCsum = checksum(out, 0, 20)
+        out[10] = (ipCsum ushr 8).toByte(); out[11] = ipCsum.toByte()
+        out[20] = 8 // echo request
+        out[24] = 0xBE.toByte(); out[25] = 0xEF.toByte() // id
+        out[26] = 0; out[27] = 1 // seq
+        payload.copyInto(out, 28)
+        val icmpCsum = checksum(out, 20, icmpLen)
+        out[22] = (icmpCsum ushr 8).toByte(); out[23] = icmpCsum.toByte()
+        return out
+    }
+
     internal fun buildFinishedMessage(trafficSecret: ByteArray, transcriptHash: ByteArray): ByteArray =
         tlsMessage(20, Crypto.hmacSha256(finishedKey(trafficSecret), transcriptHash))
 
@@ -2270,6 +2306,27 @@ object QuicHandshakeProbe {
                             }
                         } catch (e: Exception) {
                             log("→ [$tag] PING #$rep50 не ушёл: ${e.javaClass.simpleName}: ${e.message}")
+                        }
+                    }
+                    // beta53: CONNECT-IP принят (200) — пробуем QUIC DATAGRAM с IP-пакетом
+                    // (ICMP echo 1.1.1.1, quarter stream 0, context 0 — форма usque для CF)
+                    if (connectStatus == "200" && !plainGet) {
+                        try {
+                            val keys53 = clientApKeysCache
+                            if (keys53 != null) {
+                                val dcid53 = serverInitialScid ?: serverScidFromPacket ?: currentDcid
+                                val ipPkt = buildProbeIpPacket()
+                                val dgBody = MasqueProbe.quicVarint(0) + MasqueProbe.quicVarint(0) + ipPkt
+                                val frame = MasqueProbe.quicVarint(0x31) + MasqueProbe.quicVarint(dgBody.size.toLong()) + dgBody
+                                val pkt53 = sealShortPacket(frame, dcid53, keys53, nextApPn++)
+                                socket.send(DatagramPacket(pkt53, pkt53.size))
+                                log("→ [$tag] DATAGRAM-проба ушла (pn=${nextApPn - 1}, IP ${ipPkt.size}Б): ${Crypto.hex(ipPkt.copyOf(minOf(48, ipPkt.size)))}")
+                            }
+                        } catch (e: Exception) {
+                            log("→ [$tag] DATAGRAM-проба не ушла: ${e.javaClass.simpleName}: ${e.message}")
+                        }
+                        collectUntil(System.currentTimeMillis() + 5000) {
+                            datagramCount > 0 || capsuleLog.isNotEmpty()
                         }
                     }
                     log("← [$tag] после H3 init: receivedApPns=$receivedApPns totalDatagrams=$totalDatagrams appTrafficOk=$appTrafficOk handshakeDone=$handshakeDoneSeen bufferedShort=${bufferedShortPackets.size}")

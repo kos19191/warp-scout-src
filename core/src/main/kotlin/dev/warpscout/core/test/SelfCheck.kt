@@ -789,6 +789,13 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             certMsg[0] == 11.toByte() && certMsg.size == 53 &&
                 certMsg.copyOfRange(11, 51).contentEquals(fakeCert)
         )
+        val probeIp = QuicHandshakeProbe.buildProbeIpPacket()
+        check(
+            "quic-hs: probe IP packet (IPv4 ICMP echo 44B, dst 1.1.1.1)",
+            probeIp.size == 44 && probeIp[9].toByte() == 1 && probeIp[20].toByte() == 8 &&
+                probeIp[16].toByte() == 1 && probeIp[19].toByte() == 1 &&
+                QuicHandshakeProbe.buildProbeIpPacket().contentEquals(probeIp)
+        )
     }
 
     // ------------------------------------------------------------------ конфиг
