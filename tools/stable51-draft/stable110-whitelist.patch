@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..37ca95c 100644
+index c3c7e7a..14a248c 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..37ca95c 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 312
-+        versionName = "1.11.0-beta32"
++        versionCode = 313
++        versionName = "1.11.0-beta33"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -391,10 +391,10 @@ index 36ab599..c4023dd 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..32985d3
+index 0000000..a67740b
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,733 @@
+@@ -0,0 +1,761 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -576,6 +576,34 @@ index 0000000..32985d3
 +                }
 +                hsOutcomes += "$ip SNI=$sni → ${outcome.level}"
 +                log("→ QUIC-HS итог [$ip SNI=$sni]: ${outcome.level} — ${outcome.detail}")
++                sleepUnlessCancelled(1000)
++            }
++            // beta33: SNI consumer-masque.cloudflareclient.com — его шлют официальный клиент
++            // (разбор в usque RESEARCH по Wireshark) и все референсы (usque, usque-rs, Aether,
++            // sing-box, masque-plus). MASQUE-бэкенд на 198.1/.2 (quiche), видимо, роутит по SNI:
++            // валидный CH с чужим SNI (ivi.ru/zt-masque на consumer-эндпоинте) он молча дропает
++            // уже после парсинга — битые CH успевают получить точные алерты ещё до роутинга.
++            // REF20 — как usque на quic-go: ConnectionIDLength=20 + сброс PN после Retry.
++            log("→ beta33: CONSUMER SNI BASE/RFCKEYS + 198.1 + www.cloudflare.com + REF20 (PN0/CID20)")
++            val beta33Attempts = mutableListOf<Triple<String, String, String>>()
++            beta33Attempts += Triple(hsIp, CONSUMER_SNI, "BASE")
++            beta33Attempts += Triple(hsIp, CONSUMER_SNI, "RFCKEYS")
++            if (hsIp != "162.159.198.1") beta33Attempts += Triple("162.159.198.1", CONSUMER_SNI, "BASE")
++            beta33Attempts += Triple(hsIp, "www.cloudflare.com", "BASE")
++            beta33Attempts += Triple(hsIp, CONSUMER_SNI, "REF20")
++            for ((ip, sni, label) in beta33Attempts) {
++                if (isCancelled()) break
++                val outcome = runCatching {
++                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled,
++                        rfcInitialKeys = label == "RFCKEYS",
++                        resetPnAfterRetry = label == "REF20",
++                        cidLen = if (label == "REF20") 20 else 8)
++                }.getOrElse { e ->
++                    log("→ QUIC-HS beta33 $label $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
++                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
++                }
++                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
++                log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
 +                sleepUnlessCancelled(1000)
 +            }
 +            // beta31: RFC-ключи Initial (от исходного DCID, без пересчёта после Retry) — beta30 с
@@ -1354,10 +1382,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..2075cd5
+index 0000000..362ba15
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,1504 @@
+@@ -0,0 +1,1507 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -2227,13 +2255,15 @@ index 0000000..2075cd5
 +        isCancelled: () -> Boolean = { false },
 +        timeoutMs: Int = 9000,
 +        variant: Int = 0,
-+        rfcInitialKeys: Boolean = false
++        rfcInitialKeys: Boolean = false,
++        resetPnAfterRetry: Boolean = false,
++        cidLen: Int = 8
 +    ): Outcome {
 +        val tag0 = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
-+        val tag = if (rfcInitialKeys) "$tag0 RFCKEYS" else tag0
++        val tag = tag0 + (if (rfcInitialKeys) " RFCKEYS" else "") + (if (resetPnAfterRetry) " REF20" else "")
 +        val rnd = SecureRandom()
-+        val clientDcid0 = ByteArray(8).also { rnd.nextBytes(it) }
-+        val scid = ByteArray(8).also { rnd.nextBytes(it) }
++        val clientDcid0 = ByteArray(cidLen).also { rnd.nextBytes(it) }
++        val scid = ByteArray(cidLen).also { rnd.nextBytes(it) }
 +        val keyPair = newEcKeyPair()
 +        val chMsg = buildClientHello(sni, scid, clientDcid0, ecPointBytes(keyPair.public), variant)
 +
@@ -2716,6 +2746,7 @@ index 0000000..2075cd5
 +                        altServerInitialKeys = initialKeys(clientDcid0, false)
 +                    }
 +                    bufferedInitialPackets.clear() // ключи от старого DCID больше не годятся
++                    if (resetPnAfterRetry) nextInitialPn = 0 // quic-go: PN-пространство после Retry начинается заново
 +                    sendInitialPacket("второй Initial после Retry, DCID=SCID сервера")
 +                } else {
 +                    log("→ [$tag] Retry распознан, но SCID/токен не извлеклись — второй Initial не шлю")
