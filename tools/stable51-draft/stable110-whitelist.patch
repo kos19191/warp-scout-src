@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..1b3aa95 100644
+index c3c7e7a..940b0f5 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..1b3aa95 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 338
-+        versionName = "1.11.0-beta58"
++        versionCode = 339
++        versionName = "1.11.0-beta59"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -318,10 +318,10 @@ index 5b55a78..4ace615 100644
          get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..076b909
+index 0000000..353a218
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,253 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -383,7 +383,7 @@ index 0000000..076b909
 +                        isCancelled = { cancelled.get() },
 +                        onSocketReady = { sock ->
 +                            val ok = runCatching { protect(sock) }.getOrDefault(false)
-+                            if (!ok) logLine("MASQUE-TUN: protect() сокета не удался — трафик к Cloudflare может закольцеваться в TUN")
++                            logLine("MASQUE-TUN: protect(sock) = $ok")
 +                        },
 +                        onTunnelReady = { establishTun() },
 +                        tunIn = { tunToSession.poll() },
@@ -430,16 +430,24 @@ index 0000000..076b909
 +        tunOutStream = FileOutputStream(pfd.fileDescriptor)
 +        tunUp = true
 +        startForegroundCompat("MASQUE: туннель работает")
-+        logLine("MASQUE-TUN: TUN поднят (172.16.0.2/32, MTU 1280, маршрут 0.0.0.0/0, DNS 1.1.1.1)")
++        logLine("MASQUE-TUN: TUN поднят (172.16.0.2/32, MTU 1280, маршрут 0.0.0.0/0, DNS 1.1.1.1, fd=${pfd.fd})")
 +        Thread({
 +            val buf = ByteArray(16384)
 +            val input = FileInputStream(pfd.fileDescriptor)
++            var readCount = 0
 +            try {
 +                while (!cancelled.get()) {
 +                    val n = input.read(buf)
 +                    if (n <= 0) break
 +                    if ((buf[0].toInt() ushr 4) != 4) continue // beta56: только IPv4
 +                    tunToSession.offer(buf.copyOf(n))
++                    readCount++
++                    // beta59: первые пакеты из TUN крупно + счётчик чтений
++                    if (readCount <= 3) {
++                        logLine("MASQUE-TUN: TUN-read #$readCount: $n Б hex=${Crypto.hex(buf.copyOf(minOf(48, n)))}")
++                    } else if (readCount % 50 == 0) {
++                        logLine("MASQUE-TUN: TUN-read: всего $readCount пакетов")
++                    }
 +                }
 +            } catch (e: Exception) {
 +                if (!cancelled.get()) logLine("MASQUE-TUN: чтение TUN оборвалось: ${e.javaClass.simpleName}: ${e.message}")
@@ -2045,10 +2053,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..43d076c
+index 0000000..d347caa
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2687 @@
+@@ -0,0 +1,2693 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -3832,7 +3840,7 @@ index 0000000..43d076c
 +            if (ipOff > 0 && ipOff < payload.size && receivedIpPackets.size < 256) {
 +                val ipPkt = payload.copyOfRange(ipOff, payload.size)
 +                receivedIpPackets += ipPkt
-+                if (!liveTunnel && ipPkt.size >= 20) {
++                if (ipPkt.size >= 20 && (!liveTunnel || datagramCount <= 5)) {
 +                    fun dotted54(off: Int): String = (0..3).joinToString(".") { (ipPkt[off + it].toInt() and 0xFF).toString() }
 +                    fun u16at(off: Int): Int = ((ipPkt[off].toInt() and 0xFF) shl 8) or (ipPkt[off + 1].toInt() and 0xFF)
 +                    val proto54 = ipPkt[9].toInt() and 0xFF
@@ -4514,7 +4522,13 @@ index 0000000..43d076c
 +                                val pkt = sealShortPacket(payload, dcidL, keysL, nextApPn++)
 +                                socket.send(DatagramPacket(pkt, pkt.size))
 +                            }
++                            var txHeadLoggedL = 0
 +                            fun sendIpLiveL(ipPkt: ByteArray) {
++                                // beta59: первые TX-пакеты крупно (диагностика «TUN->сервер»)
++                                if (txHeadLoggedL < 3) {
++                                    txHeadLoggedL++
++                                    log("→ [$tag] MASQUE-TUN: TX#$txHeadLoggedL ${ipPkt.size}Б hex=${Crypto.hex(ipPkt.copyOf(minOf(48, ipPkt.size)))}")
++                                }
 +                                val dgBody = MasqueProbe.quicVarint(0) + MasqueProbe.quicVarint(0) + ipPkt
 +                                val dgFrame = MasqueProbe.quicVarint(0x31) + MasqueProbe.quicVarint(dgBody.size.toLong()) + dgBody
 +                                sendSealedL(ackDirtyL() + dgFrame)
