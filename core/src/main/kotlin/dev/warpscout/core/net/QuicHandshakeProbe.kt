@@ -223,7 +223,8 @@ object QuicHandshakeProbe {
         onHandshakeDone: () -> Unit = {},
         onStream: (streamId: Long, offset: Long, data: ByteArray, fin: Boolean) -> Unit = { _, _, _, _ -> },
         onDatagram: (payload: ByteArray) -> Unit = {},
-        onConnectionClose: (code: Long, frameType: Long, reason: String) -> Unit = { _, _, _ -> }
+        onConnectionClose: (code: Long, frameType: Long, reason: String) -> Unit = { _, _, _ -> },
+        onUnknownFrame: (type: Long) -> Unit = {}
     ) {
         var i = 0
         while (i < payload.size) {
@@ -318,7 +319,11 @@ object QuicHandshakeProbe {
                     onStream(sidRv.first, off, payload.copyOfRange(i, i + dataLen), fin)
                     i += dataLen
                 }
-                0x30L -> { // DATAGRAM (RFC 9297): длина + payload как есть
+                0x30L -> { // DATAGRAM без поля длины (RFC 9297): payload до конца пакета
+                    onDatagram(payload.copyOfRange(i, payload.size))
+                    i = payload.size
+                }
+                0x31L -> { // DATAGRAM с полем длины (так кодирует quiche)
                     val lRv = readVarint(payload, i) ?: return
                     i = lRv.second
                     val dlen = lRv.first
@@ -327,6 +332,47 @@ object QuicHandshakeProbe {
                     i += dlen.toInt()
                 }
                 0x1eL -> onHandshakeDone() // HANDSHAKE_DONE
+                // beta50: служебные кадры только пропускаем по форматам RFC 9000 §19 —
+                // раньше первый же незнакомый тип (NEW_CONNECTION_ID и т.п.) обрывал разбор:
+                // терялись HANDSHAKE_DONE и STREAM-данные дальше по тому же пакету
+                0x04L -> { // RESET_STREAM: stream_id, error_code, final_size
+                    val a = readVarint(payload, i) ?: return; i = a.second
+                    val b = readVarint(payload, i) ?: return; i = b.second
+                    val c = readVarint(payload, i) ?: return; i = c.second
+                }
+                0x05L -> { // STOP_SENDING: stream_id, error_code
+                    val a = readVarint(payload, i) ?: return; i = a.second
+                    val b = readVarint(payload, i) ?: return; i = b.second
+                }
+                0x07L -> { // NEW_TOKEN: длина + токен
+                    val lRv = readVarint(payload, i) ?: return; i = lRv.second
+                    if (lRv.first < 0 || i + lRv.first > payload.size) return
+                    i += lRv.first.toInt()
+                }
+                0x10L, 0x12L, 0x13L, 0x14L, 0x16L, 0x17L, 0x19L -> { // одно varint-поле
+                    val a = readVarint(payload, i) ?: return; i = a.second
+                }
+                0x11L -> { // MAX_STREAM_DATA: stream_id, max_data
+                    val a = readVarint(payload, i) ?: return; i = a.second
+                    val b = readVarint(payload, i) ?: return; i = b.second
+                }
+                0x15L -> { // STREAM_DATA_BLOCKED: stream_id, limit, offset
+                    val a = readVarint(payload, i) ?: return; i = a.second
+                    val b = readVarint(payload, i) ?: return; i = b.second
+                    val c = readVarint(payload, i) ?: return; i = c.second
+                }
+                0x18L -> { // NEW_CONNECTION_ID: seq, retire_prior, len(u8), cid, reset-token(16)
+                    val a = readVarint(payload, i) ?: return; i = a.second
+                    val b = readVarint(payload, i) ?: return; i = b.second
+                    if (i >= payload.size) return
+                    val cidLen = payload[i].toInt() and 0xFF; i += 1
+                    if (i + cidLen + 16 > payload.size) return
+                    i += cidLen + 16
+                }
+                0x1aL, 0x1bL -> { // PATH_CHALLENGE / PATH_RESPONSE: 8 байт
+                    if (i + 8 > payload.size) return
+                    i += 8
+                }
                 0x1cL, 0x1dL -> { // CONNECTION_CLOSE (transport / application)
                     val codeRv = readVarint(payload, i) ?: return
                     i = codeRv.second
@@ -340,7 +386,10 @@ object QuicHandshakeProbe {
                     onConnectionClose(codeRv.first, ftRv.first, reason)
                     i += rlen.toInt()
                 }
-                else -> return // кадр не для этой разведки — пакет дальше не разбираем
+                else -> { // незнакомый тип — стоп разбора этого пакета (beta50: с логом типа)
+                    onUnknownFrame(type)
+                    return
+                }
             }
         }
     }
@@ -1331,6 +1380,7 @@ object QuicHandshakeProbe {
         var serverFinishedVerified = false
         var finishedMismatch = false
         var handshakeDoneSeen = false
+        var ackedAppMax = -1L // beta50: макс. pn наших 1-RTT, подтверждённых серверным ACK
         var appTrafficOk = false
 
         val socket = DatagramSocket()
@@ -1507,7 +1557,7 @@ object QuicHandshakeProbe {
                                 parts += "0x${sid.toString(16)}=$sval"; p = q2
                             }
                             h3SettingsSeen += parts
-                            log("← [$tag] H3 SETTINGS сервера (stream $id): ${parts.joinToString(" ")}")
+                            log("← [$tag] H3 SETTINGS сервера (stream $id): ${parts.joinToString(" ")} hex=${Crypto.hex(body)}")
                             if (h3LevelRank(h3Level) < 4) h3Level = "H3_SETTINGS_OK"
                         }
                         0x07L -> log("← [$tag] H3 GOAWAY (stream $id, ${body.size} байт)")
@@ -1631,9 +1681,22 @@ object QuicHandshakeProbe {
                 val payload = aesGcmDecrypt(keys.key, packetNonce(keys.iv, pn), ct, aad) ?: continue
                 largestApPn = maxOf(largestApPn, pn)
                 receivedApPns += pn
+                if (receivedApPns.size <= 12) {
+                    log("← [$tag] app pn=$pn payload ${payload.size}B head=${Crypto.hex(payload.copyOf(minOf(40, payload.size)))}")
+                }
                 parseFrames(
                     payload,
-                    onAck = { acked -> ackedByServer += acked },
+                    onAck = { acked ->
+                        ackedByServer += acked
+                        val mx = acked.maxOrNull() ?: -1L
+                        if (mx > ackedAppMax) {
+                            ackedAppMax = mx
+                            log("← [$tag] сервер ACKнул наши 1-RTT пакеты до pn=$mx")
+                        }
+                    },
+                    onUnknownFrame = { t ->
+                        log("← [$tag] app pn=$pn: неизвестный QUIC frame type=0x${t.toString(16)} — стоп разбора пакета")
+                    },
                     onHandshakeDone = { handshakeDoneSeen = true },
                     onStream = { sid, off, data, fin -> processAppStream(sid, off, data, fin) },
                     onDatagram = { dg -> processAppDatagram(dg) }
@@ -2166,25 +2229,26 @@ object QuicHandshakeProbe {
                         log("→ [$tag] Handshake ACK не подготовлен: ${e.javaClass.simpleName}: ${e.message}")
                     }
                     sendH3Init(ackPrefix)
-                    collectUntil(System.currentTimeMillis() + 2000) {
-                        connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0
-                    }
-                    // beta47: повторные PING, если сервер молчит (потеря/тайминг первого пакета)
-                    for (rep in 1..2) {
-                        if (receivedApPns.isNotEmpty()) break
+                    // beta50: длинное окно (7 с) с периодическими PING — ответ stream 0 может
+                    // прийти позже серверных SETTINGS; PING провоцируют ACK наших pn
+                    val initDeadline = System.currentTimeMillis() + 7000
+                    var rep50 = 0
+                    while (System.currentTimeMillis() < initDeadline && !isCancelled()) {
+                        collectUntil(minOf(initDeadline, System.currentTimeMillis() + 1200)) {
+                            connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0
+                        }
+                        if (connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0) break
+                        rep50++
                         try {
-                            val keys47 = clientApKeysCache
-                            if (keys47 != null) {
-                                val dcid47 = serverInitialScid ?: serverScidFromPacket ?: currentDcid
-                                val rp = sealShortPacket(byteArrayOf(0x01), dcid47, keys47, nextApPn++)
+                            val keys50 = clientApKeysCache
+                            if (keys50 != null) {
+                                val dcid50 = serverInitialScid ?: serverScidFromPacket ?: currentDcid
+                                val rp = sealShortPacket(byteArrayOf(0x01), dcid50, keys50, nextApPn++)
                                 socket.send(DatagramPacket(rp, rp.size))
-                                log("→ [$tag] повторный PING #$rep (pn=${nextApPn - 1}) ушёл")
+                                log("→ [$tag] PING #$rep50 (pn=${nextApPn - 1}) ушёл")
                             }
                         } catch (e: Exception) {
-                            log("→ [$tag] повторный PING #$rep не ушёл: ${e.javaClass.simpleName}: ${e.message}")
-                        }
-                        collectUntil(System.currentTimeMillis() + 1500) {
-                            connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0
+                            log("→ [$tag] PING #$rep50 не ушёл: ${e.javaClass.simpleName}: ${e.message}")
                         }
                     }
                     log("← [$tag] после H3 init: receivedApPns=$receivedApPns totalDatagrams=$totalDatagrams appTrafficOk=$appTrafficOk handshakeDone=$handshakeDoneSeen bufferedShort=${bufferedShortPackets.size}")
