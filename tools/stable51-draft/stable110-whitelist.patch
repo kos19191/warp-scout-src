@@ -3705,7 +3705,7 @@ index 0000000..71da280
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..f4a5e23 100644
+index e2d0ab1..4c5cb10 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -3740,7 +3740,7 @@ index e2d0ab1..f4a5e23 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,376 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,374 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -3965,11 +3965,9 @@ index e2d0ab1..f4a5e23 100644
 +        }
 +        check("quic-hs: sealShortPacket roundtrip (1-RTT HP+AEAD)", shortOk38)
 +        // beta45: GET header block — roundtrip через qpackDecodeFieldSection
-+        val getFields45 = runCatching {
-+            QuicHandshakeProbe.qpackDecodeFieldSection(QuicHandshakeProbe.buildGetHeaderBlock("www.cloudflare.com")).toMap()
-+        }.getOrElse { e -> mapOf("error" to (e.message ?: e.javaClass.simpleName)) }
++        val (getFields45, getErr45) = QuicHandshakeProbe.qpackDecodeFieldSection(QuicHandshakeProbe.buildGetHeaderBlock("www.cloudflare.com"))
 +        check("quic-hs: GET header block roundtrip",
-+            getFields45 == mapOf(":method" to "GET", ":scheme" to "https", ":path" to "/", ":authority" to "www.cloudflare.com"),
++            getErr45 == null && getFields45.toMap() == mapOf(":method" to "GET", ":scheme" to "https", ":path" to "/", ":authority" to "www.cloudflare.com"),
 +            getFields45.toString())
 +        // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
 +        // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
