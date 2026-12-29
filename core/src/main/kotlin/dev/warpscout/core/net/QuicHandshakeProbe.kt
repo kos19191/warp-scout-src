@@ -573,6 +573,7 @@ object QuicHandshakeProbe {
         6 -> "NO_SNI"
         7 -> "CIPHER_1301"
         8 -> "TP_MINIMAL"
+        9 -> "GOCH"
         else -> "V$variant"
     }
 
@@ -583,7 +584,9 @@ object QuicHandshakeProbe {
      * несжатая точка P-256 клиентского ключа.
      * [variant] (beta29-бисекция decode_error 0x132): 1 — без TP-ext, 2 — без ALPN, 3 — без
      * psk_key_exchange_modes, 4 — supported_groups [x25519, secp256r1, secp384r1] при доле P-256,
-     * 5 — без signature_algorithms, 6 — без SNI, 7 — только шифр 0x1301, 8 — TP только id 0/15.
+     * 5 — без signature_algorithms, 6 — без SNI, 7 — только шифр 0x1301, 8 — TP только id 0/15,
+     * 9 — GOCH: профиль crypto/tls (группы x25519/p256/p384/p521, полный список сигнатур,
+     * версии [1.3, 1.2], compress_certificate) при той же доле P-256 (beta34: фингерпринт-гейт?).
      * Базовый (0) строго валиден по полям (beta28), но BoringSSL всё равно режет 0x132.
      */
     internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray, variant: Int = 0): ByteArray {
@@ -617,8 +620,11 @@ object QuicHandshakeProbe {
             val groups = ByteArrayOutputStream()
             // V4: группы x25519+secp256r1+secp384r1 при доле только P-256 — сервер либо примет
             // долю, либо уйдёт в HelloRetryRequest (и то и другое = CH принят, прогресс виден).
-            val groupList = if (variant == 4) intArrayOf(0x001d, GROUP_SECP256R1, 0x0018)
-                else intArrayOf(GROUP_SECP256R1)
+            val groupList = when (variant) {
+                4 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018)
+                9 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018, 0x0019) // GOCH: как crypto/tls
+                else -> intArrayOf(GROUP_SECP256R1)
+            }
             groupList.forEach { writeU16(groups, it) }
             val gb = groups.toByteArray()
             val data = ByteArrayOutputStream()
@@ -628,7 +634,9 @@ object QuicHandshakeProbe {
         }
         // signature_algorithms
         if (variant != 5) run {
-            val algs = intArrayOf(0x0403, 0x0807, 0x0804, 0x0401, 0x0503, 0x0501)
+            val algs = if (variant == 9)
+                intArrayOf(0x0403, 0x0804, 0x0503, 0x0805, 0x0806, 0x0603, 0x0401, 0x0501, 0x0601, 0x0203, 0x0201, 0x0807)
+                else intArrayOf(0x0403, 0x0807, 0x0804, 0x0401, 0x0503, 0x0501)
             val list = ByteArrayOutputStream()
             algs.forEach { writeU16(list, it) }
             val lb = list.toByteArray()
@@ -637,8 +645,10 @@ object QuicHandshakeProbe {
             data.write(lb)
             exts.write(extension(13, data.toByteArray()))
         }
-        // supported_versions: только TLS 1.3
-        exts.write(extension(43, byteArrayOf(2, 0x03, 0x04)))
+        // GOCH: compress_certificate brotli, как crypto/tls
+        if (variant == 9) exts.write(extension(27, byteArrayOf(0, 2, 0, 2)))
+        // supported_versions: только TLS 1.3 (GOCH — как crypto/tls: [1.3, 1.2])
+        exts.write(extension(43, if (variant == 9) byteArrayOf(4, 0x03, 0x04, 0x03, 0x03) else byteArrayOf(2, 0x03, 0x04)))
         // psk_key_exchange_modes: 1 (psk_dhe_ke)
         // psk_key_exchange_modes — НЕ голый байт, а length-prefixed список (RFC 8446 §4.2.9):
         // длина=1, режим=1 (psk_dhe_ke). До beta30 слали только [1]: BoringSSL читал длину 1,

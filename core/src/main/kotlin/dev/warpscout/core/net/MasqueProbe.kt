@@ -209,6 +209,37 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta34: beta33-поле: SNI consumer-masque в этой сети дропается ДО Retry (NO_RESPONSE
+            // на первом Initial — DPI по расшифрованному Initial режет именно WARP-SNI), www/ivi/zt
+            // доходят до Retry, но валидный CH сервер не продолжает; RFCKEYS мёртв окончательно
+            // (V1/V2 алертят только в hack-ветке: сервер выводит ключи от DCID пакета). Ищем SNI,
+            // проходящий оба слоя: пул CF-имён Aether, wildcard *.cloudflareclient.com (приём
+            // sing-box/hiddify), consumer-masque-proxy и www+GOCH (вариант 9: фингерпринт crypto/tls).
+            log("→ beta34: пул Aether + wildcard cloudflareclient + proxy-SNI + www GOCH")
+            val beta34Attempts = mutableListOf<Triple<String, String, Int>>()
+            for (poolSni in listOf("cdnjs.cloudflare.com", "dash.cloudflare.com", "developers.cloudflare.com",
+                "blog.cloudflare.com", "speed.cloudflare.com", "static.cloudflareinsights.com", "imagedelivery.net")) {
+                beta34Attempts += Triple(hsIp, poolSni, 0)
+            }
+            val rnd34 = java.security.SecureRandom()
+            fun hex4() = "%04x".format(rnd34.nextInt(0x10000))
+            beta34Attempts += Triple(hsIp, "cdn-" + hex4() + ".cloudflareclient.com", 0)
+            beta34Attempts += Triple(hsIp, "edge-" + hex4() + ".cloudflareclient.com", 0)
+            beta34Attempts += Triple(hsIp, "consumer-masque-proxy.cloudflareclient.com", 0)
+            beta34Attempts += Triple(hsIp, "www.cloudflare.com", 9)
+            for ((ip, sni, variant) in beta34Attempts) {
+                if (isCancelled()) break
+                val label = if (variant == 9) "GOCH" else "BASE"
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled, variant = variant)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS beta34 $label $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
+                log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             // beta31: RFC-ключи Initial (от исходного DCID, без пересчёта после Retry) — beta30 с
             // пересчётом валидный CH получал тишину сервера, битые варианты — точные алерты.
             log("→ beta31: попытки с RFC-ключами Initial (RFC 9001 §5.2) на FRONT/ZT SNI")
