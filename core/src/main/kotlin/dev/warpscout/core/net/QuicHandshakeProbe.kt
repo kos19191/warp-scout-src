@@ -1548,20 +1548,6 @@ object QuicHandshakeProbe {
             log("→ [$tag] H3 debug: dcid(${dcid.size}B)=${Crypto.hex(dcid)}")
             // beta39: сначала PING-only пакет — изолирует DCID/HP/PN/ключи от содержимого H3
             sendApp(byteArrayOf(0x01), "debug PING-пакет pn=${nextApPn}")
-            run {
-                val deadline = System.currentTimeMillis() + 2000
-                while (System.currentTimeMillis() < deadline && receivedApPns.isEmpty()) {
-                    socket.soTimeout = 300
-                    try {
-                        val buf = ByteArray(65536)
-                        val dp = DatagramPacket(buf, buf.size)
-                        socket.receive(dp)
-                        processDatagram(dp.data.copyOf(dp.length))
-                    } catch (e: java.net.SocketTimeoutException) {
-                    }
-                }
-            }
-            log("← [$tag] после PING: receivedApPns=$receivedApPns totalDatagrams=$totalDatagrams appTrafficOk=$appTrafficOk handshakeDone=$handshakeDoneSeen bufferedShort=${bufferedShortPackets.size}")
             val ack = if (receivedApPns.isNotEmpty()) buildAckFrame(receivedApPns) else ByteArray(0)
             // SETTINGS: QPACK_MAX_TABLE_CAPACITY=0x01=0, QPACK_BLOCKED_STREAMS=0x07=0,
             // ENABLE_CONNECT_PROTOCOL=0x08=1, H3_DATAGRAM=0x33=1, 0x276=1 (draft-00, как официальный клиент)
@@ -2084,6 +2070,7 @@ object QuicHandshakeProbe {
                     collectUntil(System.currentTimeMillis() + 5000) {
                         connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0
                     }
+                    log("← [$tag] после H3 init: receivedApPns=$receivedApPns totalDatagrams=$totalDatagrams appTrafficOk=$appTrafficOk handshakeDone=$handshakeDoneSeen bufferedShort=${bufferedShortPackets.size}")
                 }
                 val finalLevel = if (h3LevelRank(h3Level) > h3LevelRank(level)) h3Level else level
                 val h3Detail = if (h3InitSent) {
