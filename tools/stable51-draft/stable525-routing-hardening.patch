@@ -12,7 +12,7 @@ index 86dac64..9cfcbd6 100644
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-index 8152840..fed68d6 100644
+index 8152840..9d3df56 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 @@ -1690,6 +1690,18 @@ class Prefs(private val context: Context) {
@@ -47,7 +47,7 @@ index 8152840..fed68d6 100644
 +            runCatching { browserRulesReady() }.getOrDefault(false)
 +        val browserDirectParts = if (browserDirectReady) runCatching {
 +            dev.warpscout.core.config.SplitRoutes.prefixesOf(onlyUsable(routeParts().all()))
-+        }.getOrDefault(emptyList())
++        }.getOrDefault(emptyList()) else emptyList()
          return ServiceSettings(
              secondExitOn = secondExitOn || primaryProtonNow,
              secondConf = effectiveSecondConf,
