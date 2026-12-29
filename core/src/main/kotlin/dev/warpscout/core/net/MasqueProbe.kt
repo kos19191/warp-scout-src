@@ -240,6 +240,20 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta45: контроль DPI/ТСПУ — коалесцирование Long+Short уже в коде QH;
+            // контрольный GET без mTLS на www: HANDSHAKE_DONE/SETTINGS придут только если код QUIC+H3 исправен
+            log("→ beta45: контрольный GET без mTLS (www.cloudflare.com)")
+            if (!isCancelled()) {
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(hsIp, DEFAULT_PORT, "www.cloudflare.com", device, { line -> log(line) }, isCancelled, variant = 0, h3 = true, plainGet = true)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS beta45 GET-контроль: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$hsIp SNI=www.cloudflare.com GET-контроль → ${outcome.level}"
+                log("→ QUIC-HS итог [$hsIp SNI=www.cloudflare.com GET-контроль]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             // beta38: поверх MTLS_ACKED — HTTP/3 + CONNECT-IP в рабочей форме usque:
             // :method=CONNECT :protocol=cf-connect-ip :authority=cloudflareaccess.com :path=/,
             // SETTINGS 0x08/0x33/0x276=1; ответ сервера (SETTINGS/:status/капсулы/DATAGRAM) — в лог QH.

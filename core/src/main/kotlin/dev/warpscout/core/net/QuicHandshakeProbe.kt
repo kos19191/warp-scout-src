@@ -463,6 +463,20 @@ object QuicHandshakeProbe {
         return out.toByteArray()
     }
 
+    /** beta45: контрольный GET-блок (обычный H3-запрос без CONNECT — проверка «код vs DPI») */
+    internal fun buildGetHeaderBlock(authority: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(0) // Required Insert Count = 0
+        out.write(0) // Base: S=0, Delta=0
+        out.write(0xD1) // Indexed static 17: :method GET
+        out.write(0xD7) // Indexed static 23: :scheme https
+        out.write(0xC1) // Indexed static 1: :path /
+        out.write(0x50) // Literal, имя — static 0 (:authority)
+        val auth = authority.toByteArray(Charsets.US_ASCII)
+        out.write(auth.size); out.write(auth)
+        return out.toByteArray()
+    }
+
     /** Кадр HTTP/3: тип varint + длина varint + тело. */
     internal fun h3Frame(type: Long, body: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
@@ -1283,10 +1297,11 @@ object QuicHandshakeProbe {
         resetPnAfterRetry: Boolean = false,
         cidLen: Int = 20, // beta44: 20 байт как в usque (без этого бэкенд «occasionally throws PROTOCOL_VIOLATION»)
         ech: Boolean = false,
-        h3: Boolean = false
+        h3: Boolean = false,
+        plainGet: Boolean = false
     ): Outcome {
         val tag0 = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
-        val tag = tag0 + (if (rfcInitialKeys) " RFCKEYS" else "") + (if (resetPnAfterRetry) " REF20" else "") + (if (ech) " ECH" else "")
+        val tag = tag0 + (if (rfcInitialKeys) " RFCKEYS" else "") + (if (resetPnAfterRetry) " REF20" else "") + (if (ech) " ECH" else "") + (if (plainGet) " GET" else "")
         val rnd = SecureRandom()
         val clientDcid0 = ByteArray(cidLen).also { rnd.nextBytes(it) }
         val scid = ByteArray(cidLen).also { rnd.nextBytes(it) }
@@ -1547,13 +1562,20 @@ object QuicHandshakeProbe {
         }
 
         /** H3-инициализация поверх mTLS (beta38): SETTINGS + QPACK-стримы + CONNECT-IP на stream 0. */
-        fun sendH3Init() {
+        fun sendH3Init(prefix: ByteArray? = null) {
             if (h3InitSent || !ensureApKeys()) return
             val keys = clientApKeysCache ?: return
             val dcid = serverInitialScid ?: serverScidFromPacket ?: currentDcid
+            var pendingPrefix = prefix
             fun sendApp(payload: ByteArray, debugLabel: String = ""): ByteArray {
                 val pkt = sealShortPacket(payload, dcid, keys, nextApPn++)
-                socket.send(DatagramPacket(pkt, pkt.size))
+                // beta45: первый 1-RTT пакет — одной датаграммой после Long Header префикса (обход DPI на Short)
+                val wire = if (pendingPrefix != null) {
+                    val w = pendingPrefix!! + pkt
+                    pendingPrefix = null
+                    w
+                } else pkt
+                socket.send(DatagramPacket(wire, wire.size))
                 if (debugLabel.isNotEmpty()) log("→ [$tag] $debugLabel hex=${Crypto.hex(pkt)}")
                 return pkt
             }
@@ -1577,7 +1599,7 @@ object QuicHandshakeProbe {
             sendApp(p1.toByteArray())
             val p2 = ByteArrayOutputStream()
             p2.write(ack)
-            p2.write(streamFrame(0, h3Frame(0x01, buildConnectIpHeaderBlock())))
+            p2.write(streamFrame(0, h3Frame(0x01, if (plainGet) buildGetHeaderBlock(sni) else buildConnectIpHeaderBlock())))
             sendApp(p2.toByteArray())
             h3InitSent = true
             if (h3LevelRank(h3Level) < 3) h3Level = "H3_SENT"
@@ -2037,26 +2059,27 @@ object QuicHandshakeProbe {
 
             // mTLS: только если сервер попросил серт, Finished верен и устройство есть.
             if (serverFinishedVerified && device != null) {
-                if (!certRequested) {
+                if (!certRequested && !plainGet) {
                     log("← [$tag] сервер Finished прислал без CertificateRequest — клиентский серт ему здесь не нужен")
                     return Outcome(level, "handshake дошёл до серверного Finished без запроса серта; $certInfo")
                 }
                 val certDer = device.cert.chain.firstOrNull()?.encoded
-                if (certDer == null) {
+                if (certDer == null && !plainGet) {
                     return Outcome(level, "сервер просит серт, но устройство без цепочки — mTLS не проверялся; $certInfo")
                 }
-                val certMsg = buildCertificateMessage(certDer)
+                // beta45 GET-контроль: Cert/CV пустые — CRYPTO-поток CH+Finished (wire-эквивалентно)
+                val certMsg = if (certDer != null) buildCertificateMessage(certDer) else ByteArray(0)
                 val thClean = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
                 val cvContext = "TLS 1.3, client CertificateVerify".toByteArray(Charsets.US_ASCII)
                 val signingInput = ByteArray(64) { 0x20 } + cvContext + byteArrayOf(0) + thClean
-                val cvSig = signCertificateVerify(device.cert.key, signingInput)
+                val cvSig = if (certDer != null) signCertificateVerify(device.cert.key, signingInput) else ByteArray(0)
                 val cvBody = ByteArrayOutputStream()
                 cvBody.write((0x0403 ushr 8) and 0xFF)
                 cvBody.write(0x0403 and 0xFF)
                 cvBody.write((cvSig.size ushr 8) and 0xFF)
                 cvBody.write(cvSig.size and 0xFF)
                 cvBody.write(cvSig)
-                val cvMsg = tlsMessage(20, cvBody.toByteArray())
+                val cvMsg = if (certDer != null) tlsMessage(20, cvBody.toByteArray()) else ByteArray(0)
                 val thClient = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs + listOf(certMsg, cvMsg))
                 val finMsg = buildFinishedMessage(clientHsTrafficSecret!!, thClient)
                 val payload = ByteArrayOutputStream()
@@ -2071,22 +2094,24 @@ object QuicHandshakeProbe {
                 val packet = sealLongPacket(
                     2, dcidHs, scid, ByteArray(0), 0, 4, payload.toByteArray(), 0, clientHsKeys!!
                 )
-                socket.send(DatagramPacket(packet, packet.size))
-                level = "MTLS_SENT"
-                log("→ [$tag] клиентские серт+CV+Finished ушли Handshake-пакетом (${packet.size} байт): " +
-                    "сертификат устройства ${certDer.size} байт, подпись ${cvSig.size} байт — жду подтверждения сервера")
-                // beta43: PING в 1-RTT сразу за полётом (quic-go шлёт 1-RTT, как только ключи готовы)
+                // beta45: ранний PING — в ОДНОЙ датаграмме с полётом (Long Header первым байтом):
+                // stateless DPI может резать датаграммы, начинающиеся с Short Header
+                var flightWire = packet
                 try {
                     if (ensureApKeys()) {
                         val earlyKeys = clientApKeysCache!!
                         val earlyDcid = serverInitialScid ?: serverScidFromPacket ?: currentDcid
                         val pingPkt = sealShortPacket(byteArrayOf(0x01), earlyDcid, earlyKeys, nextApPn++)
-                        socket.send(DatagramPacket(pingPkt, pingPkt.size))
-                        log("→ [$tag] ранний PING (pn=${nextApPn - 1}) ушёл сразу за полётом")
+                        flightWire = packet + pingPkt
+                        log("→ [$tag] ранний PING (pn=${nextApPn - 1}) коалесцирован с полётом: датаграмма ${flightWire.size}Б")
                     }
                 } catch (e: Exception) {
-                    log("→ [$tag] ранний PING не ушёл: ${e.javaClass.simpleName}: ${e.message}")
+                    log("→ [$tag] ранний PING не подготовлен: ${e.javaClass.simpleName}: ${e.message}")
                 }
+                socket.send(DatagramPacket(flightWire, flightWire.size))
+                level = "MTLS_SENT"
+                log("→ [$tag] клиентские серт+CV+Finished ушли Handshake-пакетом (${packet.size} байт): " +
+                    "сертификат устройства ${certDer?.size ?: 0} байт, подпись ${cvSig.size} байт — жду подтверждения сервера")
                 collectUntil(System.currentTimeMillis() + 4000) {
                     (0L in ackedByServer) || handshakeDoneSeen || appTrafficOk
                 }
@@ -2099,17 +2124,18 @@ object QuicHandshakeProbe {
                     log("← [$tag] сервер подтвердил ACK-ом наш Handshake-пакет (pn=0): клиентский серт принят")
                 }
                 if (h3) {
+                    // beta45: Handshake ACK — префиксом к первому 1-RTT пакету (датаграмма начинается с Long)
+                    var ackPrefix: ByteArray? = null
                     try {
-                        val ackPkt = sealLongPacket(
+                        ackPrefix = sealLongPacket(
                             2, serverInitialScid ?: serverScidFromPacket ?: currentDcid, scid, ByteArray(0), 1, 4,
                             buildAckFrame(receivedHandshakePns), 0, clientHsKeys!!
                         )
-                        socket.send(DatagramPacket(ackPkt, ackPkt.size))
-                        log("→ [$tag] Handshake ACK (pn=1, ack $receivedHandshakePns): ${ackPkt.size}Б")
+                        log("→ [$tag] Handshake ACK (pn=1, ack $receivedHandshakePns) — префикс коалесцирования: ${ackPrefix!!.size}Б")
                     } catch (e: Exception) {
-                        log("→ [$tag] Handshake ACK не ушёл: ${e.javaClass.simpleName}: ${e.message}")
+                        log("→ [$tag] Handshake ACK не подготовлен: ${e.javaClass.simpleName}: ${e.message}")
                     }
-                    sendH3Init()
+                    sendH3Init(ackPrefix)
                     collectUntil(System.currentTimeMillis() + 5000) {
                         connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0
                     }
