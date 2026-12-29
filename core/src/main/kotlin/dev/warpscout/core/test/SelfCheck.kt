@@ -647,11 +647,9 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         }
         check("quic-hs: sealShortPacket roundtrip (1-RTT HP+AEAD)", shortOk38)
         // beta45: GET header block — roundtrip через qpackDecodeFieldSection
-        val getFields45 = runCatching {
-            QuicHandshakeProbe.qpackDecodeFieldSection(QuicHandshakeProbe.buildGetHeaderBlock("www.cloudflare.com")).toMap()
-        }.getOrElse { e -> mapOf("error" to (e.message ?: e.javaClass.simpleName)) }
+        val (getFields45, getErr45) = QuicHandshakeProbe.qpackDecodeFieldSection(QuicHandshakeProbe.buildGetHeaderBlock("www.cloudflare.com"))
         check("quic-hs: GET header block roundtrip",
-            getFields45 == mapOf(":method" to "GET", ":scheme" to "https", ":path" to "/", ":authority" to "www.cloudflare.com"),
+            getErr45 == null && getFields45.toMap() == mapOf(":method" to "GET", ":scheme" to "https", ":path" to "/", ":authority" to "www.cloudflare.com"),
             getFields45.toString())
         // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
         // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
