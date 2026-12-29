@@ -1437,6 +1437,7 @@ object QuicHandshakeProbe {
             clientApKeysCache = trafficKeys(cApSecret)
             // beta39: полная отладочная картина деривации 1-RTT для оффлайн-пересчёта
             log("→ [$tag] ap-derive debug: master=${Crypto.hex(master)} thAp=${Crypto.hex(thAp)}")
+            log("→ [$tag] ap-derive debug: parts ch=${transcriptCh.size} sh=${shMsg!!.size} flight=${serverFlightMsgs.map { it.size }}")
             log("→ [$tag] ap-derive debug: cAp=${Crypto.hex(cApSecret)} sAp=${Crypto.hex(sApSecret)}")
             log("→ [$tag] ap-derive debug: cKey=${Crypto.hex(clientApKeysCache!!.key)} cIv=${Crypto.hex(clientApKeysCache!!.iv)} cHp=${Crypto.hex(clientApKeysCache!!.hp)}")
             log("→ [$tag] ap-derive debug: sKey=${Crypto.hex(apKeysCache!!.key)} sIv=${Crypto.hex(apKeysCache!!.iv)} sHp=${Crypto.hex(apKeysCache!!.hp)}")
@@ -1749,6 +1750,7 @@ object QuicHandshakeProbe {
             }
             shMsg = sh
             shInfo = info
+            log("← [$tag] SH hex(${sh.size}B): ${Crypto.hex(sh)}")
             initialDecrypted = true
             if (info.helloRetry) {
                 level = "HELLO_RETRY"
@@ -2072,6 +2074,16 @@ object QuicHandshakeProbe {
                     log("← [$tag] сервер подтвердил ACK-ом наш Handshake-пакет (pn=0): клиентский серт принят")
                 }
                 if (h3) {
+                    try {
+                        val ackPkt = sealLongPacket(
+                            2, serverScidFromPacket ?: currentDcid, scid, ByteArray(0), 1, 4,
+                            buildAckFrame(receivedHandshakePns), 0, clientHsKeys!!
+                        )
+                        socket.send(DatagramPacket(ackPkt, ackPkt.size))
+                        log("→ [$tag] Handshake ACK (pn=1, ack $receivedHandshakePns): ${ackPkt.size}Б")
+                    } catch (e: Exception) {
+                        log("→ [$tag] Handshake ACK не ушёл: ${e.javaClass.simpleName}: ${e.message}")
+                    }
                     sendH3Init()
                     collectUntil(System.currentTimeMillis() + 5000) {
                         connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0
