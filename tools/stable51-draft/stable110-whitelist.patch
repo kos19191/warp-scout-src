@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..111b122 100644
+index c3c7e7a..2e9783b 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..111b122 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 331
-+        versionName = "1.11.0-beta51"
++        versionCode = 332
++        versionName = "1.11.0-beta52"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -1544,10 +1544,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..53f2bf5
+index 0000000..b69e9ce
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2295 @@
+@@ -0,0 +1,2307 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -1923,7 +1923,18 @@ index 0000000..53f2bf5
 +                    if (i + 8 > payload.size) return
 +                    i += 8
 +                }
-+                0x1cL, 0x1dL -> { // CONNECTION_CLOSE (transport / application)
++                0x1dL -> { // APPLICATION_CLOSE: error_code, reason_len, reason (БЕЗ frame_type!)
++                    val codeRv = readVarint(payload, i) ?: return
++                    i = codeRv.second
++                    val lenRv = readVarint(payload, i) ?: return
++                    i = lenRv.second
++                    val rlen = lenRv.first
++                    if (rlen < 0 || i + rlen > payload.size) return
++                    val reason = String(payload.copyOfRange(i, i + rlen.toInt()), Charsets.UTF_8)
++                    onConnectionClose(codeRv.first, -1L, reason)
++                    i += rlen.toInt()
++                }
++                0x1cL -> { // CONNECTION_CLOSE (transport): error_code, frame_type, reason_len, reason
 +                    val codeRv = readVarint(payload, i) ?: return
 +                    i = codeRv.second
 +                    val ftRv = readVarint(payload, i) ?: return
@@ -2378,10 +2389,11 @@ index 0000000..53f2bf5
 +        out.write(MasqueProbe.quicVarint(0x0c)) // disable_active_migration = пусто
 +        out.write(MasqueProbe.quicVarint(0))
 +        intParam(0x0e, 4)           // active_connection_id_limit
-+        // beta51: max_datagram_frame_size (RFC 9221). Без него quiche H3 отклоняет наш
-+        // SETTINGS H3_DATAGRAM=1 с APPLICATION_CLOSE H3_SETTINGS_ERROR (поле beta50:
-+        // "H3_DATAGRAM sent with value 1 but max_datagram_frame_size TP not set")
-+        intParam(0x29, 16384)
++        // beta51/52: max_datagram_frame_size — ID 0x0020 по финальному RFC 9221
++        // (quiche transport_params.rs decode/encode: 0x0020; бета51 слала драфтное 0x29 —
++        // сервер уводил в unknown_params, peer TP оставался без значения и quiche H3
++        // закрывал соединение H3_SETTINGS_ERROR на нашем SETTINGS H3_DATAGRAM=1)
++        intParam(0x20, 16384)
 +        }
 +        bytesParam(0x0f, scid)      // initial_source_connection_id
 +        return out.toByteArray()
@@ -3844,7 +3856,7 @@ index 0000000..53f2bf5
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..e8d9d2a 100644
+index e2d0ab1..a0764fc 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -4130,13 +4142,13 @@ index e2d0ab1..e8d9d2a 100644
 +            }
 +        }
 +        check(
-+            "quic-hs: TP по RFC9000 (0x00 отсутствует, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data, 0x29=datagram)",
++            "quic-hs: TP по RFC9000 (0x00 отсутствует, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data, 0x20=datagram)",
 +            0x00L !in tpById &&
 +                (tpById[0x0fL] ?: ByteArray(0)).contentEquals(qhsScid) &&
 +                QuicHandshakeProbe.readVarint(tpById[0x0eL] ?: ByteArray(0), 0)?.first == 4L &&
 +                QuicHandshakeProbe.readVarint(tpById[0x04L] ?: ByteArray(0), 0)?.first == 0x1000000L &&
 +                QuicHandshakeProbe.readVarint(tpById[0x08L] ?: ByteArray(0), 0)?.first == 100L &&
-+                QuicHandshakeProbe.readVarint(tpById[0x29L] ?: ByteArray(0), 0)?.first == 16384L,
++                QuicHandshakeProbe.readVarint(tpById[0x20L] ?: ByteArray(0), 0)?.first == 16384L,
 +            tpById.keys.toString()
 +        )
 +        val qhsPacket = QuicHandshakeProbe.sealLongPacket(
