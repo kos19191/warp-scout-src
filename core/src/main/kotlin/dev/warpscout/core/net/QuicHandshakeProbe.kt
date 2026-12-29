@@ -2072,7 +2072,10 @@ object QuicHandshakeProbe {
                 // beta48: серт+CV — только если сервер прислал CertificateRequest; без него только Finished
                 // (plain www-контроль beta46/47 слал девайсный серт без запроса — лишний повод молчать)
                 val certMsg = if (certRequested && certDer != null) buildCertificateMessage(certDer) else ByteArray(0)
-                val thClean = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
+                // beta49: подписываемый транскрипт CV включает клиентский Certificate
+                // (RFC 8446 §4.2.11; BoringSSL сервер хеширует Certificate до верификации CV).
+                // Без него подпись не сходится — сервер отвечает CONNECTION_CLOSE decrypt_error (0x133 в beta48-логе)
+                val thClean = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs + listOf(certMsg))
                 val cvContext = "TLS 1.3, client CertificateVerify".toByteArray(Charsets.US_ASCII)
                 val signingInput = ByteArray(64) { 0x20 } + cvContext + byteArrayOf(0) + thClean
                 val cvSig = if (certRequested && certDer != null) signCertificateVerify(device.cert.key, signingInput) else ByteArray(0)
@@ -2120,7 +2123,7 @@ object QuicHandshakeProbe {
                 level = "MTLS_SENT"
                 log("→ [$tag] flight hex(${packet.size}B): ${Crypto.hex(packet)}")
                 log("→ [$tag] клиентские серт+CV+Finished ушли Handshake-пакетом (${packet.size} байт): " +
-                    "сертификат устройства ${certDer?.size ?: 0} байт, подпись ${cvSig.size} байт — жду подтверждения сервера")
+                    "сертификат устройства ${certDer?.size ?: 0} байт, подпись ${cvSig.size} байт, thCV=${Crypto.hex(thClean)} — жду подтверждения сервера")
                 collectUntil(System.currentTimeMillis() + 4000) {
                     (0L in ackedByServer) || handshakeDoneSeen || appTrafficOk
                 }
