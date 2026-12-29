@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..ae551f9 100644
+index c3c7e7a..10cde72 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..ae551f9 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 323
-+        versionName = "1.11.0-beta43"
++        versionCode = 324
++        versionName = "1.11.0-beta44"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -1512,10 +1512,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..39c56e6
+index 0000000..320dfad
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2144 @@
+@@ -0,0 +1,2148 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -2015,7 +2015,11 @@ index 0000000..39c56e6
 +        head.write(dcid)
 +        head.write(pnBytes(pn, pnLen))
 +        val aad = head.toByteArray()
-+        val ct = Crypto.aesGcm(keys.key, packetNonce(keys.iv, pn), payload, aad)
++        // beta44: HP-sample берётся с pnStart+4 (16 байт) — короткий payload добиваем PADDING (0x00),
++        // иначе copyOfRange(pnStart+4, pnStart+20) выходит за границу (beta43 падал на PING из 1 байта)
++        val padLen = ((pnStart + 20) - (aad.size + payload.size + 16)).coerceAtLeast(0)
++        val body = if (padLen > 0) payload + ByteArray(padLen) else payload
++        val ct = Crypto.aesGcm(keys.key, packetNonce(keys.iv, pn), body, aad)
 +        val packet = aad + ct
 +        val mask = Crypto.aesEcbBlock(keys.hp, packet.copyOfRange(pnStart + 4, pnStart + 20))
 +        packet[0] = (packet[0].toInt() xor (mask[0].toInt() and 0x1F)).toByte()
@@ -2795,7 +2799,7 @@ index 0000000..39c56e6
 +        variant: Int = 0,
 +        rfcInitialKeys: Boolean = false,
 +        resetPnAfterRetry: Boolean = false,
-+        cidLen: Int = 8,
++        cidLen: Int = 20, // beta44: 20 байт как в usque (без этого бэкенд «occasionally throws PROTOCOL_VIOLATION»)
 +        ech: Boolean = false,
 +        h3: Boolean = false
 +    ): Outcome {
