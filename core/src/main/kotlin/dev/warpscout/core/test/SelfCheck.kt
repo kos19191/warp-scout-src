@@ -598,6 +598,14 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val chVar12 = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint, 12, xPoint = ByteArray(32))
         check("quic-hs var12 XONLY: key_share — одна доля X25519",
             extMapOf(chVar12)[51]?.contentEquals(byteArrayOf(0, 36, 0, 0x1d, 0, 32) + ByteArray(32)) == true)
+        // beta37: derived-шаг RFC 8446 §7.1 (контекст Hash("")=SHA-256 от пустого). Вектор для
+        // shared=0 посчитан независимой реализацией HKDF (Python): early→derived→Extract.
+        val hsVec37 = QuicHandshakeProbe.hkdfExtract(
+            QuicHandshakeProbe.derivedSecret(
+                QuicHandshakeProbe.hkdfExtract(ByteArray(32), ByteArray(32))),
+            ByteArray(32))
+        check("quic-hs: derived-шаг (Handshake Secret при shared=0, вектор Python)",
+            Crypto.hex(hsVec37) == "97537f609b73c6c5497119c994aed73fb17084c0d00ea6aa097bab9c6d3968f9")
         // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
         // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
         check("quic-hs: psk_key_exchange_modes точен ([len=1, psk_dhe_ke])",

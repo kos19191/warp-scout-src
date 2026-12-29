@@ -77,6 +77,13 @@ object QuicHandshakeProbe {
     internal fun deriveSecret(secret: ByteArray, label: String, transcriptHash: ByteArray): ByteArray =
         Crypto.tlsDeriveSecret(secret, 32, label, transcriptHash)
 
+    /** Derive-Secret(secret, "derived", "") — обязательный шаг между поколениями секретов
+     *  (RFC 8446 §7.1): контекст пуст, т.е. Hash("") — SHA-256 от пустой строки (e3b0c442…).
+     *  Без него Handshake Secret не сходится с серверным: beta21–beta36 handshake-пакеты
+     *  не расшифровывались при верных shared/th/парсере заголовка (pnOffset 37/sample 41). */
+    internal fun derivedSecret(secret: ByteArray): ByteArray =
+        deriveSecret(secret, "derived", sha256Of(listOf(ByteArray(0))))
+
     internal fun finishedKey(trafficSecret: ByteArray): ByteArray =
         Crypto.tlsDeriveSecret(trafficSecret, 32, "finished")
 
@@ -1217,8 +1224,13 @@ object QuicHandshakeProbe {
         fun tryShortPacket(pkt: ByteArray): Boolean {
             val hs = hsSecretHolder ?: return false
             if (apKeysCache == null) {
-                val master = hkdfExtract(hs, ByteArray(32))
-                val sAp = deriveSecret(master, "s ap traffic", sha256Of(listOf()))
+                // ap-ключи выводим только после проверенного серверного Finished: транскрипт
+                // "s ap traffic" — CH..ServerHello..полёт..Finished; кэш с неполным транскриптом
+                // был бы навсегда неверен. Master — через derived-шаг (как Handshake Secret).
+                if (!serverFinishedVerified || shMsg == null) return false
+                val master = hkdfExtract(derivedSecret(hs), ByteArray(32))
+                val thAp = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
+                val sAp = deriveSecret(master, "s ap traffic", thAp)
                 apKeysCache = trafficKeys(sAp)
             }
             val keys = apKeysCache!!
@@ -1411,14 +1423,14 @@ object QuicHandshakeProbe {
             }
             if (shared == null) return
             val earlySecret = hkdfExtract(ByteArray(32), ByteArray(32))
-            val hsSecret = hkdfExtract(earlySecret, shared)
+            val hsSecret = hkdfExtract(derivedSecret(earlySecret), shared)
             hsSecretHolder = hsSecret
             val th = sha256Of(listOf(transcriptCh, sh))
             clientHsTrafficSecret = deriveSecret(hsSecret, "c hs traffic", th)
             serverHsTrafficSecret = deriveSecret(hsSecret, "s hs traffic", th)
             clientHsKeys = trafficKeys(clientHsTrafficSecret!!)
             serverHsKeys = trafficKeys(serverHsTrafficSecret!!)
-            log("→ [$tag] handshake-ключи выведены (ECDH P-256 + TLS 1.3 schedule)")
+            log("→ [$tag] handshake-ключи выведены (ECDH P-256 + derived-шаг, RFC 8446 §7.1; th=${Crypto.hex(th)} hsSecret=${Crypto.hex(hsSecret)})")
             val pending = bufferedHandshakePackets.toList()
             bufferedHandshakePackets.clear()
             pending.forEach { processHandshakePacket(it) }
