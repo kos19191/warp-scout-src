@@ -1352,6 +1352,7 @@ object QuicHandshakeProbe {
         val h3Pos = mutableMapOf<Int, Int>()
         val h3StreamType = mutableMapOf<Int, Long>()
         var controlStreamId = -1
+        var apFailLogged = false
         val serverFlightMsgs = mutableListOf<ByteArray>()
         var serverFlightParsed = 0
         val ackedByServer = mutableSetOf<Long>()
@@ -1429,8 +1430,15 @@ object QuicHandshakeProbe {
             if (!serverFinishedVerified || shMsg == null) return false
             val master = hkdfExtract(derivedSecret(hs), ByteArray(32))
             val thAp = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
-            apKeysCache = trafficKeys(deriveSecret(master, "s ap traffic", thAp))
-            clientApKeysCache = trafficKeys(deriveSecret(master, "c ap traffic", thAp))
+            val sApSecret = deriveSecret(master, "s ap traffic", thAp)
+            val cApSecret = deriveSecret(master, "c ap traffic", thAp)
+            apKeysCache = trafficKeys(sApSecret)
+            clientApKeysCache = trafficKeys(cApSecret)
+            // beta39: полная отладочная картина деривации 1-RTT для оффлайн-пересчёта
+            log("→ [$tag] ap-derive debug: master=${Crypto.hex(master)} thAp=${Crypto.hex(thAp)}")
+            log("→ [$tag] ap-derive debug: cAp=${Crypto.hex(cApSecret)} sAp=${Crypto.hex(sApSecret)}")
+            log("→ [$tag] ap-derive debug: cKey=${Crypto.hex(clientApKeysCache!!.key)} cIv=${Crypto.hex(clientApKeysCache!!.iv)} cHp=${Crypto.hex(clientApKeysCache!!.hp)}")
+            log("→ [$tag] ap-derive debug: sKey=${Crypto.hex(apKeysCache!!.key)} sIv=${Crypto.hex(apKeysCache!!.iv)} sHp=${Crypto.hex(apKeysCache!!.hp)}")
             return true
         }
 
@@ -1531,10 +1539,17 @@ object QuicHandshakeProbe {
             if (h3InitSent || !ensureApKeys()) return
             val keys = clientApKeysCache ?: return
             val dcid = serverScidFromPacket ?: currentDcid
-            fun sendApp(payload: ByteArray) {
+            fun sendApp(payload: ByteArray, debugLabel: String = ""): ByteArray {
                 val pkt = sealShortPacket(payload, dcid, keys, nextApPn++)
                 socket.send(DatagramPacket(pkt, pkt.size))
+                if (debugLabel.isNotEmpty()) log("→ [$tag] $debugLabel hex=${Crypto.hex(pkt)}")
+                return pkt
             }
+            log("→ [$tag] H3 debug: dcid(${dcid.size}B)=${Crypto.hex(dcid)}")
+            // beta39: сначала PING-only пакет — изолирует DCID/HP/PN/ключи от содержимого H3
+            sendApp(byteArrayOf(0x01), "debug PING-пакет pn=${nextApPn}")
+            collectUntil(System.currentTimeMillis() + 2000) { receivedApPns.isNotEmpty() }
+            log("← [$tag] после PING: receivedApPns=$receivedApPns totalDatagrams=$totalDatagrams appTrafficOk=$appTrafficOk handshakeDone=$handshakeDoneSeen bufferedShort=${bufferedShortPackets.size}")
             val ack = if (receivedApPns.isNotEmpty()) buildAckFrame(receivedApPns) else ByteArray(0)
             // SETTINGS: QPACK_MAX_TABLE_CAPACITY=0x01=0, QPACK_BLOCKED_STREAMS=0x07=0,
             // ENABLE_CONNECT_PROTOCOL=0x08=1, H3_DATAGRAM=0x33=1, 0x276=1 (draft-00, как официальный клиент)
@@ -1590,6 +1605,10 @@ object QuicHandshakeProbe {
                 )
                 return true
             }
+            if (h3InitSent && !apFailLogged) {
+                apFailLogged = true
+                log("← [$tag] debug: 1-RTT пакет после H3 init не расшифровался; hex=${Crypto.hex(pkt)}")
+            }
             return false
         }
 
@@ -1599,6 +1618,7 @@ object QuicHandshakeProbe {
                 val msg = msgs[serverFlightParsed]
                 serverFlightMsgs += msg
                 serverFlightParsed += 1
+                log("← [$tag] flight msg type=${msg[0].toInt() and 0xFF} (${msg.size}B): ${Crypto.hex(msg)}")
                 when (msg[0].toInt()) {
                     8 -> {
                         eeSeen = true
