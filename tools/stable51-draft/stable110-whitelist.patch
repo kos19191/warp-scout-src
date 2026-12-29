@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..2a8047d 100644
+index c3c7e7a..68b8caf 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..2a8047d 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 315
-+        versionName = "1.11.0-beta35"
++        versionCode = 316
++        versionName = "1.11.0-beta36"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -391,10 +391,10 @@ index 36ab599..c4023dd 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..b2e2408
+index 0000000..aa0cb58
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,832 @@
+@@ -0,0 +1,871 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -635,6 +635,45 @@ index 0000000..b2e2408
 +                }
 +                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
 +                log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
++                sleepUnlessCancelled(1000)
++            }
++            // beta36: TP без 0x00. quiche decode() (is_server=true) на клиентском
++            // original_destination_connection_id возвращает InvalidTransportParam → соединение
++            // бросается молча — это и была RETRY_ONLY на всех валидных CH (TLS-слой их принимал:
++            // битые варианты ловили CONNECTION_CLOSE, валидные молчали после Retry). Параметр
++            // убран из билдера глобально; здесь: контроль BASE www/ivi, X25519-доли (v10),
++            // XONLY (v12: доля только X25519, гипотеза крупицы-2), ECH outer с/без TP
++            // (beta35 ECH поймал 0x16d на outer без TP — fallback-расшифровка или нет?).
++            log("→ beta36: TP w/o 0x00 — BASE www/ivi + X25519/XONLY www + ECH outer=1/0")
++            for ((ip, sni, variant) in listOf(
++                Triple(hsIp, "www.cloudflare.com", 0),
++                Triple(hsIp, FRONT_SNI, 0),
++                Triple(hsIp, "www.cloudflare.com", 10),
++                Triple(hsIp, "www.cloudflare.com", 12)
++            )) {
++                if (isCancelled()) break
++                val label = when (variant) { 10 -> "X25519"; 12 -> "XONLY"; else -> "BASE" }
++                val outcome = runCatching {
++                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled, variant = variant)
++                }.getOrElse { e ->
++                    log("→ QUIC-HS beta36 $label $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
++                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
++                }
++                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
++                log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
++                sleepUnlessCancelled(1000)
++            }
++            for (outerVariant in listOf(1, 0)) {
++                if (isCancelled()) break
++                val ip = hsIp
++                val outcome = runCatching {
++                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, "cloudflare-ech.com", device, { line -> log(line) }, isCancelled, variant = outerVariant, ech = true)
++                }.getOrElse { e ->
++                    log("→ QUIC-HS beta36 ECH outer=$outerVariant $ip: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
++                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
++                }
++                hsOutcomes += "$ip SNI=cloudflare-ech.com ECH(outer=$outerVariant) → ${outcome.level}"
++                log("→ QUIC-HS итог [$ip SNI=cloudflare-ech.com ECH outer=$outerVariant]: ${outcome.level} — ${outcome.detail}")
 +                sleepUnlessCancelled(1000)
 +            }
 +            // beta35: три дискриминатора. (a) Вариант 10: доля X25519 в key_share рядом с P-256
@@ -1453,10 +1492,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..d176f4c
+index 0000000..7a22096
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,1723 @@
+@@ -0,0 +1,1732 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -1988,7 +2027,7 @@ index 0000000..d176f4c
 +        byteArrayOf(type.toByte()) + len24(body.size) + body
 +
 +    /** QUIC transport parameters для ClientHello (RFC 9000 §18 / RFC 9001 §8.2). */
-+    internal fun buildTransportParameters(scid: ByteArray, origDcid: ByteArray, minimal: Boolean = false): ByteArray {
++    internal fun buildTransportParameters(scid: ByteArray, minimal: Boolean = false): ByteArray {
 +        val out = ByteArrayOutputStream()
 +        fun intParam(id: Long, value: Long) {
 +            val v = MasqueProbe.quicVarint(value)
@@ -2005,8 +2044,13 @@ index 0000000..d176f4c
 +        // до-RFC коды (0x00=initial_max_data и т.п.): conforming-сервер читал 0x00 как обязательный
 +        // original_destination_connection_id, получал мусор, валидация TP падала — сервер ACKал пакет
 +        // и молчал без ServerHello (полевой лог beta23: ACK-only Initial ×6 прогонов).
-+        bytesParam(0x00, origDcid)  // original_destination_connection_id — DCID первого Initial
-+        if (!minimal) { // beta29 V8: только обязательные id 0 + 0x0f, без лимитов потоков/майграции
++        // beta36: 0x00 original_destination_connection_id КЛИЕНТ НЕ ШЛЁТ — это серверный параметр:
++        // quiche transport_params.rs decode() при is_server (декодируем клиентские TP) возвращает
++        // InvalidTransportParam на любом 0x00 → recv Err → серверное приложение бросает соединение
++        // МОЛЧА (без CONNECTION_CLOSE) — ровно наш RETRY_ONLY на всех валидных CH с beta21. Тот же
++        // запрет в quic-go (marshal 0x00 только для PerspectiveServer) и в encode quiche (is_server).
++        // Значения у нас были верными (beta34-парсинг лога) — фатально само присутствие параметра.
++        if (!minimal) { // beta29 V8: только обязательный 0x0f, без лимитов потоков/майграции
 +        intParam(0x04, 0x1000000)   // initial_max_data
 +        intParam(0x05, 0x1000000)   // initial_max_stream_data_bidi_local
 +        intParam(0x06, 0x1000000)   // initial_max_stream_data_bidi_remote
@@ -2034,6 +2078,7 @@ index 0000000..d176f4c
 +        8 -> "TP_MINIMAL"
 +        9 -> "GOCH"
 +        10 -> "X25519"
++        12 -> "XONLY"
 +        else -> "V$variant"
 +    }
 +
@@ -2084,6 +2129,7 @@ index 0000000..d176f4c
 +                4 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018)
 +                9 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018, 0x0019) // GOCH: как crypto/tls
 +                10 -> intArrayOf(0x001d, GROUP_SECP256R1) // X25519: две доли в key_share ниже
++                12 -> intArrayOf(0x001d, GROUP_SECP256R1) // XONLY: доля только X25519 ниже
 +                else -> intArrayOf(GROUP_SECP256R1)
 +            }
 +            groupList.forEach { writeU16(groups, it) }
@@ -2118,14 +2164,16 @@ index 0000000..d176f4c
 +        // key_share
 +        run {
 +            val share = ByteArrayOutputStream()
-+            if (variant == 10 && xPoint != null) { // beta35: доля X25519 первой, как у клиентов
++            if ((variant == 10 || variant == 12) && xPoint != null) { // доля X25519 первой, как у клиентов
 +                writeU16(share, 0x001d)
 +                writeU16(share, xPoint.size)
 +                share.write(xPoint)
 +            }
-+            writeU16(share, GROUP_SECP256R1)
-+            writeU16(share, point.size)
-+            share.write(point)
++            if (variant != 12) { // XONLY (beta36): P-256 доли нет вообще
++                writeU16(share, GROUP_SECP256R1)
++                writeU16(share, point.size)
++                share.write(point)
++            }
 +            val sb = share.toByteArray()
 +            val data = ByteArrayOutputStream()
 +            writeU16(data, sb.size)
@@ -2147,8 +2195,8 @@ index 0000000..d176f4c
 +        // QUIC transport parameters (beta29-бисекция: V1 — без ext 57, V8 — только id 0/15)
 +        when (variant) {
 +            1 -> Unit
-+            8 -> exts.write(extension(57, buildTransportParameters(scid, origDcid, minimal = true)))
-+            else -> exts.write(extension(57, buildTransportParameters(scid, origDcid)))
++            8 -> exts.write(extension(57, buildTransportParameters(scid, minimal = true)))
++            else -> exts.write(extension(57, buildTransportParameters(scid)))
 +        }
 +        // ECH (beta35): inner — плейсхолдер [0x01], outer — настоящее значение (buildEchHellos)
 +        if (echExtData != null) exts.write(extension(0xffce, echExtData))
@@ -2401,7 +2449,7 @@ index 0000000..d176f4c
 +    private val echConfigRaw: ByteArray = byteArrayOf(0xfe.toByte(), 0x0d, 0x00, 0x41, 0xaf.toByte(), 0x00, 0x20, 0x00, 0x20, 0x9b.toByte(), 0x2b, 0x59, 0x98.toByte(), 0x0d, 0x81.toByte(), 0x73, 0xfc.toByte(), 0x10, 0x27, 0xe9.toByte(), 0x2e, 0x6d, 0xf9.toByte(), 0x0f, 0xef.toByte(), 0xf8.toByte(), 0xe7.toByte(), 0xa3.toByte(), 0xdd.toByte(), 0xe1.toByte(), 0x4d, 0xc6.toByte(), 0xd3.toByte(), 0xd6.toByte(), 0x83.toByte(), 0x3e, 0x74, 0x7c, 0xd9.toByte(), 0xc5.toByte(), 0x3c, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01, 0x00, 0x12, 0x63, 0x6c, 0x6f, 0x75, 0x64, 0x66, 0x6c, 0x61, 0x72, 0x65, 0x2d, 0x65, 0x63, 0x68, 0x2e, 0x63, 0x6f, 0x6d, 0x00, 0x00)
 +    private val echConfigPubKey: ByteArray get() = echConfigRaw.copyOfRange(9, 41)
 +
-+    internal fun buildEchHellos(scid: ByteArray, origDcid: ByteArray, point: ByteArray): EchBuilt {
++    internal fun buildEchHellos(scid: ByteArray, origDcid: ByteArray, point: ByteArray, outerVariant: Int = 1): EchBuilt {
 +        val rnd = SecureRandom()
 +        // Внутренний CH: настоящий SNI + плейсхолдер ECH [0x01] (ECH_CLIENT_INNER).
 +        val innerMsg = buildClientHello(MasqueProbe.CONSUMER_SNI, scid, origDcid, point, 0, echExtData = byteArrayOf(1))
@@ -2430,7 +2478,7 @@ index 0000000..d176f4c
 +        echData.write(0); echData.write(enc.size); echData.write(enc)
 +        echData.write((payloadLen shr 8) and 0xFF); echData.write(payloadLen and 0xFF)
 +        echData.write(ByteArray(payloadLen))
-+        val outerMsg = buildClientHello("cloudflare-ech.com", scid, origDcid, point, 1, echExtData = echData.toByteArray())
++        val outerMsg = buildClientHello("cloudflare-ech.com", scid, origDcid, point, outerVariant, echExtData = echData.toByteArray())
 +        val ct = Crypto.aesGcm(key, nonce, encoded, outerMsg)
 +        val wire = outerMsg.copyOf()
 +        ct.copyInto(wire, wire.size - payloadLen)
@@ -2539,10 +2587,10 @@ index 0000000..d176f4c
 +        val keyPair = newEcKeyPair()
 +        val point = ecPointBytes(keyPair.public)
 +        // beta35: вариант 10 — вторая доля X25519 (сервер выберет её — shared secret лестницей ниже).
-+        val x25519Priv: ByteArray? = if (variant == 10) ByteArray(32).also { rnd.nextBytes(it) } else null
++        val x25519Priv: ByteArray? = if (variant == 10 || variant == 12) ByteArray(32).also { rnd.nextBytes(it) } else null
 +        val xPoint = x25519Priv?.let { x25519Curve(it, ByteArray(32).also { b -> b[0] = 9 }) }
 +        // beta35 ECH: на проводе внешний CH, в транскрипте секретов — внутренний (как BoringSSL).
-+        val echBuilt = if (ech) buildEchHellos(scid, clientDcid0, point) else null
++        val echBuilt = if (ech) buildEchHellos(scid, clientDcid0, point, variant) else null
 +        val chMsg = echBuilt?.wireOuter ?: buildClientHello(sni, scid, clientDcid0, point, variant, xPoint = xPoint)
 +        val transcriptCh = echBuilt?.innerTranscript ?: chMsg
 +
@@ -3181,7 +3229,7 @@ index 0000000..d176f4c
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..c9232d8 100644
+index e2d0ab1..573b65b 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -3216,7 +3264,7 @@ index e2d0ab1..c9232d8 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,316 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,321 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -3376,8 +3424,8 @@ index e2d0ab1..c9232d8 100644
 +        check("quic-hs var6 NO_SNI: ext 0 отсутствует", 0 !in extMapOf(chVar(6)))
 +        check("quic-hs var7 CIPHER_1301: список шифров — один 0x1301",
 +            ((chVar(7)[39].toInt() and 0xFF) shl 8 or (chVar(7)[40].toInt() and 0xFF)) == 2)
-+        check("quic-hs var8 TP_MINIMAL: TP ext — только id 0 и 15 (20 байт)",
-+            extMapOf(chVar(8))[57]?.size == 20)
++        check("quic-hs var8 TP_MINIMAL: TP ext — только id 0x0f (10 байт)",
++            extMapOf(chVar(8))[57]?.size == 10)
 +        check("quic-hs var9 GOCH: ext 27 отсутствует (compress_certificate в QUIC запрещён)",
 +            27 !in extMapOf(chVar(9)))
 +        // X25519-лестница (beta35): RFC 7748 §5.2 — приватный ключ Alice даёт публичный.
@@ -3388,15 +3436,20 @@ index e2d0ab1..c9232d8 100644
 +            ByteArray(32).also { it[0] = 9 })
 +        check("quic-hs: X25519 по RFC 7748 (вектор Alice)",
 +            x25519PubQhs.contentEquals(hexBytesQhs("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")))
++        // beta36 var12 XONLY: key_share — только X25519 (группа 0x001d, 32 байта), P-256 доли нет.
++        val chVar12 = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint, 12, xPoint = ByteArray(32))
++        check("quic-hs var12 XONLY: key_share — одна доля X25519",
++            extMapOf(chVar12)[51]?.contentEquals(byteArrayOf(0, 36, 0, 0x1d, 0, 32) + ByteArray(32)) == true)
 +        // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
 +        // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
 +        check("quic-hs: psk_key_exchange_modes точен ([len=1, psk_dhe_ke])",
 +            extMapOf(qhsCh)[45]?.contentEquals(byteArrayOf(1, 1)) == true)
-+        // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
-+        // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
-+        // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
-+        // читал мусор: ACK Initial был, полёта не было (лог beta23, INITIAL_DECRYPTED ×6).
-+        val qhsTp = QuicHandshakeProbe.buildTransportParameters(qhsScid, qhsDcid)
++        // Транспортные параметры — ID по RFC 9000 §18.2: 0x04=initial_max_data, 0x08=streams_bidi,
++        // 0x0e=conn_id_limit, 0x0f=initial_source_connection_id. 0x00 КЛИЕНТ НЕ ШЛЁТ (beta36):
++        // quiche decode при is_server режет клиентский 0x00 в InvalidTransportParam → молчаливый
++        // дроп соединения — причина RETRY_ONLY beta21–beta35; значения 0x00 у нас были верны,
++        // фатально само присутствие. До beta24 коды были драфт-нумерацией — тот же симптом молчания.
++        val qhsTp = QuicHandshakeProbe.buildTransportParameters(qhsScid)
 +        val tpById = mutableMapOf<Long, ByteArray>()
 +        run {
 +            var tpOff = 0
@@ -3409,8 +3462,8 @@ index e2d0ab1..c9232d8 100644
 +            }
 +        }
 +        check(
-+            "quic-hs: TP по RFC9000 (0x00=original_dcid, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data)",
-+            (tpById[0x00L] ?: ByteArray(0)).contentEquals(qhsDcid) &&
++            "quic-hs: TP по RFC9000 (0x00 отсутствует, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data)",
++            0x00L !in tpById &&
 +                (tpById[0x0fL] ?: ByteArray(0)).contentEquals(qhsScid) &&
 +                QuicHandshakeProbe.readVarint(tpById[0x0eL] ?: ByteArray(0), 0)?.first == 4L &&
 +                QuicHandshakeProbe.readVarint(tpById[0x04L] ?: ByteArray(0), 0)?.first == 0x1000000L &&
