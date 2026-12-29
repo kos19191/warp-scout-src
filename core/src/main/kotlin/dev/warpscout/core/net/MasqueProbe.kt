@@ -240,6 +240,26 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta38: поверх MTLS_ACKED — HTTP/3 + CONNECT-IP в рабочей форме usque:
+            // :method=CONNECT :protocol=cf-connect-ip :authority=cloudflareaccess.com :path=/,
+            // SETTINGS 0x08/0x33/0x276=1; ответ сервера (SETTINGS/:status/капсулы/DATAGRAM) — в лог QH.
+            log("→ beta38: H3 CONNECT-IP поверх mTLS (www/ivi/V10)")
+            for ((ip38, sni38, variant38) in listOf(
+                Triple(hsIp, "www.cloudflare.com", 0),
+                Triple(hsIp, FRONT_SNI, 0),
+                Triple(hsIp, "www.cloudflare.com", 10)
+            )) {
+                if (isCancelled()) break
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(ip38, DEFAULT_PORT, sni38, device, { line -> log(line) }, isCancelled, variant = variant38, h3 = true)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS beta38 CONNECT-IP $ip38 SNI=$sni38: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$ip38 SNI=$sni38 CONNECT-IP → ${outcome.level}"
+                log("→ QUIC-HS итог [$ip38 SNI=$sni38 CONNECT-IP]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             // beta36: TP без 0x00. quiche decode() (is_server=true) на клиентском
             // original_destination_connection_id возвращает InvalidTransportParam → соединение
             // бросается молча — это и была RETRY_ONLY на всех валидных CH (TLS-слой их принимал:

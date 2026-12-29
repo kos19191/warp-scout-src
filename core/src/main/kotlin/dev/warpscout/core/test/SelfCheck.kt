@@ -606,6 +606,46 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             ByteArray(32))
         check("quic-hs: derived-шаг (Handshake Secret при shared=0, вектор Python)",
             Crypto.hex(hsVec37) == "97537f609b73c6c5497119c994aed73fb17084c0d00ea6aa097bab9c6d3968f9")
+        // beta38: Хаффман QPACK (вектор HPACK www.example.com), CONNECT-IP блок, roundtrip и seal 1-RTT.
+        check("quic-hs: Huffman QPACK декод (www.example.com)",
+            QuicHandshakeProbe.huffmanDecode(hexBytesQhs("f1e3c2e5f23a6ba0ab90f4ff"))
+                ?.let { String(it, Charsets.US_ASCII) } == "www.example.com")
+        val connBlock38 = QuicHandshakeProbe.buildConnectIpHeaderBlock()
+        check("quic-hs: CONNECT-IP header block точен (cf-connect-ip/cloudflareaccess.com)",
+            Crypto.hex(connBlock38) == "0000cfd7c15016636c6f7564666c6172656163636573732e636f6d27023a70726f746f636f6c0d63662d636f6e6e6563742d6970",
+            Crypto.hex(connBlock38))
+        val (connFields38, connErr38) = QuicHandshakeProbe.qpackDecodeFieldSection(connBlock38)
+        check("quic-hs: QPACK roundtrip CONNECT-IP",
+            connErr38 == null && connFields38.toMap() == mapOf(
+                ":method" to "CONNECT", ":scheme" to "https", ":path" to "/",
+                ":authority" to "cloudflareaccess.com", ":protocol" to "cf-connect-ip"),
+            connFields38.toString())
+        // sealShortPacket ↔ ручное открытие (HP-маска + AES-GCM javax.crypto, как на проводе)
+        val shortKeys38 = QuicHandshakeProbe.trafficKeys(ByteArray(32) { (it * 7).toByte() })
+        val shortPayload38 = byteArrayOf(0x08, 0x09, 0x01, 0x02, 0x03, 0x04)
+        val shortPkt38 = QuicHandshakeProbe.sealShortPacket(shortPayload38, qhsDcid, shortKeys38, 5)
+        val shortOk38 = run {
+            val pnStartS = 1 + qhsDcid.size
+            val maskS = Crypto.aesEcbBlock(shortKeys38.hp, shortPkt38.copyOfRange(pnStartS + 4, pnStartS + 20))
+            val fbS = (shortPkt38[0].toInt() xor (maskS[0].toInt() and 0x1F)) and 0xFF
+            val pnLenS = (fbS and 0x03) + 1
+            var maskedPnS = 0L
+            for (j in 0 until pnLenS) maskedPnS = (maskedPnS shl 8) or (((shortPkt38[pnStartS + j].toInt() and 0xFF) xor (maskS[1 + j].toInt() and 0xFF)).toLong())
+            if (maskedPnS != 5L || pnLenS != 4) return@run false
+            val aadS = shortPkt38.copyOfRange(0, pnStartS + pnLenS)
+            aadS[0] = 0x43
+            byteArrayOf(0, 0, 0, 5).copyInto(aadS, pnStartS)
+            val cipherS = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipherS.init(
+                javax.crypto.Cipher.DECRYPT_MODE,
+                javax.crypto.spec.SecretKeySpec(shortKeys38.key, "AES"),
+                javax.crypto.spec.GCMParameterSpec(128, QuicHandshakeProbe.packetNonce(shortKeys38.iv, 5))
+            )
+            cipherS.updateAAD(aadS)
+            runCatching { cipherS.doFinal(shortPkt38.copyOfRange(pnStartS + pnLenS, shortPkt38.size)) }
+                .getOrNull()?.contentEquals(shortPayload38) == true
+        }
+        check("quic-hs: sealShortPacket roundtrip (1-RTT HP+AEAD)", shortOk38)
         // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
         // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
         check("quic-hs: psk_key_exchange_modes точен ([len=1, psk_dhe_ke])",

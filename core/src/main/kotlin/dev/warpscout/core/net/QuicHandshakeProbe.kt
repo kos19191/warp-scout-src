@@ -221,6 +221,8 @@ object QuicHandshakeProbe {
         onCrypto: (offset: Long, data: ByteArray) -> Unit = { _, _ -> },
         onAck: (acked: Set<Long>) -> Unit = {},
         onHandshakeDone: () -> Unit = {},
+        onStream: (streamId: Long, offset: Long, data: ByteArray, fin: Boolean) -> Unit = { _, _, _, _ -> },
+        onDatagram: (payload: ByteArray) -> Unit = {},
         onConnectionClose: (code: Long, frameType: Long, reason: String) -> Unit = { _, _, _ -> }
     ) {
         var i = 0
@@ -296,6 +298,34 @@ object QuicHandshakeProbe {
                     onCrypto(offRv.first, payload.copyOfRange(i, i + len.toInt()))
                     i += len.toInt()
                 }
+                in 0x08L..0x0fL -> { // STREAM: OFF/LEN/FIN — младшие биты типа кадра
+                    val fin = type and 0x01L != 0L
+                    val hasLen = type and 0x02L != 0L
+                    val hasOff = type and 0x04L != 0L
+                    val sidRv = readVarint(payload, i) ?: return
+                    i = sidRv.second
+                    var off = 0L
+                    if (hasOff) {
+                        val oRv = readVarint(payload, i) ?: return
+                        i = oRv.second; off = oRv.first
+                    }
+                    var dataLen = payload.size - i
+                    if (hasLen) {
+                        val lRv = readVarint(payload, i) ?: return
+                        i = lRv.second; dataLen = lRv.first.toInt()
+                    }
+                    if (dataLen < 0 || i + dataLen > payload.size) return
+                    onStream(sidRv.first, off, payload.copyOfRange(i, i + dataLen), fin)
+                    i += dataLen
+                }
+                0x30L -> { // DATAGRAM (RFC 9297): длина + payload как есть
+                    val lRv = readVarint(payload, i) ?: return
+                    i = lRv.second
+                    val dlen = lRv.first
+                    if (dlen < 0 || i + dlen > payload.size) return
+                    onDatagram(payload.copyOfRange(i, (i + dlen).toInt()))
+                    i += dlen.toInt()
+                }
                 0x1eL -> onHandshakeDone() // HANDSHAKE_DONE
                 0x1cL, 0x1dL -> { // CONNECTION_CLOSE (transport / application)
                     val codeRv = readVarint(payload, i) ?: return
@@ -313,6 +343,162 @@ object QuicHandshakeProbe {
                 else -> return // кадр не для этой разведки — пакет дальше не разбираем
             }
         }
+    }
+
+    // ------------------------------------------------------------------ QPACK / HTTP/3 (beta38)
+
+    /** Статическая таблица QPACK (RFC 9204 Appx A): индекс = позиция, (имя, значение). */
+    private val qpackStaticTable: List<Pair<String, String>> = listOf(":authority" to "", ":path" to "/", "age" to "0", "content-disposition" to "", "content-length" to "0", "cookie" to "", "date" to "", "etag" to "", "if-modified-since" to "", "if-none-match" to "", "last-modified" to "", "link" to "", "location" to "", "referer" to "", "set-cookie" to "", ":method" to "CONNECT", ":method" to "DELETE", ":method" to "GET", ":method" to "HEAD", ":method" to "OPTIONS", ":method" to "POST", ":method" to "PUT", ":scheme" to "http", ":scheme" to "https", ":status" to "103", ":status" to "200", ":status" to "304", ":status" to "404", ":status" to "503", "accept" to "*/*", "accept" to "application/dns-message", "accept-encoding" to "gzip, deflate, br", "accept-ranges" to "bytes", "access-control-allow-headers" to "cache-control", "access-control-allow-headers" to "content-type", "access-control-allow-origin" to "*", "cache-control" to "max-age=0", "cache-control" to "max-age=2592000", "cache-control" to "max-age=604800", "cache-control" to "no-cache", "cache-control" to "no-store", "cache-control" to "public, max-age=31536000", "content-encoding" to "br", "content-encoding" to "gzip", "content-type" to "application/dns-message", "content-type" to "application/javascript", "content-type" to "application/json", "content-type" to "application/x-www-form-urlencoded", "content-type" to "image/gif", "content-type" to "image/jpeg", "content-type" to "image/png", "content-type" to "text/css", "content-type" to "text/html; charset=utf-8", "content-type" to "text/plain", "content-type" to "text/plain;charset=utf-8", "range" to "bytes=0-", "strict-transport-security" to "max-age=31536000", "strict-transport-security" to "max-age=31536000; includesubdomains", "strict-transport-security" to "max-age=31536000; includesubdomains; preload", "vary" to "accept-encoding", "vary" to "origin", "x-content-type-options" to "nosniff", "x-xss-protection" to "1; mode=block", ":status" to "100", ":status" to "204", ":status" to "206", ":status" to "302", ":status" to "400", ":status" to "403", ":status" to "421", ":status" to "425", ":status" to "500", "accept-language" to "", "access-control-allow-credentials" to "FALSE", "access-control-allow-credentials" to "TRUE", "access-control-allow-headers" to "*", "access-control-allow-methods" to "get", "access-control-allow-methods" to "get, post, options", "access-control-allow-methods" to "options", "access-control-expose-headers" to "content-length", "access-control-request-headers" to "content-type", "access-control-request-method" to "get", "access-control-request-method" to "post", "alt-svc" to "clear", "authorization" to "", "content-security-policy" to "script-src 'none'; object-src 'none'; base-uri 'none'", "early-data" to "1", "expect-ct" to "", "forwarded" to "", "if-range" to "", "origin" to "", "purpose" to "prefetch", "server" to "", "timing-allow-origin" to "*", "upgrade-insecure-requests" to "1", "user-agent" to "", "x-forwarded-for" to "", "x-frame-options" to "deny", "x-frame-options" to "sameorigin")
+
+    /** Длины кодов Хаффмана QPACK (RFC 9204 Appx C = HPACK): 256 символов, EOS отдельно не нужен. */
+    private val huffmanCodeLens = intArrayOf(13,23,28,28,28,28,28,28,28,24,30,28,28,30,28,28,28,28,28,28,28,28,30,28,28,28,28,28,28,28,28,28,6,10,10,12,13,6,8,11,10,10,8,11,8,6,6,6,5,5,5,6,6,6,6,6,6,6,7,8,15,6,12,10,13,6,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,8,7,8,13,19,13,14,6,15,5,6,5,6,5,6,6,6,5,7,7,6,6,6,5,6,7,6,5,5,6,7,7,7,7,7,15,11,14,13,28,20,22,20,20,22,22,22,23,22,23,23,23,23,23,24,23,24,24,22,23,24,23,23,23,23,21,22,23,22,23,23,24,22,21,20,22,22,23,23,21,23,22,22,24,21,22,23,23,21,21,22,21,23,22,23,23,20,22,22,22,23,22,22,23,26,26,20,19,22,23,22,25,26,26,26,27,27,26,24,25,19,21,26,27,27,26,27,24,21,21,26,26,28,27,27,27,20,24,20,21,22,21,21,23,22,22,25,25,24,24,26,23,26,27,26,26,27,27,27,27,27,28,27,27,27,27,27,26)
+
+    private val huffmanDecodeMap: Map<Int, Int> by lazy {
+        val m = HashMap<Int, Int>()
+        var code = 0
+        for (len in 1..30) {
+            for (sym in 0..255) {
+                if (huffmanCodeLens[sym] == len) { m[(code shl 6) or len] = sym; code++ }
+            }
+            code = code shl 1
+        }
+        m
+    }
+
+    internal fun huffmanDecode(data: ByteArray): ByteArray? {
+        val out = ByteArrayOutputStream()
+        var cur = 0
+        var curLen = 0
+        for (b in data) {
+            for (bit in 7 downTo 0) {
+                cur = (cur shl 1) or ((b.toInt() shr bit) and 1)
+                curLen++
+                val sym = huffmanDecodeMap[(cur shl 6) or curLen]
+                if (sym != null) { out.write(sym); cur = 0; curLen = 0 }
+                else if (curLen > 30) return null
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /** Целое с префиксом (RFC 9204 §4.1.1): младшие prefixBits бит — значение или маркер продолжения. */
+    internal fun readQpackInt(data: ByteArray, off: Int, prefixBits: Int): Pair<Long, Int>? {
+        if (off < 0 || off >= data.size) return null
+        val mask = (1L shl prefixBits) - 1
+        var value = data[off].toLong() and mask
+        if (value < mask) return value to (off + 1)
+        var pos = off + 1
+        var shift = 0
+        while (pos < data.size) {
+            val b = data[pos].toInt() and 0xFF
+            pos++
+            value += (b and 0x7F).toLong() shl shift
+            shift += 7
+            if (b and 0x80 == 0) return value to pos
+            if (shift > 56) return null
+        }
+        return null
+    }
+
+    /** Строковый литерал: H-бит (hMask) + длина префиксом prefixBits + байты (H=1 — Хаффман). */
+    internal fun readQpackString(data: ByteArray, off: Int, prefixBits: Int, hMask: Int): Pair<ByteArray, Int>? {
+        if (off < 0 || off >= data.size) return null
+        val huff = data[off].toInt() and hMask != 0
+        val (len, after) = readQpackInt(data, off, prefixBits) ?: return null
+        if (len < 0 || after + len > data.size) return null
+        val raw = data.copyOfRange(after, (after + len).toInt())
+        return (if (huff) huffmanDecode(raw) ?: return null else raw) to (after + len.toInt())
+    }
+
+    /** Декод секции полей QPACK. Динамическая таблица не поддерживается (рекламируем capacity=0):
+     *  ссылка на неё — текст ошибки, успевшие поля возвращаются для лога. */
+    internal fun qpackDecodeFieldSection(block: ByteArray): Pair<List<Pair<String, String>>, String?> {
+        val fields = mutableListOf<Pair<String, String>>()
+        val (ric, p1) = readQpackInt(block, 0, 8) ?: return fields to "bad RIC"
+        val (_, p2) = readQpackInt(block, p1, 7) ?: return fields to "bad Base"
+        if (ric != 0L) return fields to "RequiredInsertCount=$ric (dynamic)"
+        var pos = p2
+        while (pos < block.size) {
+            val b0 = block[pos].toInt() and 0xFF
+            when {
+                b0 and 0x80 != 0 -> { // Indexed Field Line: T=1 — static (RFC 9204 §4.5.2)
+                    if (b0 and 0x40 == 0) return fields to "dynamic indexed"
+                    val (idx, after) = readQpackInt(block, pos, 6) ?: return fields to "bad indexed int"
+                    val e = qpackStaticTable.getOrNull(idx.toInt()) ?: return fields to "static idx $idx OOB"
+                    fields += e; pos = after
+                }
+                b0 and 0xC0 == 0x40 -> { // Literal with Name Reference: T=1 — static (§4.5.4)
+                    if (b0 and 0x10 == 0) return fields to "dynamic name-ref"
+                    val (idx, afterIdx) = readQpackInt(block, pos, 4) ?: return fields to "bad nameref int"
+                    val e = qpackStaticTable.getOrNull(idx.toInt()) ?: return fields to "static idx $idx OOB"
+                    val (value, after) = readQpackString(block, afterIdx, 7, 0x80) ?: return fields to "bad value string"
+                    fields += e.first to String(value, Charsets.UTF_8); pos = after
+                }
+                b0 and 0xE0 == 0x20 -> { // Literal with Literal Name (§4.5.6)
+                    val (name, afterName) = readQpackString(block, pos, 3, 0x08) ?: return fields to "bad name string"
+                    val (value, after) = readQpackString(block, afterName, 7, 0x80) ?: return fields to "bad value string"
+                    fields += String(name, Charsets.UTF_8) to String(value, Charsets.UTF_8); pos = after
+                }
+                else -> return fields to "unsupported field line 0x${"%02x".format(b0)}"
+            }
+        }
+        return fields to null
+    }
+
+    /** Запрос CONNECT-IP (форма usque → cloudflareaccess.com): cf-connect-ip, без динамической таблицы. */
+    internal fun buildConnectIpHeaderBlock(): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(0) // Required Insert Count = 0
+        out.write(0) // Base: S=0, Delta=0
+        out.write(0xCF) // Indexed static 15: :method CONNECT
+        out.write(0xD7) // Indexed static 23: :scheme https
+        out.write(0xC1) // Indexed static 1: :path /
+        out.write(0x50) // Literal, имя — static 0 (:authority)
+        val auth = "cloudflareaccess.com".toByteArray(Charsets.US_ASCII)
+        out.write(auth.size); out.write(auth)
+        out.write(0x27); out.write(2) // Literal без ссылки: имя длиной 9 (3-битный префикс: 7+2)
+        out.write(":protocol".toByteArray(Charsets.US_ASCII))
+        val proto = "cf-connect-ip".toByteArray(Charsets.US_ASCII)
+        out.write(proto.size); out.write(proto)
+        return out.toByteArray()
+    }
+
+    /** Кадр HTTP/3: тип varint + длина varint + тело. */
+    internal fun h3Frame(type: Long, body: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(MasqueProbe.quicVarint(type))
+        out.write(MasqueProbe.quicVarint(body.size.toLong()))
+        out.write(body)
+        return out.toByteArray()
+    }
+
+    /** Кадр STREAM без офсета и FIN (0x0A + id + len + данные) для одноразовых отправок H3. */
+    internal fun streamFrame(streamId: Long, data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(0x0A)
+        out.write(MasqueProbe.quicVarint(streamId))
+        out.write(MasqueProbe.quicVarint(data.size.toLong()))
+        out.write(data)
+        return out.toByteArray()
+    }
+
+    /** Короткий (1-RTT) пакет клиент→сервер: PN 4 байта, HP-маска по сэмплу pnStart+4. */
+    internal fun sealShortPacket(payload: ByteArray, dcid: ByteArray, keys: TrafficKeys, pn: Long): ByteArray {
+        val pnLen = 4
+        val pnStart = 1 + dcid.size
+        val head = ByteArrayOutputStream()
+        head.write(0x40 or (pnLen - 1))
+        head.write(dcid)
+        head.write(pnBytes(pn, pnLen))
+        val aad = head.toByteArray()
+        val ct = Crypto.aesGcm(keys.key, packetNonce(keys.iv, pn), payload, aad)
+        val packet = aad + ct
+        val mask = Crypto.aesEcbBlock(keys.hp, packet.copyOfRange(pnStart + 4, pnStart + 20))
+        packet[0] = (packet[0].toInt() xor (mask[0].toInt() and 0x1F)).toByte()
+        for (j in 0 until pnLen) {
+            packet[pnStart + j] = (packet[pnStart + j].toInt() xor mask[1 + j].toInt()).toByte()
+        }
+        return packet
     }
 
     /** Сборка CRYPTO-потока из кадров с офсетами (куски могут идти не по порядку). */
@@ -1086,7 +1272,8 @@ object QuicHandshakeProbe {
         rfcInitialKeys: Boolean = false,
         resetPnAfterRetry: Boolean = false,
         cidLen: Int = 8,
-        ech: Boolean = false
+        ech: Boolean = false,
+        h3: Boolean = false
     ): Outcome {
         val tag0 = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
         val tag = tag0 + (if (rfcInitialKeys) " RFCKEYS" else "") + (if (resetPnAfterRetry) " REF20" else "") + (if (ech) " ECH" else "")
@@ -1151,6 +1338,20 @@ object QuicHandshakeProbe {
         var serverHsTrafficSecret: ByteArray? = null
         var clientHsTrafficSecret: ByteArray? = null
         var apKeysCache: TrafficKeys? = null
+        var clientApKeysCache: TrafficKeys? = null
+        var nextApPn = 0L
+        val receivedApPns = mutableSetOf<Long>()
+        var h3Level = ""
+        var connectStatus: String? = null
+        val h3SettingsSeen = mutableListOf<String>()
+        val capsuleLog = mutableListOf<String>()
+        var datagramCount = 0
+        var firstDatagramInfo = ""
+        var h3InitSent = false
+        val streamBins = mutableMapOf<Int, CryptoReassembler>()
+        val h3Pos = mutableMapOf<Int, Int>()
+        val h3StreamType = mutableMapOf<Int, Long>()
+        var controlStreamId = -1
         val serverFlightMsgs = mutableListOf<ByteArray>()
         var serverFlightParsed = 0
         val ackedByServer = mutableSetOf<Long>()
@@ -1221,18 +1422,145 @@ object QuicHandshakeProbe {
          * перебираем pnStart {1, 1+8}, а AEAD-тег — судья. Успех = ключи приложения
          * работают (сервер принял наш Finished).
          */
-        fun tryShortPacket(pkt: ByteArray): Boolean {
+        /** Ключи 1-RTT обеих сторон — один раз после проверенного серверного Finished. */
+        fun ensureApKeys(): Boolean {
+            if (apKeysCache != null && clientApKeysCache != null) return true
             val hs = hsSecretHolder ?: return false
-            if (apKeysCache == null) {
-                // ap-ключи выводим только после проверенного серверного Finished: транскрипт
-                // "s ap traffic" — CH..ServerHello..полёт..Finished; кэш с неполным транскриптом
-                // был бы навсегда неверен. Master — через derived-шаг (как Handshake Secret).
-                if (!serverFinishedVerified || shMsg == null) return false
-                val master = hkdfExtract(derivedSecret(hs), ByteArray(32))
-                val thAp = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
-                val sAp = deriveSecret(master, "s ap traffic", thAp)
-                apKeysCache = trafficKeys(sAp)
+            if (!serverFinishedVerified || shMsg == null) return false
+            val master = hkdfExtract(derivedSecret(hs), ByteArray(32))
+            val thAp = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
+            apKeysCache = trafficKeys(deriveSecret(master, "s ap traffic", thAp))
+            clientApKeysCache = trafficKeys(deriveSecret(master, "c ap traffic", thAp))
+            return true
+        }
+
+        fun h3LevelRank(l: String): Int = when (l) {
+            "CONNECT_CAPSULE" -> 6; "CONNECT_200" -> 5; "H3_SETTINGS_OK" -> 4; "H3_SENT" -> 3
+            "APP_KEYS_OK" -> 2; "MTLS_ACKED" -> 1; else -> 0
+        }
+
+        /** Разбор накопленных байтов потока: тип uni-потока сервера, затем кадры H3 по мере полноты. */
+        fun drainH3(id: Int) {
+            val bin = streamBins[id] ?: return
+            val text = bin.contiguous()
+            var pos = h3Pos[id] ?: 0
+            if (id !in h3StreamType) {
+                if (id % 2 == 1) { // серверный однонаправленный: первый varint — тип потока
+                    val (t, after) = readVarint(text, pos) ?: return
+                    h3StreamType[id] = t; pos = after
+                    if (t == 0L) controlStreamId = id
+                    log("← [$tag] H3 stream $id: тип потока сервера $t")
+                } else {
+                    h3StreamType[id] = -1L // двунаправленный — префикса типа нет
+                }
             }
+            while (true) {
+                val (ftype, a1) = readVarint(text, pos) ?: break
+                val (flen, a2) = readVarint(text, a1) ?: break
+                if (flen < 0 || a2 + flen > text.size) break
+                val body = text.copyOfRange(a2, (a2 + flen).toInt())
+                pos = (a2 + flen).toInt()
+                when {
+                    id == controlStreamId -> when (ftype) {
+                        0x04L -> { // SETTINGS
+                            var p = 0; val parts = mutableListOf<String>()
+                            while (p < body.size) {
+                                val (sid, q1) = readVarint(body, p) ?: break
+                                val (sval, q2) = readVarint(body, q1) ?: break
+                                parts += "0x${sid.toString(16)}=$sval"; p = q2
+                            }
+                            h3SettingsSeen += parts
+                            log("← [$tag] H3 SETTINGS сервера (stream $id): ${parts.joinToString(" ")}")
+                            if (h3LevelRank(h3Level) < 4) h3Level = "H3_SETTINGS_OK"
+                        }
+                        0x07L -> log("← [$tag] H3 GOAWAY (stream $id, ${body.size} байт)")
+                        else -> log("← [$tag] H3 control frame type=0x${ftype.toString(16)} len=${body.size} (stream $id)")
+                    }
+                    id == 0 -> when (ftype) {
+                        0x01L -> { // HEADERS ответа
+                            val (fields, err) = qpackDecodeFieldSection(body)
+                            connectStatus = fields.firstOrNull { it.first == ":status" }?.second
+                            log("← [$tag] H3 HEADERS ответа (stream 0): status=$connectStatus fields=$fields" + (err?.let { " (decode: $it)" } ?: ""))
+                            if (err != null && fields.isEmpty()) log("← [$tag] H3 HEADERS hex=${Crypto.hex(body)}")
+                            if (connectStatus == "200" && h3LevelRank(h3Level) < 5) h3Level = "CONNECT_200"
+                        }
+                        0x00L -> { // DATA — капсулы CONNECT-IP
+                            var p = 0
+                            while (p < body.size) {
+                                val (ctype, c1) = readVarint(body, p) ?: break
+                                val (clen, c2) = readVarint(body, c1) ?: break
+                                if (clen < 0 || c2 + clen > body.size) break
+                                val cbody = body.copyOfRange(c2, (c2 + clen).toInt())
+                                capsuleLog += "type=$ctype len=$clen"
+                                log("← [$tag] H3 DATA капсула (stream 0): type=$ctype len=$clen hex=${Crypto.hex(cbody.copyOf(minOf(48, cbody.size)))}")
+                                if (h3LevelRank(h3Level) < 6) h3Level = "CONNECT_CAPSULE"
+                                p = (c2 + clen).toInt()
+                            }
+                        }
+                        else -> log("← [$tag] H3 frame type=0x${ftype.toString(16)} len=${body.size} (stream 0)")
+                    }
+                    else -> Unit
+                }
+            }
+            h3Pos[id] = pos
+        }
+
+        fun processAppStream(streamId: Long, offset: Long, data: ByteArray, fin: Boolean) {
+            val id = streamId.toInt()
+            val bin = streamBins.getOrPut(id) { CryptoReassembler() }
+            bin.add(offset.toInt(), data)
+            drainH3(id)
+        }
+
+        fun processAppDatagram(payload: ByteArray) {
+            datagramCount++
+            if (firstDatagramInfo.isEmpty()) {
+                val q = readVarint(payload, 0)
+                val ctx = q?.let { readVarint(payload, it.second) }
+                val ipOff = ctx?.second ?: 0
+                val ipByte = if (ipOff < payload.size) payload[ipOff].toInt() and 0xFF else -1
+                firstDatagramInfo = "quarter=${q?.first} ctx=${ctx?.first} ipByte=0x${"%02x".format(ipByte)} hex=${Crypto.hex(payload.copyOf(minOf(32, payload.size)))}"
+            }
+            if (datagramCount <= 3) {
+                log("← [$tag] H3 DATAGRAM от сервера #$datagramCount: ${payload.size} байт: $firstDatagramInfo")
+            }
+        }
+
+        /** H3-инициализация поверх mTLS (beta38): SETTINGS + QPACK-стримы + CONNECT-IP на stream 0. */
+        fun sendH3Init() {
+            if (h3InitSent || !ensureApKeys()) return
+            val keys = clientApKeysCache ?: return
+            val dcid = serverScidFromPacket ?: currentDcid
+            fun sendApp(payload: ByteArray) {
+                val pkt = sealShortPacket(payload, dcid, keys, nextApPn++)
+                socket.send(DatagramPacket(pkt, pkt.size))
+            }
+            val ack = if (receivedApPns.isNotEmpty()) buildAckFrame(receivedApPns) else ByteArray(0)
+            // SETTINGS: QPACK_MAX_TABLE_CAPACITY=0x01=0, QPACK_BLOCKED_STREAMS=0x07=0,
+            // ENABLE_CONNECT_PROTOCOL=0x08=1, H3_DATAGRAM=0x33=1, 0x276=1 (draft-00, как официальный клиент)
+            val settingsBody = ByteArrayOutputStream()
+            for ((sid, sval) in listOf(0x01L to 0L, 0x07L to 0L, 0x08L to 1L, 0x33L to 1L, 0x276L to 1L)) {
+                settingsBody.write(MasqueProbe.quicVarint(sid))
+                settingsBody.write(MasqueProbe.quicVarint(sval))
+            }
+            val ctrlStream = byteArrayOf(0) + h3Frame(0x04, settingsBody.toByteArray())
+            val p1 = ByteArrayOutputStream()
+            p1.write(ack)
+            p1.write(streamFrame(2, ctrlStream))
+            p1.write(streamFrame(6, byteArrayOf(2)))
+            p1.write(streamFrame(10, byteArrayOf(3)))
+            sendApp(p1.toByteArray())
+            val p2 = ByteArrayOutputStream()
+            p2.write(ack)
+            p2.write(streamFrame(0, h3Frame(0x01, buildConnectIpHeaderBlock())))
+            sendApp(p2.toByteArray())
+            h3InitSent = true
+            if (h3LevelRank(h3Level) < 3) h3Level = "H3_SENT"
+            log("→ [$tag] H3 init ушёл 1-RTT пакетами: SETTINGS на control(2), qpack-enc(6), qpack-dec(10), HEADERS CONNECT-IP на stream 0")
+        }
+
+        fun tryShortPacket(pkt: ByteArray): Boolean {
+            if (!ensureApKeys()) return false
             val keys = apKeysCache!!
             for (pnStart in intArrayOf(1, 1 + scid.size)) {
                 if (pkt.size < pnStart + 4 + 16) continue
@@ -1252,10 +1580,13 @@ object QuicHandshakeProbe {
                 val ct = pkt.copyOfRange(pnStart + pnLen, pkt.size)
                 val payload = aesGcmDecrypt(keys.key, packetNonce(keys.iv, pn), ct, aad) ?: continue
                 largestApPn = maxOf(largestApPn, pn)
+                receivedApPns += pn
                 parseFrames(
                     payload,
                     onAck = { acked -> ackedByServer += acked },
-                    onHandshakeDone = { handshakeDoneSeen = true }
+                    onHandshakeDone = { handshakeDoneSeen = true },
+                    onStream = { sid, off, data, fin -> processAppStream(sid, off, data, fin) },
+                    onDatagram = { dg -> processAppDatagram(dg) }
                 )
                 return true
             }
@@ -1716,7 +2047,18 @@ object QuicHandshakeProbe {
                     level = "MTLS_ACKED"
                     log("← [$tag] сервер подтвердил ACK-ом наш Handshake-пакет (pn=0): клиентский серт принят")
                 }
-                return Outcome(level, "SNI=$sni; $certInfo; итог mTLS-пробы: $level")
+                if (h3) {
+                    sendH3Init()
+                    collectUntil(System.currentTimeMillis() + 5000) {
+                        connectStatus != null || capsuleLog.isNotEmpty() || datagramCount > 0
+                    }
+                }
+                val finalLevel = if (h3LevelRank(h3Level) > h3LevelRank(level)) h3Level else level
+                val h3Detail = if (h3InitSent) {
+                    " H3: level=$h3Level settings=[${h3SettingsSeen.joinToString(",")}] status=$connectStatus capsules=${capsuleLog.size} [${capsuleLog.joinToString(",")}] datagrams=$datagramCount $firstDatagramInfo controlStream=$controlStreamId"
+                } else ""
+                log("→ [$tag] итог попытки: $finalLevel;$h3Detail")
+                return Outcome(finalLevel, "SNI=$sni; $certInfo; итог mTLS-пробы: $finalLevel;$h3Detail")
             }
 
             if (serverFinishedVerified) {
