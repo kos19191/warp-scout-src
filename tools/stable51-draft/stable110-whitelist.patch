@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..a2cefd5 100644
+index c3c7e7a..179551c 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,13 +17,13 @@ index c3c7e7a..a2cefd5 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 335
-+        versionName = "1.11.0-beta55"
++        versionCode = 336
++        versionName = "1.11.0-beta56"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..afed5ce 100644
+index fe14d48..10c0ddd 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -69,7 +69,7 @@ index fe14d48..afed5ce 100644
              ).forEach { it.visibility = View.VISIBLE }
              TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
          }
-@@ -4398,6 +4405,121 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4398,6 +4405,147 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
@@ -188,10 +188,36 @@ index fe14d48..afed5ce 100644
 +        binding.root.findViewWithTag<android.widget.Button>("btnPerimeterProbe")?.setOnClickListener {
 +            runPerimeterProbe()
 +        }
++
++        // beta56: живой MASQUE-туннель (MasqueVpnService; в scout-сборке сервис не объявлен в манифесте)
++        binding.root.findViewWithTag<android.widget.Button>("btnMasqueTun")?.setOnClickListener {
++            dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
++            val statusView = binding.root.findViewWithTag<android.widget.TextView>("textMasqueTunStatus")
++            if (dev.warpscout.app.tunnel.MasqueVpnService.running) {
++                sink().log("MASQUE-TUN: останавливаю живой туннель…")
++                dev.warpscout.app.tunnel.MasqueVpnService.stop(this)
++                statusView?.text = getString(R.string.masque_tun_status_not_checked)
++            } else {
++                val prep = runCatching { android.net.VpnService.prepare(this) }.getOrNull()
++                if (prep != null) {
++                    sink().log("MASQUE-TUN: нужно разрешение VPN — система сейчас спросит; после подтверждения нажмите кнопку ещё раз")
++                    runCatching { startActivityForResult(prep, 4242) }
++                } else {
++                    sink().log("MASQUE-TUN: запускаю живой туннель (Cloudflare 162.159.198.2, SNI www.cloudflare.com). Внимание: одновременно работает только ОДИН VPN — поднятый AWG-туннель система заменит.")
++                    statusView?.text = getString(R.string.masque_tun_status_running)
++                    runCatching {
++                        dev.warpscout.app.tunnel.MasqueVpnService.start(this)
++                    }.onFailure { e ->
++                        sink().log("MASQUE-TUN: сервис не стартовал: ${e.javaClass.simpleName}: ${e.message} (scout-сборка: сервис не объявлен в манифесте)")
++                        statusView?.text = getString(R.string.masque_tun_status_not_checked)
++                    }
++                }
++            }
++        }
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
              prefs.scanIpv6Endpoints = isChecked
-@@ -4939,6 +5061,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4939,6 +5087,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      appendLine("── последний подбор ──")
                      appendLine(scanText)
                  }
@@ -216,7 +242,7 @@ index fe14d48..afed5ce 100644
                  appendLine()
                  appendLine(CrashLog.describe(app))
              }
-@@ -12594,6 +12734,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12594,6 +12760,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -245,6 +271,223 @@ index 5b55a78..5010eb0 100644
      /** Какие сервисы проверять (коды из Presets.SERVICE_CHECKS, с 1.10.30). По умолчанию — все. */
      var availServices: Set<String>
          get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
+diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
+new file mode 100644
+index 0000000..865905e
+--- /dev/null
++++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
+@@ -0,0 +1,211 @@
++package dev.warpscout.app.tunnel
++
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ServiceInfo
++import android.net.VpnService
++import android.os.Build
++import android.os.ParcelFileDescriptor
++import androidx.core.app.NotificationCompat
++import dev.warpscout.app.R
++import dev.warpscout.core.net.MasqueProbe
++import java.io.File
++import java.io.FileInputStream
++import java.io.FileOutputStream
++import java.util.concurrent.ConcurrentLinkedQueue
++import java.util.concurrent.atomic.AtomicBoolean
++
++/**
++ * beta56: живой MASQUE-туннель (CONNECT-IP по QUIC к Cloudflare, RFC 9484-стиль)
++ * рядом с AWG (WarpVpnService). Beta-версия живёт в основном процессе: лог идёт
++ * напрямую в журнал приложения через [logSink], устройство берётся из того же
++ * файла, что и у MASQUE-пробника (masque-device3.txt).
++ *
++ * Порядок: сокет QUIC защищается protect() мгновенно после создания (ещё до
++ * handshake), TUN поднимается только после CONNECT_200 (onTunnelReady) — иначе
++ * пакеты handshake закольцевались бы в собственный туннель.
++ */
++class MasqueVpnService : VpnService() {
++
++    private val cancelled = AtomicBoolean(false)
++    private val tunToSession = ConcurrentLinkedQueue<ByteArray>()
++    @Volatile private var tunFd: ParcelFileDescriptor? = null
++    @Volatile private var tunOutStream: FileOutputStream? = null
++
++    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        // foreground — первым действием: после startForegroundService() на это ~5 секунд.
++        runCatching { startForegroundCompat("MASQUE: подключение…") }
++        if (intent?.action == ACTION_STOP) {
++            shutdown()
++            runCatching { stopSelf() }
++            return START_NOT_STICKY
++        }
++        if (running) return START_NOT_STICKY
++        running = true
++        val deviceFile = File(filesDir, "masque-device3.txt")
++        Thread({
++            try {
++                val level = MasqueProbe.runLiveTunnel(
++                    savedDeviceFile = deviceFile,
++                    log = { line -> logLine(line) },
++                    isCancelled = { cancelled.get() },
++                    onSocketReady = { sock ->
++                        val ok = runCatching { protect(sock) }.getOrDefault(false)
++                        if (!ok) logLine("MASQUE-TUN: protect() сокета не удался — трафик к Cloudflare может закольцеваться в TUN")
++                    },
++                    onTunnelReady = { establishTun() },
++                    tunIn = { tunToSession.poll() },
++                    tunOut = { pkt -> writeTun(pkt) }
++                )
++                logLine("MASQUE-TUN: сессия завершена ($level)")
++            } catch (e: Exception) {
++                logLine("MASQUE-TUN: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
++            } finally {
++                closeTun()
++                running = false
++                runCatching { stopSelf() }
++            }
++        }, "ws-masque-tun").apply { isDaemon = true; start() }
++        return START_NOT_STICKY
++    }
++
++    /** TUN поднимается после CONNECT_200: 172.16.0.2/32, MTU 1280, 0.0.0.0/0, DNS 1.1.1.1. */
++    private fun establishTun() {
++        val pfd = runCatching {
++            Builder()
++                .setSession("WilyScout MASQUE")
++                .setMtu(1280)
++                .addAddress("172.16.0.2", 32)
++                .addRoute("0.0.0.0", 0)
++                .addDnsServer("1.1.1.1")
++                .establish()
++        }.getOrNull()
++        if (pfd == null) {
++            logLine("MASQUE-TUN: TUN не поднялся (establish() == null: нет разрешения VPN или другой туннель активен) — останавливаю сессию")
++            cancelled.set(true)
++            return
++        }
++        tunFd = pfd
++        tunOutStream = FileOutputStream(pfd.fileDescriptor)
++        startForegroundCompat("MASQUE: туннель работает")
++        logLine("MASQUE-TUN: TUN поднят (172.16.0.2/32, MTU 1280, маршрут 0.0.0.0/0, DNS 1.1.1.1)")
++        Thread({
++            val buf = ByteArray(16384)
++            val input = FileInputStream(pfd.fileDescriptor)
++            try {
++                while (!cancelled.get()) {
++                    val n = input.read(buf)
++                    if (n <= 0) break
++                    if ((buf[0].toInt() ushr 4) != 4) continue // beta56: только IPv4
++                    tunToSession.offer(buf.copyOf(n))
++                }
++            } catch (e: Exception) {
++                if (!cancelled.get()) logLine("MASQUE-TUN: чтение TUN оборвалось: ${e.javaClass.simpleName}: ${e.message}")
++            }
++        }, "ws-masque-tun-rd").apply { isDaemon = true; start() }
++    }
++
++    private fun writeTun(pkt: ByteArray) {
++        val fos = tunOutStream ?: return
++        synchronized(fos) { fos.write(pkt) }
++    }
++
++    private fun closeTun() {
++        runCatching { tunOutStream?.close() }
++        runCatching { tunFd?.close() }
++        tunOutStream = null
++        tunFd = null
++    }
++
++    private fun shutdown() {
++        cancelled.set(true)
++        closeTun()
++    }
++
++    override fun onRevoke() {
++        logLine("MASQUE-TUN: система отозвала VPN (поднят другой туннель?) — останавливаюсь")
++        shutdown()
++    }
++
++    override fun onDestroy() {
++        shutdown()
++        super.onDestroy()
++    }
++
++    private fun createChannel() {
++        if (Build.VERSION.SDK_INT >= 26) {
++            val nm = getSystemService(NotificationManager::class.java)
++            if (nm.getNotificationChannel(CHANNEL) == null) {
++                nm.createNotificationChannel(
++                    NotificationChannel(CHANNEL, "MASQUE tunnel", NotificationManager.IMPORTANCE_MIN)
++                )
++            }
++        }
++    }
++
++    private fun startForegroundCompat(text: String) {
++        createChannel()
++        val open = PendingIntent.getActivity(
++            this, 0,
++            Intent(this, dev.warpscout.app.MainActivity::class.java)
++                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++        )
++        val stopPi = PendingIntent.getService(
++            this, 1,
++            Intent(this, MasqueVpnService::class.java).apply { action = ACTION_STOP },
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++        )
++        val n = NotificationCompat.Builder(this, CHANNEL)
++            .setContentTitle(getString(R.string.app_name))
++            .setContentText(text)
++            .setSmallIcon(R.drawable.ic_stat_blank)
++            .setOngoing(true)
++            .setSilent(true)
++            .setShowWhen(false)
++            .setPriority(NotificationCompat.PRIORITY_MIN)
++            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
++            .setContentIntent(open)
++            .addAction(0, getString(R.string.notif_stop), stopPi)
++            .build()
++        // Тип — specialUse (см. манифест); на 34+ передаём явно.
++        if (Build.VERSION.SDK_INT >= 34) {
++            runCatching { startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
++                .recoverCatching { startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }
++                .recoverCatching { startForeground(NOTIF_ID, n) }
++        } else {
++            runCatching { startForeground(NOTIF_ID, n) }
++        }
++    }
++
++    private fun logLine(line: String) {
++        val sink = logSink
++        if (sink != null) sink(line) else android.util.Log.i("MasqueTun", line)
++    }
++
++    companion object {
++        private const val ACTION_STOP = "dev.warpscout.app.tunnel.MASQUE_STOP"
++        private const val CHANNEL = "masque_vpn"
++        private const val NOTIF_ID = 4242
++
++        @Volatile var running = false
++        @Volatile var logSink: ((String) -> Unit)? = null
++
++        fun start(context: Context) {
++            val i = Intent(context, MasqueVpnService::class.java)
++            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
++        }
++
++        fun stop(context: Context) {
++            runCatching {
++                context.startService(
++                    Intent(context, MasqueVpnService::class.java).setAction(ACTION_STOP)
++                )
++            }
++            runCatching { context.stopService(Intent(context, MasqueVpnService::class.java)) }
++        }
++    }
++}
 diff --git a/app/src/main/res/drawable/ic_experimental.xml b/app/src/main/res/drawable/ic_experimental.xml
 new file mode 100644
 index 0000000..8dcae67
@@ -267,10 +510,10 @@ index 0000000..8dcae67
 +        android:strokeLineJoin="round" />
 +</vector>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..8503ea1 100644
+index 9d06567..ccad8b8 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -371,6 +371,80 @@
+@@ -371,6 +371,103 @@
                  android:paddingEnd="16dp"
                  android:paddingBottom="24dp">
  
@@ -346,16 +589,39 @@ index 9d06567..8503ea1 100644
 +                        android:layout_height="wrap_content"
 +                        android:layout_marginTop="6dp"
 +                        android:text="@string/perimeter_status_not_checked"
++                        android:textAppearance="?attr/textAppearanceBodyMedium" />
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="8dp"
++                        android:text="@string/masque_tun_hint"
++                        android:textAppearance="?attr/textAppearanceBodySmall" />
++
++                    <com.google.android.material.button.MaterialButton
++                        android:tag="btnMasqueTun"
++                        style="@style/Widget.Material3.Button.TonalButton"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="6dp"
++                        android:text="@string/btn_masque_tun" />
++
++                    <TextView
++                        android:tag="textMasqueTunStatus"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="6dp"
++                        android:text="@string/masque_tun_status_not_checked"
 +                        android:textAppearance="?attr/textAppearanceBodyMedium" />                </LinearLayout>
 +
                  <!-- Эндпоинты сворачиваются так же, как остальные разделы меню. -->
                  <View style="@style/SettingsGroupDivider" />
                  <LinearLayout
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..b1a193f 100644
+index ba3ef70..223f3d1 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -57,6 +57,16 @@
+@@ -57,6 +57,20 @@
      <string name="junk_preset_light">6 / 10 / 50</string>
      <string name="dirty_junk_params">параметры мусора AWG</string>
      <string name="junk_note">Профиль считается годным, только если handshake проходит с этим шумом. Так приложение замечает, что провайдер начал резать конкретный паттерн.</string>
@@ -364,6 +630,10 @@ index ba3ef70..b1a193f 100644
 +    <string name="masque_probe_hint">Проверка глобальная и последовательная: сначала базовые попытки, потом регистрация одноразового устройства (напрямик и фронтингом под разрешённый SNI), затем все варианты с сертом по очереди — разные SNI, протоколы и прелюдии; если сервер на каком-то варианте отвечает дальше, пробник сразу углубляется с него (долгое ожидание, пакеты после CONNECT). Проверка может занять несколько минут. Аккаунт одноразовый и анонимный, ваши ключи не используются. Полный журнал проверки сохраняется отдельным файлом и прикладывается к экспорту лога целиком (экранный журнал обрезан и длинную проверку не вмещает). Одноразовое устройство после регистрации сохраняется на устройстве и переиспользуется в следующих проверках — тогда проверка работает и без поднятого туннеля. На подбор и туннель не влияет.</string>
 +    <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
 +    <string name="btn_perimeter_probe">Зонд периметра (RU)</string>
++    <string name="btn_masque_tun">MASQUE-туннель: включить/выключить</string>
++    <string name="masque_tun_status_not_checked">MASQUE-туннель: выключен. Нажмите кнопку выше — трафик пойдёт через живой туннель Cloudflare (CONNECT-IP по QUIC).</string>
++    <string name="masque_tun_status_running">MASQUE-туннель: запуск… подробности и статистика — в журнале (строки MASQUE-TUN).</string>
++    <string name="masque_tun_hint">Живой туннель по MASQUE отдельным VPN-сервисом рядом с AWG: приложения ходят через Cloudflare (162.159.198.2), внутри туннеля DNS 1.1.1.1, MTU 1280. Нужно разрешение VPN и сохранённое одноразовое устройство (создаётся MASQUE-пробником выше). Одновременно работает только ОДИН VPN: поднятый AWG при запуске будет заменён системой. Пока только IPv4; повторное нажатие кнопки останавливает туннель.</string>
 +    <string name="perimeter_status_not_checked">Зонд периметра: ещё не запускался. Нажмите «Зонд периметра (RU)» — итог появится здесь, подробности будут в журнале.</string>
 +    <string name="perimeter_status_running">Зонд периметра: проверка выполняется… подробности — в журнале.</string>
 +    <string name="perimeter_probe_hint">Классификация сети при изоляционных режимах: что выживает без туннеля — заграница по TCP и UDP/QUIC, TLS по разрешённым SNI, российские облака и сервисы (Яндекс, VK, Госуслуги…), системный DNS и DoH (RU и заграничный). Итог одной строкой покажет картину: периметр открыт / режется TCP / только RU / нет даже RU. Чистая разведка: туннель не трогает, ключи не использует; лучше запускать с опущенным туннелем.</string>
@@ -372,6 +642,32 @@ index ba3ef70..b1a193f 100644
      <string name="junk_none">Без шума (чистый WireGuard)</string>
  
      <string name="section_network">Сеть и DNS</string>
+diff --git a/app/src/tunnel/AndroidManifest.xml b/app/src/tunnel/AndroidManifest.xml
+index cca8ab6..fe37504 100644
+--- a/app/src/tunnel/AndroidManifest.xml
++++ b/app/src/tunnel/AndroidManifest.xml
+@@ -39,6 +39,21 @@
+             </intent-filter>
+         </service>
+ 
++        <!-- beta56: живой MASQUE-туннель в ОСНОВНОМ процессе (beta). Объявлен только здесь,
++             поэтому в scout-сборке его нет; кнопка в интерфейсе там честно сообщит об этом. -->
++        <service
++            android:name=".tunnel.MasqueVpnService"
++            android:exported="false"
++            android:foregroundServiceType="specialUse"
++            android:permission="android.permission.BIND_VPN_SERVICE">
++            <property
++                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
++                android:value="vpn" />
++            <intent-filter>
++                <action android:name="android.net.VpnService" />
++            </intent-filter>
++        </service>
++
+         <!-- Плитка в быстрых настройках: нажатие — подключить последний конфиг, удержание —
+              открыть приложение (через QS_TILE_PREFERENCES ниже). С 1.10.31 — лиса в щите и то же
+              название, что у приложения. С 1.10.27 туннель есть в обеих
 diff --git a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt b/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
 index 36ab599..c4023dd 100644
 --- a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
@@ -391,10 +687,10 @@ index 36ab599..c4023dd 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..9a59adc
+index 0000000..c1635dc
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,923 @@
+@@ -0,0 +1,965 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -460,6 +756,48 @@ index 0000000..9a59adc
 +     * всё писать в [log] (строка за строкой, в потоке вызывающего — вызывающий сам уводит
 +     * нас в фон и в UI-журнал).
 +     */
++    /**
++     * beta56: живой MASQUE-туннель для MasqueVpnService. Грузит/регистрирует устройство
++     * (как [run]) и ведёт QUIC-сессию в живом насосе TUN<->DATAGRAM до отмены.
++     * Возвращает финальный уровень сессии (CONNECT_200 и т.д.).
++     */
++    fun runLiveTunnel(
++        savedDeviceFile: java.io.File?,
++        log: (String) -> Unit,
++        isCancelled: () -> Boolean,
++        onSocketReady: (java.net.DatagramSocket) -> Unit,
++        onTunnelReady: () -> Unit,
++        tunIn: () -> ByteArray?,
++        tunOut: (ByteArray) -> Unit
++    ): String {
++        log("=== MASQUE-TUN: живой туннель (beta56) ===")
++        var device: EnrolledDevice? = savedDeviceFile?.let { f ->
++            runCatching { if (f.exists()) deserializeDevice(f.readText()) else null }.getOrNull()
++        }
++        if (device == null) {
++            log("→ Сохранённое устройство не найдено — регистрирую одноразовое (нужен прямой путь к api.cloudflareclient.com)")
++            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = false) }
++            device = enrolled.getOrNull()
++            if (device != null && savedDeviceFile != null) {
++                runCatching { savedDeviceFile.writeText(serializeDevice(device!!)) }
++                log("→ Устройство сохранено (${savedDeviceFile.name})")
++            }
++            if (device == null) {
++                log("→ Регистрация не удалась: ${enrolled.exceptionOrNull()?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестно"}")
++            }
++        } else {
++            log("→ Использую сохранённое устройство (id=${device?.deviceId})")
++        }
++        val outcome = QuicHandshakeProbe.run(
++            DEFAULT_IP, DEFAULT_PORT, "www.cloudflare.com", device, { line -> log(line) }, isCancelled,
++            variant = 0, h3 = true, plainGet = false,
++            liveTunnel = true, onSocketReady = onSocketReady, onTunnelReady = onTunnelReady,
++            tunIn = tunIn, tunOut = tunOut
++        )
++        log("→ MASQUE-TUN итог: ${outcome.level}")
++        return outcome.level
++    }
++
 +    fun run(
 +        log: (String) -> Unit = {},
 +        isCancelled: () -> Boolean = { false },
@@ -1544,10 +1882,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..579d293
+index 0000000..e4fdefc
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2606 @@
+@@ -0,0 +1,2680 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -3061,7 +3399,12 @@ index 0000000..579d293
 +        cidLen: Int = 20, // beta44: 20 байт как в usque (без этого бэкенд «occasionally throws PROTOCOL_VIOLATION»)
 +        ech: Boolean = false,
 +        h3: Boolean = false,
-+        plainGet: Boolean = false
++        plainGet: Boolean = false,
++        liveTunnel: Boolean = false,
++        onSocketReady: ((DatagramSocket) -> Unit)? = null,
++        onTunnelReady: () -> Unit = {},
++        tunIn: () -> ByteArray? = { null },
++        tunOut: (ByteArray) -> Unit = {}
 +    ): Outcome {
 +        val tag0 = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
 +        val tag = tag0 + (if (rfcInitialKeys) " RFCKEYS" else "") + (if (resetPnAfterRetry) " REF20" else "") + (if (ech) " ECH" else "") + (if (plainGet) " GET" else "")
@@ -3097,6 +3440,8 @@ index 0000000..579d293
 +        var appTrafficOk = false
 +
 +        val socket = DatagramSocket()
++        // beta56: Android защищает сокет от собственного TUN (VpnService.protect) до любых отправок
++        runCatching { onSocketReady?.invoke(socket) }
 +        try {
 +            socket.connect(InetSocketAddress(InetAddress.getByName(ip), port))
 +        } catch (e: Exception) {
@@ -3324,7 +3669,7 @@ index 0000000..579d293
 +            if (ipOff > 0 && ipOff < payload.size && receivedIpPackets.size < 256) {
 +                val ipPkt = payload.copyOfRange(ipOff, payload.size)
 +                receivedIpPackets += ipPkt
-+                if (ipPkt.size >= 20) {
++                if (!liveTunnel && ipPkt.size >= 20) {
 +                    fun dotted54(off: Int): String = (0..3).joinToString(".") { (ipPkt[off + it].toInt() and 0xFF).toString() }
 +                    fun u16at(off: Int): Int = ((ipPkt[off].toInt() and 0xFF) shl 8) or (ipPkt[off + 1].toInt() and 0xFF)
 +                    val proto54 = ipPkt[9].toInt() and 0xFF
@@ -3989,9 +4334,76 @@ index 0000000..579d293
 +                            log("→ [$tag] PING #$rep50 не ушёл: ${e.javaClass.simpleName}: ${e.message}")
 +                        }
 +                    }
++                    // beta56: живой туннель (MasqueVpnService): насос TUN <-> DATAGRAM до отмены.
++                    if (liveTunnel && connectStatus == "200") {
++                        val keysL = clientApKeysCache
++                        if (keysL != null) {
++                            val dcidL = serverInitialScid ?: serverScidFromPacket ?: currentDcid
++                            var ackSentUpToL = -1L
++                            fun ackDirtyL(): ByteArray {
++                                val mx = receivedApPns.maxOrNull() ?: return ByteArray(0)
++                                if (mx <= ackSentUpToL) return ByteArray(0)
++                                ackSentUpToL = mx
++                                return buildAckFrame(receivedApPns)
++                            }
++                            fun sendSealedL(payload: ByteArray) {
++                                if (payload.isEmpty()) return
++                                val pkt = sealShortPacket(payload, dcidL, keysL, nextApPn++)
++                                socket.send(DatagramPacket(pkt, pkt.size))
++                            }
++                            fun sendIpLiveL(ipPkt: ByteArray) {
++                                val dgBody = MasqueProbe.quicVarint(0) + MasqueProbe.quicVarint(0) + ipPkt
++                                val dgFrame = MasqueProbe.quicVarint(0x31) + MasqueProbe.quicVarint(dgBody.size.toLong()) + dgBody
++                                sendSealedL(ackDirtyL() + dgFrame)
++                            }
++                            log("← [$tag] MASQUE-TUN: туннель принят (200), живой насос запущен")
++                            onTunnelReady()
++                            var txL = 0
++                            var rxL = 0
++                            var dropL = 0
++                            var lastSendMsL = System.currentTimeMillis()
++                            while (!isCancelled()) {
++                                while (true) {
++                                    val ipPkt = tunIn() ?: break
++                                    if (ipPkt.isEmpty()) continue
++                                    if (ipPkt.size > 1400) { dropL++; continue }
++                                    try {
++                                        sendIpLiveL(ipPkt)
++                                        txL++
++                                        lastSendMsL = System.currentTimeMillis()
++                                    } catch (e: Exception) {
++                                        log("→ [$tag] MASQUE-TUN: отправка не ушла: ${e.javaClass.simpleName}: ${e.message}")
++                                    }
++                                }
++                                collectUntil(System.currentTimeMillis() + 150) { false }
++                                while (receivedIpPackets.isNotEmpty()) {
++                                    val pL = receivedIpPackets.removeAt(0)
++                                    try {
++                                        tunOut(pL)
++                                        rxL++
++                                    } catch (e: Exception) {
++                                        log("→ [$tag] MASQUE-TUN: запись в TUN не удалась: ${e.javaClass.simpleName}: ${e.message}")
++                                    }
++                                }
++                                val nowL = System.currentTimeMillis()
++                                val needPingL = nowL - lastSendMsL > 10_000
++                                val ctrlL = ackDirtyL() + if (needPingL) byteArrayOf(0x01) else ByteArray(0)
++                                if (ctrlL.isNotEmpty()) {
++                                    try {
++                                        sendSealedL(ctrlL)
++                                        if (needPingL) lastSendMsL = nowL
++                                    } catch (e: Exception) {
++                                        log("→ [$tag] MASQUE-TUN: служебный пакет не ушёл: ${e.javaClass.simpleName}: ${e.message}")
++                                    }
++                                }
++                            }
++                            log("← [$tag] MASQUE-TUN: насос остановлен (tx=$txL rx=$rxL dropOversize=$dropL)")
++                            dataplaneInfo = "live tx=$txL rx=$rxL drop=$dropL"
++                        }
++                    }
 +                    // beta55: дата-плейн после CONNECT_200 — ICMP / UDP-DNS / TCP-SYN /
 +                    // большой ICMP / бёрст. Ответы ищутся в receivedIpPackets.
-+                    if (connectStatus == "200" && !plainGet) {
++                    if (connectStatus == "200" && !plainGet && !liveTunnel) {
 +                        try {
 +                            val keys54 = clientApKeysCache
 +                            if (keys54 != null) {
