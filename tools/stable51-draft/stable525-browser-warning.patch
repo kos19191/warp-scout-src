@@ -1,0 +1,87 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index c3c7e7a..86dac64 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,8 +16,8 @@ android {
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 280
+-        versionName = "1.10.52.4"
++        versionCode = 281
++        versionName = "1.10.52.5"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index fe14d48..f7f18c5 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -2136,6 +2136,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 if (whole) {
+                     append("\n").append(getString(R.string.tunnel_second_whole, prefs.secondWholeTitles()))
+                 }
++                // «Браузер — только к нужным сайтам» перекрыт полным захватом ради «Второго выхода»:
++                // routes становятся «весь трафик» (см. secondWholeActive), и браузер идёт целиком,
++                // хотя на экране написано «только к нужным сайтам». Предупреждаем честно.
++                val conflictTitles = runCatching { prefs.browserWholeConflictTitles() }.getOrDefault(null)
++                if (conflictTitles != null) {
++                    append("\n").append(getString(R.string.tunnel_browser_second_conflict, conflictTitles))
++                }
+                 if (prefs.appsMode == Prefs.APPS_ONLY && selected == 0) {
+                     append("\n").append(getString(R.string.tunnel_warn_apps_empty))
+                 }
+diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
+index 5b55a78..8152840 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
+@@ -1668,6 +1668,25 @@ class Prefs(private val context: Context) {
+         }.sorted().joinToString(", ")
+     }
+ 
++    /**
++     * Приложения «Второго выхода», из-за которых «браузер — только к нужным сайтам» перекрыт полным
++     * захватом туннеля (см. secondWholeActive): маршруты становятся «весь трафик выбранных
++     * приложений», и браузер идёт целиком, хотя на экране написано «только к нужным сайтам».
++     * null — конфликта нет (браузер не активен либо второй выход не забирает весь трафик).
++     */
++    fun browserWholeConflictTitles(): String? {
++        if (!runCatching { browserSitesActive() }.getOrDefault(false)) return null
++        if (!runCatching { secondWholeActive() }.getOrDefault(false)) return null
++        val pm = context.packageManager
++        val names = secondExitApps().mapNotNull { pkg ->
++            runCatching {
++                @Suppress("DEPRECATION")
++                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
++            }.getOrNull() ?: pkg
++        }.sorted().distinct()
++        return if (names.isEmpty()) null else names.joinToString(", ")
++    }
++
+     /** Маршруты по спискам собраны под нынешние отметки. */
+     fun listsReady(): Boolean = allowedIpsText.isNotBlank() && listsBuiltSig == listsSignature()
+ 
+diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
+index bc169bf..ee35735 100644
+--- a/app/src/main/res/values-en/strings.xml
++++ b/app/src/main/res/values-en/strings.xml
+@@ -834,6 +834,7 @@
+     <string name="tunnel_sum_routes_all">all sites</string>
+     <string name="tunnel_sum_routes_whole">all traffic of selected apps (because of \"Second exit\")</string>
+     <string name="tunnel_second_whole">Through the second exit: %1$s.</string>
++    <string name="tunnel_browser_second_conflict">⚠ «Browser — only to needed sites» is not applied right now: %1$s are set to «Second exit». To capture them the tunnel takes all selected-app traffic, so the browser also goes entirely. To let the browser skip the rest of sites, remove those apps from «Second exit».</string>
+     <string name="tunnel_sum_routes_lists">sites from lists (routes: %1$d)</string>
+     <string name="tunnel_sum_routes_sites">my sites (routes: %1$d)</string>
+     <string name="tunnel_warn_apps_empty">⚠ \"Only selected\", but no app is ticked — for now all apps go through the tunnel.</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index ba3ef70..4daa860 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -848,6 +848,7 @@
+     <string name="tunnel_sum_routes_all">все сайты</string>
+     <string name="tunnel_sum_routes_whole">весь трафик выбранных приложений (из-за «Второй выход»)</string>
+     <string name="tunnel_second_whole">Через второй выход: %1$s.</string>
++    <string name="tunnel_browser_second_conflict">⚠ «Браузер — только к нужным сайтам» сейчас не действует: %1$s выбраны на «Второй выход». Ради них туннель забирает весь трафик выбранных приложений, поэтому браузер тоже идёт целиком. Чтобы браузер пускал остальные сайты мимо туннеля, снимите эти приложения со «Второго выхода».</string>
+     <string name="tunnel_sum_routes_lists">сайты из списков (маршрутов: %1$d)</string>
+     <string name="tunnel_sum_routes_sites">мои сайты (маршрутов: %1$d)</string>
+     <string name="tunnel_warn_apps_empty">⚠ «Только выбранные», но ни одно приложение не отмечено — пока через туннель идут все приложения.</string>

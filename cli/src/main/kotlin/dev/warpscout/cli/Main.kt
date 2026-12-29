@@ -34,7 +34,6 @@ import kotlin.system.exitProcess
  *   warp-scout scan --endpoints my-endpoints.txt [--out out]
  *   warp-scout gen --priv <base64> --endpoint 1.2.3.4:943 --junk quic --sni ivi.ru [--out conf]
  *   warp-scout parse file.conf
- *   warp-scout dpi [--hosts www.youtube.com,discord.com/api/v9/gateway] [--speed]
  */
 fun main(args: Array<String>) {
     val cmd = args.firstOrNull() ?: "help"
@@ -46,9 +45,6 @@ fun main(args: Array<String>) {
             "scan" -> scan(opts)
             "gen" -> gen(opts)
             "parse" -> parse(opts)
-            "dpi" -> dpi(opts)
-            "qr-pbm" -> qrPbm(opts)
-            "opera-probe" -> operaProbe(opts)
             else -> help()
         }
     } catch (e: Exception) {
@@ -67,11 +63,9 @@ private fun parseOpts(args: List<String>): Map<String, String?> {
             a.startsWith("--") -> {
                 val name = a.removePrefix("--")
                 val next = args.getOrNull(i + 1)
-                // Значение — следующий аргумент; общий шаг ниже. Раньше здесь шагали ещё раз, и
-                // второй параметр команды терялся («dpi --hosts a,b --speed» без --speed).
                 if (next != null && !next.startsWith("--")) {
-                    out[name] = next; i++
-                } else out[name] = "true"
+                    out[name] = next; i += 2
+                } else { out[name] = "true"; i++ }
             }
             else -> out[positionKey(i)] = a
         }
@@ -81,22 +75,6 @@ private fun parseOpts(args: List<String>): Map<String, String?> {
 }
 
 private fun positionKey(i: Int) = "#$i"
-
-/**
- * «Режут DPI или адрес» (как кнопка в приложении с 1.10.49-beta2): каждый сайт как есть и с приёмами
- * ByeDPI. На компьютере — без «перестановки» (TTL из JVM не поменять).
- */
-private fun dpi(opts: Map<String, String?>) {
-    val hosts = opts["hosts"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
-    val speed = opts.containsKey("speed")
-    val targets = hosts?.map { h ->
-        val host = h.substringBefore('/')
-        val path = if (h.contains('/')) "/" + h.substringAfter('/') else "/"
-        dev.warpscout.core.dpi.DpiTarget(host, host, host, path, speed = speed)
-    } ?: dev.warpscout.core.dpi.DpiTargets.DEFAULT
-    val report = dev.warpscout.core.dpi.DpiProbe().run(targets, network = "компьютер", progress = { System.err.println("  … $it") })
-    report.journalLines().forEach { println(it) }
-}
 
 private fun help() {
     println(
@@ -118,8 +96,6 @@ WARP Scout CLI — подбор доступной WARP/AmneziaWG конфигу
       --full            перебор всех 255 октетов вместо 1..10 (долго!)
       --json            только JSON-отчёт
   scan                  только скан доступности (без генератора отчётов)
-  dpi                   режут DPI или адрес: YouTube, Discord и др. как есть и с приёмами ByeDPI
-      --hosts a,b/путь  свои сайты (иначе — набор приложения); --speed — сравнивать и скорость
   gen                   сгенерировать один конфиг
       --priv B64        приватный ключ (или --from file.conf, или --fetch — со свежими ключами)
       --endpoint h:p    конечная точка
@@ -262,95 +238,4 @@ private fun parse(opts: Map<String, String?>) {
         val bytes = cfg.junk.i1.sumOf { it.size }
         println("мусорный пакет: $bytes байт, sha-like профиль ${Crypto.hex(dev.warpscout.core.crypto.Blake2s.hash(cfg.junk.i1.joinToString("").toByteArray())).take(16)}")
     }
-}
-
-private fun qrPbm(opts: Map<String, String?>) {
-    val text = opts["text"] ?: error("нужен параметр --text")
-    val outPath = opts["out"] ?: error("нужен параметр --out")
-    val scale = opts["scale"]?.toIntOrNull()?.coerceIn(1, 12) ?: 6
-    val matrix = dev.warpscout.core.lan.QrCode.encode(text)
-    File(outPath).writeText(matrix.toPbm(quietZone = 4, scale = scale), Charsets.US_ASCII)
-    println("[qr] ver=${matrix.version} size=${matrix.size} mask=${matrix.mask} -> $outPath")
-}
-
-private fun operaProbe(opts: Map<String, String?>) {
-    val region = dev.warpscout.core.opera.OperaApi.normalizeRegion(opts["region"] ?: "EU")
-    val bundledOnly = opts.containsKey("bundled-ca-only")
-    val sniOverride: String? = when {
-        opts.containsKey("no-sni") -> ""
-        opts.containsKey("sni") -> opts["sni"].orEmpty()
-        else -> null
-    }
-    val useTlsRec = opts.containsKey("tlsrec")
-    val checkHosts = opts["check-host"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-    val probeIps = opts["probe-ip"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-    val apiHost = opts["api-host"]?.trim()?.takeIf { it.isNotEmpty() } ?: dev.warpscout.core.opera.OperaApi.API_HOST
-    val sf = if (bundledOnly) {
-        dev.warpscout.core.opera.OperaTls.bundledOnlySocketFactory()
-    } else {
-        dev.warpscout.core.opera.OperaTls.defaultSocketFactory()
-    }
-    val dialer = if (useTlsRec) {
-        dev.warpscout.core.opera.OperaDialer { h, p, to ->
-            val raw = java.net.Socket()
-            raw.tcpNoDelay = true
-            raw.connect(java.net.InetSocketAddress(h, p), to)
-            val wrapped = dev.warpscout.core.opera.OperaTls.wrapFirstClientHello(
-                raw, dev.warpscout.core.dpi.DpiTrick.TLSREC, null, null,
-            )
-            dev.warpscout.core.opera.OperaDialedSocket(wrapped) { raw.close() }
-        }
-    } else {
-        dev.warpscout.core.opera.OperaDialer.DIRECT
-    }
-    println("[opera] bundledRoots=${dev.warpscout.core.opera.OperaTls.bundledRootCount()} bundledCaOnly=$bundledOnly api=$apiHost sni=${sniOverride ?: "default"} tlsrec=$useTlsRec")
-    val api = dev.warpscout.core.opera.OperaApi(dialer = dialer, apiHost = apiHost, socketFactory = sf, log = { println("[opera] $it") })
-    println("[opera] connect region=$region ...")
-    val session = api.connect(region, attempts = 3, retryDelayMs = 1500L, discoverRepeat = 2)
-    println("[opera] jwtCountry=${session.passwordCountryHint().ifEmpty { "none" }} pwParts=${session.password.count { it == '.' } + 1} pwLen=${session.password.length}")
-    println("[opera] discovered ${session.proxies.size} proxies for $region: " +
-        session.proxies.take(5).joinToString(", ") { "${it.tlsServerName} (${it.ip}:${it.port} ports=${it.allPorts}, ${it.countryCode})" })
-    val probe = dev.warpscout.core.opera.OperaProxyClient.probeFirstWorking(
-        session,
-        dialer = dialer,
-        socketFactory = sf,
-        sniOverride = sniOverride,
-        log = { println("[opera] $it") },
-    )
-    println("[opera] CONNECT OK: ${probe.label(region)} via ${probe.proxy.tlsServerName} (${probe.proxy.ip})")
-    for (rawTarget in checkHosts) {
-        val (checkHost, checkPort) = if (rawTarget.startsWith("[")) {
-            val close = rawTarget.indexOf(']')
-            if (close > 1 && close + 2 <= rawTarget.length && rawTarget[close + 1] == ':') {
-                rawTarget.substring(1, close) to (rawTarget.substring(close + 2).toIntOrNull() ?: 443)
-            } else {
-                rawTarget.trim('[', ']') to 443
-            }
-        } else if (rawTarget.count { it == ':' } == 1) {
-            val p = rawTarget.substringAfter(':').toIntOrNull()
-            if (p != null && p in 1..65535) rawTarget.substringBefore(':') to p else rawTarget to 443
-        } else {
-            rawTarget to 443
-        }
-        val res = runCatching {
-            dev.warpscout.core.opera.OperaProxyClient.openTunnel(
-                probe.proxy, session, checkHost, checkPort,
-                dialer = dialer, timeoutMs = 8000, socketFactory = sf, sniOverride = sniOverride,
-            ).use { "200 OK" }
-        }.getOrElse { dev.warpscout.core.opera.OperaApi.shortError(it) }
-        println("[opera] check-host $checkHost:$checkPort -> $res")
-    }
-    for (extraIp in probeIps) {
-        val altProxy = probe.proxy.copy(ip = extraIp, host = "${region.lowercase()}0.sec-tunnel.com")
-        val res = runCatching {
-            dev.warpscout.core.opera.OperaProxyClient.openTunnel(
-                altProxy, session, "www.google.com", 443,
-                dialer = dialer, timeoutMs = 8000, socketFactory = sf, sniOverride = sniOverride,
-            ).use { "200 OK" }
-        }.getOrElse { dev.warpscout.core.opera.OperaApi.shortError(it) }
-        println("[opera] probe-ip $extraIp -> $res")
-    }
-    // Also exercise refresh path once against live API to confirm subscriber_login + device_generate_password.
-    val refreshed = api.refresh(session)
-    println("[opera] refresh OK: proxies=${refreshed.proxies.size}")
 }

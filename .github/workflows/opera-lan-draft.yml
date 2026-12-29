@@ -1,0 +1,385 @@
+name: opera-lan-draft
+
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+
+jobs:
+  build_opera_lan_draft:
+    name: "WilyScout Opera LAN v1.10.51.2-opera-lan-draft"
+    runs-on: ubuntu-latest
+    env:
+      BASE_SHA: "5e8949e576e27c10a7b5c7a2427b9fdd124dec01"
+      PATCH_SHA: "4a370a315a1391e1148475a57e1852533f2b770d"
+      PINNED_SHA256: "76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0"
+      TAG: "v1.10.51.2-opera-lan-draft"
+      APK_NAME: "WilyScout-Opera-1.10.51.2-opera-lan-draft.apk"
+      PROTECTED_V265_RELEASE_ID: "485041217"
+    steps:
+      - name: "Checkout branch"
+        uses: actions/checkout@v5
+        with:
+          path: repo
+          fetch-depth: 1
+
+      - name: "Assemble v1.10.51.2 + opera.patch + lan-proxy.patch"
+        run: |
+          set -euo pipefail
+          mkdir -p src base-patches out
+          git -C repo fetch --depth=1 --no-tags origin "$BASE_SHA" "$PATCH_SHA"
+          git -C repo archive "$BASE_SHA" | tar -x -C src
+          git -C repo archive "$PATCH_SHA" tools/stable51-draft | tar -x -C base-patches
+          cd src
+          git init -q
+          git config user.email "ci@local"
+          git config user.name "ci"
+          git apply --check ../base-patches/tools/stable51-draft/stable51.2.patch
+          git apply ../base-patches/tools/stable51-draft/stable51.2.patch
+          git apply --check ../base-patches/tools/stable51-draft/system-language.patch
+          git apply ../base-patches/tools/stable51-draft/system-language.patch
+          git apply --check ../repo/tools/opera-draft/opera.patch
+          git apply ../repo/tools/opera-draft/opera.patch
+          git apply --check ../repo/tools/opera-draft/lan-proxy.patch
+          git apply ../repo/tools/opera-draft/lan-proxy.patch
+          git status -s > /tmp/patch-status.txt
+          cat /tmp/patch-status.txt
+          chmod +x gradlew
+          echo "::notice title=patch::Applied stable51.2 + system-language + opera.patch + lan-proxy.patch ($(wc -l < /tmp/patch-status.txt) paths)"
+
+      - name: "Validate Android XML resources (no SDK)"
+        run: |
+          set -euo pipefail
+          python3 src/tools/android_stub_check.py 2>&1 | tee /tmp/stubcheck.log
+
+      - name: "Setup JDK 17"
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: "Setup Gradle"
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: "Run offline :cli:selftest (Opera + LAN proxy + QR)"
+        run: |
+          set -o pipefail
+          cd src
+          ./gradlew --no-daemon --max-workers=2 :cli:selftest 2>&1 | tee /tmp/selftest.log
+          ok_cnt=$(grep -c '✓' /tmp/selftest.log || true)
+          fail_cnt=$(grep -c '✗' /tmp/selftest.log || true)
+          opera_cnt=$(grep -ci 'opera ' /tmp/selftest.log || true)
+          lan_cnt=$(grep -ci 'LAN:' /tmp/selftest.log || true)
+          echo "::notice title=selftest::ok=$ok_cnt fail=$fail_cnt opera_lines=$opera_cnt lan_lines=$lan_cnt"
+          if [ "$fail_cnt" -gt 0 ]; then
+            grep -h '✗' /tmp/selftest.log | head -20 | while IFS= read -r line; do
+              echo "::error title=selftest-fail::${line:0:190}"
+            done
+            exit 1
+          fi
+          if [ "$opera_cnt" -lt 20 ]; then
+            echo "::error title=selftest::Expected >= 20 Opera check lines, got $opera_cnt"
+            exit 1
+          fi
+          if [ "$lan_cnt" -lt 25 ]; then
+            echo "::error title=selftest::Expected >= 25 LAN check lines, got $lan_cnt"
+            exit 1
+          fi
+
+      - name: "Verify pure-Kotlin QR codes with zbarimg"
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zbar-tools > /dev/null
+          cd src
+          ./gradlew --no-daemon --max-workers=2 -q :cli:installDist
+          CLI_BIN=$(find cli/build/install -maxdepth 3 -path '*/bin/*' ! -name '*.bat' -type f | awk 'NR==1{print}')
+          [ -x "$CLI_BIN" ] || { echo "::error title=qr::CLI binary not found"; exit 1; }
+          mkdir -p /tmp/qr-test
+          check_qr() {
+            local name="$1"
+            local expected="$2"
+            local out="/tmp/qr-test/${name}.pbm"
+            "$CLI_BIN" qr-pbm --text "$expected" --out "$out" --scale 6
+            local got
+            got=$(zbarimg --raw -q --nodbus "$out" | tr -d '\r\n')
+            if [ "$got" != "$expected" ]; then
+              echo "::error title=qr::Mismatch for $name: expected=[$expected] got=[$got]"
+              exit 1
+            fi
+            echo "QR OK [$name]: ${#got} bytes"
+          }
+          check_qr "v1" "Hi"
+          check_qr "tg" "tg://socks?server=192.168.43.1&port=10808&user=ws_ab12cd&pass=Xy92kLm8Pq12"
+          check_qr "v8" "socks5://ws_ab12cd:Xy92kLm8Pq12@192.168.43.1:10808/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          check_qr "v11" "http://192.168.43.1:10809/proxy.pac?pad=qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+          echo "::notice title=qr-zbar::4/4 QR codes decoded cleanly by zbarimg (v1, v5 tg://, v8 socks5://, v11 PAC)"
+
+      - name: "Install Android SDK 35"
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK=$SDK"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          if [ ! -d "$SDK/platforms/android-35" ] || [ ! -d "$SDK/build-tools/35.0.0" ]; then
+            SDKMGR=$(command -v sdkmanager 2>/dev/null || find "$SDK" -maxdepth 4 -name sdkmanager -type f 2>/dev/null | head -1 || true)
+            if [ -n "$SDKMGR" ]; then
+              yes | "$SDKMGR" --licenses > /tmp/sdk-licenses.log 2>&1 || true
+              "$SDKMGR" --install "platforms;android-35" "build-tools;35.0.0" > /tmp/sdk-install.log 2>&1
+            else
+              echo "::warning title=sdk::sdkmanager not found; relying on preinstalled SDK / AGP"
+            fi
+          fi
+          plats=$(ls "$SDK/platforms" 2>/dev/null | tr '\n' ' ' || true)
+          bts=$(ls "$SDK/build-tools" 2>/dev/null | tr '\n' ' ' || true)
+          echo "::notice title=sdk::SDK=$SDK platforms=[$plats] build-tools=[$bts]"
+
+      - name: "Build :app:assembleTunnelRelease"
+        run: |
+          set -o pipefail
+          cd src
+          test -f app/debug.keystore || { echo "::error title=keystore::missing app/debug.keystore"; exit 1; }
+          ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease 2>&1 | tee /tmp/apk.log
+
+      - name: "Verify APK signature, manifest metadata, and package"
+        id: pack
+        run: |
+          set -euo pipefail
+          APK=$(find src/app/build/outputs/apk/tunnel/release -name '*.apk' | sort | awk 'NR==1{print}')
+          [ -n "$APK" ] && [ -f "$APK" ] || { echo "::error title=apk::No release APK found"; exit 1; }
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$SDK/build-tools/35.0.0/apksigner"
+          [ -x "$APKSIGNER" ] || APKSIGNER=$(find "$SDK/build-tools" -name apksigner -type f | sort | tail -1)
+          AAPT2="$SDK/build-tools/35.0.0/aapt2"
+          [ -x "$AAPT2" ] || AAPT2=$(find "$SDK/build-tools" -name aapt2 -type f | sort | tail -1)
+          "$APKSIGNER" verify --print-certs "$APK" > /tmp/apksigner.log 2>&1 || { echo "::error title=sig::apksigner verify failed"; exit 1; }
+          cat /tmp/apksigner.log
+          grep -qi "$PINNED_SHA256" /tmp/apksigner.log || { echo "::error title=sig::APK not signed with pinned keystore"; exit 1; }
+
+          "$AAPT2" dump badging "$APK" > /tmp/badging-full.log 2>&1 || { echo "::error title=aapt2::aapt2 dump badging failed"; exit 1; }
+          head -n 40 /tmp/badging-full.log > /tmp/badging.log
+          cat /tmp/badging.log
+          pkg_line=$(grep -m1 '^package:' /tmp/badging-full.log || true)
+          sdk_line=$(grep -m1 '^sdkVersion:' /tmp/badging-full.log || true)
+          tgt_line=$(grep -m1 '^targetSdkVersion:' /tmp/badging-full.log || true)
+          lbl_line=$(grep -m1 '^application-label:' /tmp/badging-full.log || true)
+          lbl_en=$(grep -m1 '^application-label-en:' /tmp/badging-full.log || true)
+          echo "::notice title=apk-meta::$pkg_line | $sdk_line | $tgt_line | $lbl_line | $lbl_en"
+          echo "$pkg_line" | grep -q "name='dev.warpscout.app.tunnel.opera'" || { echo "::error title=meta::bad pkg: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionCode='271'" || { echo "::error title=meta::bad versionCode: $pkg_line"; exit 1; }
+          echo "$pkg_line" | grep -q "versionName='1.10.51.2-opera-lan-draft'" || { echo "::error title=meta::bad versionName: $pkg_line"; exit 1; }
+          echo "$lbl_line" | grep -q "WilyScout Opera" || { echo "::error title=meta::bad label: $lbl_line"; exit 1; }
+          unzip -l "$APK" > /tmp/apk-contents.log
+          grep -q 'dev/warpscout/core/opera/mozilla-roots.pem' /tmp/apk-contents.log || { echo "::error title=meta::mozilla-roots.pem missing from APK"; exit 1; }
+
+          cp "$APK" "out/$APK_NAME"
+          ( cd out && sha256sum "$APK_NAME" | tee SHA256SUMS.txt )
+          sha=$(awk '{print $1}' out/SHA256SUMS.txt)
+          size=$(stat -c%s "out/$APK_NAME")
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "size=$size" >> "$GITHUB_OUTPUT"
+          echo "::notice title=apk-ready::$APK_NAME size=$size sha256=$sha"
+
+      - name: "Upload CI APK artifact"
+        uses: actions/upload-artifact@v4
+        with:
+          name: wilyscout-opera-lan-draft-apk
+          path: |
+            out/*.apk
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: "Upload build & test logs"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opera-lan-draft-logs
+          path: |
+            /tmp/patch-status.txt
+            /tmp/stubcheck.log
+            /tmp/selftest.log
+            /tmp/apk.log
+            /tmp/apksigner.log
+            /tmp/badging.log
+          if-no-files-found: ignore
+
+      - name: "Create or update SEPARATE unpublished Draft GitHub Release"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA256: ${{ steps.pack.outputs.sha256 }}
+          SIZE: ${{ steps.pack.outputs.size }}
+        run: |
+          set -euo pipefail
+          {
+            echo "**Отдельная черновая непубличная сборка** на базе \`v1.10.51.2-opera-draft\` (\`v265\`, \`opera.patch\` без изменений) + инкрементальный патч \`lan-proxy.patch\`."
+            echo
+            echo "_Предыдущий черновик \`v265\` (\`v1.10.51.2-opera-draft\`, ID \`485041217\`) не затронут._"
+            echo
+            echo "### Что добавлено в \`v271\` (\`opera512lan6\`)"
+            echo "- **Усиление прямого подключения Opera (без WARP, по логу \`v270\` на T2 LTE):**"
+            echo "  - **Исправлены неработающие \`nosni\`-профили со смещением \`+s\`:** в \`DpiDesync\` при отсутствии SNI (\`nosni\`) позиция \`hostPos == 0\`, поэтому \`--tlsrec 1+s\`, \`--disorder 3+s\` и \`--split 6+s\` молча пропускались (4 из первых 10 профилей \`v270\` были дубликатами). Для \`nosni\` добавлены реальные числовые смещения (\`--tlsrec 5\`, \`--disorder 1 --tlsrec 5\`, \`--disoob 1 --tlsrec 5\`, \`--disorder 1 --split 5 --disorder 12 --split 24 --tlsrec 5\`, \`--fake -1 --ttl 5 --tlsrec 5\`, \`--tlsminor 1 --tlsrec 5\`)."
+            echo "  - **15 разных DPI-механизмов в самом начале списка (вместо 10 дубликатов):** пользовательская стратегия DPI вынесена наверх; далее идут \`sni:max.ru\`, \`nosni+tlsrec5\`, \`disorder+tlsrec\` (3/3 сработавший на API), \`nosni+disorder5\`, \`fake5+max\` (\`--fake-sni max.ru\`), \`sni:max.ru+fake5\`, \`tlsrec+oob\`, \`nosni+disoob5\`, \`fake3+max\`, \`fake6+max\`, \`sni:max.ru+disorder\`, \`split+disorder\`, \`fake4+max\`, \`fake8\`, \`nosni+fake5\`. Профиль, прошедший TLS только на \`502\`-узле, больше не тратит одиночный залп. Таймаут адаптивный (\`3.2 с\` без фейка, \`4.0 с\` для \`fake\`), ранний выход поднят до \`15\` профилей (или \`12\` за \`22 с\`)."
+            echo "  - **Корректная запись \`tlsDead\`:** при раннем выходе (или \`≥12\` с учётом \`unsupported\`) IP с 100% \`timeout/tcp-drop\` гарантированно сохраняется в \`tlsDead\` (ключ сети получил суффикс \`|2\`, чтобы после обновления с \`v270\` живые IP один раз честно прошли все 15 новых приёмов). При заданном \`customSni\` на \`tlsDead\`-IP проверяется 9 профилей вместо 6."
+            echo "  - **Пропуск мёртвых \`HTTP 502\`-IP до TCP-проверки:** известные \`bad502\` исключаются до отправки SYN (в логе — \`; пропущено 502: N\`), \`reopenFreshEndpoints\` не возвращает их в очередь, а при ошибке \`502 [Via: 1.0 opera-vpn]\` обновление идёт через \`refreshOrConnect\` без лишней перерегистрации. Максимум 2 «канарейки» проверяются только если нет ни одного живого IP и ни одной ошибки TLS. Итоговое сообщение больше не скрывает реальную блокировку TLS за старым \`502\`."
+            echo "  - **Получение свежих \`AM\`/\`AS\` без лишнего логина и персистентный \`API-801\` cooldown:** \`fetchSession\` опрашивает запасные регионы прямо на том же keep-alive TLS-сокете (при одиночном запуске) или переносит cookies (\`exportCookies\`/\`importCookies\` — без повторного \`/v4/subscriber_login\`), логирует причины отказов (\`пусто\`, \`пауза(801)\`, \`нет(...)\`) и при отсутствии не-502 IP в другом регионе может запросить его отдельно. Пауза \`API-801\` (10 мин) сохраняется в \`opera-cache.json\` (\`cooldown801\`) и переживает перезапуск сервиса; \`OperaApi.connect\`/\`refreshOrConnect\` останавливаются на \`801\` без повторов; \`prewarm\` считает только не-502 прокси."
+            echo "  - **Таймаут и подсказка автономного режима:** сторожевой таймер \`Opera TCP\` увеличен с \`42 с\` до \`90 с\` (при ранней ошибке отмена по-прежнему мгновенная); в \`VpnTunnelController\` добавлена отдельная подсказка для \`Opera TCP\`/\`Opera VPN\`, а совпадение «ключ» ограничено границей слова (слово «подключения» больше не выдаёт «ключи не подошли»). Убран дублирующий лог \`назначено N прил.\` в основном режиме Opera."
+            echo
+            echo "### Что добавлено в \`v270\` (\`opera512lan5\`)"
+            echo "- **Стабильность Opera VPN (по реальному журналу устройства):**"
+            echo "  - **Глобальное запоминание мёртвых \`HTTP 502\`-адресов с TTL на диске:** \`bad502\` перенесён из оперативной памяти (по логину) в общий список \`opera-cache.json\` (TTL 6 ч для \`Via: 1.0 opera-vpn\`, 2 ч для прочих 502, до 64 записей, снимается при успешном \`200 OK\`). \`putCachedOperaSession\` больше не воскрешает мёртвые 502-IP и записи старше 24 ч (лимит кэша снижен с 12 до 8, при свежем ответе API переносится не более 4 старых не-502 IP). При старте и обновлении пул фильтрует 502-IP (и \`tlsDead\` в прямом режиме)."
+            echo "  - **Защита от ложных fail-closed пауз при \`HTTP 500\`:** \`OperaUpstreamPool\` запоминает \`soft500Indices\` (живые прокси, с которых ушли только из-за целевых \`HTTP 500\`, например Google/AS15169) и при попадании в мёртвые 502-IP возвращается к живому узлу вместо паузы всего туннеля. Добавлен короткий отрицательный кэш \`HTTP 500\` на пару \`(прокси, хост:порт)\` (45 с, до 256 записей) — повторные фоновые запросы к тому же недоступному хосту завершаются мгновенно, не подвешивая поток на ~10 с."
+            echo "  - **Ограничение всплесков потоков и \`CONNECT\`:** в \`OperaTcpRelay\` безлимитный \`newCachedThreadPool\` заменён на ограниченный \`ThreadPoolExecutor\` (\`max = maxFlows * 2\`, простой 30 с), добавлен лимит одновременных \`CONNECT\` на один \`хост:порт\` (\`4\`, без ограничения уже открытых соединений), а в режиме «через WARP» задан лимит конкурентных наборов (\`12\`)."
+            echo "  - **Мгновенный выход по \`HTTP 502\`:** \`OperaProxyClient.probe()\` больше не делает 2 лишних подключения к \`gstatic\`/\`google\` после \`502\`; цикл обхода SNI/DPI внутри WARP также останавливается сразу на первом \`502\` (включая пропуск 502-IP из \`plain\`-проверки), убирая лишний прогон 14 профилей при блокировке через РФ-выход WARP."
+            echo "  - **\`API-801\` cooldown без повторов вхолостую:** фоновый \`prewarm\` снижен с \`repeat=3\` до \`repeat=1\`, немедленно останавливается при \`API-801\` и ставит 10-минутную паузу на все необработанные регионы (даже если их кэш пуст)."
+            echo "  - **Исправления журнала:** убраны дублирующиеся потоки \`сервис: жив:\` в \`LifeBeat\` (поколение \`AtomicLong\` + \`interrupt()\` при остановке); исправлена строка \`сервер null\` при Opera как втором выходе; уточнена подсказка о медиа Telegram, когда вторым выходом выбрана Opera VPN."
+            echo "- **Улучшения прямого подключения Opera (без WARP):**"
+            echo "  - **HTTP/1.1 keep-alive в \`OperaApi\`:** цепочка \`401 → register_subscriber → register_device → discover\` (и \`discoverRegion\`) переиспользует одно TLS-соединение вместо 6–10 отдельных рукопожатий (быстрее, меньше нагрузка на DPI/TTL-приёмы, прозрачный одноразовый повтор при обрыве idle-сокета); добавлен опциональный \`sniOverride\` (со строгой проверкой сертификата \`apiVerifyHost\`) и опрос \`api.sec-tunnel.com\` при нехватке IP от \`api2.sec-tunnel.com\`."
+            echo "  - **Запоминание \`tlsDead\`-адресов по сети (TTL 2 ч):** IP, на которых обрезаются все профили TLS/SNI/DPI, сохраняются в \`opera-cache.json\` отдельно для каждой сети (LTE/Wi-Fi), уходят в конец очереди и при вынужденной повторной проверке тестируются компактным срезом из 6 профилей. При любом успешном TLS пометка сразу снимается."
+            echo "  - **Быстрее поиск живых регионов (\`EU\`/\`AM\`/\`AS\`):** лимит проверяемых IP увеличен с \`6\` до \`10\` с резервированием слотов под запасные регионы (до 3 из основного, затем до 2 из каждого другого), чтобы 6 мёртвых IP в \`EU\` не вытесняли живой \`AM\`/\`AS\`. Первые 12 профилей DPI переупорядочены для максимального охвата техник (\`fakeSNI\`, \`nosni\`, \`tlsrec\`, \`chop\`, \`disorder\`, \`fake5\`), ранний выход снижен с 16/26 с до 12/18 с."
+            echo "  - **Больше независимых IP-литеральных DoH для автономного старта:** к \`1.1.1.1\`, \`1.0.0.1\`, \`8.8.8.8\` добавлены \`1.1.1.3\`, \`8.8.4.4\`, \`94.140.14.14\` (AdGuard) и \`9.9.9.9:5053\` (Quad9) поверх \`protectedTcp()\` (без петли в \`tun0\`)."
+            echo
+            echo "### Что добавлено в \`v269\` (\`opera512lan4\`)"
+            echo "- **Автономный TCP-only режим Opera VPN (без ожидания рукопожатия WARP UDP):**"
+            echo "  - запускается напрямую без \`DataPlane\` / WireGuard и без обязательного конфига WARP: весь TCP-трафик идёт напрямую через защищённые (\`VpnService.protect()\`) сокеты к прокси Opera (с поддержкой выбранного региона, \`fakeSNI\` и внешнего прокси);"
+            echo "  - **DNS поверх Opera (RFC 8484 DoH через порт 443):** новый \`OperaDnsRelay\` перехватывает UDP/53 внутри \`OperaTcpRelay\` и отправляет wire-запросы \`POST /dns-query\` (\`application/dns-message\`) через \`CONNECT\` на 443 (\`cloudflare-dns.com\` / \`dns.google\` / \`1.1.1.1\` / \`8.8.8.8\`) с TTL-кэшем, пулом keep-alive соединений, усечением \`TC=1\` сверх MTU и быстрым \`SERVFAIL\` при отказе всех DoH-серверов;"
+            echo "  - **Защита от DNS-петли при старте:** в автономном режиме начальный резолв хостов Opera (\`resolveOperaHosts\` / \`resolveOperaDohAll\`) идёт через защищённые TCP-сокеты (\`protectedTcp()\` + \`OperaTls.wrap\`) и сеть вне VPN, не заворачиваясь в \`tun0\`;"
+            echo "  - QUIC (UDP 443) отклоняется \`ICMP Port Unreachable\` (переход браузера на TCP), прочий не-DNS UDP (звонки, игры) отбрасывается; LAN-прокси продолжает работать поверх \`operaPool\`."
+            echo "- **Переключатели в «Автоматике» + ручной и автоматический fallback при полном отказе UDP:**"
+            echo "  - в разделе «Автоматика» (строго через \`android:tag\`, без новых \`@+id\` в \`activity_main.xml\`, остаётся \`253/255\`) добавлены переключатели **«Автономный Opera TCP вместо WARP»** и **«Автопереход на Opera TCP при отказе UDP»**, а также кнопка **«Запустить Opera TCP сейчас»** (дублируется в секции Opera VPN);"
+            echo "  - при активном временном резерве кнопка меняется на **«Вернуться на WARP»**, а при смене сети сервис сам пробует вернуться на WARP, не перезаписывая постоянную настройку \`operaStandalone\`;"
+            echo "  - автопереход срабатывает только после полного отказа всех точек WARP/UDP (с паузой-защитой от циклов), пропускает тихие проверочные запуски, исключённые узлы и **не** перекрывает явно выбранный основной Proton/Свой выход; при выключенном автопереходе на экране ошибки предлагается одноразовый ручной переход на Opera TCP."
+            echo
+            echo "### Что добавлено в \`v268\` (\`opera512lan3\`)"
+            echo "- **Настройки Opera VPN перенесены в раздел «Второй выход» + выбор Opera основным и/или вторым выходом по умолчанию:**"
+            echo "  - секция настроек Opera VPN (включение, регион \`EU\`/\`AM\`/\`AS\`, транспорт «через WARP / напрямую», \`fakeSNI\`, внешний прокси, проверка и статус) теперь находится внутри «Второй выход» и автоматически раскрывается при выборе Opera;"
+            echo "  - в группах **«Основной выход всего трафика»** и **«Профиль дополнительного выхода»** (сетка 2×2) добавлены кнопки **«Opera VPN»** без добавления новых \`android:id\` в \`activity_main.xml\` (253/255);"
+            echo "  - **Opera как основной выход:** весь TCP-трафик направляется в Opera строго без возврата в WARP (\`fail-closed\`), \`ExitRouter\` теперь поддерживает \`::/0\`, а \`TunDispatcher\` оставляет DNS (порт 53) на WARP (чтобы \`OperaTcpRelay\` не отбрасывал DNS-запросы); базовый туннель WARP всё ещё нужен для жизненного цикла VPN и DNS;"
+            echo "  - **Opera как второй выход:** обслуживает списки/домены второго выхода, приложения с правилом «Второй выход» / «Opera VPN» и LAN-прокси с выходом «Второй выход» на одном общем рукаве без перезаписи сохранённых WireGuard-конфигов Proton/Свой."
+            echo "- **Иконка для «Раздача в LAN» в расширенном режиме:** добавлен векторный значок \`ic_set_lan.xml\` (24dp, \`strokeWidth=2\`, скруглённые концы, динамическая покраска в \`settingsIcons\`) в едином стиле со всеми остальными разделами."
+            echo
+            echo "### Что добавлено в \`v267\` (\`opera512lan2\`)"
+            echo "- **Исправлена маршрутизация локального LAN/hotspot-прокси в полном туннеле:** в \`WarpVpnService.builderFor\` default-маршруты \`0.0.0.0/0\` и \`::/0\` теперь исключают локальные/hotspot-подсети (RFC 1918, link-local, loopback, ULA) с сохранением DNS туннеля (например \`10.2.0.1\` у Proton), чтобы ответные \`SYN-ACK\` и трафик клиентам точки доступа (\`swlan0\`/\`ap0\`/\`wlan0\`) не заворачивались обратно в \`tun0\`. Дополнительно \`LanProxyServer\` вызывает \`VpnService.protect()\` на каждом принятом клиентском сокете."
+            echo "- **Понятнее подсказки и самопроверка в «Раздача в LAN»:** добавлено пояснение, что Android без root не направляет трафик точки доступа в VPN автоматически (пока на втором устройстве не настроен прокси/PAC, оно идёт напрямую и не отображается в списке клиентов), и кнопка **«Проверить локальный прокси»** (живая проверка \`/proxy.pac\` и SOCKS5-приветствия на выбранном локальном IP)."
+            echo "- **«Не использовать узлы» (исключение узлов Cloudflare и стран при выборе):** новый выпадающий список с множественным выбором в **Настройки → Подбор туннеля и автоматика** (страны ISO-2 вроде \`RU\`, \`DE\` и площадки IATA вроде \`DME\`, \`KJA\`, \`HEL\`, плюс ручной ввод любых кодов и кнопка сброса). Исключённые узлы пропускаются при подборе (\`AutoTuner\`), в тройке переключения (\`Shortlist\`), при автоподключении (\`tunnelCandidates\`) и в фоновом rescue-подборе сервиса. Список найденных, но исключённых рабочих узлов показывается **только** тогда, когда без них не удалось найти/подключить ни одной точки."
+            echo
+            echo "### Что добавлено в \`v266\` (\`opera512lan1\`)"
+            echo "- **Раздача в LAN / по Wi-Fi на чистом Kotlin** (без ZXing и внешних библиотек): встроенные TCP-серверы **SOCKS5** (RFC 1928 \`CONNECT\`, без пароля или RFC 1929 логин/пароль) и **HTTP** (\`CONNECT\` + обычный HTTP-прокси с \`Proxy-Authorization: Basic\`), а также служебные маршруты \`/\` (веб-памятка подключения) и \`/proxy.pac\` (автонастройка прокси) без авторизации и **без** раскрытия пароля."
+            echo "- **Запуск и изменение на лету без перезапуска VPN:** отдельный экран «Раздача в LAN / по Wi-Fi» (доступен и на упрощённом экране, и в расширенном режиме под секцией Opera VPN). Смена пароля, режима маршрутизации и выхода не обрывает активный туннель и текущие соединения."
+            echo "- **Гибкая маршрутизация и выбор выхода:**"
+            echo "  - режимы: **«По конфигу»** (используются активные списки блокировок, прямые списки, «Мои сайты», списки и домены второго выхода, включая CIDR для голых IP) и **«Весь внешний трафик»** (локальные адреса и \`*.local\` всегда напрямую);"
+            echo "  - выходы: **Авто по конфигу** (WARP / второй выход), **WARP**, **Opera VPN** (поднимается автоматически даже без назначенных приложений, хост передаётся прямо в \`CONNECT\`) и **Второй выход**; прямые соединения идут через \`VpnService.protect()\`."
+            echo "  - при большом списке (> 1500 доменов) \`/proxy.pac\` остаётся компактным и направляет внешние хосты на прокси телефона, где выполняется полная фильтрация."
+            echo "- **Гибкие порты и безопасность:** настраиваемые порты SOCKS5 (по умолчанию \`10808\`) и HTTP/PAC (по умолчанию \`10809\`, \`0\` отключает один из них); случайные логин/пароль при первом включении + кнопка перегенерации + переключатель «Без пароля»; фильтр «Только локальные сети» (по умолчанию включён, отклоняет публичные адреса и операторский CGNAT \`100.64.0.0/10\`); защита от зацикливания на loopback и собственные порты; опция «Строго через tun»."
+            echo "- **QR-коды (чистый Kotlin, ISO/IEC 18004, EC-M, v1–v14):** 5 вкладок (\`Telegram\`, \`SOCKS5\`, \`HTTP\`, \`PAC\`, \`Веб\`), маскировка пароля в текстовой строке, копирование ссылки и всех параметров, выбор локального IP с приоритетом \`ap*\` / \`swlan*\` / \`wlan*\` / \`rndis*\` / \`eth*\`, быстрая кнопка «Точка доступа»."
+            echo "- **Мониторинг клиентов в реальном времени (в ОЗУ):** работает на всех Android 8–16 без чтения \`/proc/net/tcp\` — IP, активные/всего соединений, трафик \`↑ / ↓\`, последний протокол, время активности, кнопка сброса. Счётчики очищаются при остановке туннеля."
+            echo
+            echo "### Ограничения"
+            echo "- Поддерживается **только TCP** (без UDP/QUIC)."
+            echo "- \`applicationId\` остаётся \`dev.warpscout.app.tunnel.opera\` — установка обновит существующий \`WilyScout Opera\` (\`v265\`–\`v270\`) на устройстве (рядом с обычным \`WilyScout\`). Чтобы вернуться к \`v265\`, установите APK из черновика \`485041217\` (после удаления \`v271\`)."
+            echo
+            echo "### Установка (рядом с обычным WilyScout)"
+            echo "| Поле | Значение |"
+            echo "|---|---|"
+            echo "| Файл | \`$APK_NAME\` |"
+            echo "| applicationId | \`dev.warpscout.app.tunnel.opera\` |"
+            echo "| Название | \`WilyScout Opera\` |"
+            echo "| Версия | \`1.10.51.2-opera-lan-draft\` (\`versionCode 271\`) |"
+            echo "| minSdk / targetSdk | Android 8.0 (26) / 35 |"
+            echo "| Размер | \`$SIZE\` байт |"
+            echo "| SHA-256 | \`$SHA256\` |"
+            echo
+            echo "Контрольные суммы — \`SHA256SUMS.txt\`. Собрано из коммита \`${GITHUB_SHA:0:7}\`, прогон: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "_Внимание: сборка проверена офлайн-тестами \`:cli:selftest\`, независимым сканером \`zbarimg\` (4/4 QR-кода) и верификацией APK; проверка на реальном устройстве Android ещё не выполнялась._"
+          } > notes.md
+
+          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft == true) | .id" | awk 'NR==1{print}')
+          EXISTING_PUB=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft == false) | .id" | awk 'NR==1{print}')
+          if [ -n "$EXISTING_PUB" ]; then
+            echo "::error title=release::A published release already exists for tag $TAG — refusing to modify it"
+            exit 1
+          fi
+          if [ "$EXISTING_ID" = "$PROTECTED_V265_RELEASE_ID" ]; then
+            echo "::error title=release::Refusing to overwrite protected v265 draft release $PROTECTED_V265_RELEASE_ID"
+            exit 1
+          fi
+
+          if [ -n "$EXISTING_ID" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/$EXISTING_ID" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v271)" \
+              -F draft=true \
+              -F body=@notes.md > /tmp/release.json
+            for asset_name in "$APK_NAME" "SHA256SUMS.txt"; do
+              aid=$(jq -r --arg n "$asset_name" '.assets[]? | select(.name == $n) | .id' /tmp/release.json)
+              if [ -n "$aid" ]; then
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/$aid"
+              fi
+            done
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="WilyScout Opera 1.10.51.2-opera-lan-draft (v271)" \
+              -F draft=true \
+              -F body=@notes.md > /tmp/release.json
+          fi
+
+          RID=$(jq -r '.id' /tmp/release.json)
+          UPLOAD_URL="https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RID}/assets"
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary "@out/$APK_NAME" \
+            "${UPLOAD_URL}?name=${APK_NAME}" > /dev/null
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: text/plain; charset=utf-8" \
+            --data-binary "@out/SHA256SUMS.txt" \
+            "${UPLOAD_URL}?name=SHA256SUMS.txt" > /dev/null
+
+          FINAL=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RID}")
+          IS_DRAFT=$(echo "$FINAL" | jq -r '.draft')
+          HTML_URL=$(echo "$FINAL" | jq -r '.html_url')
+          ASSETS=$(echo "$FINAL" | jq -r '[.assets[].name] | join(", ")')
+          echo "::notice title=draft-release::id=$RID draft=$IS_DRAFT url=$HTML_URL assets=$ASSETS"
+          [ "$IS_DRAFT" = "true" ] || { echo "::error title=release::Release is NOT a draft!"; exit 1; }
+          [ "$RID" != "$PROTECTED_V265_RELEASE_ID" ] || { echo "::error title=release::Accidentally hit v265 draft!"; exit 1; }
+
+      - name: "Diagnostics on failure"
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os, re
+          def emit(title, text):
+              text = text[-12000:]
+              esc = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print(f"::error title={title}::{esc}")
+          for path in ["/tmp/apk.log", "/tmp/selftest.log", "/tmp/stubcheck.log", "/tmp/apksigner.log", "/tmp/badging.log"]:
+              if not os.path.exists(path):
+                  continue
+              data = open(path, errors="replace").read()
+              lines = data.splitlines()
+              print(f"===== {path} ({len(lines)} lines) =====")
+              print("\n".join(lines[-120:]))
+              if path == "/tmp/apk.log" and "BUILD FAILED" in data:
+                  tail = [f"{len(lines)-80+i+1}: {l}" for i, l in enumerate(lines[-80:])] if len(lines) > 80 else [f"{i+1}: {l}" for i, l in enumerate(lines)]
+                  emit("apk.log-tail", "\n".join(tail))
+                  errs = [f"{i+1}: {l}" for i, l in enumerate(lines) if re.search(r"^(e: |\* What went wrong:|FAILURE:|> Task .*FAILED|Caused by:|Execution failed|BUILD FAILED)|error:|ERROR:|Missing classes", l)]
+                  if errs:
+                      emit("apk.log-errs", "\n".join(errs[:100]))
+              elif path in ("/tmp/apksigner.log", "/tmp/badging.log"):
+                  emit(os.path.basename(path), "\n".join(lines[:40]))
+              elif path == "/tmp/selftest.log" and ("BUILD FAILED" in data or "✗" in data):
+                  errs = [f"{i+1}: {l}" for i, l in enumerate(lines) if re.match(r"^(e: |\* What went wrong:|FAILURE:|> |Caused by:|.*✗)", l)]
+                  emit("selftest.log", "\n".join(errs[:120] or lines[-60:]))
+              elif path == "/tmp/stubcheck.log" and "OK" not in data:
+                  emit("stubcheck.log", "\n".join(lines[-40:]))
+          PY

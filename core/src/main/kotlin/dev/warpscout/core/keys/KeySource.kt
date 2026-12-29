@@ -28,9 +28,10 @@ data class KeySourceConfig(
             "https://warp-vercel-murex.warp-api.cfd",
             "https://warp-netlify.warp-api.cfd"
         )
-        // Intentionally empty until the user confirms a trusted credential source and profile format.
-        // Do not fetch MASQUE private keys or peer pins from unverified third-party mirrors.
-        val MASQUE_MIRRORS = emptyList<String>()
+        val MASQUE_MIRRORS = listOf(
+            "https://masque-workers.warp-api.cfd",
+            "https://masque-vercel.warp-api.cfd"
+        )
         const val HEADER = "X-Client"
         const val HEADER_VALUE = "WARP"
     }
@@ -104,7 +105,7 @@ class KeySource(
     fun cached(): WarpAccount? = store.load()?.let { parseAccount(it, "cache") }
 
     companion object {
-        /** Разбор профиля: {privKey, peer_pub, client_ipv4, client_ipv6, optional masque_endpoint}. */
+        /** Разбор ответа генератора: {privKey, peer_pub, client_ipv4, client_ipv6}. */
         fun parseAccount(json: String, source: String): WarpAccount? {
             val flat = parseFlatObject(json)
             val priv = flat["privKey"] ?: return null
@@ -117,16 +118,8 @@ class KeySource(
                 peerPublicB64 = peer.trim(),
                 ipv4 = flat["client_ipv4"]?.trim() ?: "172.16.0.2",
                 ipv6 = flat["client_ipv6"]?.trim(),
-                source = source,
-                masqueEndpoint = flat["masque_endpoint"]?.trim()?.takeIf(::isCloudflareMasqueEndpoint)
+                source = source
             )
-        }
-
-        private fun isCloudflareMasqueEndpoint(value: String): Boolean {
-            val parts = value.split('.')
-            if (parts.size != 4) return false
-            val octets = parts.map { it.toIntOrNull() ?: return false }
-            return octets.all { it in 0..255 } && octets[0] == 162 && octets[1] == 159 && octets[2] in 198..199
         }
 
         fun looksLikeCurve25519(b64: String): Boolean = runCatching { Crypto.unBase64(b64).size == 32 }.getOrDefault(false)

@@ -1,0 +1,164 @@
+name: Build and draft-publish stable 1.10.52.3 (Doze-safe retry alarm, connection error classes, warp:// QR link)
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Core unit tests
+        working-directory: stable
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :core:test 2>&1 | tee core-test.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' core-test.log | head -40 | while IFS= read -r line; do
+              echo "::error title=core-test::${line:0:190}"
+            done
+            tail -n 40 core-test.log
+            exit 1
+          }
+      - name: Core self-test
+        working-directory: stable
+        run: |
+          set -o pipefail
+          rc=0
+          ./gradlew --no-daemon --max-workers=2 :cli:run --args=selftest 2>&1 | tee selftest.out || rc=$?
+          if grep -q '✗' selftest.out; then
+            grep '✗' selftest.out | head -20 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            rc=1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^e: |FAILED|error:' selftest.out | head -30 | while IFS= read -r line; do
+              echo "::error title=selftest::${line:0:190}"
+            done
+            tail -n 30 selftest.out
+            exit 1
+          fi
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Branch patch
+        uses: actions/checkout@v5
+        with:
+          path: branch
+      - name: Original stable source
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch; do
+            git -C stable apply "../branch/tools/stable51-draft/$patch"
+          done
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build release APK
+        working-directory: stable
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease 2>&1 | tee build.log || {
+            grep -E '^e: |FAILED|error:|Caused by:' build.log | head -40 | while IFS= read -r line; do
+              echo "::error title=build::${line:0:190}"
+            done
+            tail -n 40 build.log
+            exit 1
+          }
+      - name: Verify package, version and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p before out
+          gh release download v1.10.51.4 --pattern WilyScout-1.10.51.4.apk --dir before
+          APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' | head -1)
+          [ -n "$APK" ]
+          TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          info() { "$TOOLS/aapt" dump badging "$1" | grep '^package:'; }
+          pkg() { info "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
+          ver() { info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
+          cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
+          old=before/WilyScout-1.10.51.4.apk
+          [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel' ]
+          [ "$(pkg "$APK")" = "$(pkg "$old")" ]
+          [ "$(ver "$APK")" = '279' ]
+          signature=$(cert "$APK")
+          [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
+          info "$APK" | grep -F "versionName='1.10.52.3'"
+          cp "$APK" out/WilyScout-1.10.52.3.apk
+          (cd out && sha256sum WilyScout-1.10.52.3.apk > SHA256SUMS.txt)
+      - name: Keep candidate for verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: stable523-candidate
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: stable523-candidate
+          path: out
+      - name: Create draft release v1.10.52.3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd out
+          SHA=$(sha256sum WilyScout-1.10.52.3.apk | cut -d' ' -f1)
+          cat > notes.md <<'EOF'
+          Черновик для проверки (этап 3 из 4). Установка — ручная: скачать WilyScout-1.10.52.3.apk и открыть на устройстве (поверх 1.10.52.2, тот же ключ подписи, versionCode 279).
+
+          ## Повторы без дыр (журнал 22.12: обещан «через 5 мин», повтор состоялся через 43)
+          - Отложенный повтор туннеля теперь ставится будильником (AlarmManager AllowWhileIdle), а не сном потока: экран выключен и телефон в Doze — сон откладывал повтор на десятки минут.
+          - Лестница пауз пересобрана: 2→4→8→16→30 с — краткие обрывы ловятся сразу, дальше 1–2–5 мин, чтобы долгий блок не жёг батарею; 12 попыток ≈ 28 минут.
+          - Смена сети и включённый экран по-прежнему дают попытку сразу и в счёт лестницы не идут; новая попытка отменяет отложенную.
+
+          ## Классы ошибок — что именно не так
+          - Новые классы в журнале и отчётах: `offline` (на устройстве нет сети), `sni_blackhole` (HTTPS повис до таймаута — похоже на блокировку по SNI), `tls_alert` (сервер отклонил соединение), `zero_eof` (оборвал без ответа), `http_redirect` (сервер увёл редиректом вне разрешённых статусов).
+
+          ## Ссылка warp:// и QR-код
+          - В экспорте конфига появилась кнопка «QR-код warp:// — весь конфиг одной картинкой»: диалог с QR (снять камерой с другого телефона) и текстом ссылки, копирование и шаринг по кнопкам.
+          - Ссылка `warp://v1/` — весь конфиг в base64url(DEFLATE(JSON)), собирается локально; схема своя, без облака.
+
+          SHA256 WilyScout-1.10.52.3.apk: PLACEHOLDER_SHA
+          EOF
+          python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
+          gh release view v1.10.52.3 >/dev/null 2>&1 && gh release delete v1.10.52.3 --yes || true
+          gh release create v1.10.52.3 --draft --title "WilyScout 1.10.52.3" --notes-file notes.md WilyScout-1.10.52.3.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.10.52.3 SHA256 $SHA"
