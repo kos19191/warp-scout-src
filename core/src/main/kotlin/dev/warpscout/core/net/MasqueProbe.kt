@@ -196,6 +196,39 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni RFCKEYS]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta32: дискриминатор ветки ключей сервера + engage-IP. RFCKEYS+V1/V2: точный алерт
+            // (missing_extension/no_application_protocol) придёт, только если сервер расшифровывает
+            // второй Initial ключами от исходного DCID (из токена Retry) — тогда тишина на валидном
+            // CH означает, что полёт не отправляется/не доходит уже после принятия. Engage-IP
+            // (162.159.192.1): если полёт дойдёт туда — блок точечный на MASQUE-IP 198.2.
+            log("→ beta32: RFCKEYS+V1/V2 + engage-IP 162.159.192.1 (hack и RFC ключи)")
+            for (v in listOf(1, 2)) {
+                if (isCancelled()) break
+                val vName = QuicHandshakeProbe.chVariantName(v)
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(hsIp, DEFAULT_PORT, FRONT_SNI, device, { line -> log(line) }, isCancelled, variant = v, rfcInitialKeys = true)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS RFCKEYS V$v: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$hsIp SNI=$FRONT_SNI V$v($vName) RFCKEYS → ${outcome.level}"
+                log("→ QUIC-HS итог [V$v $vName RFCKEYS]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
+            for (rfc in listOf(false, true)) {
+                if (isCancelled()) break
+                val engageIp = "162.159.192.1"
+                val label = if (rfc) "RFCKEYS" else "BASE"
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(engageIp, DEFAULT_PORT, CONTROL_SNI, device, { line -> log(line) }, isCancelled, rfcInitialKeys = rfc)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS engage $label: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$engageIp SNI=$CONTROL_SNI $label → ${outcome.level}"
+                log("→ QUIC-HS итог [$engageIp SNI=$CONTROL_SNI $label]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             // beta29: бисекция ClientHello. Базовый CH строго чист (beta28-журнал: все поля и ext
             // по длинам сходятся, точка на кривой), но BoringSSL всё равно режет decode_error 0x132 —
             // значит, семантика какого-то одного элемента. Каждый вариант меняет ровно один элемент;
