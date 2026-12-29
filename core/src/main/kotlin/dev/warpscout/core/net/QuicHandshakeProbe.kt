@@ -497,7 +497,11 @@ object QuicHandshakeProbe {
         head.write(dcid)
         head.write(pnBytes(pn, pnLen))
         val aad = head.toByteArray()
-        val ct = Crypto.aesGcm(keys.key, packetNonce(keys.iv, pn), payload, aad)
+        // beta44: HP-sample берётся с pnStart+4 (16 байт) — короткий payload добиваем PADDING (0x00),
+        // иначе copyOfRange(pnStart+4, pnStart+20) выходит за границу (beta43 падал на PING из 1 байта)
+        val padLen = ((pnStart + 20) - (aad.size + payload.size + 16)).coerceAtLeast(0)
+        val body = if (padLen > 0) payload + ByteArray(padLen) else payload
+        val ct = Crypto.aesGcm(keys.key, packetNonce(keys.iv, pn), body, aad)
         val packet = aad + ct
         val mask = Crypto.aesEcbBlock(keys.hp, packet.copyOfRange(pnStart + 4, pnStart + 20))
         packet[0] = (packet[0].toInt() xor (mask[0].toInt() and 0x1F)).toByte()
@@ -1277,7 +1281,7 @@ object QuicHandshakeProbe {
         variant: Int = 0,
         rfcInitialKeys: Boolean = false,
         resetPnAfterRetry: Boolean = false,
-        cidLen: Int = 8,
+        cidLen: Int = 20, // beta44: 20 байт как в usque (без этого бэкенд «occasionally throws PROTOCOL_VIOLATION»)
         ech: Boolean = false,
         h3: Boolean = false
     ): Outcome {
