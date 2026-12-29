@@ -796,6 +796,22 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
                 probeIp[16] == 1.toByte() && probeIp[19] == 1.toByte() &&
                 QuicHandshakeProbe.buildProbeIpPacket().contentEquals(probeIp)
         )
+        val dnsPkt = QuicHandshakeProbe.buildUdpDnsPacket()
+        check(
+            "quic-hs: UDP DNS probe (IPv4/UDP dport 53, len 57)",
+            dnsPkt.size == 57 && dnsPkt[9] == 17.toByte() &&
+                (dnsPkt[22].toInt() and 0xFF) == 0 && dnsPkt[23] == 53.toByte()
+        )
+        val synPkt = QuicHandshakeProbe.buildTcpSynPacket()
+        check(
+            "quic-hs: TCP SYN probe (IPv4/TCP dport 443, flags SYN, len 40)",
+            synPkt.size == 40 && synPkt[9] == 6.toByte() && synPkt[33] == 2.toByte() &&
+                (synPkt[22].toInt() and 0xFF) == 1 && synPkt[23] == (443 and 0xFF).toByte()
+        )
+        check(
+            "quic-hs: sized ICMP probe (1400B payload, len 1428)",
+            QuicHandshakeProbe.buildSizedIcmpPacket(1400).size == 1428
+        )
     }
 
     // ------------------------------------------------------------------ конфиг
