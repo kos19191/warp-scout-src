@@ -3603,7 +3603,7 @@ index 0000000..c700a65
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..e863e15 100644
+index e2d0ab1..04000d0 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -3828,7 +3828,7 @@ index e2d0ab1..e863e15 100644
 +                ?.let { String(it, Charsets.US_ASCII) } == "www.example.com")
 +        val connBlock38 = QuicHandshakeProbe.buildConnectIpHeaderBlock()
 +        check("quic-hs: CONNECT-IP header block точен (cf-connect-ip/cloudflareaccess.com)",
-+            Crypto.hex(connBlock38) == "0000cfd7c15016636c6f7564666c6172656163636573732e636f6d27023a70726f746f636f6c0d63662d636f6e6e6563742d6970",
++            Crypto.hex(connBlock38) == "0000cfd7c15014636c6f7564666c6172656163636573732e636f6d27023a70726f746f636f6c0d63662d636f6e6e6563742d6970",
 +            Crypto.hex(connBlock38))
 +        val (connFields38, connErr38) = QuicHandshakeProbe.qpackDecodeFieldSection(connBlock38)
 +        check("quic-hs: QPACK roundtrip CONNECT-IP",
