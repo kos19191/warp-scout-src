@@ -482,9 +482,15 @@ object QuicHandshakeProbe {
         return out.toByteArray()
     }
 
-    /** Короткий (1-RTT) пакет клиент→сервер: PN 4 байта, HP-маска по сэмплу pnStart+4. */
+    /** Короткий (1-RTT) пакет клиент→сервер: минимальная длина PN, HP-маска по сэмплу pnStart+4. */
     internal fun sealShortPacket(payload: ByteArray, dcid: ByteArray, keys: TrafficKeys, pn: Long): ByteArray {
-        val pnLen = 4
+        // beta43: минимальная pnLen под номер (quic-go так шлёт); b0 и буфер/AAD согласованы по построению
+        val pnLen = when {
+            pn < 0x100L -> 1
+            pn < 0x10000L -> 2
+            pn < 0x1000000L -> 3
+            else -> 4
+        }
         val pnStart = 1 + dcid.size
         val head = ByteArrayOutputStream()
         head.write(0x40 or (pnLen - 1))
@@ -1580,7 +1586,8 @@ object QuicHandshakeProbe {
             for (pnStart in intArrayOf(1, 1 + scid.size)) {
                 if (pkt.size < pnStart + 4 + 16) continue
                 val mask = Crypto.aesEcbBlock(keys.hp, pkt.copyOfRange(pnStart + 4, pnStart + 20))
-                val firstByte = ((pkt[0].toInt() and 0xFF) xor (mask[0].toInt() and 0x0F)) and 0xFF
+                // beta43: Short Header — маска 0x1F (5 бит incl. Key Phase), не 0x0F как в Long
+                val firstByte = ((pkt[0].toInt() and 0xFF) xor (mask[0].toInt() and 0x1F)) and 0xFF
                 val pnLen = (firstByte and 0x03) + 1
                 if (pnStart + pnLen > pkt.size) continue
                 var masked = 0L
@@ -2064,6 +2071,18 @@ object QuicHandshakeProbe {
                 level = "MTLS_SENT"
                 log("→ [$tag] клиентские серт+CV+Finished ушли Handshake-пакетом (${packet.size} байт): " +
                     "сертификат устройства ${certDer.size} байт, подпись ${cvSig.size} байт — жду подтверждения сервера")
+                // beta43: PING в 1-RTT сразу за полётом (quic-go шлёт 1-RTT, как только ключи готовы)
+                try {
+                    if (ensureApKeys()) {
+                        val earlyKeys = clientApKeysCache!!
+                        val earlyDcid = serverInitialScid ?: serverScidFromPacket ?: currentDcid
+                        val pingPkt = sealShortPacket(byteArrayOf(0x01), earlyDcid, earlyKeys, nextApPn++)
+                        socket.send(DatagramPacket(pingPkt, pingPkt.size))
+                        log("→ [$tag] ранний PING (pn=${nextApPn - 1}) ушёл сразу за полётом")
+                    }
+                } catch (e: Exception) {
+                    log("→ [$tag] ранний PING не ушёл: ${e.javaClass.simpleName}: ${e.message}")
+                }
                 collectUntil(System.currentTimeMillis() + 4000) {
                     (0L in ackedByServer) || handshakeDoneSeen || appTrafficOk
                 }

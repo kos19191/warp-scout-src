@@ -631,10 +631,10 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             val pnLenS = (fbS and 0x03) + 1
             var maskedPnS = 0L
             for (j in 0 until pnLenS) maskedPnS = (maskedPnS shl 8) or (((shortPkt38[pnStartS + j].toInt() and 0xFF) xor (maskS[1 + j].toInt() and 0xFF)).toLong())
-            if (maskedPnS != 5L || pnLenS != 4) return@run false
+            if (maskedPnS != 5L || pnLenS != 1) return@run false
             val aadS = shortPkt38.copyOfRange(0, pnStartS + pnLenS)
-            aadS[0] = 0x43
-            byteArrayOf(0, 0, 0, 5).copyInto(aadS, pnStartS)
+            aadS[0] = 0x40
+            byteArrayOf(5).copyInto(aadS, pnStartS)
             val cipherS = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
             cipherS.init(
                 javax.crypto.Cipher.DECRYPT_MODE,
