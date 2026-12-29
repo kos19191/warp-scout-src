@@ -1548,7 +1548,19 @@ object QuicHandshakeProbe {
             log("→ [$tag] H3 debug: dcid(${dcid.size}B)=${Crypto.hex(dcid)}")
             // beta39: сначала PING-only пакет — изолирует DCID/HP/PN/ключи от содержимого H3
             sendApp(byteArrayOf(0x01), "debug PING-пакет pn=${nextApPn}")
-            collectUntil(System.currentTimeMillis() + 2000) { receivedApPns.isNotEmpty() }
+            run {
+                val deadline = System.currentTimeMillis() + 2000
+                while (System.currentTimeMillis() < deadline && receivedApPns.isEmpty()) {
+                    socket.soTimeout = 300
+                    try {
+                        val buf = ByteArray(65536)
+                        val dp = DatagramPacket(buf, buf.size)
+                        socket.receive(dp)
+                        processDatagram(dp.data.copyOf(dp.length))
+                    } catch (e: java.net.SocketTimeoutException) {
+                    }
+                }
+            }
             log("← [$tag] после PING: receivedApPns=$receivedApPns totalDatagrams=$totalDatagrams appTrafficOk=$appTrafficOk handshakeDone=$handshakeDoneSeen bufferedShort=${bufferedShortPackets.size}")
             val ack = if (receivedApPns.isNotEmpty()) buildAckFrame(receivedApPns) else ByteArray(0)
             // SETTINGS: QPACK_MAX_TABLE_CAPACITY=0x01=0, QPACK_BLOCKED_STREAMS=0x07=0,
