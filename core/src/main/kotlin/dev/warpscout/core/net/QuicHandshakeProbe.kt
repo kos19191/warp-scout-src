@@ -2083,7 +2083,8 @@ object QuicHandshakeProbe {
                 val thClient = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs + listOf(certMsg, cvMsg))
                 val finMsg = buildFinishedMessage(clientHsTrafficSecret!!, thClient)
                 val payload = ByteArrayOutputStream()
-                payload.write(buildAckFrame(receivedInitialPns))
+                // beta46: ACK только Handshake-эпохи — Initial уже ACKнут в Initial-пакетах (sendInitialAckOnly);
+                // ACK-frames чужой эпохи в пакете = PROTOCOL_VIOLATION у части стеков (молчаливый дроп соединения)
                 payload.write(buildAckFrame(receivedHandshakePns))
                 payload.write(cryptoFrame(certMsg, transcriptCh.size.toLong()))
                 payload.write(cryptoFrame(cvMsg, (transcriptCh.size + certMsg.size).toLong()))

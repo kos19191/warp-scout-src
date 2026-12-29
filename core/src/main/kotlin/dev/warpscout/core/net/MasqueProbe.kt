@@ -240,6 +240,24 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta46: настоящий контроль без MASQUE — www.cloudflare.com по DNS (не 162.159.198.2!),
+            // plainGet там не должен просить клиентский серт: чистый QUIC+H3 GET
+            log("→ beta46: DNS-контроль GET (www.cloudflare.com, не MASQUE-edge)")
+            if (!isCancelled()) {
+                val wwwIp = try {
+                    java.net.InetAddress.getAllByName("www.cloudflare.com").firstOrNull { it.hostAddress != hsIp }?.hostAddress ?: hsIp
+                } catch (e: Exception) { hsIp }
+                log("→ beta46: www.cloudflare.com → $wwwIp (MASQUE-edge=$hsIp)")
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(wwwIp, DEFAULT_PORT, "www.cloudflare.com", device, { line -> log(line) }, isCancelled, variant = 0, h3 = true, plainGet = true)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS beta46 DNS-контроль: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$wwwIp SNI=www.cloudflare.com DNS-контроль → ${outcome.level}"
+                log("→ QUIC-HS итог [$wwwIp SNI=www.cloudflare.com DNS-контроль]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             // beta45: контроль DPI/ТСПУ — коалесцирование Long+Short уже в коде QH;
             // контрольный GET без mTLS на www: HANDSHAKE_DONE/SETTINGS придут только если код QUIC+H3 исправен
             log("→ beta45: контрольный GET без mTLS (www.cloudflare.com)")
