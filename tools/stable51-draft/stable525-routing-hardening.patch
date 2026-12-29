@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 86dac64..b65f301 100644
+index 86dac64..9cfcbd6 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -16,7 +16,7 @@ android {
@@ -7,38 +7,58 @@ index 86dac64..b65f301 100644
          // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 281
-+        versionCode = 284
++        versionCode = 285
          versionName = "1.10.52.5"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-index 8152840..954b22f 100644
+index 8152840..fed68d6 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-@@ -1925,6 +1925,16 @@ class Prefs(private val context: Context) {
+@@ -1690,6 +1690,18 @@ class Prefs(private val context: Context) {
+     /** Маршруты по спискам собраны под нынешние отметки. */
+     fun listsReady(): Boolean = allowedIpsText.isNotBlank() && listsBuiltSig == listsSignature()
+ 
++    /**
++     * Все компоненты браузерных правил актуальны одновременно: выбранные списки собраны под
++     * нынешние отметки, «Мои сайты» не менялись с момента сборки, сети приложений готовы.
++     * Нужно прямому релею: при неполном наборе туннельных адресов сайт из несобранного списка
++     * ошибочно выглядел бы «прямым» и ушёл бы мимо туннеля.
++     */
++    fun browserRulesReady(): Boolean {
++        val listsOk = (allowBlockIds.isEmpty() && allowDirectIds.isEmpty()) || listsReady()
++        val ownOk = tunnelSites.isBlank() || tunnelSitesSig == tunnelSites.trim()
++        return listsOk && ownOk && appNetsReady()
++    }
++
+     /**
+      * Что реально попадёт в `AllowedIPs`.
+      *
+@@ -1925,6 +1937,16 @@ class Prefs(private val context: Context) {
              .map { it.endpoint.trim() }
              .filter { it.isNotEmpty() }
              .distinct()
 +        // Прямое реле браузера (1.10.52.5): снимок собираем здесь, в процессе настроек, —
 +        // сервис SharedPreferences между процессами не читает. CIDR'ы — через routeParts():
 +        // та же проверка актуальности списков/сайтов/сетей, что у обычных маршрутов.
-+        val browserDirectParts = if (primaryProtonNow) emptyList() else runCatching {
-+            if (browserSitesActive() && secondWholeActive()) {
-+                dev.warpscout.core.config.SplitRoutes.prefixesOf(onlyUsable(routeParts().all()))
-+            } else {
-+                emptyList()
-+            }
++        val browserDirectWanted = if (primaryProtonNow) false
++            else runCatching { browserSitesActive() && secondWholeActive() }.getOrDefault(false)
++        val browserDirectReady = browserDirectWanted &&
++            runCatching { browserRulesReady() }.getOrDefault(false)
++        val browserDirectParts = if (browserDirectReady) runCatching {
++            dev.warpscout.core.config.SplitRoutes.prefixesOf(onlyUsable(routeParts().all()))
 +        }.getOrDefault(emptyList())
          return ServiceSettings(
              secondExitOn = secondExitOn || primaryProtonNow,
              secondConf = effectiveSecondConf,
-@@ -2005,6 +2015,9 @@ class Prefs(private val context: Context) {
+@@ -2005,6 +2027,10 @@ class Prefs(private val context: Context) {
              lanSecondIds = if (lanProxyEnabled) secondSources.sorted() else emptyList(),
              lanTunnelSites = if (lanProxyEnabled) tunnelSites else "",
              lanSecondDomains = if (lanProxyEnabled) secondDomains else "",
 +            browserDirectApps = if (primaryProtonNow || browserDirectParts.isEmpty()) emptyList()
 +                else runCatching { selectedBrowsers() }.getOrDefault(emptyList()),
 +            browserTunnelCidrs = browserDirectParts,
++            browserDirectPending = browserDirectWanted && !browserDirectReady,
          )
      }
  
@@ -69,7 +89,7 @@ index 4daa860..67f9a51 100644
      <string name="tunnel_sum_routes_sites">мои сайты (маршрутов: %1$d)</string>
      <string name="tunnel_warn_apps_empty">⚠ «Только выбранные», но ни одно приложение не отмечено — пока через туннель идут все приложения.</string>
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
-index 70e2e48..e5679d5 100644
+index 70e2e48..0c6ba1c 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 @@ -1403,6 +1403,7 @@ class WarpVpnService : VpnService() {
@@ -108,7 +128,7 @@ index 70e2e48..e5679d5 100644
              }
              this.dispatcher = splitter
              Thread(splitter, "warpscout-tun-split").apply { isDaemon = true; priority = Thread.NORM_PRIORITY + 2; start() }
-@@ -4771,8 +4780,56 @@ class WarpVpnService : VpnService() {
+@@ -4771,8 +4780,60 @@ class WarpVpnService : VpnService() {
      }.getOrDefault(true)
  
      /** Свой конец TCP для обхода: сокеты мимо туннеля — с protect(), через туннель — обычные. */
@@ -123,6 +143,10 @@ index 70e2e48..e5679d5 100644
 +        // Только снимок настроек: сервис в отдельном процессе, SharedPreferences между
 +        // процессами могут быть устаревшими (браузеры и CIDR'ы собрал процесс настроек).
 +        val settings = serviceSettings()
++        if (settings.browserDirectPending) {
++            TunnelDebug.stage("прямое реле браузера выключено: списки/сайты ещё не собраны целиком — браузер идёт выходами, как раньше")
++            return emptySet()
++        }
 +        if (settings.browserDirectApps.isEmpty() || settings.browserTunnelCidrs.isEmpty()) return emptySet()
 +        val manual = appExitRules().keys
 +        val custom = dev.warpscout.core.tunnel.AppExit.decodeAllCustom(settings.appExitsCustom).keys
@@ -166,7 +190,7 @@ index 70e2e48..e5679d5 100644
          val direct = object : DpiRelay.Connector {
              override fun connect(address: InetAddress, port: Int, timeoutMs: Int, uid: Int, bound: (Int) -> Unit): Socket {
                  val s = protectedTcp()
-@@ -4799,7 +4856,7 @@ class WarpVpnService : VpnService() {
+@@ -4799,7 +4860,7 @@ class WarpVpnService : VpnService() {
                      // выходе без IPv6 — тоже WARP.
                      if (splitter.multiLane) {
                          val lane = when {
@@ -175,7 +199,7 @@ index 70e2e48..e5679d5 100644
                              address !is Inet4Address && !secondV6 -> 0
                              else -> splitter.router.route(address.address)
                          }
-@@ -4822,8 +4879,8 @@ class WarpVpnService : VpnService() {
+@@ -4822,8 +4883,8 @@ class WarpVpnService : VpnService() {
              owner = { proto, local, remote ->
                  if (Build.VERSION.SDK_INT >= 29 && cm != null) cm.getConnectionOwnerUid(proto, local, remote) else -1
              },
@@ -186,7 +210,7 @@ index 70e2e48..e5679d5 100644
              direct = direct,
              tunnel = tunnel,
              ttl = dev.warpscout.app.DpiCheck.AndroidTtl,
-@@ -4831,7 +4888,20 @@ class WarpVpnService : VpnService() {
+@@ -4831,7 +4892,20 @@ class WarpVpnService : VpnService() {
              log = { line -> TunnelDebug.stage(line) },
              // Фейк (с 1.10.49-beta4): только если в плане есть приём с фейком и Android 9+.
              fake = dev.warpscout.app.DpiCheck.fakeSender(this),
@@ -209,7 +233,7 @@ index 70e2e48..e5679d5 100644
      }
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt b/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
-index 7392c17..e91dd65 100644
+index 7392c17..dd8b896 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
 @@ -5,6 +5,8 @@ import dev.warpscout.core.tunnel.PacketTap
@@ -369,13 +393,17 @@ index 7392c17..e91dd65 100644
          )
          flows[key] = flow
          opened.incrementAndGet()
-@@ -328,14 +383,73 @@ class DpiRelay(
+@@ -328,14 +383,80 @@ class DpiRelay(
      }
  
      private fun takeUdp(packet: ByteArray, len: Int, p: DpiPlan): Boolean {
 +        val key = FlowKey.of(packet, len) ?: return false
 +        // DNS — никогда напрямую отсюда: он остаётся адресным через выходы (см. AppExitTable.decide).
 +        if (key.dport == 53 || key.sport == 53) return false
++        // Фрагментированную датаграмму целиком реле не собирает: первый фрагмент (MF=1) напрямую
++        // не отправляем — иначе сервер получил бы обрезок, а остальные фрагменты ушли бы выходами.
++        // Целиком датаграмма идёт выходами, как один обычный пакет.
++        if (isMoreFragments(packet, len)) return false
 +        // Существующее прямое UDP-соединение браузера: сначала перепроверить владельца —
 +        // четырёхкортеж мог за это время достаться другому приложению (порт переиспользован),
 +        // и без проверки его пакет ушёл бы напрямую по чужому потоку. Проверка — на каждый пакет:
@@ -409,7 +437,10 @@ index 7392c17..e91dd65 100644
 +                val payload = udpPayload(packet, len) ?: return false
 +                if (udpFlows.size >= maxUdpFlows) {
 +                    pruneExpiredUdp()
-+                    if (udpFlows.size >= maxUdpFlows) return false
++                    if (udpFlows.size >= maxUdpFlows) {
++                        sayLimited("прямое реле браузера: предел UDP-потоков ($maxUdpFlows) достигнут — новое соединение браузера идёт выходами, как раньше")
++                        return false
++                    }
 +                }
 +                val sock = runCatching { udp.open(uid) }.getOrNull() ?: return false
 +                runCatching { sock.soTimeout = 2000 }
@@ -445,10 +476,59 @@ index 7392c17..e91dd65 100644
              (app != null && serviceActive(p, app.service)).also { quic[key] = it }
          }
          if (!block) return false
-@@ -344,6 +458,99 @@ class DpiRelay(
+@@ -344,6 +465,148 @@ class DpiRelay(
          return true
      }
  
++    /**
++     * Первый фрагмент с флагом «есть ещё» (MF=1, смещение 0). Не-первых фрагментов здесь не бывает:
++     * их отсекают входной разбор и [FlowKey.of]. Целиком датаграмму реле не собирает.
++     */
++    private fun isMoreFragments(packet: ByteArray, len: Int): Boolean {
++        return when ((packet[0].toInt() ushr 4) and 0x0F) {
++            4 -> {
++                val frag = ((packet[6].toInt() and 0x1F) shl 8) or (packet[7].toInt() and 0xFF)
++                frag == 0 && (packet[6].toInt() and 0x20) != 0
++            }
++
++            6 -> {
++                var proto = packet[6].toInt() and 0xFF
++                var off = 40
++                var hops = 0
++                while (hops++ < 8) {
++                    when (proto) {
++                        0, 43, 60 -> {
++                            if (len < off + 2) return false
++                            val hlen = ((packet[off + 1].toInt() and 0xFF) + 1) * 8
++                            if (hlen <= 0 || len < off + hlen) return false
++                            proto = packet[off].toInt() and 0xFF
++                            off += hlen
++                        }
++
++                        44 -> {
++                            if (len < off + 8) return false
++                            val field = ((packet[off + 2].toInt() and 0xFF) shl 8) or (packet[off + 3].toInt() and 0xFF)
++                            return (field ushr 3) == 0 && (field and 1) != 0
++                        }
++
++                        51 -> {
++                            if (len < off + 2) return false
++                            val hlen = ((packet[off + 1].toInt() and 0xFF) + 2) * 4
++                            if (hlen <= 0 || len < off + hlen) return false
++                            proto = packet[off].toInt() and 0xFF
++                            off += hlen
++                        }
++
++                        else -> return false
++                    }
++                }
++                false
++            }
++
++            else -> false
++        }
++    }
++
 +    /** Полезная нагрузка UDP из пакета tun; null — заголовок нестандартный (расширения IPv6 и т.п.): пакет пусть решают выходы. */
 +    private fun udpPayload(packet: ByteArray, len: Int): ByteArray? {
 +        val off = when ((packet[0].toInt() ushr 4) and 0x0F) {
@@ -545,7 +625,7 @@ index 7392c17..e91dd65 100644
      private fun ownerOf(proto: Int, key: FlowKey): Int {
          val uid = try {
              owner(proto, key.local, key.remote)
-@@ -591,6 +798,19 @@ class DpiRelay(
+@@ -591,6 +854,19 @@ class DpiRelay(
                  runCatching { sock?.close() }
                  return
              }
@@ -565,7 +645,7 @@ index 7392c17..e91dd65 100644
              if (sock == null) {
                  sock = tunnel.connect(f.srvAddr, f.srvPort, timing.tunnelConnectMs, f.uid) { port ->
                      ownPorts.add(port)
-@@ -980,6 +1200,7 @@ class DpiRelay(
+@@ -980,6 +1256,7 @@ class DpiRelay(
          stopped = true
          timer.interrupt()
          for (f in flows.values.toList()) closeFlow(f, rst = true)
@@ -573,7 +653,7 @@ index 7392c17..e91dd65 100644
          pool.shutdownNow()
      }
  
-@@ -996,6 +1217,12 @@ class DpiRelay(
+@@ -996,6 +1273,12 @@ class DpiRelay(
          /** Сколько после закрытия выбрасывать запоздавшие пакеты соединения. */
          const val LINGER_MS = 30_000L
  
@@ -638,10 +718,10 @@ index 9fce204..5216458 100644
          }
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
-index 7519c47..82f7eb3 100644
+index 7519c47..78829c8 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
-@@ -522,6 +522,18 @@ data class ServiceSettings(
+@@ -522,6 +522,24 @@ data class ServiceSettings(
      val lanTunnelSites: String = "",
      /** Ручной список сайтов второго выхода. */
      val lanSecondDomains: String = "",
@@ -657,30 +737,38 @@ index 7519c47..82f7eb3 100644
 +     * прямое реле не включается вовсе.
 +     */
 +    val browserTunnelCidrs: List<String> = emptyList(),
++    /**
++     * Прямое реле браузера хочется включить, но правила ещё не собраны целиком (списки, «Мои
++     * сайты» или сети приложений не актуальны): реле выключено до сборки, браузер идёт выходами.
++     * Отдельное поле — чтобы сервис мог честно написать это в журнал, а не молчать.
++     */
++    val browserDirectPending: Boolean = false,
  ) {
  
      fun toLanProxyConfig(): dev.warpscout.core.lan.LanProxyConfig =
-@@ -608,6 +620,8 @@ data class ServiceSettings(
+@@ -608,6 +626,9 @@ data class ServiceSettings(
          "lanSecondIds" to JsonVal.arr(lanSecondIds.map { JsonVal.str(it) }),
          "lanTunnelSites" to JsonVal.str(lanTunnelSites),
          "lanSecondDomains" to JsonVal.str(lanSecondDomains),
 +        "browserDirectApps" to JsonVal.arr(browserDirectApps.map { JsonVal.str(it) }),
 +        "browserTunnelCidrs" to JsonVal.arr(browserTunnelCidrs.map { JsonVal.str(it) }),
++        "browserDirectPending" to JsonVal.bool(browserDirectPending),
      ).render()
  
      companion object {
-@@ -704,6 +718,9 @@ data class ServiceSettings(
+@@ -704,6 +725,10 @@ data class ServiceSettings(
                  lanSecondIds = strings(obj, "lanSecondIds"),
                  lanTunnelSites = obj.str("lanTunnelSites").orEmpty(),
                  lanSecondDomains = obj.str("lanSecondDomains").orEmpty(),
 +                // Нет поля (снимок от прежней версии) — прямого реле браузера нет.
 +                browserDirectApps = strings(obj, "browserDirectApps"),
 +                browserTunnelCidrs = strings(obj, "browserTunnelCidrs"),
++                browserDirectPending = obj.bool("browserDirectPending") ?: false,
              )
          }
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
-index 0e9b010..cf7b643 100644
+index 0e9b010..622c428 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
 @@ -52,6 +52,7 @@ class DpiRelayChecks(private val check: (String, Boolean, String) -> Unit) {
@@ -691,7 +779,7 @@ index 0e9b010..cf7b643 100644
      }
  
      // ------------------------------------------------------------------------------ пакеты
-@@ -543,6 +544,225 @@ class DpiRelayChecks(private val check: (String, Boolean, String) -> Unit) {
+@@ -543,6 +544,266 @@ class DpiRelayChecks(private val check: (String, Boolean, String) -> Unit) {
          }
      }
  
@@ -800,12 +888,14 @@ index 0e9b010..cf7b643 100644
 +
 +            // 7. Потолок прямых UDP-потоков: сверх лимита пакеты уходят выходами.
 +            val q2 = LinkedBlockingQueue<ByteArray>()
++            val q2Logs = mutableListOf<String>()
 +            val relay2 = DpiRelay(
 +                tunOut = { q2.offer(it) }, owner = owner, apps = emptyMap(),
 +                plan = DpiPlan.EMPTY, direct = direct, tunnel = tunnel, ttl = null,
 +                mtu = 1280, families = emptyList(), timing = timing,
 +                browserUids = setOf(10200), tunnelDst = { false },
 +                udpDirect = { java.net.DatagramSocket() }, maxUdpFlows = 4,
++                log = { line -> q2Logs += line },
 +            )
 +            try {
 +                var opened = 0
@@ -819,7 +909,8 @@ index 0e9b010..cf7b643 100644
 +                val overTook = relay2.take(over, over.size)
 +                ok(
 +                    "прямое реле браузера: потолок UDP-потоков",
-+                    opened == 4 && !overTook && relay2.viaDirectUdp.get() == 4L,
++                    opened == 4 && !overTook && relay2.viaDirectUdp.get() == 4L &&
++                        q2Logs.any { it.contains("предел UDP-потоков") },
 +                    "открыто=$opened сверх забран=$overTook прямых udp=${relay2.viaDirectUdp.get()}"
 +                )
 +            } finally {
@@ -907,6 +998,44 @@ index 0e9b010..cf7b643 100644
 +                    echo6.close()
 +                }
 +            }
++
++            // 9. Фрагментированная UDP-датаграмма: первый фрагмент напрямую не отправляем,
++            // целиком она уходит выходами; целый пакет той же четвёркой открывается как обычно.
++            val viaBefore9 = relay.viaDirectUdp.get()
++            val frag1 = udpPacket(appIp4, loopback, 41018, echoSrv.localPort, 5)
++            frag1[6] = (frag1[6].toInt() or 0x20).toByte()
++            uids[41018] = 10200
++            val fragTook = relay.take(frag1, frag1.size)
++            val whole9 = udpPacket(appIp4, loopback, 41018, echoSrv.localPort, 5)
++            val whole9Took = relay.take(whole9, whole9.size)
++            val drain9 = System.currentTimeMillis() + 3000
++            while (System.currentTimeMillis() < drain9) {
++                if (q.poll(200, TimeUnit.MILLISECONDS) != null) break
++            }
++            ok(
++                "прямое реле браузера: первый фрагмент UDP напрямую не отправляется",
++                !fragTook && whole9Took && relay.viaDirectUdp.get() == viaBefore9 + 1,
++                "фрагмент забран=$fragTook целый=$whole9Took прямых udp=${relay.viaDirectUdp.get()}"
++            )
++
++            // 9b. IPv6: заголовок фрагмента с MF=1 — тоже не напрямую.
++            val frag6 = ByteArray(60)
++            frag6[0] = 0x60
++            frag6[5] = 20
++            frag6[6] = 44
++            frag6[7] = 64
++            System.arraycopy(appIp6, 0, frag6, 8, 16)
++            System.arraycopy(InetAddress.getByName("::1").address, 0, frag6, 24, 16)
++            frag6[40] = 17
++            frag6[43] = 0x01
++            frag6[48] = (41019 ushr 8).toByte(); frag6[49] = 41019.toByte()
++            frag6[50] = (echoSrv.localPort ushr 8).toByte(); frag6[51] = echoSrv.localPort.toByte()
++            frag6[53] = 12
++            uids[41019] = 10200
++            ok(
++                "прямое реле браузера: IPv6-фрагмент UDP напрямую не отправляется",
++                !relay.take(frag6, frag6.size)
++            )
 +        } finally {
 +            relay.close()
 +            echoSrv.close()
@@ -918,7 +1047,7 @@ index 0e9b010..cf7b643 100644
          val tlsDpi = Srv { tlsEcho(it, dpi = true) }
          val tlsPlain = Srv { tlsEcho(it, dpi = false) }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..c88d43a 100644
+index e2d0ab1..c35f90a 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -1602,6 +1602,42 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
@@ -964,7 +1093,7 @@ index e2d0ab1..c88d43a 100644
          val manual = dev.warpscout.core.tunnel.AppExitTable(mapOf(insta to e.WARP), owner = { _, local, _ -> whose[local.port] ?: -1 })
          manual.setAuto(mapOf(insta to e.SECOND))
          check("автоправила: при ручном «Всегда WARP» не действуют", manual.autoRules().isEmpty())
-@@ -1841,6 +1877,15 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -1841,6 +1877,17 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          val settings = ServiceSettings(appExits = listOf("com.aurora.store|2"))
          expect("настройки сервиса: выход приложений переживает JSON", ServiceSettings.fromJson(settings.toJson())?.appExits, listOf("com.aurora.store|2"))
          expect("настройки сервиса: старый снимок — у всех «Само»", ServiceSettings.fromJson("{}")?.appExits, emptyList<String>())
@@ -977,10 +1106,12 @@ index e2d0ab1..c88d43a 100644
 +            listOf("org.mozilla.firefox") to listOf("203.0.113.0/24", "2001:db8::/32")
 +        )
 +        expect("настройки сервиса: старый снимок — прямого релея нет", ServiceSettings.fromJson("{}")?.browserDirectApps, emptyList<String>())
++        expect("настройки сервиса: ожидание сборки списков переживает JSON", ServiceSettings.fromJson(ServiceSettings(browserDirectPending = true).toJson())?.browserDirectPending, true)
++        expect("настройки сервиса: старый снимок — ожидания сборки нет", ServiceSettings.fromJson("{}")?.browserDirectPending, false)
  
          // Соединение из пакета.
          val syn = tcpSyn4("172.16.0.2", "142.250.1.1", 1360)
-@@ -6021,6 +6066,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -6021,6 +6068,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          expect("router: IPv6 другой", route("2a00:1450:4001:801::"), 0)
          expect("router: битый CIDR не ломает таблицу", router.size, 3)
  
