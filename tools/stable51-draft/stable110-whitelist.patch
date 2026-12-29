@@ -3913,7 +3913,7 @@ index 0000000..17fe88e
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..eb47abf 100644
+index e2d0ab1..5108378 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -4318,8 +4318,8 @@ index e2d0ab1..eb47abf 100644
 +        val probeIp = QuicHandshakeProbe.buildProbeIpPacket()
 +        check(
 +            "quic-hs: probe IP packet (IPv4 ICMP echo 44B, dst 1.1.1.1)",
-+            probeIp.size == 44 && probeIp[9].toByte() == 1 && probeIp[20].toByte() == 8 &&
-+                probeIp[16].toByte() == 1 && probeIp[19].toByte() == 1 &&
++            probeIp.size == 44 && probeIp[9] == 1.toByte() && probeIp[20] == 8.toByte() &&
++                probeIp[16] == 1.toByte() && probeIp[19] == 1.toByte() &&
 +                QuicHandshakeProbe.buildProbeIpPacket().contentEquals(probeIp)
 +        )
 +    }

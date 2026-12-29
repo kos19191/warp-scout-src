@@ -792,8 +792,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val probeIp = QuicHandshakeProbe.buildProbeIpPacket()
         check(
             "quic-hs: probe IP packet (IPv4 ICMP echo 44B, dst 1.1.1.1)",
-            probeIp.size == 44 && probeIp[9].toByte() == 1 && probeIp[20].toByte() == 8 &&
-                probeIp[16].toByte() == 1 && probeIp[19].toByte() == 1 &&
+            probeIp.size == 44 && probeIp[9] == 1.toByte() && probeIp[20] == 8.toByte() &&
+                probeIp[16] == 1.toByte() && probeIp[19] == 1.toByte() &&
                 QuicHandshakeProbe.buildProbeIpPacket().contentEquals(probeIp)
         )
     }
