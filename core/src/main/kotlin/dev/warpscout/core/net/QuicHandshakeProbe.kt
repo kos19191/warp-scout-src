@@ -2054,7 +2054,9 @@ object QuicHandshakeProbe {
                 payload.write(cryptoFrame(certMsg, transcriptCh.size.toLong()))
                 payload.write(cryptoFrame(cvMsg, (transcriptCh.size + certMsg.size).toLong()))
                 payload.write(cryptoFrame(finMsg, (transcriptCh.size + certMsg.size + cvMsg.size).toLong()))
-                val dcidHs = serverScidFromPacket ?: currentDcid
+                // beta42: DCID полёта = Initial SCID сервера (как 1-RTT) — CF маршрутизирует по DCID,
+                // разнобой RetryCID(полёт)/InitialSCID(1-RTT) мог разводить пакеты по разным инстансам
+                val dcidHs = serverInitialScid ?: serverScidFromPacket ?: currentDcid
                 val packet = sealLongPacket(
                     2, dcidHs, scid, ByteArray(0), 0, 4, payload.toByteArray(), 0, clientHsKeys!!
                 )
@@ -2076,7 +2078,7 @@ object QuicHandshakeProbe {
                 if (h3) {
                     try {
                         val ackPkt = sealLongPacket(
-                            2, serverScidFromPacket ?: currentDcid, scid, ByteArray(0), 1, 4,
+                            2, serverInitialScid ?: serverScidFromPacket ?: currentDcid, scid, ByteArray(0), 1, 4,
                             buildAckFrame(receivedHandshakePns), 0, clientHsKeys!!
                         )
                         socket.send(DatagramPacket(ackPkt, ackPkt.size))
