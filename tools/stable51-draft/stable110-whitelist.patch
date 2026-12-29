@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..5729491 100644
+index c3c7e7a..5549968 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..5729491 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 327
-+        versionName = "1.11.0-beta47"
++        versionCode = 328
++        versionName = "1.11.0-beta48"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -1544,10 +1544,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..253558c
+index 0000000..b6c03b3
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2212 @@
+@@ -0,0 +1,2219 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -2824,7 +2824,9 @@ index 0000000..253558c
 +        val signer = Signature.getInstance("SHA256withECDSA")
 +        signer.initSign(key)
 +        signer.update(signingInput)
-+        return ecdsaDerToRaw(signer.sign())
++        // beta48: TLS ждёт DER (ASN.1 ECDSA-Sig-Value, ~70 байт — как серверная подпись
++        // в его CV-сообщении type=15 из логов). Сырые r||s BoringSSL не парсит.
++        return signer.sign()
 +    }
 +
 +    // ------------------------------------------------------------------- прогон
@@ -3617,28 +3619,33 @@ index 0000000..253558c
 +                if (certDer == null && !plainGet) {
 +                    return Outcome(level, "сервер просит серт, но устройство без цепочки — mTLS не проверялся; $certInfo")
 +                }
-+                // beta45 GET-контроль: Cert/CV пустые — CRYPTO-поток CH+Finished (wire-эквивалентно)
-+                val certMsg = if (certDer != null) buildCertificateMessage(certDer) else ByteArray(0)
++                // beta48: серт+CV — только если сервер прислал CertificateRequest; без него только Finished
++                // (plain www-контроль beta46/47 слал девайсный серт без запроса — лишний повод молчать)
++                val certMsg = if (certRequested && certDer != null) buildCertificateMessage(certDer) else ByteArray(0)
 +                val thClean = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
 +                val cvContext = "TLS 1.3, client CertificateVerify".toByteArray(Charsets.US_ASCII)
 +                val signingInput = ByteArray(64) { 0x20 } + cvContext + byteArrayOf(0) + thClean
-+                val cvSig = if (certDer != null) signCertificateVerify(device.cert.key, signingInput) else ByteArray(0)
++                val cvSig = if (certRequested && certDer != null) signCertificateVerify(device.cert.key, signingInput) else ByteArray(0)
 +                val cvBody = ByteArrayOutputStream()
 +                cvBody.write((0x0403 ushr 8) and 0xFF)
 +                cvBody.write(0x0403 and 0xFF)
 +                cvBody.write((cvSig.size ushr 8) and 0xFF)
 +                cvBody.write(cvSig.size and 0xFF)
 +                cvBody.write(cvSig)
-+                val cvMsg = if (certDer != null) tlsMessage(20, cvBody.toByteArray()) else ByteArray(0)
++                // beta48: CertificateVerify — тип 15 (было 20=Finished: сервер читал CV-тело как Finished)
++                val cvMsg = if (certRequested && certDer != null) tlsMessage(15, cvBody.toByteArray()) else ByteArray(0)
 +                val thClient = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs + listOf(certMsg, cvMsg))
 +                val finMsg = buildFinishedMessage(clientHsTrafficSecret!!, thClient)
 +                val payload = ByteArrayOutputStream()
 +                // beta46: ACK только Handshake-эпохи — Initial уже ACKнут в Initial-пакетах (sendInitialAckOnly);
 +                // ACK-frames чужой эпохи в пакете = PROTOCOL_VIOLATION у части стеков (молчаливый дроп соединения)
 +                payload.write(buildAckFrame(receivedHandshakePns))
-+                payload.write(cryptoFrame(certMsg, transcriptCh.size.toLong()))
-+                payload.write(cryptoFrame(cvMsg, (transcriptCh.size + certMsg.size).toLong()))
-+                payload.write(cryptoFrame(finMsg, (transcriptCh.size + certMsg.size + cvMsg.size).toLong()))
++                // beta48: Handshake-эпоха — отдельный CRYPTO-поток с offset 0 (RFC 9001 §4: поток
++                // на каждое пространство пакетов; серверный EE с offset 0 у нас парсится из contiguous()).
++                // Прежний базис transcriptCh.size оставлял дыру 0..N — сервер вечно ждал префикс потока.
++                if (certMsg.isNotEmpty()) payload.write(cryptoFrame(certMsg, 0))
++                if (cvMsg.isNotEmpty()) payload.write(cryptoFrame(cvMsg, certMsg.size.toLong()))
++                payload.write(cryptoFrame(finMsg, (certMsg.size + cvMsg.size).toLong()))
 +                // beta42: DCID полёта = Initial SCID сервера (как 1-RTT) — CF маршрутизирует по DCID,
 +                // разнобой RetryCID(полёт)/InitialSCID(1-RTT) мог разводить пакеты по разным инстансам
 +                val dcidHs = serverInitialScid ?: serverScidFromPacket ?: currentDcid
@@ -3761,7 +3768,7 @@ index 0000000..253558c
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..4c5cb10 100644
+index e2d0ab1..e92bb00 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -3796,7 +3803,7 @@ index e2d0ab1..4c5cb10 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,374 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2926,370 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -4147,18 +4154,14 @@ index e2d0ab1..4c5cb10 100644
 +        val sigOk = runCatching {
 +            val input = "quic-hs test input".toByteArray(Charsets.US_ASCII)
 +            val raw = QuicHandshakeProbe.signCertificateVerify(qhsKp.private, input)
-+            fun derInt(v: ByteArray): ByteArray {
-+                val b = if (v[0].toInt() and 0x80 != 0) byteArrayOf(0) + v else v
-+                return byteArrayOf(2, b.size.toByte()) + b
-+            }
-+            val body = derInt(raw.copyOfRange(0, 32)) + derInt(raw.copyOfRange(32, 64))
-+            val der = byteArrayOf(0x30, body.size.toByte()) + body
 +            val verifier = java.security.Signature.getInstance("SHA256withECDSA")
 +            verifier.initVerify(qhsKp.public)
 +            verifier.update(input)
-+            raw.size == 64 && verifier.verify(der)
++            // beta48: подпись CV — DER (0x30, длина = size-2); raw r||s BoringSSL не принимает
++            raw.isNotEmpty() && raw[0] == 0x30.toByte() &&
++                (raw[1].toInt() and 0xFF) == raw.size - 2 && verifier.verify(raw)
 +        }.getOrDefault(false)
-+        check("quic-hs: подпись CertificateVerify (сырые r||s, верифицируется)", sigOk)
++        check("quic-hs: подпись CertificateVerify (DER, верифицируется)", sigOk)
 +        val fakeCert = ByteArray(40) { (it + 1).toByte() }
 +        val certMsg = QuicHandshakeProbe.buildCertificateMessage(fakeCert)
 +        check(
