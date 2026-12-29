@@ -1274,7 +1274,9 @@ object QuicHandshakeProbe {
         val signer = Signature.getInstance("SHA256withECDSA")
         signer.initSign(key)
         signer.update(signingInput)
-        return ecdsaDerToRaw(signer.sign())
+        // beta48: TLS ждёт DER (ASN.1 ECDSA-Sig-Value, ~70 байт — как серверная подпись
+        // в его CV-сообщении type=15 из логов). Сырые r||s BoringSSL не парсит.
+        return signer.sign()
     }
 
     // ------------------------------------------------------------------- прогон
@@ -2067,28 +2069,33 @@ object QuicHandshakeProbe {
                 if (certDer == null && !plainGet) {
                     return Outcome(level, "сервер просит серт, но устройство без цепочки — mTLS не проверялся; $certInfo")
                 }
-                // beta45 GET-контроль: Cert/CV пустые — CRYPTO-поток CH+Finished (wire-эквивалентно)
-                val certMsg = if (certDer != null) buildCertificateMessage(certDer) else ByteArray(0)
+                // beta48: серт+CV — только если сервер прислал CertificateRequest; без него только Finished
+                // (plain www-контроль beta46/47 слал девайсный серт без запроса — лишний повод молчать)
+                val certMsg = if (certRequested && certDer != null) buildCertificateMessage(certDer) else ByteArray(0)
                 val thClean = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
                 val cvContext = "TLS 1.3, client CertificateVerify".toByteArray(Charsets.US_ASCII)
                 val signingInput = ByteArray(64) { 0x20 } + cvContext + byteArrayOf(0) + thClean
-                val cvSig = if (certDer != null) signCertificateVerify(device.cert.key, signingInput) else ByteArray(0)
+                val cvSig = if (certRequested && certDer != null) signCertificateVerify(device.cert.key, signingInput) else ByteArray(0)
                 val cvBody = ByteArrayOutputStream()
                 cvBody.write((0x0403 ushr 8) and 0xFF)
                 cvBody.write(0x0403 and 0xFF)
                 cvBody.write((cvSig.size ushr 8) and 0xFF)
                 cvBody.write(cvSig.size and 0xFF)
                 cvBody.write(cvSig)
-                val cvMsg = if (certDer != null) tlsMessage(20, cvBody.toByteArray()) else ByteArray(0)
+                // beta48: CertificateVerify — тип 15 (было 20=Finished: сервер читал CV-тело как Finished)
+                val cvMsg = if (certRequested && certDer != null) tlsMessage(15, cvBody.toByteArray()) else ByteArray(0)
                 val thClient = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs + listOf(certMsg, cvMsg))
                 val finMsg = buildFinishedMessage(clientHsTrafficSecret!!, thClient)
                 val payload = ByteArrayOutputStream()
                 // beta46: ACK только Handshake-эпохи — Initial уже ACKнут в Initial-пакетах (sendInitialAckOnly);
                 // ACK-frames чужой эпохи в пакете = PROTOCOL_VIOLATION у части стеков (молчаливый дроп соединения)
                 payload.write(buildAckFrame(receivedHandshakePns))
-                payload.write(cryptoFrame(certMsg, transcriptCh.size.toLong()))
-                payload.write(cryptoFrame(cvMsg, (transcriptCh.size + certMsg.size).toLong()))
-                payload.write(cryptoFrame(finMsg, (transcriptCh.size + certMsg.size + cvMsg.size).toLong()))
+                // beta48: Handshake-эпоха — отдельный CRYPTO-поток с offset 0 (RFC 9001 §4: поток
+                // на каждое пространство пакетов; серверный EE с offset 0 у нас парсится из contiguous()).
+                // Прежний базис transcriptCh.size оставлял дыру 0..N — сервер вечно ждал префикс потока.
+                if (certMsg.isNotEmpty()) payload.write(cryptoFrame(certMsg, 0))
+                if (cvMsg.isNotEmpty()) payload.write(cryptoFrame(cvMsg, certMsg.size.toLong()))
+                payload.write(cryptoFrame(finMsg, (certMsg.size + cvMsg.size).toLong()))
                 // beta42: DCID полёта = Initial SCID сервера (как 1-RTT) — CF маршрутизирует по DCID,
                 // разнобой RetryCID(полёт)/InitialSCID(1-RTT) мог разводить пакеты по разным инстансам
                 val dcidHs = serverInitialScid ?: serverScidFromPacket ?: currentDcid

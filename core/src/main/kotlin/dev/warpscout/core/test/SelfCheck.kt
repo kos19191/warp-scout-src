@@ -773,18 +773,14 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         val sigOk = runCatching {
             val input = "quic-hs test input".toByteArray(Charsets.US_ASCII)
             val raw = QuicHandshakeProbe.signCertificateVerify(qhsKp.private, input)
-            fun derInt(v: ByteArray): ByteArray {
-                val b = if (v[0].toInt() and 0x80 != 0) byteArrayOf(0) + v else v
-                return byteArrayOf(2, b.size.toByte()) + b
-            }
-            val body = derInt(raw.copyOfRange(0, 32)) + derInt(raw.copyOfRange(32, 64))
-            val der = byteArrayOf(0x30, body.size.toByte()) + body
             val verifier = java.security.Signature.getInstance("SHA256withECDSA")
             verifier.initVerify(qhsKp.public)
             verifier.update(input)
-            raw.size == 64 && verifier.verify(der)
+            // beta48: подпись CV — DER (0x30, длина = size-2); raw r||s BoringSSL не принимает
+            raw.isNotEmpty() && raw[0] == 0x30.toByte() &&
+                (raw[1].toInt() and 0xFF) == raw.size - 2 && verifier.verify(raw)
         }.getOrDefault(false)
-        check("quic-hs: подпись CertificateVerify (сырые r||s, верифицируется)", sigOk)
+        check("quic-hs: подпись CertificateVerify (DER, верифицируется)", sigOk)
         val fakeCert = ByteArray(40) { (it + 1).toByte() }
         val certMsg = QuicHandshakeProbe.buildCertificateMessage(fakeCert)
         check(
