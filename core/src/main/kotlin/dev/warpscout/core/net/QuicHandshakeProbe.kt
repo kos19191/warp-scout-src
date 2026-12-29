@@ -1325,6 +1325,7 @@ object QuicHandshakeProbe {
         var largestHandshakePn = -1L
         var largestApPn = -1L
         var serverScidFromPacket: ByteArray? = null
+        var serverInitialScid: ByteArray? = null
         val receivedInitialPns = mutableSetOf<Long>()
         val receivedHandshakePns = mutableSetOf<Long>()
         val initialCrypto = CryptoReassembler()
@@ -1538,14 +1539,14 @@ object QuicHandshakeProbe {
         fun sendH3Init() {
             if (h3InitSent || !ensureApKeys()) return
             val keys = clientApKeysCache ?: return
-            val dcid = serverScidFromPacket ?: currentDcid
+            val dcid = serverInitialScid ?: serverScidFromPacket ?: currentDcid
             fun sendApp(payload: ByteArray, debugLabel: String = ""): ByteArray {
                 val pkt = sealShortPacket(payload, dcid, keys, nextApPn++)
                 socket.send(DatagramPacket(pkt, pkt.size))
                 if (debugLabel.isNotEmpty()) log("→ [$tag] $debugLabel hex=${Crypto.hex(pkt)}")
                 return pkt
             }
-            log("→ [$tag] H3 debug: dcid(${dcid.size}B)=${Crypto.hex(dcid)}")
+            log("→ [$tag] H3 debug: dcid(${dcid.size}B)=${Crypto.hex(dcid)} initialScid=${serverInitialScid?.let { Crypto.hex(it) }} retryScid=${serverScidFromPacket?.let { Crypto.hex(it) }}")
             // beta39: сначала PING-only пакет — изолирует DCID/HP/PN/ключи от содержимого H3
             sendApp(byteArrayOf(0x01), "debug PING-пакет pn=${nextApPn}")
             val ack = if (receivedApPns.isNotEmpty()) buildAckFrame(receivedApPns) else ByteArray(0)
@@ -1874,6 +1875,11 @@ object QuicHandshakeProbe {
                 }
                 if (hdr.scid.isNotEmpty() && serverScidFromPacket == null) {
                     serverScidFromPacket = hdr.scid
+                }
+                // beta40: SCID из серверного Initial — настоящий DCID для Handshake/1-RTT после Retry
+                // (Retry SCID 01e5... сервер принимает только на handshake-этапе, 1-RTT с ним дропает молча)
+                if (hdr.typeBits == 0 && hdr.scid.isNotEmpty() && serverInitialScid == null) {
+                    serverInitialScid = hdr.scid
                 }
                 when (hdr.typeBits) {
                     0 -> processInitialPacket(packet)
