@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..10b4a9c 100644
+index c3c7e7a..b4c52d3 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..10b4a9c 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 325
-+        versionName = "1.11.0-beta45"
++        versionCode = 326
++        versionName = "1.11.0-beta46"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -391,10 +391,10 @@ index 36ab599..c4023dd 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..483fd7c
+index 0000000..9a59adc
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,905 @@
+@@ -0,0 +1,923 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -635,6 +635,24 @@ index 0000000..483fd7c
 +                }
 +                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
 +                log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
++                sleepUnlessCancelled(1000)
++            }
++            // beta46: настоящий контроль без MASQUE — www.cloudflare.com по DNS (не 162.159.198.2!),
++            // plainGet там не должен просить клиентский серт: чистый QUIC+H3 GET
++            log("→ beta46: DNS-контроль GET (www.cloudflare.com, не MASQUE-edge)")
++            if (!isCancelled()) {
++                val wwwIp = try {
++                    java.net.InetAddress.getAllByName("www.cloudflare.com").firstOrNull { it.hostAddress != hsIp }?.hostAddress ?: hsIp
++                } catch (e: Exception) { hsIp }
++                log("→ beta46: www.cloudflare.com → $wwwIp (MASQUE-edge=$hsIp)")
++                val outcome = runCatching {
++                    QuicHandshakeProbe.run(wwwIp, DEFAULT_PORT, "www.cloudflare.com", device, { line -> log(line) }, isCancelled, variant = 0, h3 = true, plainGet = true)
++                }.getOrElse { e ->
++                    log("→ QUIC-HS beta46 DNS-контроль: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
++                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
++                }
++                hsOutcomes += "$wwwIp SNI=www.cloudflare.com DNS-контроль → ${outcome.level}"
++                log("→ QUIC-HS итог [$wwwIp SNI=www.cloudflare.com DNS-контроль]: ${outcome.level} — ${outcome.detail}")
 +                sleepUnlessCancelled(1000)
 +            }
 +            // beta45: контроль DPI/ТСПУ — коалесцирование Long+Short уже в коде QH;
@@ -1526,10 +1544,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..71da280
+index 0000000..7660a6c
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2174 @@
+@@ -0,0 +1,2175 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -3615,7 +3633,8 @@ index 0000000..71da280
 +                val thClient = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs + listOf(certMsg, cvMsg))
 +                val finMsg = buildFinishedMessage(clientHsTrafficSecret!!, thClient)
 +                val payload = ByteArrayOutputStream()
-+                payload.write(buildAckFrame(receivedInitialPns))
++                // beta46: ACK только Handshake-эпохи — Initial уже ACKнут в Initial-пакетах (sendInitialAckOnly);
++                // ACK-frames чужой эпохи в пакете = PROTOCOL_VIOLATION у части стеков (молчаливый дроп соединения)
 +                payload.write(buildAckFrame(receivedHandshakePns))
 +                payload.write(cryptoFrame(certMsg, transcriptCh.size.toLong()))
 +                payload.write(cryptoFrame(cvMsg, (transcriptCh.size + certMsg.size).toLong()))
