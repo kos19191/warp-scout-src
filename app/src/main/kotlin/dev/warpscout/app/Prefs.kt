@@ -1683,6 +1683,27 @@ class Prefs(private val context: Context) {
         }.sorted().joinToString(", ")
     }
 
+    /**
+     * Приложения, из-за которых «браузер — только к нужным сайтам» перекрыт полным захватом туннеля.
+     * null — конфликта нет (браузер либо не активен, либо второй/Opera-выход не забирает весь трафик).
+     * Нужно для честного предупреждения на экране «Туннелирование»: иначе пользователь видит
+     * «браузер — только к нужным сайтам», а реально браузер идёт целиком через WARP (см. secondWholeActive).
+     */
+    fun browserWholeConflictTitles(): String? {
+        if (!runCatching { browserSitesActive() }.getOrDefault(false)) return null
+        if (!runCatching { secondWholeActive() }.getOrDefault(false) &&
+            !runCatching { operaWholeActive() }.getOrDefault(false)
+        ) return null
+        val pm = context.packageManager
+        val names = (secondExitApps() + operaExitApps()).mapNotNull { pkg ->
+            runCatching {
+                @Suppress("DEPRECATION")
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            }.getOrNull() ?: pkg
+        }.sorted().distinct()
+        return if (names.isEmpty()) null else names.joinToString(", ")
+    }
+
     /** Маршруты по спискам собраны под нынешние отметки. */
     fun listsReady(): Boolean = allowedIpsText.isNotBlank() && listsBuiltSig == listsSignature()
 

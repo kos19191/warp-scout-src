@@ -873,6 +873,7 @@
     <string name="tunnel_sum_routes_all">все сайты</string>
     <string name="tunnel_sum_routes_whole">весь трафик выбранных приложений (из-за «Второй выход»)</string>
     <string name="tunnel_second_whole">Через второй выход: %1$s.</string>
+    <string name="tunnel_browser_second_conflict">⚠ «Браузер — только к нужным сайтам» сейчас не действует: %1$s выбраны на «Второй выход» или Opera VPN. Ради них туннель забирает весь трафик выбранных приложений, поэтому браузер тоже идёт целиком. Чтобы браузер пускал остальные сайты мимо туннеля, снимите эти приложения с «Второго выхода».</string>
     <string name="tunnel_sum_routes_lists">сайты из списков (маршрутов: %1$d)</string>
     <string name="tunnel_sum_routes_sites">мои сайты (маршрутов: %1$d)</string>
     <string name="tunnel_warn_apps_empty">⚠ «Только выбранные», но ни одно приложение не отмечено — пока через туннель идут все приложения.</string>

@@ -2229,6 +2229,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                 if (whole) {
                     append("\n").append(getString(R.string.tunnel_second_whole, prefs.secondWholeTitles()))
                 }
+                // «Браузер — только к нужным сайтам» перекрыт полным захватом ради второго/Opera-выхода:
+                // routes становятся «весь трафик» (см. secondWholeActive/operaWholeActive), и браузер идёт
+                // целиком, хотя на экране написано «только к нужным сайтам». Предупреждаем честно.
+                val conflictTitles = runCatching { prefs.browserWholeConflictTitles() }.getOrDefault(null)
+                if (conflictTitles != null) {
+                    append("\n").append(getString(R.string.tunnel_browser_second_conflict, conflictTitles))
+                }
                 if (prefs.appsMode == Prefs.APPS_ONLY && selected == 0) {
                     append("\n").append(getString(R.string.tunnel_warn_apps_empty))
                 }

@@ -836,6 +836,7 @@
     <string name="tunnel_sum_routes_all">all sites</string>
     <string name="tunnel_sum_routes_whole">all traffic of selected apps (because of \"Second exit\")</string>
     <string name="tunnel_second_whole">Through the second exit: %1$s.</string>
+    <string name="tunnel_browser_second_conflict">⚠ «Browser — only to needed sites» is not applied right now: %1$s are set to «Second exit» or Opera VPN. To capture them the tunnel takes all selected-app traffic, so the browser also goes entirely. To let the browser skip the rest of sites, remove those apps from «Second exit».</string>
     <string name="tunnel_sum_routes_lists">sites from lists (routes: %1$d)</string>
     <string name="tunnel_sum_routes_sites">my sites (routes: %1$d)</string>
     <string name="tunnel_warn_apps_empty">⚠ \"Only selected\", but no app is ticked — for now all apps go through the tunnel.</string>
