@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..14a248c 100644
+index c3c7e7a..0c1ab21 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..14a248c 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 313
-+        versionName = "1.11.0-beta33"
++        versionCode = 314
++        versionName = "1.11.0-beta34"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -391,10 +391,10 @@ index 36ab599..c4023dd 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..a67740b
+index 0000000..ac2430b
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,761 @@
+@@ -0,0 +1,792 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -600,6 +600,37 @@ index 0000000..a67740b
 +                        cidLen = if (label == "REF20") 20 else 8)
 +                }.getOrElse { e ->
 +                    log("→ QUIC-HS beta33 $label $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
++                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
++                }
++                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
++                log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
++                sleepUnlessCancelled(1000)
++            }
++            // beta34: beta33-поле: SNI consumer-masque в этой сети дропается ДО Retry (NO_RESPONSE
++            // на первом Initial — DPI по расшифрованному Initial режет именно WARP-SNI), www/ivi/zt
++            // доходят до Retry, но валидный CH сервер не продолжает; RFCKEYS мёртв окончательно
++            // (V1/V2 алертят только в hack-ветке: сервер выводит ключи от DCID пакета). Ищем SNI,
++            // проходящий оба слоя: пул CF-имён Aether, wildcard *.cloudflareclient.com (приём
++            // sing-box/hiddify), consumer-masque-proxy и www+GOCH (вариант 9: фингерпринт crypto/tls).
++            log("→ beta34: пул Aether + wildcard cloudflareclient + proxy-SNI + www GOCH")
++            val beta34Attempts = mutableListOf<Triple<String, String, Int>>()
++            for (poolSni in listOf("cdnjs.cloudflare.com", "dash.cloudflare.com", "developers.cloudflare.com",
++                "blog.cloudflare.com", "speed.cloudflare.com", "static.cloudflareinsights.com", "imagedelivery.net")) {
++                beta34Attempts += Triple(hsIp, poolSni, 0)
++            }
++            val rnd34 = java.security.SecureRandom()
++            fun hex4() = "%04x".format(rnd34.nextInt(0x10000))
++            beta34Attempts += Triple(hsIp, "cdn-" + hex4() + ".cloudflareclient.com", 0)
++            beta34Attempts += Triple(hsIp, "edge-" + hex4() + ".cloudflareclient.com", 0)
++            beta34Attempts += Triple(hsIp, "consumer-masque-proxy.cloudflareclient.com", 0)
++            beta34Attempts += Triple(hsIp, "www.cloudflare.com", 9)
++            for ((ip, sni, variant) in beta34Attempts) {
++                if (isCancelled()) break
++                val label = if (variant == 9) "GOCH" else "BASE"
++                val outcome = runCatching {
++                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled, variant = variant)
++                }.getOrElse { e ->
++                    log("→ QUIC-HS beta34 $label $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
 +                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
 +                }
 +                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
@@ -1382,10 +1413,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..362ba15
+index 0000000..03c2f39
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,1507 @@
+@@ -0,0 +1,1517 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -1961,6 +1992,7 @@ index 0000000..362ba15
 +        6 -> "NO_SNI"
 +        7 -> "CIPHER_1301"
 +        8 -> "TP_MINIMAL"
++        9 -> "GOCH"
 +        else -> "V$variant"
 +    }
 +
@@ -1971,7 +2003,9 @@ index 0000000..362ba15
 +     * несжатая точка P-256 клиентского ключа.
 +     * [variant] (beta29-бисекция decode_error 0x132): 1 — без TP-ext, 2 — без ALPN, 3 — без
 +     * psk_key_exchange_modes, 4 — supported_groups [x25519, secp256r1, secp384r1] при доле P-256,
-+     * 5 — без signature_algorithms, 6 — без SNI, 7 — только шифр 0x1301, 8 — TP только id 0/15.
++     * 5 — без signature_algorithms, 6 — без SNI, 7 — только шифр 0x1301, 8 — TP только id 0/15,
++     * 9 — GOCH: профиль crypto/tls (группы x25519/p256/p384/p521, полный список сигнатур,
++     * версии [1.3, 1.2], compress_certificate) при той же доле P-256 (beta34: фингерпринт-гейт?).
 +     * Базовый (0) строго валиден по полям (beta28), но BoringSSL всё равно режет 0x132.
 +     */
 +    internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray, variant: Int = 0): ByteArray {
@@ -2005,8 +2039,11 @@ index 0000000..362ba15
 +            val groups = ByteArrayOutputStream()
 +            // V4: группы x25519+secp256r1+secp384r1 при доле только P-256 — сервер либо примет
 +            // долю, либо уйдёт в HelloRetryRequest (и то и другое = CH принят, прогресс виден).
-+            val groupList = if (variant == 4) intArrayOf(0x001d, GROUP_SECP256R1, 0x0018)
-+                else intArrayOf(GROUP_SECP256R1)
++            val groupList = when (variant) {
++                4 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018)
++                9 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018, 0x0019) // GOCH: как crypto/tls
++                else -> intArrayOf(GROUP_SECP256R1)
++            }
 +            groupList.forEach { writeU16(groups, it) }
 +            val gb = groups.toByteArray()
 +            val data = ByteArrayOutputStream()
@@ -2016,7 +2053,9 @@ index 0000000..362ba15
 +        }
 +        // signature_algorithms
 +        if (variant != 5) run {
-+            val algs = intArrayOf(0x0403, 0x0807, 0x0804, 0x0401, 0x0503, 0x0501)
++            val algs = if (variant == 9)
++                intArrayOf(0x0403, 0x0804, 0x0503, 0x0805, 0x0806, 0x0603, 0x0401, 0x0501, 0x0601, 0x0203, 0x0201, 0x0807)
++                else intArrayOf(0x0403, 0x0807, 0x0804, 0x0401, 0x0503, 0x0501)
 +            val list = ByteArrayOutputStream()
 +            algs.forEach { writeU16(list, it) }
 +            val lb = list.toByteArray()
@@ -2025,8 +2064,10 @@ index 0000000..362ba15
 +            data.write(lb)
 +            exts.write(extension(13, data.toByteArray()))
 +        }
-+        // supported_versions: только TLS 1.3
-+        exts.write(extension(43, byteArrayOf(2, 0x03, 0x04)))
++        // GOCH: compress_certificate brotli, как crypto/tls
++        if (variant == 9) exts.write(extension(27, byteArrayOf(0, 2, 0, 2)))
++        // supported_versions: только TLS 1.3 (GOCH — как crypto/tls: [1.3, 1.2])
++        exts.write(extension(43, if (variant == 9) byteArrayOf(4, 0x03, 0x04, 0x03, 0x03) else byteArrayOf(2, 0x03, 0x04)))
 +        // psk_key_exchange_modes: 1 (psk_dhe_ke)
 +        // psk_key_exchange_modes — НЕ голый байт, а length-prefixed список (RFC 8446 §4.2.9):
 +        // длина=1, режим=1 (psk_dhe_ke). До beta30 слали только [1]: BoringSSL читал длину 1,
