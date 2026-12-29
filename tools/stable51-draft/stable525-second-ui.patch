@@ -1,0 +1,86 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 9cfcbd6..f08b783 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,7 +16,7 @@ android {
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 285
++        versionCode = 286
+         versionName = "1.10.52.5"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+index f7f18c5..607d4e6 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -5938,12 +5938,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 binding.editSecondConf.setText(prefs.secondProtonConf)
+                 refreshSecondProfileChoices(); refreshPrimaryExitControls(); updateSecondState()
+                 markSettingsDirty(getString(R.string.dirty_second_exit))
++            } else {
++                // Уже выбрано: кнопка MaterialButton успела переключить checked сама (убрать) —
++                // без refresh'а картинка расходится с настройками до следующей перерисовки.
++                refreshPrimaryExitControls()
+             }
+             return
+         }
+         if (enable) {
+             val proton = prefs.secondProtonConf
+             if (!ProtonFree.isProton(proton) || runCatching { WgConf.toWarpConfig("Proton", proton) == null }.getOrDefault(true)) {
++                refreshPrimaryExitControls()
+                 toast(getString(R.string.primary_proton_need_config))
+                 return
+             }
+@@ -5969,10 +5974,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     private fun setPrimaryOwn() {
+         val own = prefs.secondOwnConf
+         if (runCatching { WgConf.toWarpConfig("свой", own) }.getOrNull() == null) {
++            refreshPrimaryExitControls()
+             toast(getString(R.string.primary_own_need_config))
+             return
+         }
+-        if (prefs.primaryProton && prefs.primaryOwn) return
++        if (prefs.primaryProton && prefs.primaryOwn) {
++            refreshPrimaryExitControls()
++            return
++        }
+         prefs.secondProfile = 0
+         prefs.secondConf = own
+         binding.editSecondConf.setText(own)
+@@ -6006,18 +6015,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     /** Переключить активный маршрутный профиль; обе конфигурации остаются сохранены. */
+     private fun selectSecondProfile(profile: Int) {
+         val conf = if (profile == 1) prefs.secondProtonConf else prefs.secondOwnConf
+-        if (conf.isBlank()) return
++        if (conf.isBlank()) {
++            refreshSecondProfileChoices()
++            return
++        }
++        var changed = false
+         if (!prefs.secondExitOn) {
+             prefs.secondExitOn = true
+             binding.switchSecondExit.isChecked = true
++            changed = true
+         }
+-        if (prefs.secondProfile == profile && prefs.secondConf == conf) return
+-        prefs.secondProfile = profile
+-        binding.editSecondConf.setText(conf)
+-        prefs.secondConf = conf
++        if (prefs.secondProfile != profile || prefs.secondConf != conf) {
++            prefs.secondProfile = profile
++            binding.editSecondConf.setText(conf)
++            prefs.secondConf = conf
++            changed = true
++        }
++        // MaterialButton сам переключает checked по клику, а кнопки ряда не в ToggleGroup:
++        // без refresh'а на этом пути остаются «активны» обе кнопки (WARP соседа не гаснет),
++        // а при повторном нажатии — ни одной при включённом свитче. Refresh по prefs — истина.
+         refreshSecondProfileChoices()
+         updateSecondState()
+-        markSettingsDirty(getString(R.string.dirty_second_exit))
++        if (changed) markSettingsDirty(getString(R.string.dirty_second_exit))
+     }
+ 
+     private fun updateSecondState() {
