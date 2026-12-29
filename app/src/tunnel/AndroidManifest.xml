@@ -30,6 +30,21 @@
             </intent-filter>
         </service>
 
+        <!-- beta56: живой MASQUE-туннель в ОСНОВНОМ процессе (beta). Объявлен только здесь,
+             поэтому в scout-сборке его нет; кнопка в интерфейсе там честно сообщит об этом. -->
+        <service
+            android:name=".tunnel.MasqueVpnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="vpn" />
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
         <!-- Плитка в быстрых настройках: нажатие — подключить последний конфиг, удержание —
              открыть приложение (через QS_TILE_PREFERENCES ниже). Только во flavor'е tunnel:
              в scout своего туннеля нет, и плитка была бы обманом. -->

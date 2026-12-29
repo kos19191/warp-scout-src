@@ -1,0 +1,211 @@
+package dev.warpscout.app.tunnel
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import androidx.core.app.NotificationCompat
+import dev.warpscout.app.R
+import dev.warpscout.core.net.MasqueProbe
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * beta56: живой MASQUE-туннель (CONNECT-IP по QUIC к Cloudflare, RFC 9484-стиль)
+ * рядом с AWG (WarpVpnService). Beta-версия живёт в основном процессе: лог идёт
+ * напрямую в журнал приложения через [logSink], устройство берётся из того же
+ * файла, что и у MASQUE-пробника (masque-device3.txt).
+ *
+ * Порядок: сокет QUIC защищается protect() мгновенно после создания (ещё до
+ * handshake), TUN поднимается только после CONNECT_200 (onTunnelReady) — иначе
+ * пакеты handshake закольцевались бы в собственный туннель.
+ */
+class MasqueVpnService : VpnService() {
+
+    private val cancelled = AtomicBoolean(false)
+    private val tunToSession = ConcurrentLinkedQueue<ByteArray>()
+    @Volatile private var tunFd: ParcelFileDescriptor? = null
+    @Volatile private var tunOutStream: FileOutputStream? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // foreground — первым действием: после startForegroundService() на это ~5 секунд.
+        runCatching { startForegroundCompat("MASQUE: подключение…") }
+        if (intent?.action == ACTION_STOP) {
+            shutdown()
+            runCatching { stopSelf() }
+            return START_NOT_STICKY
+        }
+        if (running) return START_NOT_STICKY
+        running = true
+        val deviceFile = File(filesDir, "masque-device3.txt")
+        Thread({
+            try {
+                val level = MasqueProbe.runLiveTunnel(
+                    savedDeviceFile = deviceFile,
+                    log = { line -> logLine(line) },
+                    isCancelled = { cancelled.get() },
+                    onSocketReady = { sock ->
+                        val ok = runCatching { protect(sock) }.getOrDefault(false)
+                        if (!ok) logLine("MASQUE-TUN: protect() сокета не удался — трафик к Cloudflare может закольцеваться в TUN")
+                    },
+                    onTunnelReady = { establishTun() },
+                    tunIn = { tunToSession.poll() },
+                    tunOut = { pkt -> writeTun(pkt) }
+                )
+                logLine("MASQUE-TUN: сессия завершена ($level)")
+            } catch (e: Exception) {
+                logLine("MASQUE-TUN: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
+            } finally {
+                closeTun()
+                running = false
+                runCatching { stopSelf() }
+            }
+        }, "ws-masque-tun").apply { isDaemon = true; start() }
+        return START_NOT_STICKY
+    }
+
+    /** TUN поднимается после CONNECT_200: 172.16.0.2/32, MTU 1280, 0.0.0.0/0, DNS 1.1.1.1. */
+    private fun establishTun() {
+        val pfd = runCatching {
+            Builder()
+                .setSession("WilyScout MASQUE")
+                .setMtu(1280)
+                .addAddress("172.16.0.2", 32)
+                .addRoute("0.0.0.0", 0)
+                .addDnsServer("1.1.1.1")
+                .establish()
+        }.getOrNull()
+        if (pfd == null) {
+            logLine("MASQUE-TUN: TUN не поднялся (establish() == null: нет разрешения VPN или другой туннель активен) — останавливаю сессию")
+            cancelled.set(true)
+            return
+        }
+        tunFd = pfd
+        tunOutStream = FileOutputStream(pfd.fileDescriptor)
+        startForegroundCompat("MASQUE: туннель работает")
+        logLine("MASQUE-TUN: TUN поднят (172.16.0.2/32, MTU 1280, маршрут 0.0.0.0/0, DNS 1.1.1.1)")
+        Thread({
+            val buf = ByteArray(16384)
+            val input = FileInputStream(pfd.fileDescriptor)
+            try {
+                while (!cancelled.get()) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    if ((buf[0].toInt() ushr 4) != 4) continue // beta56: только IPv4
+                    tunToSession.offer(buf.copyOf(n))
+                }
+            } catch (e: Exception) {
+                if (!cancelled.get()) logLine("MASQUE-TUN: чтение TUN оборвалось: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }, "ws-masque-tun-rd").apply { isDaemon = true; start() }
+    }
+
+    private fun writeTun(pkt: ByteArray) {
+        val fos = tunOutStream ?: return
+        synchronized(fos) { fos.write(pkt) }
+    }
+
+    private fun closeTun() {
+        runCatching { tunOutStream?.close() }
+        runCatching { tunFd?.close() }
+        tunOutStream = null
+        tunFd = null
+    }
+
+    private fun shutdown() {
+        cancelled.set(true)
+        closeTun()
+    }
+
+    override fun onRevoke() {
+        logLine("MASQUE-TUN: система отозвала VPN (поднят другой туннель?) — останавливаюсь")
+        shutdown()
+    }
+
+    override fun onDestroy() {
+        shutdown()
+        super.onDestroy()
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(CHANNEL) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL, "MASQUE tunnel", NotificationManager.IMPORTANCE_MIN)
+                )
+            }
+        }
+    }
+
+    private fun startForegroundCompat(text: String) {
+        createChannel()
+        val open = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, dev.warpscout.app.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopPi = PendingIntent.getService(
+            this, 1,
+            Intent(this, MasqueVpnService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(this, CHANNEL)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_stat_blank)
+            .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setContentIntent(open)
+            .addAction(0, getString(R.string.notif_stop), stopPi)
+            .build()
+        // Тип — specialUse (см. манифест); на 34+ передаём явно.
+        if (Build.VERSION.SDK_INT >= 34) {
+            runCatching { startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
+                .recoverCatching { startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }
+                .recoverCatching { startForeground(NOTIF_ID, n) }
+        } else {
+            runCatching { startForeground(NOTIF_ID, n) }
+        }
+    }
+
+    private fun logLine(line: String) {
+        val sink = logSink
+        if (sink != null) sink(line) else android.util.Log.i("MasqueTun", line)
+    }
+
+    companion object {
+        private const val ACTION_STOP = "dev.warpscout.app.tunnel.MASQUE_STOP"
+        private const val CHANNEL = "masque_vpn"
+        private const val NOTIF_ID = 4242
+
+        @Volatile var running = false
+        @Volatile var logSink: ((String) -> Unit)? = null
+
+        fun start(context: Context) {
+            val i = Intent(context, MasqueVpnService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
+        }
+
+        fun stop(context: Context) {
+            runCatching {
+                context.startService(
+                    Intent(context, MasqueVpnService::class.java).setAction(ACTION_STOP)
+                )
+            }
+            runCatching { context.stopService(Intent(context, MasqueVpnService::class.java)) }
+        }
+    }
+}

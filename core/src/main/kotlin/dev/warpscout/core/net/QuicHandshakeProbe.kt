@@ -1511,7 +1511,12 @@ object QuicHandshakeProbe {
         cidLen: Int = 20, // beta44: 20 байт как в usque (без этого бэкенд «occasionally throws PROTOCOL_VIOLATION»)
         ech: Boolean = false,
         h3: Boolean = false,
-        plainGet: Boolean = false
+        plainGet: Boolean = false,
+        liveTunnel: Boolean = false,
+        onSocketReady: ((DatagramSocket) -> Unit)? = null,
+        onTunnelReady: () -> Unit = {},
+        tunIn: () -> ByteArray? = { null },
+        tunOut: (ByteArray) -> Unit = {}
     ): Outcome {
         val tag0 = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
         val tag = tag0 + (if (rfcInitialKeys) " RFCKEYS" else "") + (if (resetPnAfterRetry) " REF20" else "") + (if (ech) " ECH" else "") + (if (plainGet) " GET" else "")
@@ -1547,6 +1552,8 @@ object QuicHandshakeProbe {
         var appTrafficOk = false
 
         val socket = DatagramSocket()
+        // beta56: Android защищает сокет от собственного TUN (VpnService.protect) до любых отправок
+        runCatching { onSocketReady?.invoke(socket) }
         try {
             socket.connect(InetSocketAddress(InetAddress.getByName(ip), port))
         } catch (e: Exception) {
@@ -1774,7 +1781,7 @@ object QuicHandshakeProbe {
             if (ipOff > 0 && ipOff < payload.size && receivedIpPackets.size < 256) {
                 val ipPkt = payload.copyOfRange(ipOff, payload.size)
                 receivedIpPackets += ipPkt
-                if (ipPkt.size >= 20) {
+                if (!liveTunnel && ipPkt.size >= 20) {
                     fun dotted54(off: Int): String = (0..3).joinToString(".") { (ipPkt[off + it].toInt() and 0xFF).toString() }
                     fun u16at(off: Int): Int = ((ipPkt[off].toInt() and 0xFF) shl 8) or (ipPkt[off + 1].toInt() and 0xFF)
                     val proto54 = ipPkt[9].toInt() and 0xFF
@@ -2439,9 +2446,76 @@ object QuicHandshakeProbe {
                             log("→ [$tag] PING #$rep50 не ушёл: ${e.javaClass.simpleName}: ${e.message}")
                         }
                     }
+                    // beta56: живой туннель (MasqueVpnService): насос TUN <-> DATAGRAM до отмены.
+                    if (liveTunnel && connectStatus == "200") {
+                        val keysL = clientApKeysCache
+                        if (keysL != null) {
+                            val dcidL = serverInitialScid ?: serverScidFromPacket ?: currentDcid
+                            var ackSentUpToL = -1L
+                            fun ackDirtyL(): ByteArray {
+                                val mx = receivedApPns.maxOrNull() ?: return ByteArray(0)
+                                if (mx <= ackSentUpToL) return ByteArray(0)
+                                ackSentUpToL = mx
+                                return buildAckFrame(receivedApPns)
+                            }
+                            fun sendSealedL(payload: ByteArray) {
+                                if (payload.isEmpty()) return
+                                val pkt = sealShortPacket(payload, dcidL, keysL, nextApPn++)
+                                socket.send(DatagramPacket(pkt, pkt.size))
+                            }
+                            fun sendIpLiveL(ipPkt: ByteArray) {
+                                val dgBody = MasqueProbe.quicVarint(0) + MasqueProbe.quicVarint(0) + ipPkt
+                                val dgFrame = MasqueProbe.quicVarint(0x31) + MasqueProbe.quicVarint(dgBody.size.toLong()) + dgBody
+                                sendSealedL(ackDirtyL() + dgFrame)
+                            }
+                            log("← [$tag] MASQUE-TUN: туннель принят (200), живой насос запущен")
+                            onTunnelReady()
+                            var txL = 0
+                            var rxL = 0
+                            var dropL = 0
+                            var lastSendMsL = System.currentTimeMillis()
+                            while (!isCancelled()) {
+                                while (true) {
+                                    val ipPkt = tunIn() ?: break
+                                    if (ipPkt.isEmpty()) continue
+                                    if (ipPkt.size > 1400) { dropL++; continue }
+                                    try {
+                                        sendIpLiveL(ipPkt)
+                                        txL++
+                                        lastSendMsL = System.currentTimeMillis()
+                                    } catch (e: Exception) {
+                                        log("→ [$tag] MASQUE-TUN: отправка не ушла: ${e.javaClass.simpleName}: ${e.message}")
+                                    }
+                                }
+                                collectUntil(System.currentTimeMillis() + 150) { false }
+                                while (receivedIpPackets.isNotEmpty()) {
+                                    val pL = receivedIpPackets.removeAt(0)
+                                    try {
+                                        tunOut(pL)
+                                        rxL++
+                                    } catch (e: Exception) {
+                                        log("→ [$tag] MASQUE-TUN: запись в TUN не удалась: ${e.javaClass.simpleName}: ${e.message}")
+                                    }
+                                }
+                                val nowL = System.currentTimeMillis()
+                                val needPingL = nowL - lastSendMsL > 10_000
+                                val ctrlL = ackDirtyL() + if (needPingL) byteArrayOf(0x01) else ByteArray(0)
+                                if (ctrlL.isNotEmpty()) {
+                                    try {
+                                        sendSealedL(ctrlL)
+                                        if (needPingL) lastSendMsL = nowL
+                                    } catch (e: Exception) {
+                                        log("→ [$tag] MASQUE-TUN: служебный пакет не ушёл: ${e.javaClass.simpleName}: ${e.message}")
+                                    }
+                                }
+                            }
+                            log("← [$tag] MASQUE-TUN: насос остановлен (tx=$txL rx=$rxL dropOversize=$dropL)")
+                            dataplaneInfo = "live tx=$txL rx=$rxL drop=$dropL"
+                        }
+                    }
                     // beta55: дата-плейн после CONNECT_200 — ICMP / UDP-DNS / TCP-SYN /
                     // большой ICMP / бёрст. Ответы ищутся в receivedIpPackets.
-                    if (connectStatus == "200" && !plainGet) {
+                    if (connectStatus == "200" && !plainGet && !liveTunnel) {
                         try {
                             val keys54 = clientApKeysCache
                             if (keys54 != null) {

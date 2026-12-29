@@ -63,6 +63,48 @@ object MasqueProbe {
      * всё писать в [log] (строка за строкой, в потоке вызывающего — вызывающий сам уводит
      * нас в фон и в UI-журнал).
      */
+    /**
+     * beta56: живой MASQUE-туннель для MasqueVpnService. Грузит/регистрирует устройство
+     * (как [run]) и ведёт QUIC-сессию в живом насосе TUN<->DATAGRAM до отмены.
+     * Возвращает финальный уровень сессии (CONNECT_200 и т.д.).
+     */
+    fun runLiveTunnel(
+        savedDeviceFile: java.io.File?,
+        log: (String) -> Unit,
+        isCancelled: () -> Boolean,
+        onSocketReady: (java.net.DatagramSocket) -> Unit,
+        onTunnelReady: () -> Unit,
+        tunIn: () -> ByteArray?,
+        tunOut: (ByteArray) -> Unit
+    ): String {
+        log("=== MASQUE-TUN: живой туннель (beta56) ===")
+        var device: EnrolledDevice? = savedDeviceFile?.let { f ->
+            runCatching { if (f.exists()) deserializeDevice(f.readText()) else null }.getOrNull()
+        }
+        if (device == null) {
+            log("→ Сохранённое устройство не найдено — регистрирую одноразовое (нужен прямой путь к api.cloudflareclient.com)")
+            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = false) }
+            device = enrolled.getOrNull()
+            if (device != null && savedDeviceFile != null) {
+                runCatching { savedDeviceFile.writeText(serializeDevice(device!!)) }
+                log("→ Устройство сохранено (${savedDeviceFile.name})")
+            }
+            if (device == null) {
+                log("→ Регистрация не удалась: ${enrolled.exceptionOrNull()?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестно"}")
+            }
+        } else {
+            log("→ Использую сохранённое устройство (id=${device?.deviceId})")
+        }
+        val outcome = QuicHandshakeProbe.run(
+            DEFAULT_IP, DEFAULT_PORT, "www.cloudflare.com", device, { line -> log(line) }, isCancelled,
+            variant = 0, h3 = true, plainGet = false,
+            liveTunnel = true, onSocketReady = onSocketReady, onTunnelReady = onTunnelReady,
+            tunIn = tunIn, tunOut = tunOut
+        )
+        log("→ MASQUE-TUN итог: ${outcome.level}")
+        return outcome.level
+    }
+
     fun run(
         log: (String) -> Unit = {},
         isCancelled: () -> Boolean = { false },

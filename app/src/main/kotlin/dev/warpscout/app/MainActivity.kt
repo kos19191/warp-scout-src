@@ -923,6 +923,32 @@ class MainActivity : AppCompatActivity() {
             runPerimeterProbe()
         }
 
+        // beta56: живой MASQUE-туннель (MasqueVpnService; в scout-сборке сервис не объявлен в манифесте)
+        binding.root.findViewWithTag<android.widget.Button>("btnMasqueTun")?.setOnClickListener {
+            dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
+            val statusView = binding.root.findViewWithTag<android.widget.TextView>("textMasqueTunStatus")
+            if (dev.warpscout.app.tunnel.MasqueVpnService.running) {
+                sink().log("MASQUE-TUN: останавливаю живой туннель…")
+                dev.warpscout.app.tunnel.MasqueVpnService.stop(this)
+                statusView?.text = getString(R.string.masque_tun_status_not_checked)
+            } else {
+                val prep = runCatching { android.net.VpnService.prepare(this) }.getOrNull()
+                if (prep != null) {
+                    sink().log("MASQUE-TUN: нужно разрешение VPN — система сейчас спросит; после подтверждения нажмите кнопку ещё раз")
+                    runCatching { startActivityForResult(prep, 4242) }
+                } else {
+                    sink().log("MASQUE-TUN: запускаю живой туннель (Cloudflare 162.159.198.2, SNI www.cloudflare.com). Внимание: одновременно работает только ОДИН VPN — поднятый AWG-туннель система заменит.")
+                    statusView?.text = getString(R.string.masque_tun_status_running)
+                    runCatching {
+                        dev.warpscout.app.tunnel.MasqueVpnService.start(this)
+                    }.onFailure { e ->
+                        sink().log("MASQUE-TUN: сервис не стартовал: ${e.javaClass.simpleName}: ${e.message} (scout-сборка: сервис не объявлен в манифесте)")
+                        statusView?.text = getString(R.string.masque_tun_status_not_checked)
+                    }
+                }
+            }
+        }
+
         // Раскрытие раздела «Экспериментальное»: в этой разметке гармошки нет — крутим вручную
         // (в стабильной ветке тот же раздел подключён к общему SettingsAccordion).
         binding.root.findViewWithTag<View>("experimentalHead")?.setOnClickListener {
