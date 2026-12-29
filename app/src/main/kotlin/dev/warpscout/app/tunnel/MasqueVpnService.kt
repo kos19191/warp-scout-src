@@ -198,9 +198,11 @@ class MasqueVpnService : VpnService() {
     }
 
     private fun logLine(line: String) {
+        // beta58: таймстемп — иначе события MASQUE нельзя соотнести с журналом AWG по времени.
+        val stamped = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date()) + " " + line
         val sink = logSink
-        if (sink != null) sink(line)
-        else runCatching { dev.warpscout.app.TunnelDebug.stage(line) }
+        if (sink != null) sink(stamped)
+        else runCatching { dev.warpscout.app.TunnelDebug.stage(stamped) }
     }
 
     companion object {

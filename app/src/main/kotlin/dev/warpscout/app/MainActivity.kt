@@ -937,14 +937,22 @@ class MainActivity : AppCompatActivity() {
                     sink().log("MASQUE-TUN: нужно разрешение VPN — система сейчас спросит; после подтверждения нажмите кнопку ещё раз")
                     runCatching { startActivityForResult(prep, 4242) }
                 } else {
-                    sink().log("MASQUE-TUN: запускаю живой туннель (Cloudflare 162.159.198.2, SNI www.cloudflare.com). Внимание: одновременно работает только ОДИН VPN — поднятый AWG-туннель система заменит.")
                     statusView?.text = getString(R.string.masque_tun_status_running)
-                    runCatching {
-                        dev.warpscout.app.tunnel.MasqueVpnService.start(this)
-                    }.onFailure { e ->
-                        sink().log("MASQUE-TUN: сервис не стартовал: ${e.javaClass.simpleName}: ${e.message} (scout-сборка: сервис не объявлен в манифесте)")
-                        statusView?.text = getString(R.string.masque_tun_status_not_checked)
-                    }
+                    // beta58: сначала вручную гасим AWG и ждём его остановки. Иначе (полевой
+                    // журнал beta56) AWG-автопереподключение отбирает VPN-слот обратно через
+                    // пару секунд после нашего establish, и трафик уходит через AWG, а не MASQUE.
+                    Thread({
+                        sink().log("MASQUE-TUN: AWG сейчас " + if (tunnel.isUp) "ПОДНЯТ — гашу вручную перед MASQUE" else "опущен")
+                        runCatching { tunnel.stop() }
+                        runCatching { tunnel.waitStopped(3000) }
+                        sink().log("MASQUE-TUN: запускаю живой туннель (Cloudflare 162.159.198.2, SNI www.cloudflare.com)")
+                        runCatching {
+                            dev.warpscout.app.tunnel.MasqueVpnService.start(this)
+                        }.onFailure { e ->
+                            sink().log("MASQUE-TUN: сервис не стартовал: ${e.javaClass.simpleName}: ${e.message} (scout-сборка: сервис не объявлен в манифесте)")
+                            runOnUiThread { statusView?.text = getString(R.string.masque_tun_status_not_checked) }
+                        }
+                    }, "ws-masque-start").apply { isDaemon = true; start() }
                 }
             }
         }

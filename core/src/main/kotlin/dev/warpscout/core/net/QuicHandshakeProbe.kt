@@ -2474,6 +2474,7 @@ object QuicHandshakeProbe {
                             var rxL = 0
                             var dropL = 0
                             var lastSendMsL = System.currentTimeMillis()
+                            var nextMilestoneL = 100
                             pumpLoop@ while (!isCancelled() && appCloseInfo.isEmpty() && !socket.isClosed) {
                                 while (true) {
                                     val ipPkt = tunIn() ?: break
@@ -2497,6 +2498,11 @@ object QuicHandshakeProbe {
                                     } catch (e: Exception) {
                                         log("→ [$tag] MASQUE-TUN: запись в TUN не удалась: ${e.javaClass.simpleName}: ${e.message}")
                                     }
+                                }
+                                // beta58: вехи трафика в журнал (диагностика «кто реально несёт байты»)
+                                if (txL + rxL >= nextMilestoneL) {
+                                    log("← [$tag] MASQUE-TUN: жив (tx=$txL rx=$rxL dropOversize=$dropL)")
+                                    nextMilestoneL += 100
                                 }
                                 val nowL = System.currentTimeMillis()
                                 val needPingL = nowL - lastSendMsL > 10_000
