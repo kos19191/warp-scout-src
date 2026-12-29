@@ -1544,7 +1544,7 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..d341e74
+index 0000000..17fe88e
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 @@ -0,0 +1,2364 @@
@@ -2640,7 +2640,7 @@ index 0000000..d341e74
 +    }
 +
 +    /** beta53: пробный IPv4 ICMP echo (1.1.1.1) для DATAGRAM-инкапсуляции CONNECT-IP. */
-+    internal fun buildProbeIpPacket(srcIp: ByteArray = byteArrayOf(172, 16, 0, 2)): ByteArray {
++    internal fun buildProbeIpPacket(srcIp: ByteArray = byteArrayOf(172.toByte(), 16, 0, 2)): ByteArray {
 +        fun checksum(data: ByteArray, offset: Int, len: Int): Int {
 +            var sum = 0
 +            var i = offset
