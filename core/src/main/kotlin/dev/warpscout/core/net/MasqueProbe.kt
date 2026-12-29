@@ -181,6 +181,34 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta33: SNI consumer-masque.cloudflareclient.com — его шлют официальный клиент
+            // (разбор в usque RESEARCH по Wireshark) и все референсы (usque, usque-rs, Aether,
+            // sing-box, masque-plus). MASQUE-бэкенд на 198.1/.2 (quiche), видимо, роутит по SNI:
+            // валидный CH с чужим SNI (ivi.ru/zt-masque на consumer-эндпоинте) он молча дропает
+            // уже после парсинга — битые CH успевают получить точные алерты ещё до роутинга.
+            // REF20 — как usque на quic-go: ConnectionIDLength=20 + сброс PN после Retry.
+            log("→ beta33: CONSUMER SNI BASE/RFCKEYS + 198.1 + www.cloudflare.com + REF20 (PN0/CID20)")
+            val beta33Attempts = mutableListOf<Triple<String, String, String>>()
+            beta33Attempts += Triple(hsIp, CONSUMER_SNI, "BASE")
+            beta33Attempts += Triple(hsIp, CONSUMER_SNI, "RFCKEYS")
+            if (hsIp != "162.159.198.1") beta33Attempts += Triple("162.159.198.1", CONSUMER_SNI, "BASE")
+            beta33Attempts += Triple(hsIp, "www.cloudflare.com", "BASE")
+            beta33Attempts += Triple(hsIp, CONSUMER_SNI, "REF20")
+            for ((ip, sni, label) in beta33Attempts) {
+                if (isCancelled()) break
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled,
+                        rfcInitialKeys = label == "RFCKEYS",
+                        resetPnAfterRetry = label == "REF20",
+                        cidLen = if (label == "REF20") 20 else 8)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS beta33 $label $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
+                log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             // beta31: RFC-ключи Initial (от исходного DCID, без пересчёта после Retry) — beta30 с
             // пересчётом валидный CH получал тишину сервера, битые варианты — точные алерты.
             log("→ beta31: попытки с RFC-ключами Initial (RFC 9001 §5.2) на FRONT/ZT SNI")

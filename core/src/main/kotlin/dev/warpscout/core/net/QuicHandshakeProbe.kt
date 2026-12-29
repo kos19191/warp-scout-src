@@ -867,13 +867,15 @@ object QuicHandshakeProbe {
         isCancelled: () -> Boolean = { false },
         timeoutMs: Int = 9000,
         variant: Int = 0,
-        rfcInitialKeys: Boolean = false
+        rfcInitialKeys: Boolean = false,
+        resetPnAfterRetry: Boolean = false,
+        cidLen: Int = 8
     ): Outcome {
         val tag0 = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
-        val tag = if (rfcInitialKeys) "$tag0 RFCKEYS" else tag0
+        val tag = tag0 + (if (rfcInitialKeys) " RFCKEYS" else "") + (if (resetPnAfterRetry) " REF20" else "")
         val rnd = SecureRandom()
-        val clientDcid0 = ByteArray(8).also { rnd.nextBytes(it) }
-        val scid = ByteArray(8).also { rnd.nextBytes(it) }
+        val clientDcid0 = ByteArray(cidLen).also { rnd.nextBytes(it) }
+        val scid = ByteArray(cidLen).also { rnd.nextBytes(it) }
         val keyPair = newEcKeyPair()
         val chMsg = buildClientHello(sni, scid, clientDcid0, ecPointBytes(keyPair.public), variant)
 
@@ -1356,6 +1358,7 @@ object QuicHandshakeProbe {
                         altServerInitialKeys = initialKeys(clientDcid0, false)
                     }
                     bufferedInitialPackets.clear() // ключи от старого DCID больше не годятся
+                    if (resetPnAfterRetry) nextInitialPn = 0 // quic-go: PN-пространство после Retry начинается заново
                     sendInitialPacket("второй Initial после Retry, DCID=SCID сервера")
                 } else {
                     log("→ [$tag] Retry распознан, но SCID/токен не извлеклись — второй Initial не шлю")
