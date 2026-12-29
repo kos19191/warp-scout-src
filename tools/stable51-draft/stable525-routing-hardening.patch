@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 86dac64..014935f 100644
+index 86dac64..eecb63e 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -16,7 +16,7 @@ android {
@@ -7,7 +7,7 @@ index 86dac64..014935f 100644
          // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 281
-+        versionCode = 282
++        versionCode = 283
          versionName = "1.10.52.5"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
@@ -38,7 +38,7 @@ index 4daa860..67f9a51 100644
      <string name="tunnel_sum_routes_sites">мои сайты (маршрутов: %1$d)</string>
      <string name="tunnel_warn_apps_empty">⚠ «Только выбранные», но ни одно приложение не отмечено — пока через туннель идут все приложения.</string>
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
-index 70e2e48..d42e8c1 100644
+index 70e2e48..8929745 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 @@ -1403,6 +1403,7 @@ class WarpVpnService : VpnService() {
@@ -59,23 +59,25 @@ index 70e2e48..d42e8c1 100644
              else -> emptyList()
          }
          if (primaryProton && !secondReady) {
-@@ -1499,10 +1503,13 @@ class WarpVpnService : VpnService() {
+@@ -1499,10 +1503,15 @@ class WarpVpnService : VpnService() {
                  // (таблицы выхода нет, и «только второй выход» ничего не придерживает).
                  TunnelDebug.stage("выход по приложениям: второго выхода в этой сессии нет — приложения с «Второй выход» идут через WARP")
              }
 -            if (dpiOn != null) {
 -                splitter.tap = runCatching { buildDpiRelay(dpiOn, tunOut, splitter, cfg.mtu, secondV6 = secondPlan?.nat?.v6 == true) }
 +            if (dpiOn != null || browserDirectSet.isNotEmpty()) {
-+                splitter.tap = runCatching { buildDpiRelay(dpiOn, tunOut, splitter, cfg.mtu, secondV6 = secondPlan?.nat?.v6 == true, browserUids = browserDirectSet) }
++                val relay = runCatching { buildDpiRelay(dpiOn, tunOut, splitter, cfg.mtu, secondV6 = secondPlan?.nat?.v6 == true, browserUids = browserDirectSet) }
                      .onFailure { TunnelDebug.problem("обход DPI: не включился (${it.javaClass.simpleName}: ${it.message?.take(80)})") }
                      .getOrNull()
-+                if (browserDirectSet.isNotEmpty()) {
++                splitter.tap = relay
++                // Успех пишем только по факту созданного релея: при ошибке выше уже есть problem-строка.
++                if (relay != null && browserDirectSet.isNotEmpty()) {
 +                    TunnelDebug.stage("браузер: адреса вне заданных маршрутов выпускаются напрямую мимо туннеля; приложения второго выхода напрямую не уходят")
 +                }
              }
              this.dispatcher = splitter
              Thread(splitter, "warpscout-tun-split").apply { isDaemon = true; priority = Thread.NORM_PRIORITY + 2; start() }
-@@ -4771,8 +4778,52 @@ class WarpVpnService : VpnService() {
+@@ -4771,8 +4780,59 @@ class WarpVpnService : VpnService() {
      }.getOrDefault(true)
  
      /** Свой конец TCP для обхода: сокеты мимо туннеля — с protect(), через туннель — обычные. */
@@ -92,10 +94,17 @@ index 70e2e48..d42e8c1 100644
 +        if (!runCatching { pr.secondWholeActive() }.getOrDefault(false)) return emptySet()
 +        val manual = appExitRules().keys
 +        val custom = dev.warpscout.core.tunnel.AppExit.decodeAllCustom(serviceSettings().appExitsCustom).keys
++        // Релей решает по UID: если с браузером один UID у приложения с ручным выходом
++        // (sharedUserId), прямое реле по этому UID отключено целиком — иначе чужой трафик
++        // с тем же UID ушёл бы напрямую мимо назначенного выхода.
++        val blockedUids = (manual + custom)
++            .mapNotNull { resolveAppInfo(it)?.uid }
++            .filter { it >= 0 }
++            .toSet()
 +        val out = HashSet<Int>()
 +        runCatching { pr.selectedBrowsers() }.getOrDefault(emptyList()).forEach { pkg ->
 +            if (pkg in manual || pkg in custom) return@forEach
-+            resolveAppInfo(pkg)?.let { if (it.uid >= 0) out += it.uid }
++            resolveAppInfo(pkg)?.let { if (it.uid >= 0 && it.uid !in blockedUids) out += it.uid }
 +        }
 +        return out
 +    }
@@ -129,7 +138,7 @@ index 70e2e48..d42e8c1 100644
          val direct = object : DpiRelay.Connector {
              override fun connect(address: InetAddress, port: Int, timeoutMs: Int, uid: Int, bound: (Int) -> Unit): Socket {
                  val s = protectedTcp()
-@@ -4799,7 +4850,7 @@ class WarpVpnService : VpnService() {
+@@ -4799,7 +4859,7 @@ class WarpVpnService : VpnService() {
                      // выходе без IPv6 — тоже WARP.
                      if (splitter.multiLane) {
                          val lane = when {
@@ -138,7 +147,7 @@ index 70e2e48..d42e8c1 100644
                              address !is Inet4Address && !secondV6 -> 0
                              else -> splitter.router.route(address.address)
                          }
-@@ -4822,8 +4873,8 @@ class WarpVpnService : VpnService() {
+@@ -4822,8 +4882,8 @@ class WarpVpnService : VpnService() {
              owner = { proto, local, remote ->
                  if (Build.VERSION.SDK_INT >= 29 && cm != null) cm.getConnectionOwnerUid(proto, local, remote) else -1
              },
@@ -149,7 +158,7 @@ index 70e2e48..d42e8c1 100644
              direct = direct,
              tunnel = tunnel,
              ttl = dev.warpscout.app.DpiCheck.AndroidTtl,
-@@ -4831,7 +4882,20 @@ class WarpVpnService : VpnService() {
+@@ -4831,7 +4891,20 @@ class WarpVpnService : VpnService() {
              log = { line -> TunnelDebug.stage(line) },
              // Фейк (с 1.10.49-beta4): только если в плане есть приём с фейком и Android 9+.
              fake = dev.warpscout.app.DpiCheck.fakeSender(this),
@@ -172,7 +181,7 @@ index 70e2e48..d42e8c1 100644
      }
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt b/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
-index 7392c17..87891e4 100644
+index 7392c17..53009d2 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
 @@ -5,6 +5,8 @@ import dev.warpscout.core.tunnel.PacketTap
@@ -464,7 +473,7 @@ index 7392c17..87891e4 100644
 +        TcpPacket.put16(out, u + 2, key.sport)
 +        TcpPacket.put16(out, u + 4, udpLen)
 +        System.arraycopy(payload, 0, out, u + 8, payload.size)
-+        var sum = TcpPacket.sum16(out, 8, if (v6) 32 else 8)
++        var sum = TcpPacket.sum16(out, if (v6) 8 else 12, if (v6) 32 else 8)
 +        sum += 17L + udpLen
 +        sum += TcpPacket.sum16(out, u, udpLen)
 +        var udpC = TcpPacket.fold(sum)
@@ -515,7 +524,7 @@ index 7392c17..87891e4 100644
          const val FAMILY_FAILS = 4
          const val SAY_LIMIT = 12
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
-index 0e9b010..60f8b03 100644
+index 0e9b010..3396ec9 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
 @@ -52,6 +52,7 @@ class DpiRelayChecks(private val check: (String, Boolean, String) -> Unit) {
@@ -609,7 +618,7 @@ index 0e9b010..60f8b03 100644
 +                r.copyOfRange(16, 20).contentEquals(appIp4) &&
 +                ((r[22].toInt() and 0xFF) shl 8 or (r[23].toInt() and 0xFF)) == 41015 &&
 +                r.copyOfRange(28, 33).contentEquals(ByteArray(5))
-+            val udpSumOk = r != null && folded(sum16(r, 8, 8, 17L + 13L + sum16(r, 20, 13))) == 0xFFFF
++            val udpSumOk = r != null && folded(sum16(r, 12, 8, 17L + 13L + sum16(r, 20, 13))) == 0xFFFF
 +            ok(
 +                "прямое реле браузера: UDP вне маршрутов — туда и обратно через защищённый сокет",
 +                tookUdp && udpOk && udpSumOk && relay.viaDirectUdp.get() == 1L,
@@ -626,7 +635,7 @@ index 0e9b010..60f8b03 100644
          val tlsDpi = Srv { tlsEcho(it, dpi = true) }
          val tlsPlain = Srv { tlsEcho(it, dpi = false) }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..077459e 100644
+index e2d0ab1..8be6f33 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -1602,6 +1602,42 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
@@ -672,6 +681,23 @@ index e2d0ab1..077459e 100644
          val manual = dev.warpscout.core.tunnel.AppExitTable(mapOf(insta to e.WARP), owner = { _, local, _ -> whose[local.port] ?: -1 })
          manual.setAuto(mapOf(insta to e.SECOND))
          check("автоправила: при ручном «Всегда WARP» не действуют", manual.autoRules().isEmpty())
+@@ -6021,6 +6057,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         expect("router: IPv6 другой", route("2a00:1450:4001:801::"), 0)
+         expect("router: битый CIDR не ломает таблицу", router.size, 3)
+ 
++        // Произвольные IPv6-подсети (списки/«Мои сайты»): не только точные /128.
++        val v6Router = ExitRouter.of(ExitRouter.parse("2001:db8::/32, 2001:db9:0:8000::/49"))
++        fun route6(ip: String) = v6Router.route(ExitRouter.ipBytes(ip)!!)
++        expect("router: IPv6-подсеть /32 — внутри", route6("2001:db8:ffff::1"), 1)
++        expect("router: IPv6-подсеть /32 — снаружи", route6("2001:db9::1"), 0)
++        expect("router: IPv6-подсеть /49 (не байтовая граница) — внутри", route6("2001:db9:0:8000::1"), 1)
++        expect("router: IPv6-подсеть /49 — снаружи", route6("2001:db9:0:7fff:ffff::1"), 0)
++        expect("router: IPv6-подсети в routePacket", v6Router.routePacket(tcpSyn6("2606:4700:110::2", "2001:db8::1"), 60), 1)
++        expect("router: IPv6 /0 ловит любой адрес", ExitRouter.of(listOf("::/0")).route(ExitRouter.ipBytes("2606:4700:110::2")!!), 1)
++
+         val v4Packet = ByteArray(20).also {
+             it[0] = 0x45
+             it[9] = 6
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
 index 9e6914d..5579f62 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
@@ -895,3 +921,134 @@ index 9e6914d..5579f62 100644
          if (uid < 0) {
              misses++
              if (misses >= FAIL_LIMIT && misses == lookups) {
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
+index 84ec5f7..b5ed830 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
+@@ -16,6 +16,9 @@ import java.io.OutputStream
+ class ExitRouter private constructor(
+     private val v4ByLen: Map<Int, Set<Int>>,
+     private val v6Exact: Set<String>,
++    /** Произвольные IPv6-подсети [сеть, длина префикса]; сеть хранится уже замаскированной. */
++    private val v6Nets: List<Pair<ByteArray, Int>> = emptyList(),
++    private val v6Default: Boolean = false,
+     /** Исходные CIDR'ы — нужны сервису, чтобы добавить маршруты в tun (в split-режиме). */
+     val cidrs: List<String>
+ ) {
+@@ -25,9 +28,9 @@ class ExitRouter private constructor(
+     private val v4Table: Array<Set<Int>?> = Array(33) { len -> v4ByLen[len] }
+     private val v4Lens: IntArray = (32 downTo 1).filter { v4ByLen[it]?.isNotEmpty() == true }.toIntArray()
+     private val hasV4Default: Boolean = v4ByLen[0]?.isNotEmpty() == true
+-    private val hasV6: Boolean = v6Exact.isNotEmpty()
++    private val hasV6: Boolean = v6Exact.isNotEmpty() || v6Nets.isNotEmpty() || v6Default
+ 
+-    val size: Int get() = v4ByLen.values.sumOf { it.size } + v6Exact.size
++    val size: Int get() = v4ByLen.values.sumOf { it.size } + v6Exact.size + v6Nets.size + (if (v6Default) 1 else 0)
+     val isEmpty: Boolean get() = size == 0
+ 
+     /** Быстрая маршрутизация прямо по сырому IP-пакету без аллокаций. -1 — не валидный IP. */
+@@ -48,7 +51,7 @@ class ExitRouter private constructor(
+             6 -> {
+                 if (len < 40) return -1
+                 if (!hasV6) return 0
+-                if (v6Exact.contains(hex16(p, 24))) 1 else 0
++                if (v6Default || v6Matches(p, 24) || (v6Exact.isNotEmpty() && v6Exact.contains(hex16(p, 24)))) 1 else 0
+             }
+ 
+             else -> -1
+@@ -69,14 +72,37 @@ class ExitRouter private constructor(
+             return 0
+         }
+         if (dst.size == 16) {
+-            return if (hasV6 && v6Exact.contains(hex16(dst, 0))) 1 else 0
++            return if (hasV6 && (v6Default || v6Matches(dst, 0) ||
++                (v6Exact.isNotEmpty() && v6Exact.contains(hex16(dst, 0)))
++            )) 1 else 0
+         }
+         return 0
+     }
+ 
++    /** Совпадение с произвольной IPv6-подсетью из [v6Nets]; [off] — смещение адреса в пакете/массиве. */
++    private fun v6Matches(dst: ByteArray, off: Int): Boolean {
++        for ((net, prefix) in v6Nets) {
++            val full = prefix / 8
++            val rem = prefix % 8
++            var matches = true
++            for (i in 0 until full) {
++                if (dst[off + i] != net[i]) {
++                    matches = false
++                    break
++                }
++            }
++            if (matches && rem != 0) {
++                val mask = (0xFF shl (8 - rem)) and 0xFF
++                matches = (dst[off + full].toInt() and mask) == (net[full].toInt() and mask)
++            }
++            if (matches) return true
++        }
++        return false
++    }
++
+     companion object {
+ 
+-        val EMPTY: ExitRouter = ExitRouter(emptyMap(), emptySet(), emptyList())
++        val EMPTY: ExitRouter = ExitRouter(emptyMap(), emptySet(), emptyList(), false, emptyList())
+         private val HEX = "0123456789abcdef".toCharArray()
+ 
+         /** Разбор строки «1.2.3.0/24, 5.6.7.8/32» или списка строк. */
+@@ -88,6 +114,9 @@ class ExitRouter private constructor(
+         fun of(cidrs: List<String>): ExitRouter {
+             val v4 = HashMap<Int, MutableSet<Int>>()
+             val v6 = HashSet<String>()
++            val v6Nets = ArrayList<Pair<ByteArray, Int>>()
++            val v6NetKeys = HashSet<String>()
++            var v6Default = false
+             val kept = ArrayList<String>()
+             cidrs.forEach { raw ->
+                 val item = raw.trim()
+@@ -105,14 +134,40 @@ class ExitRouter private constructor(
+                     }
+ 
+                     16 -> {
+-                        // Для доменных адресов хватает точного совпадения: DoH отдаёт /128.
+-                        if (len != 128) return@forEach
+-                        v6.add(hex16(bytes, 0))
+-                        kept += item
++                        if (len !in 0..128) return@forEach
++                        when (len) {
++                            0 -> {
++                                v6Default = true
++                                kept += item
++                            }
++
++                            128 -> {
++                                v6.add(hex16(bytes, 0))
++                                kept += item
++                            }
++
++                            else -> {
++                                // Произвольная подсеть (списки/сайты): храним замаскированный адрес.
++                                val net = bytes.copyOf()
++                                val full = len / 8
++                                val rem = len % 8
++                                var firstZero = full
++                                if (rem != 0) {
++                                    val mask = (0xFF shl (8 - rem)) and 0xFF
++                                    net[full] = (net[full].toInt() and mask).toByte()
++                                    firstZero = full + 1
++                                }
++                                for (i in firstZero until 16) net[i] = 0
++                                if (v6NetKeys.add(hex16(net, 0) + "/" + len)) {
++                                    v6Nets += net to len
++                                    kept += item
++                                }
++                            }
++                        }
+                     }
+                 }
+             }
+-            return ExitRouter(v4, v6, kept)
++            return ExitRouter(v4, v6, v6Nets, v6Default, kept)
+         }
+ 
+         private fun u32(b: ByteArray, off: Int): Int =
