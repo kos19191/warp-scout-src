@@ -1090,7 +1090,7 @@ object QuicHandshakeProbe {
     }
 
     /** beta53: пробный IPv4 ICMP echo (1.1.1.1) для DATAGRAM-инкапсуляции CONNECT-IP. */
-    internal fun buildProbeIpPacket(srcIp: ByteArray = byteArrayOf(172, 16, 0, 2)): ByteArray {
+    internal fun buildProbeIpPacket(srcIp: ByteArray = byteArrayOf(172.toByte(), 16, 0, 2)): ByteArray {
         fun checksum(data: ByteArray, offset: Int, len: Int): Int {
             var sum = 0
             var i = offset
