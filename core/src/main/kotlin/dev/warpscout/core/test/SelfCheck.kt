@@ -584,6 +584,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             ((chVar(7)[39].toInt() and 0xFF) shl 8 or (chVar(7)[40].toInt() and 0xFF)) == 2)
         check("quic-hs var8 TP_MINIMAL: TP ext — только id 0 и 15 (20 байт)",
             extMapOf(chVar(8))[57]?.size == 20)
+        check("quic-hs var9 GOCH: ext 27 отсутствует (compress_certificate в QUIC запрещён)",
+            27 !in extMapOf(chVar(9)))
+        // X25519-лестница (beta35): RFC 7748 §5.2 — приватный ключ Alice даёт публичный.
+        fun hexBytesQhs(v: String): ByteArray =
+            ByteArray(v.length / 2) { i -> v.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        val x25519PubQhs = QuicHandshakeProbe.x25519Curve(
+            hexBytesQhs("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"),
+            ByteArray(32).also { it[0] = 9 })
+        check("quic-hs: X25519 по RFC 7748 (вектор Alice)",
+            x25519PubQhs.contentEquals(hexBytesQhs("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")))
         // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
         // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
         check("quic-hs: psk_key_exchange_modes точен ([len=1, psk_dhe_ke])",

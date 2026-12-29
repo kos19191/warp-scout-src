@@ -240,6 +240,46 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta35: три дискриминатора. (a) Вариант 10: доля X25519 в key_share рядом с P-256
+            // (quiche нативно с X25519; у нас доля была только P-256). (b) GOCH без ext27:
+            // beta34 GOCH поймал 0x132 — compress_certificate в QUIC запрещён (RFC 9001 §8.2).
+            // (c) ECH: внешний SNI cloudflare-ech.com, внутренний CH с SNI consumer-masque
+            // (HPKE по RFC 9849, конфиг из Aether) — DPI видит только внешний SNI; если сервер
+            // примет inner, consumer-masque дойдёт до бэкенда в обход SNI-стоплиста сети.
+            // NB: TP в beta34 проверены программным парсингом лога — 0x00 = DCID первого Initial,
+            // 0x0f = SCID заголовка (поле DCID в Retry — эхо нашего SCID, не первого DCID).
+            log("→ beta35: X25519-share www/ivi + GOCH(fixed) www + ECH (inner consumer-masque)")
+            for ((ip, sni, variant) in listOf(
+                Triple(hsIp, "www.cloudflare.com", 10),
+                Triple(hsIp, FRONT_SNI, 10),
+                Triple(hsIp, "www.cloudflare.com", 9)
+            )) {
+                if (isCancelled()) break
+                val label = if (variant == 10) "X25519" else "GOCH"
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled, variant = variant)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS beta35 $label $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
+                log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
+            val echIps = mutableListOf(hsIp)
+            if (hsIp != "162.159.198.1") echIps += "162.159.198.1"
+            for (ip in echIps) {
+                if (isCancelled()) break
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, "cloudflare-ech.com", device, { line -> log(line) }, isCancelled, ech = true)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS beta35 ECH $ip: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$ip SNI=cloudflare-ech.com ECH(inner consumer-masque) → ${outcome.level}"
+                log("→ QUIC-HS итог [$ip SNI=cloudflare-ech.com ECH]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             // beta31: RFC-ключи Initial (от исходного DCID, без пересчёта после Retry) — beta30 с
             // пересчётом валидный CH получал тишину сервера, битые варианты — точные алерты.
             log("→ beta31: попытки с RFC-ключами Initial (RFC 9001 §5.2) на FRONT/ZT SNI")

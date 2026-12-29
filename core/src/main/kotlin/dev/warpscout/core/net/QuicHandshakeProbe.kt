@@ -574,6 +574,7 @@ object QuicHandshakeProbe {
         7 -> "CIPHER_1301"
         8 -> "TP_MINIMAL"
         9 -> "GOCH"
+        10 -> "X25519"
         else -> "V$variant"
     }
 
@@ -589,7 +590,7 @@ object QuicHandshakeProbe {
      * версии [1.3, 1.2], compress_certificate) при той же доле P-256 (beta34: фингерпринт-гейт?).
      * Базовый (0) строго валиден по полям (beta28), но BoringSSL всё равно режет 0x132.
      */
-    internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray, variant: Int = 0): ByteArray {
+    internal fun buildClientHello(sni: String, scid: ByteArray, origDcid: ByteArray, point: ByteArray, variant: Int = 0, xPoint: ByteArray? = null, echExtData: ByteArray? = null): ByteArray {
         val rnd = SecureRandom()
         fun extension(type: Int, data: ByteArray): ByteArray {
             val out = ByteArrayOutputStream()
@@ -623,6 +624,7 @@ object QuicHandshakeProbe {
             val groupList = when (variant) {
                 4 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018)
                 9 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018, 0x0019) // GOCH: как crypto/tls
+                10 -> intArrayOf(0x001d, GROUP_SECP256R1) // X25519: две доли в key_share ниже
                 else -> intArrayOf(GROUP_SECP256R1)
             }
             groupList.forEach { writeU16(groups, it) }
@@ -645,8 +647,7 @@ object QuicHandshakeProbe {
             data.write(lb)
             exts.write(extension(13, data.toByteArray()))
         }
-        // GOCH: compress_certificate brotli, как crypto/tls
-        if (variant == 9) exts.write(extension(27, byteArrayOf(0, 2, 0, 2)))
+        // GOCH: compress_certificate НЕ шлём — в QUIC он запрещён (beta34-поле: ext27 → 0x132)
         // supported_versions: только TLS 1.3 (GOCH — как crypto/tls: [1.3, 1.2])
         exts.write(extension(43, if (variant == 9) byteArrayOf(4, 0x03, 0x04, 0x03, 0x03) else byteArrayOf(2, 0x03, 0x04)))
         // psk_key_exchange_modes: 1 (psk_dhe_ke)
@@ -658,6 +659,11 @@ object QuicHandshakeProbe {
         // key_share
         run {
             val share = ByteArrayOutputStream()
+            if (variant == 10 && xPoint != null) { // beta35: доля X25519 первой, как у клиентов
+                writeU16(share, 0x001d)
+                writeU16(share, xPoint.size)
+                share.write(xPoint)
+            }
             writeU16(share, GROUP_SECP256R1)
             writeU16(share, point.size)
             share.write(point)
@@ -685,6 +691,8 @@ object QuicHandshakeProbe {
             8 -> exts.write(extension(57, buildTransportParameters(scid, origDcid, minimal = true)))
             else -> exts.write(extension(57, buildTransportParameters(scid, origDcid)))
         }
+        // ECH (beta35): inner — плейсхолдер [0x01], outer — настоящее значение (buildEchHellos)
+        if (echExtData != null) exts.write(extension(0xffce, echExtData))
 
         val extBytes = exts.toByteArray()
         val body = ByteArrayOutputStream()
@@ -828,6 +836,188 @@ object QuicHandshakeProbe {
         }.getOrNull()
     }
 
+    // ---- X25519 (RFC 7748) на BigInteger: доля key_share (вариант 10) и HPKE в ECH ----
+    internal fun x25519Curve(scalarIn: ByteArray, uIn: ByteArray): ByteArray {
+        val p = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
+        val a24 = BigInteger.valueOf(121665)
+        val k = scalarIn.copyOf()
+        k[0] = (k[0].toInt() and 248).toByte()
+        k[31] = ((k[31].toInt() and 127) or 64).toByte()
+        fun decodeU(b: ByteArray): BigInteger {
+            val le = b.copyOf()
+            le[31] = (le[31].toInt() and 127).toByte()
+            var v = BigInteger.ZERO
+            for (i in 31 downTo 0) v = v.shiftLeft(8).add(BigInteger.valueOf((le[i].toInt() and 0xFF).toLong()))
+            return v
+        }
+        fun encodeU(v: BigInteger): ByteArray {
+            val out = ByteArray(32)
+            var x = v.mod(p)
+            for (i in 0..31) {
+                out[i] = x.and(BigInteger.valueOf(0xFF)).toInt().toByte()
+                x = x.shiftRight(8)
+            }
+            return out
+        }
+        val x1 = decodeU(uIn)
+        var x2 = BigInteger.ONE
+        var z2 = BigInteger.ZERO
+        var x3 = x1
+        var z3 = BigInteger.ONE
+        var swap = 0
+        for (t in 254 downTo 0) {
+            val bit = (k[t / 8].toInt() shr (t % 8)) and 1
+            swap = swap xor bit
+            if (swap == 1) {
+                var tmp = x2; x2 = x3; x3 = tmp
+                tmp = z2; z2 = z3; z3 = tmp
+            }
+            swap = bit
+            val a = x2.add(z2).mod(p)
+            val aa = a.multiply(a).mod(p)
+            val b = x2.subtract(z2).mod(p)
+            val bb = b.multiply(b).mod(p)
+            val e = aa.subtract(bb).mod(p)
+            val c = x3.add(z3).mod(p)
+            val d = x3.subtract(z3).mod(p)
+            val da = d.multiply(a).mod(p)
+            val cb = c.multiply(b).mod(p)
+            val daCb = da.add(cb).mod(p)
+            val daMc = da.subtract(cb).mod(p)
+            x3 = daCb.multiply(daCb).mod(p)
+            z3 = x1.multiply(daMc.multiply(daMc).mod(p)).mod(p)
+            x2 = aa.multiply(bb).mod(p)
+            z2 = e.multiply(aa.add(a24.multiply(e).mod(p))).mod(p)
+        }
+        if (swap == 1) {
+            var tmp = x2; x2 = x3; x3 = tmp
+            tmp = z2; z2 = z3; z3 = tmp
+        }
+        if (z2 == BigInteger.ZERO) return ByteArray(32)
+        return encodeU(x2.multiply(z2.modInverse(p)))
+    }
+
+    private fun hpkeExpandSha256(prk: ByteArray, info: ByteArray, len: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        var t = ByteArray(0)
+        var counter = 1
+        while (out.size() < len) {
+            val data = ByteArrayOutputStream()
+            data.write(t)
+            data.write(info)
+            data.write(counter)
+            t = Crypto.hmacSha256(prk, data.toByteArray())
+            out.write(t)
+            counter++
+        }
+        return out.toByteArray().copyOf(len)
+    }
+
+    private fun hpkeLabeledExtract(suiteId: ByteArray, label: String, ikm: ByteArray): ByteArray {
+        val labeled = ByteArrayOutputStream()
+        labeled.write("HPKE-v1".toByteArray(Charsets.US_ASCII))
+        labeled.write(suiteId)
+        labeled.write(label.toByteArray(Charsets.US_ASCII))
+        labeled.write(ikm)
+        return hkdfExtract(ByteArray(32), labeled.toByteArray())
+    }
+
+    private fun hpkeLabeledExpand(prk: ByteArray, suiteId: ByteArray, label: String, info: ByteArray, len: Int): ByteArray {
+        val labeled = ByteArrayOutputStream()
+        labeled.write((len shr 8) and 0xFF)
+        labeled.write(len and 0xFF)
+        labeled.write("HPKE-v1".toByteArray(Charsets.US_ASCII))
+        labeled.write(suiteId)
+        labeled.write(label.toByteArray(Charsets.US_ASCII))
+        labeled.write(info)
+        return hpkeExpandSha256(prk, labeled.toByteArray(), len)
+    }
+
+    /** ECH-сборка beta35: внешний CH на провод, внутренний — в транскрипт (RFC 9849, как BoringSSL). */
+    internal class EchBuilt(val wireOuter: ByteArray, val innerTranscript: ByteArray)
+
+    // ECHConfig для cloudflare-ech.com (фикстура Aether от 2026-10-01): config_id=0xaf,
+    // DHKEM X25519 (0x0020), AES-128-GCM (0x0001), maximum_name_length=0, public_name как в конфиге.
+    // raw (69 байт) — элемент ECHConfigList без его 2-байтной длины; идёт в HPKE info.
+    private val echConfigRaw: ByteArray = byteArrayOf(0xfe, 0x0d, 0x00, 0x41, 0xaf, 0x00, 0x20, 0x00, 0x20, 0x9b, 0x2b, 0x59, 0x98, 0x0d, 0x81, 0x73, 0xfc, 0x10, 0x27, 0xe9, 0x2e, 0x6d, 0xf9, 0x0f, 0xef, 0xf8, 0xe7, 0xa3, 0xdd, 0xe1, 0x4d, 0xc6, 0xd3, 0xd6, 0x83, 0x3e, 0x74, 0x7c, 0xd9, 0xc5, 0x3c, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01, 0x00, 0x12, 0x63, 0x6c, 0x6f, 0x75, 0x64, 0x66, 0x6c, 0x61, 0x72, 0x65, 0x2d, 0x65, 0x63, 0x68, 0x2e, 0x63, 0x6f, 0x6d, 0x00, 0x00)
+    private val echConfigPubKey: ByteArray get() = echConfigRaw.copyOfRange(9, 41)
+
+    internal fun buildEchHellos(scid: ByteArray, origDcid: ByteArray, point: ByteArray): EchBuilt {
+        val rnd = SecureRandom()
+        // Внутренний CH: настоящий SNI + плейсхолдер ECH [0x01] (ECH_CLIENT_INNER).
+        val innerMsg = buildClientHello(MasqueProbe.CONSUMER_SNI, scid, origDcid, point, 0, echExtData = byteArrayOf(1))
+        // EncodedClientHelloInner: расширения 10/13/45/51 «сжаты» в ech_outer_extensions.
+        val encoded = echEncodedPlaintext(innerMsg)
+        // HPKE sender: DHKEM X25519 + HKDF-SHA256 + AES-128-GCM, info = "tls ech\0" || raw.
+        val ephPriv = ByteArray(32).also { rnd.nextBytes(it) }
+        val base9 = ByteArray(32).also { it[0] = 9 }
+        val enc = x25519Curve(ephPriv, base9)
+        val dh = x25519Curve(ephPriv, echConfigPubKey)
+        val kemSuite = byteArrayOf(0x4B, 0x45, 0x4D, 0x00, 0x20) // "KEM" || kem_id (RFC 9180)
+        val kemContext = enc + echConfigPubKey
+        val eaePrk = hpkeLabeledExtract(kemSuite, "eae_prk", dh)
+        val sharedSecret = hpkeLabeledExpand(eaePrk, kemSuite, "shared_secret", kemContext, 32)
+        val suiteId = byteArrayOf(0x00, 0x20, 0x00, 0x01, 0x00, 0x01) // kem || kdf || aead
+        val info = byteArrayOf(0x74, 0x6c, 0x73, 0x20, 0x65, 0x63, 0x68, 0x00) + echConfigRaw // "tls ech\0" || raw
+        val key = hpkeLabeledExpand(sharedSecret, suiteId, "key", info, 16)
+        val nonce = hpkeLabeledExpand(sharedSecret, suiteId, "nonce", info, 12)
+        // Внешний CH (без TP — вариант 1) с нулевым пейлоадом ECH = AAD; шифртекст — в хвост.
+        val payloadLen = encoded.size + 16
+        val echData = ByteArrayOutputStream()
+        echData.write(0) // ECH_CLIENT_OUTER
+        echData.write(byteArrayOf(0, 1)) // kdf_id = HKDF-SHA256
+        echData.write(byteArrayOf(0, 1)) // aead_id = AES-128-GCM
+        echData.write(echConfigRaw[4].toInt()) // config_id
+        echData.write(0); echData.write(enc.size); echData.write(enc)
+        echData.write((payloadLen shr 8) and 0xFF); echData.write(payloadLen and 0xFF)
+        echData.write(ByteArray(payloadLen))
+        val outerMsg = buildClientHello("cloudflare-ech.com", scid, origDcid, point, 1, echExtData = echData.toByteArray())
+        val ct = Crypto.aesGcm(key, nonce, encoded, outerMsg)
+        val wire = outerMsg.copyOf()
+        ct.copyInto(wire, wire.size - payloadLen)
+        return EchBuilt(wire, innerMsg)
+    }
+
+    /** EncodedClientHelloInner (RFC 9849 §6.1): тело inner CH + сжатые внешние расширения + паддинг. */
+    private fun echEncodedPlaintext(innerMsg: ByteArray): ByteArray {
+        fun u16(b: ByteArray, off: Int): Int = ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+        var off = 4 + 2 + 32
+        off += 1 + (innerMsg[off].toInt() and 0xFF) // session_id (пуст)
+        val csLen = u16(innerMsg, off); off += 2 + csLen
+        off += 1 + (innerMsg[off].toInt() and 0xFF) // compression_methods
+        val extLenOff = off
+        val extLen = u16(innerMsg, off); off += 2
+        val end = off + extLen
+        val compressed = intArrayOf(10, 13, 45, 51) // supported_groups, sigalgs, psk_modes, key_share
+        val exts = ByteArrayOutputStream()
+        val seen = mutableListOf<Int>()
+        var p = off
+        while (p + 4 <= end) {
+            val t = u16(innerMsg, p); val l = u16(innerMsg, p + 2)
+            if (t in compressed) seen += t else exts.write(innerMsg, p, 4 + l)
+            p += 4 + l
+        }
+        if (seen.isNotEmpty()) {
+            val list = ByteArrayOutputStream()
+            seen.forEach { writeU16(list, it) }
+            val data = ByteArrayOutputStream()
+            data.write(seen.size * 2)
+            data.write(list.toByteArray())
+            writeU16(exts, 0xfd00) // ech_outer_extensions
+            writeU16(exts, data.size())
+            exts.write(data.toByteArray())
+        }
+        val body = ByteArrayOutputStream()
+        body.write(innerMsg, 4, extLenOff - 4)
+        val extBytes = exts.toByteArray()
+        writeU16(body, extBytes.size)
+        body.write(extBytes)
+        var plain = body.toByteArray()
+        val padLen = 31 - ((plain.size - 1) % 32) // до кратного 32 (maximum_name_length=0)
+        if (padLen > 0) plain += ByteArray(padLen)
+        return plain
+    }
+
     /** ECDH P-256; секрет паддим слева до 32 байт (ведущие нули). */
     internal fun ecdhShared(private: PrivateKey, public: PublicKey): ByteArray {
         val agreement = KeyAgreement.getInstance("ECDH")
@@ -879,15 +1069,23 @@ object QuicHandshakeProbe {
         variant: Int = 0,
         rfcInitialKeys: Boolean = false,
         resetPnAfterRetry: Boolean = false,
-        cidLen: Int = 8
+        cidLen: Int = 8,
+        ech: Boolean = false
     ): Outcome {
         val tag0 = if (variant == 0) "QUIC-HS $ip SNI=$sni" else "QUIC-HS $ip SNI=$sni V$variant(${chVariantName(variant)})"
-        val tag = tag0 + (if (rfcInitialKeys) " RFCKEYS" else "") + (if (resetPnAfterRetry) " REF20" else "")
+        val tag = tag0 + (if (rfcInitialKeys) " RFCKEYS" else "") + (if (resetPnAfterRetry) " REF20" else "") + (if (ech) " ECH" else "")
         val rnd = SecureRandom()
         val clientDcid0 = ByteArray(cidLen).also { rnd.nextBytes(it) }
         val scid = ByteArray(cidLen).also { rnd.nextBytes(it) }
         val keyPair = newEcKeyPair()
-        val chMsg = buildClientHello(sni, scid, clientDcid0, ecPointBytes(keyPair.public), variant)
+        val point = ecPointBytes(keyPair.public)
+        // beta35: вариант 10 — вторая доля X25519 (сервер выберет её — shared secret лестницей ниже).
+        val x25519Priv: ByteArray? = if (variant == 10) ByteArray(32).also { rnd.nextBytes(it) } else null
+        val xPoint = x25519Priv?.let { x25519Curve(it, ByteArray(32).also { b -> b[0] = 9 }) }
+        // beta35 ECH: на проводе внешний CH, в транскрипте секретов — внутренний (как BoringSSL).
+        val echBuilt = if (ech) buildEchHellos(scid, clientDcid0, point) else null
+        val chMsg = echBuilt?.wireOuter ?: buildClientHello(sni, scid, clientDcid0, point, variant, xPoint = xPoint)
+        val transcriptCh = echBuilt?.innerTranscript ?: chMsg
 
         var level = "NO_RESPONSE"
         var sawRetry = false
@@ -1101,7 +1299,7 @@ object QuicHandshakeProbe {
                             log("← [$tag] CertificateVerify (alg=$alg, подпись $sigLen байт)")
                         } else if (bodyLen == 32) {
                             val beforeFinished = serverFlightMsgs.dropLast(1)
-                            val th = sha256Of(listOf(chMsg, shMsg!!) + beforeFinished)
+                            val th = sha256Of(listOf(transcriptCh, shMsg!!) + beforeFinished)
                             val expected = Crypto.hmacSha256(finishedKey(serverHsTrafficSecret!!), th)
                             val actual = finishedVerifyData(msg)
                             if (actual != null && expected.contentEquals(actual)) {
@@ -1190,16 +1388,23 @@ object QuicHandshakeProbe {
             level = "SERVER_HELLO"
             log("← [$tag] ServerHello OK: cipher=0x${"%04x".format(info.cipher)}, " +
                 "группа=0x${"%04x".format(info.group)}, точка сервера ${info.point.size} байт")
-            val serverPub = ecPublicFromPoint(info.point)
-            if (serverPub == null) {
-                log("← [$tag] точку сервера не понял (не P-256?) — handshake-ключи не вывожу")
-                return
+            val shared: ByteArray? = if (info.group == 0x001d && x25519Priv != null) {
+                // beta35: сервер выбрал нашу X25519-долю — лестница по его точке (32 байта)
+                runCatching { x25519Curve(x25519Priv, info.point) }.getOrNull()
+            } else {
+                val serverPub = ecPublicFromPoint(info.point)
+                if (serverPub == null) {
+                    log("← [$tag] точку сервера не понял (не P-256?) — handshake-ключи не вывожу")
+                    null
+                } else {
+                    ecdhShared(keyPair.private, serverPub)
+                }
             }
-            val shared = ecdhShared(keyPair.private, serverPub)
+            if (shared == null) return
             val earlySecret = hkdfExtract(ByteArray(32), ByteArray(32))
             val hsSecret = hkdfExtract(earlySecret, shared)
             hsSecretHolder = hsSecret
-            val th = sha256Of(listOf(chMsg, sh))
+            val th = sha256Of(listOf(transcriptCh, sh))
             clientHsTrafficSecret = deriveSecret(hsSecret, "c hs traffic", th)
             serverHsTrafficSecret = deriveSecret(hsSecret, "s hs traffic", th)
             clientHsKeys = trafficKeys(clientHsTrafficSecret!!)
@@ -1342,6 +1547,7 @@ object QuicHandshakeProbe {
         try {
             log("→ [$tag] QUIC-HS старт: ClientHello ${chMsg.size} байт (SNI=$sni, ALPN=h3, secp256r1 key_share)")
             log("→ [$tag] ClientHello hex: ${Crypto.hex(chMsg)}")
+            if (echBuilt != null) log("→ [$tag] ECH inner ClientHello ${echBuilt.innerTranscript.size} байт (транскрипт), hex: ${Crypto.hex(echBuilt.innerTranscript)}")
             sendInitialPacket("первый Initial, DCID случайный")
             collectUntil(System.currentTimeMillis() + 2500) { sawRetry || sawVn || shInfo != null }
 
@@ -1451,7 +1657,7 @@ object QuicHandshakeProbe {
                     return Outcome(level, "сервер просит серт, но устройство без цепочки — mTLS не проверялся; $certInfo")
                 }
                 val certMsg = buildCertificateMessage(certDer)
-                val thClean = sha256Of(listOf(chMsg, shMsg!!) + serverFlightMsgs)
+                val thClean = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
                 val cvContext = "TLS 1.3, client CertificateVerify".toByteArray(Charsets.US_ASCII)
                 val signingInput = ByteArray(64) { 0x20 } + cvContext + byteArrayOf(0) + thClean
                 val cvSig = signCertificateVerify(device.cert.key, signingInput)
@@ -1462,14 +1668,14 @@ object QuicHandshakeProbe {
                 cvBody.write(cvSig.size and 0xFF)
                 cvBody.write(cvSig)
                 val cvMsg = tlsMessage(20, cvBody.toByteArray())
-                val thClient = sha256Of(listOf(chMsg, shMsg!!) + serverFlightMsgs + listOf(certMsg, cvMsg))
+                val thClient = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs + listOf(certMsg, cvMsg))
                 val finMsg = buildFinishedMessage(clientHsTrafficSecret!!, thClient)
                 val payload = ByteArrayOutputStream()
                 payload.write(buildAckFrame(receivedInitialPns))
                 payload.write(buildAckFrame(receivedHandshakePns))
-                payload.write(cryptoFrame(certMsg, chMsg.size.toLong()))
-                payload.write(cryptoFrame(cvMsg, (chMsg.size + certMsg.size).toLong()))
-                payload.write(cryptoFrame(finMsg, (chMsg.size + certMsg.size + cvMsg.size).toLong()))
+                payload.write(cryptoFrame(certMsg, transcriptCh.size.toLong()))
+                payload.write(cryptoFrame(cvMsg, (transcriptCh.size + certMsg.size).toLong()))
+                payload.write(cryptoFrame(finMsg, (transcriptCh.size + certMsg.size + cvMsg.size).toLong()))
                 val dcidHs = serverScidFromPacket ?: currentDcid
                 val packet = sealLongPacket(
                     2, dcidHs, scid, ByteArray(0), 0, 4, payload.toByteArray(), 0, clientHsKeys!!
