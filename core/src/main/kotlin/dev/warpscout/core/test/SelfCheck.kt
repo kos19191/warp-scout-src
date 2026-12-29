@@ -673,12 +673,13 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             }
         }
         check(
-            "quic-hs: TP по RFC9000 (0x00 отсутствует, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data)",
+            "quic-hs: TP по RFC9000 (0x00 отсутствует, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data, 0x29=datagram)",
             0x00L !in tpById &&
                 (tpById[0x0fL] ?: ByteArray(0)).contentEquals(qhsScid) &&
                 QuicHandshakeProbe.readVarint(tpById[0x0eL] ?: ByteArray(0), 0)?.first == 4L &&
                 QuicHandshakeProbe.readVarint(tpById[0x04L] ?: ByteArray(0), 0)?.first == 0x1000000L &&
-                QuicHandshakeProbe.readVarint(tpById[0x08L] ?: ByteArray(0), 0)?.first == 100L,
+                QuicHandshakeProbe.readVarint(tpById[0x08L] ?: ByteArray(0), 0)?.first == 100L &&
+                QuicHandshakeProbe.readVarint(tpById[0x29L] ?: ByteArray(0), 0)?.first == 16384L,
             tpById.keys.toString()
         )
         val qhsPacket = QuicHandshakeProbe.sealLongPacket(

@@ -828,6 +828,10 @@ object QuicHandshakeProbe {
         out.write(MasqueProbe.quicVarint(0x0c)) // disable_active_migration = пусто
         out.write(MasqueProbe.quicVarint(0))
         intParam(0x0e, 4)           // active_connection_id_limit
+        // beta51: max_datagram_frame_size (RFC 9221). Без него quiche H3 отклоняет наш
+        // SETTINGS H3_DATAGRAM=1 с APPLICATION_CLOSE H3_SETTINGS_ERROR (поле beta50:
+        // "H3_DATAGRAM sent with value 1 but max_datagram_frame_size TP not set")
+        intParam(0x29, 16384)
         }
         bytesParam(0x0f, scid)      // initial_source_connection_id
         return out.toByteArray()
@@ -1381,6 +1385,7 @@ object QuicHandshakeProbe {
         var finishedMismatch = false
         var handshakeDoneSeen = false
         var ackedAppMax = -1L // beta50: макс. pn наших 1-RTT, подтверждённых серверным ACK
+        var appCloseInfo = "" // beta51: CONNECTION_CLOSE в 1-RTT (код+причина)
         var appTrafficOk = false
 
         val socket = DatagramSocket()
@@ -1696,6 +1701,10 @@ object QuicHandshakeProbe {
                     },
                     onUnknownFrame = { t ->
                         log("← [$tag] app pn=$pn: неизвестный QUIC frame type=0x${t.toString(16)} — стоп разбора пакета")
+                    },
+                    onConnectionClose = { code, ft, reason ->
+                        appCloseInfo = "code=0x${code.toString(16)} frameType=0x${ft.toString(16)} reason=\"$reason\""
+                        log("← [$tag] сервер прислал CONNECTION_CLOSE в 1-RTT: $appCloseInfo")
                     },
                     onHandshakeDone = { handshakeDoneSeen = true },
                     onStream = { sid, off, data, fin -> processAppStream(sid, off, data, fin) },
@@ -2255,7 +2264,7 @@ object QuicHandshakeProbe {
                 }
                 val finalLevel = if (h3LevelRank(h3Level) > h3LevelRank(level)) h3Level else level
                 val h3Detail = if (h3InitSent) {
-                    " H3: level=$h3Level settings=[${h3SettingsSeen.joinToString(",")}] status=$connectStatus capsules=${capsuleLog.size} [${capsuleLog.joinToString(",")}] datagrams=$datagramCount $firstDatagramInfo controlStream=$controlStreamId"
+                    " H3: level=$h3Level settings=[${h3SettingsSeen.joinToString(",")}] status=$connectStatus capsules=${capsuleLog.size} [${capsuleLog.joinToString(",")}] datagrams=$datagramCount $firstDatagramInfo controlStream=$controlStreamId close=[$appCloseInfo]"
                 } else ""
                 log("→ [$tag] итог попытки: $finalLevel;$h3Detail")
                 return Outcome(finalLevel, "SNI=$sni; $certInfo; итог mTLS-пробы: $finalLevel;$h3Detail")
