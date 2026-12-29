@@ -21,7 +21,7 @@ jobs:
       - name: Apply patches
         run: |
           set -euo pipefail
-          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch; do
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch stable525-routing-hardening.patch; do
             git -C stable apply "../branch/tools/stable51-draft/$patch"
           done
       - uses: actions/setup-java@v5
@@ -75,7 +75,7 @@ jobs:
       - name: Apply patches
         run: |
           set -euo pipefail
-          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch; do
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch stable525-routing-hardening.patch; do
             git -C stable apply "../branch/tools/stable51-draft/$patch"
           done
       - uses: actions/setup-java@v5
@@ -112,7 +112,7 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel' ]
           [ "$(pkg "$APK")" = "$(pkg "$old")" ]
-          [ "$(ver "$APK")" = '281' ]
+          [ "$(ver "$APK")" = '282' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
           info "$APK" | grep -F "versionName='1.10.52.5'"
@@ -142,10 +142,11 @@ jobs:
           cd out
           SHA=$(sha256sum WilyScout-1.10.52.5.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.10.52.5.apk и открыть на устройстве (поверх 1.10.52.4 или 1.10.51.4, тот же ключ подписи, versionCode 281). Основа — черновик 1.10.52.4 (этап 4, LAN/Wi-Fi прокси) без изменений, кроме предупреждения ниже.
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.10.52.5.apk и открыть на устройстве (поверх 1.10.52.4 или 1.10.51.4, тот же ключ подписи, versionCode 282). Основа — черновик 1.10.52.4 (этап 4, LAN/Wi-Fi прокси) без изменений, кроме предупреждения ниже.
 
           ## «Браузер — только к нужным сайтам» и «Второй выход»
-          - На экране «Туннелирование» теперь честное предупреждение: если выбран режим «только выбранные приложения», приложения стоят на «Второй выход» и включён «браузер — только к нужным сайтам», туннель ради этих приложений забирает весь трафик выбранных приложений — и браузер тоже идёт целиком через WARP. В предупреждении перечислены приложения со «Второго выхода»; чтобы браузер пускал остальные сайты мимо туннеля, снимите их со «Второго выхода».
+          - На экране «Туннелирование» — честное пояснение: туннель ради приложений второго выхода забирает весь трафик выбранных приложений, но адреса браузера вне заданных маршрутов выпускаются напрямую мимо туннеля (TCP и UDP). Приложения второго выхода напрямую не уходят никогда.
+          - Маршруты внутри туннеля: владелец не определён — только через WARP (не по адресу и не напрямую); новый SYN не наследует правило чужого соединения с тем же портом; IPv6 с заголовками расширения учитывается; DNS остаётся адресным через выходы. При отказе второго выхода его приложения временно идут через WARP (строгие, как TikTok, ждут свой выход — как раньше).
           - Поведение туннеля не изменено — только предупреждение. Если конфликта нет (например, режим «все приложения»), надписи нет.
 
           ## Прокси в LAN / по Wi-Fi (без изменений с 1.10.52.4)

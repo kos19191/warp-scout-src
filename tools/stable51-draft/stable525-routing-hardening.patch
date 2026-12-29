@@ -1,0 +1,897 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 86dac64..014935f 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,7 +16,7 @@ android {
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 281
++        versionCode = 282
+         versionName = "1.10.52.5"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
+index ee35735..75cb12f 100644
+--- a/app/src/main/res/values-en/strings.xml
++++ b/app/src/main/res/values-en/strings.xml
+@@ -834,7 +834,7 @@
+     <string name="tunnel_sum_routes_all">all sites</string>
+     <string name="tunnel_sum_routes_whole">all traffic of selected apps (because of \"Second exit\")</string>
+     <string name="tunnel_second_whole">Through the second exit: %1$s.</string>
+-    <string name="tunnel_browser_second_conflict">⚠ «Browser — only to needed sites» is not applied right now: %1$s are set to «Second exit». To capture them the tunnel takes all selected-app traffic, so the browser also goes entirely. To let the browser skip the rest of sites, remove those apps from «Second exit».</string>
++    <string name="tunnel_browser_second_conflict">«Browser — only to needed sites»: %1$s are set to «Second exit» — the tunnel takes all selected-app traffic, but browser addresses outside the given routes are released directly, bypassing the tunnel. Second-exit apps are never released directly.</string>
+     <string name="tunnel_sum_routes_lists">sites from lists (routes: %1$d)</string>
+     <string name="tunnel_sum_routes_sites">my sites (routes: %1$d)</string>
+     <string name="tunnel_warn_apps_empty">⚠ \"Only selected\", but no app is ticked — for now all apps go through the tunnel.</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 4daa860..67f9a51 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -848,7 +848,7 @@
+     <string name="tunnel_sum_routes_all">все сайты</string>
+     <string name="tunnel_sum_routes_whole">весь трафик выбранных приложений (из-за «Второй выход»)</string>
+     <string name="tunnel_second_whole">Через второй выход: %1$s.</string>
+-    <string name="tunnel_browser_second_conflict">⚠ «Браузер — только к нужным сайтам» сейчас не действует: %1$s выбраны на «Второй выход». Ради них туннель забирает весь трафик выбранных приложений, поэтому браузер тоже идёт целиком. Чтобы браузер пускал остальные сайты мимо туннеля, снимите эти приложения со «Второго выхода».</string>
++    <string name="tunnel_browser_second_conflict">«Браузер — только к нужным сайтам»: %1$s выбраны на «Второй выход» — туннель забирает весь трафик выбранных приложений, но адреса браузера вне заданных маршрутов выпускаются напрямую мимо туннеля. Приложения второго выхода напрямую не уходят никогда.</string>
+     <string name="tunnel_sum_routes_lists">сайты из списков (маршрутов: %1$d)</string>
+     <string name="tunnel_sum_routes_sites">мои сайты (маршрутов: %1$d)</string>
+     <string name="tunnel_warn_apps_empty">⚠ «Только выбранные», но ни одно приложение не отмечено — пока через туннель идут все приложения.</string>
+diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
+index 70e2e48..d42e8c1 100644
+--- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
++++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
+@@ -1403,6 +1403,7 @@ class WarpVpnService : VpnService() {
+         val dpiOn = if (quietSession || primaryProton) null else runCatching { dpiSetup(exitRules) }
+             .onFailure { TunnelDebug.problem("обход DPI: не включился (${it.javaClass.simpleName}: ${it.message?.take(80)})") }
+             .getOrNull()
++        val browserDirectSet = browserDirectUids()
+         val lanes = when {
+             // Очереди своих выходов — за вторым (рукав = 2 + слот, см. AppExit.customSlot).
+             secondReady || customExits.isNotEmpty() -> buildList {
+@@ -1415,6 +1416,9 @@ class WarpVpnService : VpnService() {
+                 PacketQueueIn("Proton недоступен").apply { paused = true }
+             )
+             dpiOn != null -> listOf(PacketQueueIn("основной"))
++            // Прямое реле браузера: диспетчер нужен и без второго выхода и обхода DPI — иначе
++            // браузерные пакеты придут в туннель, а разбирать и выпускать напрямую их будет некому.
++            browserDirectSet.isNotEmpty() -> listOf(PacketQueueIn("основной"))
+             else -> emptyList()
+         }
+         if (primaryProton && !secondReady) {
+@@ -1499,10 +1503,13 @@ class WarpVpnService : VpnService() {
+                 // (таблицы выхода нет, и «только второй выход» ничего не придерживает).
+                 TunnelDebug.stage("выход по приложениям: второго выхода в этой сессии нет — приложения с «Второй выход» идут через WARP")
+             }
+-            if (dpiOn != null) {
+-                splitter.tap = runCatching { buildDpiRelay(dpiOn, tunOut, splitter, cfg.mtu, secondV6 = secondPlan?.nat?.v6 == true) }
++            if (dpiOn != null || browserDirectSet.isNotEmpty()) {
++                splitter.tap = runCatching { buildDpiRelay(dpiOn, tunOut, splitter, cfg.mtu, secondV6 = secondPlan?.nat?.v6 == true, browserUids = browserDirectSet) }
+                     .onFailure { TunnelDebug.problem("обход DPI: не включился (${it.javaClass.simpleName}: ${it.message?.take(80)})") }
+                     .getOrNull()
++                if (browserDirectSet.isNotEmpty()) {
++                    TunnelDebug.stage("браузер: адреса вне заданных маршрутов выпускаются напрямую мимо туннеля; приложения второго выхода напрямую не уходят")
++                }
+             }
+             this.dispatcher = splitter
+             Thread(splitter, "warpscout-tun-split").apply { isDaemon = true; priority = Thread.NORM_PRIORITY + 2; start() }
+@@ -4771,8 +4778,52 @@ class WarpVpnService : VpnService() {
+     }.getOrDefault(true)
+ 
+     /** Свой конец TCP для обхода: сокеты мимо туннеля — с protect(), через туннель — обычные. */
+-    private fun buildDpiRelay(setup: DpiSetup, out: OutputStream, splitter: TunDispatcher, mtu: Int, secondV6: Boolean = false): DpiRelay {
++    /**
++     * Браузеры для прямого релея (п.1 ТЗ 52.5): split-режим браузера активен, а приложения
++     * второго выхода вынуждают полный захват ([Prefs.secondWholeActive]) — тогда адреса браузера
++     * вне заданных маршрутов релей выпускает напрямую, а не в выходы. Браузеры с ручным выходом
++     * («Второй выход»/«Всегда WARP»/свой) сюда не попадают никогда: их защита важнее.
++     */
++    private fun browserDirectUids(): Set<Int> {
++        val pr = runCatching { Prefs(this) }.getOrNull() ?: return emptySet()
++        if (!runCatching { pr.browserSitesActive() }.getOrDefault(false)) return emptySet()
++        if (!runCatching { pr.secondWholeActive() }.getOrDefault(false)) return emptySet()
++        val manual = appExitRules().keys
++        val custom = dev.warpscout.core.tunnel.AppExit.decodeAllCustom(serviceSettings().appExitsCustom).keys
++        val out = HashSet<Int>()
++        runCatching { pr.selectedBrowsers() }.getOrDefault(emptyList()).forEach { pkg ->
++            if (pkg in manual || pkg in custom) return@forEach
++            resolveAppInfo(pkg)?.let { if (it.uid >= 0) out += it.uid }
++        }
++        return out
++    }
++
++    /** Туннельные адреса для прямого релея браузера: списки, свои сайты, сети выбранных приложений, второй выход и (если включён) видео YouTube. */
++    private fun browserTunnelRouter(): ExitRouter {
++        val pr = runCatching { Prefs(this) }.getOrNull()
++        val cidrs = ArrayList<String>()
++        if (pr != null) {
++            cidrs += ExitRouter.parse(pr.allowedIpsText)
++            cidrs += ExitRouter.parse(pr.tunnelSitesCidrs)
++            cidrs += ExitRouter.parse(pr.appNetsText)
++            if (runCatching { pr.youtubeTunneled() }.getOrDefault(false)) {
++                cidrs += dev.warpscout.core.lists.AllowLists.YOUTUBE_VIDEO_NETS
++            }
++        }
++        cidrs += ExitRouter.parse(serviceSettings().secondCidrs)
++        return ExitRouter.of(cidrs.distinct())
++    }
++
++    private fun buildDpiRelay(setup: DpiSetup?, out: OutputStream, splitter: TunDispatcher, mtu: Int, secondV6: Boolean = false, browserUids: Set<Int> = emptySet()): DpiRelay {
+         val cm = getSystemService(android.net.ConnectivityManager::class.java)
++        // Без DPI-плана (только прямое реле браузера) «всегда WARP»-приложения считаем сами.
++        val warpUids = setup?.warpUids ?: appExitRules().entries.filter { it.value == AppExit.WARP }.mapNotNull { (pkg, _) ->
++            runCatching {
++                @Suppress("DEPRECATION")
++                packageManager.getApplicationInfo(pkg, 0).uid
++            }.getOrNull()
++        }.toSet()
++        val listedRouter = if (browserUids.isEmpty()) ExitRouter.EMPTY else browserTunnelRouter()
+         val direct = object : DpiRelay.Connector {
+             override fun connect(address: InetAddress, port: Int, timeoutMs: Int, uid: Int, bound: (Int) -> Unit): Socket {
+                 val s = protectedTcp()
+@@ -4799,7 +4850,7 @@ class WarpVpnService : VpnService() {
+                     // выходе без IPv6 — тоже WARP.
+                     if (splitter.multiLane) {
+                         val lane = when {
+-                            uid in setup.warpUids -> 0
++                            uid in warpUids -> 0
+                             address !is Inet4Address && !secondV6 -> 0
+                             else -> splitter.router.route(address.address)
+                         }
+@@ -4822,8 +4873,8 @@ class WarpVpnService : VpnService() {
+             owner = { proto, local, remote ->
+                 if (Build.VERSION.SDK_INT >= 29 && cm != null) cm.getConnectionOwnerUid(proto, local, remote) else -1
+             },
+-            apps = setup.apps,
+-            plan = setup.plan,
++            apps = setup?.apps ?: emptyMap(),
++            plan = setup?.plan ?: DpiPlan.EMPTY,
+             direct = direct,
+             tunnel = tunnel,
+             ttl = dev.warpscout.app.DpiCheck.AndroidTtl,
+@@ -4831,7 +4882,20 @@ class WarpVpnService : VpnService() {
+             log = { line -> TunnelDebug.stage(line) },
+             // Фейк (с 1.10.49-beta4): только если в плане есть приём с фейком и Android 9+.
+             fake = dev.warpscout.app.DpiCheck.fakeSender(this),
+-            directV6 = setup.directV6,
++            directV6 = setup?.directV6 ?: networkHasIpv6(underlyingNetwork()),
++            browserUids = browserUids,
++            tunnelDst = { dst -> listedRouter.route(dst) == 1 },
++            udpDirect = if (browserUids.isEmpty()) null else object : DpiRelay.UdpDirect {
++                override fun open(uid: Int): java.net.DatagramSocket {
++                    val s = java.net.DatagramSocket()
++                    if (!runCatching { protect(s) }.getOrDefault(false)) {
++                        runCatching { s.close() }
++                        throw java.io.IOException("protect() отказал")
++                    }
++                    s.soTimeout = 2000
++                    return s
++                }
++            },
+         )
+     }
+ 
+diff --git a/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt b/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
+index 7392c17..87891e4 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
+@@ -5,6 +5,8 @@ import dev.warpscout.core.tunnel.PacketTap
+ import java.io.EOFException
+ import java.io.IOException
+ import java.net.ConnectException
++import java.net.DatagramPacket
++import java.net.DatagramSocket
+ import java.net.InetAddress
+ import java.net.InetSocketAddress
+ import java.net.NoRouteToHostException
+@@ -65,7 +67,19 @@ class DpiRelay(
+      * не открыться (журнал 26.11, Tele2: «нет маршрута до сервера» к адресам Google по IPv6 — 43 раза за
+      * день), а через туннель они и так идут сами, как до обхода.
+      */
+-    directV6: Boolean = true
++    directV6: Boolean = true,
++    /**
++     * UID браузеров в режиме «только к нужным сайтам» (п.1 ТЗ 52.5): их соединения к адресам вне
++     * [tunnelDst] релей разбирает и выпускает напрямую защищённым сокетом — туннель при этом может
++     * забирать весь трафик выбранных приложений ради второго выхода, и по одному AllowedIPs
++     * браузер по спискам не поделить. Сюда передают только браузеры БЕЗ ручного выхода: приложения
++     * второго выхода напрямую не ходят никогда.
++     */
++    private val browserUids: Set<Int> = emptySet(),
++    /** Адрес относится к туннельным (списки, свои сайты, второй выход) — такие соединения релей не трогает. */
++    private val tunnelDst: (ByteArray) -> Boolean = { false },
++    /** UDP-снаряжение прямого релея браузера; null — UDP браузера идёт выходами, как раньше. */
++    private val udpDirect: UdpDirect? = null,
+ ) : PacketTap {
+ 
+     /** Приложение, чьи соединения разбираем: название (для журнала) и сервис ([DpiService.id]). */
+@@ -83,6 +97,11 @@ class DpiRelay(
+         fun release(localPort: Int, address: InetAddress, port: Int) {}
+     }
+ 
++    /** UDP-сокет прямого релея: защищённый (protect) — на совести вызывающего. */
++    fun interface UdpDirect {
++        fun open(uid: Int): DatagramSocket
++    }
++
+     class Timing(
+         /** Подключение мимо туннеля: дольше — адрес закрыт (так ТСПУ режет по адресу — молча). */
+         val directConnectMs: Int = 2500,
+@@ -115,7 +134,9 @@ class DpiRelay(
+         val app: App,
+         val irs: Int,
+         val iss: Int,
+-        val mss: Int
++        val mss: Int,
++        /** Прямое соединение браузера: без DPI-приёмов, сразу защищённым сокетом напрямую. */
++        val directOnly: Boolean = false
+     ) {
+         val lock = ReentrantLock()
+         val upData = lock.newCondition()
+@@ -198,6 +219,14 @@ class DpiRelay(
+     }
+     private var quicGen = -1
+ 
++    /** Прямое UDP-соединение браузера: сокет к серверу и время последнего пакета (поток диспетчера пишет, накачка читает). */
++    private class UdpFlow(val key: FlowKey, val sock: DatagramSocket) {
++        @Volatile var lastSeen: Long = System.currentTimeMillis()
++        @Volatile var closed: Boolean = false
++    }
++
++    private val udpFlows = ConcurrentHashMap<FlowKey, UdpFlow>()
++
+     /** Адрес → до какого времени идти через туннель (напрямую не открылся). */
+     private val badIp = ConcurrentHashMap<String, Long>()
+ 
+@@ -226,6 +255,9 @@ class DpiRelay(
+     val fallbacks = AtomicLong()
+     val failed = AtomicLong()
+     val quicBlocked = AtomicLong()
++
++    /** Открыто прямых UDP-соединений браузера за сессию. */
++    val viaDirectUdp = AtomicLong()
+     val retransmits = AtomicLong()
+     val bytesDirectDown = AtomicLong()
+     val bytesDirectUp = AtomicLong()
+@@ -256,7 +288,8 @@ class DpiRelay(
+     override fun take(packet: ByteArray, len: Int): Boolean {
+         if (stopped || len < 20 || len > packet.size) return false
+         val p = plan
+-        if (p.isEmpty) return false
++        // Пустой DPI-план — не повод молчать, если работает прямое реле браузера: оно плану не нужно.
++        if (p.isEmpty && browserUids.isEmpty()) return false
+         val ihl: Int
+         val proto: Int
+         when ((packet[0].toInt() ushr 4) and 0x0F) {
+@@ -275,7 +308,10 @@ class DpiRelay(
+             else -> return false
+         }
+         if (ihl < 20 || len < ihl + 4) return false
+-        if (TcpPacket.u16(packet, ihl + 2) != PORT) return false
++        val dport = TcpPacket.u16(packet, ihl + 2)
++        // Обычный путь разбирает только порт 443. Прямое реле браузера работает на любом порту,
++        // кроме DNS (53): DNS остаётся адресным через выходы, как раньше (п.2 ТЗ: TCP/UDP/DNS).
++        if (dport != PORT && (browserUids.isEmpty() || dport == 53)) return false
+         return when (proto) {
+             6 -> takeTcp(packet, len, p)
+             17 -> takeUdp(packet, len, p)
+@@ -291,7 +327,7 @@ class DpiRelay(
+             TcpPacket.parse(packet, len)?.let { onSegment(f, it) }
+             return true
+         }
+-        if (!TcpPacket.isSynTo(packet, len, PORT)) {
++        if (!TcpPacket.isSynTo(packet, len, key.dport)) {
+             val closedAt = recentClosed[key] ?: return false
+             return clock() - closedAt < LINGER_MS
+         }
+@@ -309,8 +345,22 @@ class DpiRelay(
+             return false
+         }
+         val uid = ownerOf(6, key)
+-        val app = apps[uid] ?: return false
+-        if (!serviceActive(p, app.service)) return false
++        val dpiApp = apps[uid]
++        // Прямое соединение браузера: владелец известен, это браузер из [browserUids], адрес не
++        // туннельный. Приложения с ручным выходом в browserUids не передают (сборка в сервисе),
++        // неизвестный владелец (uid < 0) напрямую не идёт никогда.
++        val browserDirect = uid >= 0 && uid in browserUids && !tunnelDst(key.dst)
++        val app: App
++        val directOnly: Boolean
++        if (dpiApp != null && serviceActive(p, dpiApp.service)) {
++            app = dpiApp
++            directOnly = false
++        } else if (browserDirect) {
++            app = dpiApp ?: App("браузер", "")
++            directOnly = true
++        } else {
++            return false
++        }
+         val s = TcpPacket.parse(packet, len) ?: return false
+         val v6 = s.v6
+         val ourMss = if (v6) mss6 else mss4
+@@ -318,7 +368,7 @@ class DpiRelay(
+         val srvAddr = runCatching { InetAddress.getByAddress(s.dst) }.getOrNull() ?: return false
+         val flow = Flow(
+             key, v6, s.src, s.sport, s.dst, s.dport, srvAddr, uid, app,
+-            irs = s.seq, iss = ThreadLocalRandom.current().nextInt(), mss = mss
++            irs = s.seq, iss = ThreadLocalRandom.current().nextInt(), mss = mss, directOnly = directOnly
+         )
+         flows[key] = flow
+         opened.incrementAndGet()
+@@ -328,14 +378,63 @@ class DpiRelay(
+     }
+ 
+     private fun takeUdp(packet: ByteArray, len: Int, p: DpiPlan): Boolean {
++        val key = FlowKey.of(packet, len) ?: return false
++        // DNS — никогда напрямую отсюда: он остаётся адресным через выходы (см. AppExitTable.decide).
++        if (key.dport == 53 || key.sport == 53) return false
++        // Существующее прямое UDP-соединение браузера: переслать полезную нагрузку.
++        val existing = udpFlows[key]
++        if (existing != null && !existing.closed) {
++            if (System.currentTimeMillis() - existing.lastSeen > UDP_IDLE_MS) {
++                closeUdp(existing)
++            } else {
++                val payload = udpPayload(packet, len) ?: return false
++                return runCatching {
++                    existing.sock.send(DatagramPacket(payload, payload.size, key.remote))
++                    existing.lastSeen = System.currentTimeMillis()
++                    true
++                }.getOrElse {
++                    closeUdp(existing)
++                    false
++                }
++            }
++        }
++        var knownUid = -2
++        if (key.dport == PORT || browserUids.isNotEmpty()) {
++            val uid = ownerOf(17, key).also { knownUid = it }
++            if (uid >= 0 && uid in browserUids && !tunnelDst(key.dst)) {
++                // Прямое UDP браузера (QUIC и прочее) вне туннельных адресов — защищённым сокетом
++                // мимо туннеля. Неизвестный владелец и приложения выходов сюда не попадают.
++                val udp = udpDirect ?: return false
++                val payload = udpPayload(packet, len) ?: return false
++                val sock = runCatching { udp.open(uid) }.getOrNull() ?: return false
++                runCatching { sock.soTimeout = 2000 }
++                runCatching { sock.connect(key.remote) }.onFailure {
++                    runCatching { sock.close() }
++                    return false
++                }
++                val flow = UdpFlow(key, sock)
++                flow.lastSeen = System.currentTimeMillis()
++                udpFlows[key] = flow
++                viaDirectUdp.incrementAndGet()
++                Thread({ pumpUdp(flow) }, "warpscout-udp-direct").apply { isDaemon = true }.start()
++                return runCatching {
++                    sock.send(DatagramPacket(payload, payload.size, key.remote))
++                    true
++                }.getOrElse {
++                    closeUdp(flow)
++                    false
++                }
++            }
++        }
++        // Как раньше: QUIC выбранных DPI-приложений на 443 закрываем — приложение уйдёт на TCP.
++        if (key.dport != PORT) return false
+         val gen = planGen.get()
+         if (gen != quicGen) {
+             quic.clear()
+             quicGen = gen
+         }
+-        val key = FlowKey.of(packet, len) ?: return false
+         val block = quic[key] ?: run {
+-            val app = apps[ownerOf(17, key)]
++            val app = apps[if (knownUid == -2) ownerOf(17, key) else knownUid]
+             (app != null && serviceActive(p, app.service)).also { quic[key] = it }
+         }
+         if (!block) return false
+@@ -344,6 +443,91 @@ class DpiRelay(
+         return true
+     }
+ 
++    /** Полезная нагрузка UDP из пакета tun; null — заголовок нестандартный (расширения IPv6 и т.п.): пакет пусть решают выходы. */
++    private fun udpPayload(packet: ByteArray, len: Int): ByteArray? {
++        val off = when ((packet[0].toInt() ushr 4) and 0x0F) {
++            4 -> {
++                val ihl = (packet[0].toInt() and 0x0F) * 4
++                if (ihl < 20) return null
++                ihl + 8
++            }
++
++            6 -> {
++                val up = FlowKey.v6Upper(packet, len) ?: return null
++                if (up[0] != FlowKey.UDP || up[1] != 40) return null
++                48
++            }
++
++            else -> return null
++        }
++        if (len < off) return null
++        return packet.copyOfRange(off, len)
++    }
++
++    private fun pumpUdp(f: UdpFlow) {
++        val buf = ByteArray(65535)
++        while (!f.closed && !stopped) {
++            try {
++                val dp = DatagramPacket(buf, buf.size)
++                f.sock.receive(dp)
++                f.lastSeen = System.currentTimeMillis()
++                val payload = dp.data.copyOfRange(dp.offset, dp.offset + dp.length)
++                craftUdpResponse(f.key, payload)?.let { emit(it) }
++            } catch (e: SocketTimeoutException) {
++                if (System.currentTimeMillis() - f.lastSeen > UDP_IDLE_MS) {
++                    closeUdp(f)
++                    return
++                }
++            } catch (e: Exception) {
++                return
++            }
++        }
++    }
++
++    private fun closeUdp(f: UdpFlow) {
++        f.closed = true
++        udpFlows.remove(f.key, f)
++        runCatching { f.sock.close() }
++    }
++
++    /** Ответ сервера приложению как IP-пакет в tun: обратное направление прямого UDP браузера. */
++    private fun craftUdpResponse(key: FlowKey, payload: ByteArray): ByteArray? {
++        val v6 = key.dst.size == 16
++        val hdr = if (v6) 40 else 20
++        val out = ByteArray(hdr + 8 + payload.size)
++        val udpLen = 8 + payload.size
++        if (v6) {
++            out[0] = 0x60
++            TcpPacket.put16(out, 4, udpLen)
++            out[6] = 17
++            out[7] = 64
++            System.arraycopy(key.dst, 0, out, 8, 16)
++            System.arraycopy(key.src, 0, out, 24, 16)
++        } else {
++            out[0] = 0x45
++            TcpPacket.put16(out, 2, out.size)
++            TcpPacket.put16(out, 4, ipId.incrementAndGet() and 0xFFFF)
++            TcpPacket.put16(out, 6, 0x4000)
++            out[8] = 64
++            out[9] = 17
++            System.arraycopy(key.dst, 0, out, 12, 4)
++            System.arraycopy(key.src, 0, out, 16, 4)
++            TcpPacket.put16(out, 10, TcpPacket.fold(TcpPacket.sum16(out, 0, 20)))
++        }
++        val u = hdr
++        TcpPacket.put16(out, u, key.dport)
++        TcpPacket.put16(out, u + 2, key.sport)
++        TcpPacket.put16(out, u + 4, udpLen)
++        System.arraycopy(payload, 0, out, u + 8, payload.size)
++        var sum = TcpPacket.sum16(out, 8, if (v6) 32 else 8)
++        sum += 17L + udpLen
++        sum += TcpPacket.sum16(out, u, udpLen)
++        var udpC = TcpPacket.fold(sum)
++        if (udpC == 0) udpC = 0xFFFF
++        TcpPacket.put16(out, u + 6, udpC)
++        return out
++    }
++
+     private fun ownerOf(proto: Int, key: FlowKey): Int {
+         val uid = try {
+             owner(proto, key.local, key.remote)
+@@ -591,6 +775,19 @@ class DpiRelay(
+                 runCatching { sock?.close() }
+                 return
+             }
++            if (f.directOnly && sock == null) {
++                // Браузер вне туннельных адресов: сразу защищённым сокетом напрямую, без приёмов.
++                // Не открылось напрямую — соединение закроется сбросом (приложение повторит само);
++                // через туннель его не отправляем: адрес задан как прямой, а не туннельный.
++                val s = direct.connect(f.srvAddr, f.srvPort, timing.directConnectMs, f.uid) {}
++                runCatching { s.tcpNoDelay = true }
++                if (hello.isNotEmpty()) {
++                    s.getOutputStream().write(hello)
++                    s.getOutputStream().flush()
++                }
++                sock = s
++                route = Route.DIRECT
++            }
+             if (sock == null) {
+                 sock = tunnel.connect(f.srvAddr, f.srvPort, timing.tunnelConnectMs, f.uid) { port ->
+                     ownPorts.add(port)
+@@ -980,6 +1177,7 @@ class DpiRelay(
+         stopped = true
+         timer.interrupt()
+         for (f in flows.values.toList()) closeFlow(f, rst = true)
++        for (f in udpFlows.values.toList()) closeUdp(f)
+         pool.shutdownNow()
+     }
+ 
+@@ -996,6 +1194,9 @@ class DpiRelay(
+         /** Сколько после закрытия выбрасывать запоздавшие пакеты соединения. */
+         const val LINGER_MS = 30_000L
+ 
++        /** Сколько живёт прямое UDP-соединение браузера без пакетов. */
++        const val UDP_IDLE_MS = 180_000L
++
+         /** Подряд неудач напрямую, после которых сервис уходит в туннель (если напрямую ни разу не открылся). */
+         const val FAMILY_FAILS = 4
+         const val SAY_LIMIT = 12
+diff --git a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
+index 0e9b010..1d5083a 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
+@@ -52,6 +52,7 @@ class DpiRelayChecks(private val check: (String, Boolean, String) -> Unit) {
+         familyAndPlanChecks()
+         videoNameChecks()
+         relayChecks()
++        browserDirectChecks()
+     }
+ 
+     // ------------------------------------------------------------------------------ пакеты
+@@ -543,6 +544,98 @@ class DpiRelayChecks(private val check: (String, Boolean, String) -> Unit) {
+         }
+     }
+ 
++    private fun browserDirectChecks() {
++        val plain = Srv { tlsEcho(it, dpi = false) }
++        val direct = LocalConnector(plain.port)
++        val tunnel = LocalConnector(plain.port)
++        val q = LinkedBlockingQueue<ByteArray>()
++        val uids = HashMap<Int, Int>()
++        val owner: (Int, InetSocketAddress, InetSocketAddress) -> Int = { _, local, _ -> uids[local.port] ?: -1 }
++        val timing = DpiRelay.Timing(directConnectMs = 1000, replyMs = 500, tunnelConnectMs = 2000, helloWaitMs = 3000, rtoMinMs = 150, rtoMaxMs = 600, tickMs = 30)
++        // srvIp4 (203.0.113.10) — туннельный адрес; прочие адреса — прямые.
++        val relay = DpiRelay(
++            tunOut = { q.offer(it) }, owner = owner, apps = emptyMap(),
++            plan = DpiPlan.EMPTY, direct = direct, tunnel = tunnel, ttl = null,
++            mtu = 1280, families = emptyList(), timing = timing,
++            browserUids = setOf(10200),
++            tunnelDst = { dst -> dst.contentEquals(srvIp4) },
++            udpDirect = { java.net.DatagramSocket() },
++        )
++        val echoSrv = java.net.DatagramSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
++        Thread {
++            val b = ByteArray(2048)
++            while (!echoSrv.isClosed) {
++                try {
++                    val dp = java.net.DatagramPacket(b, b.size)
++                    echoSrv.receive(dp)
++                    echoSrv.send(java.net.DatagramPacket(dp.data, dp.offset, dp.length, dp.address, dp.port))
++                } catch (e: Exception) {
++                    return@Thread
++                }
++            }
++        }.apply { isDaemon = true; start() }
++        try {
++            // 1. Браузер к адресу вне маршрутов: соединение разбирается и уходит напрямую.
++            uids[41011] = 10200
++            val outside = SimApp(relay, q, 41011, srvIp = byteArrayOf(198.toByte(), 51, 100, 9))
++            val tookOutside = outside.syn()
++            val synOkOutside = outside.pumpUntil(2000) { outside.synAck }
++            outside.ack()
++            outside.send(clientHello("example.org"))
++            val repliedOutside = outside.pumpUntil(4000) { outside.got.size() >= 7 }
++            ok(
++                "прямое реле браузера: адрес вне маршрутов — напрямую, туннель не задействован",
++                tookOutside && synOkOutside && repliedOutside && direct.calls.get() == 1 && tunnel.calls.get() == 0 && relay.viaDirect.get() == 1L,
++                "забран=$tookOutside syn-ack=$synOkOutside ответ=${outside.got.size()} напрямую=${direct.calls.get()} туннель=${tunnel.calls.get()}"
++            )
++            outside.finish()
++            outside.pumpUntil(3000) { outside.fin }
++
++            // 2. Браузер к туннельному адресу: релей не забирает — дальше решают выходы.
++            uids[41012] = 10200
++            val inside = SimApp(relay, q, 41012)
++            ok("прямое реле браузера: туннельный адрес не разбирается", !inside.syn())
++
++            // 3. Приложение с ручным выходом (не в browserUids): напрямую не идёт.
++            uids[41013] = 10133
++            val secondApp = SimApp(relay, q, 41013, srvIp = byteArrayOf(198.toByte(), 51, 100, 9))
++            ok("прямое реле браузера: приложение второго выхода напрямую не выпускается", !secondApp.syn())
++
++            // 4. Владелец не определён: не разбирается и не выпускается напрямую.
++            val unknown = SimApp(relay, q, 41014, srvIp = byteArrayOf(198.toByte(), 51, 100, 9))
++            ok("прямое реле браузера: неизвестный владелец напрямую не идёт", !unknown.syn())
++
++            // 5. UDP браузера к прямому адресу: эхо сервера возвращается пакетом в tun.
++            uids[41015] = 10200
++            val loopback = InetAddress.getByName("127.0.0.1").address
++            val udpIn = udpPacket(appIp4, loopback, 41015, echoSrv.localPort, 5)
++            val tookUdp = relay.take(udpIn, udpIn.size)
++            var resp: ByteArray? = null
++            val deadline = System.currentTimeMillis() + 4000
++            while (resp == null && System.currentTimeMillis() < deadline) {
++                resp = q.poll(200, TimeUnit.MILLISECONDS)
++            }
++            val r = resp
++            val udpOk = r != null && r.size == 33 &&
++                ((r[0].toInt() ushr 4) and 0x0F) == 4 && (r[9].toInt() and 0xFF) == 17 &&
++                r.copyOfRange(12, 16).contentEquals(loopback) &&
++                ((r[20].toInt() and 0xFF) shl 8 or (r[21].toInt() and 0xFF)) == echoSrv.localPort &&
++                r.copyOfRange(16, 20).contentEquals(appIp4) &&
++                ((r[22].toInt() and 0xFF) shl 8 or (r[23].toInt() and 0xFF)) == 41015 &&
++                r.copyOfRange(28, 33).contentEquals(ByteArray(5))
++            val udpSumOk = r != null && folded(sum16(r, 8, 8, 17L + 13L + sum16(r, 20, 13))) == 0xFFFF
++            ok(
++                "прямое реле браузера: UDP вне маршрутов — туда и обратно через защищённый сокет",
++                tookUdp && udpOk && udpSumOk && relay.viaDirectUdp.get() == 1L,
++                "забран=$tookUdp ответ=${r?.size} прямых udp=${relay.viaDirectUdp.get()}"
++            )
++        } finally {
++            relay.close()
++            echoSrv.close()
++            plain.close()
++        }
++    }
++
+     private fun relayChecks() {
+         val tlsDpi = Srv { tlsEcho(it, dpi = true) }
+         val tlsPlain = Srv { tlsEcho(it, dpi = false) }
+diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+index e2d0ab1..077459e 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
+@@ -1602,6 +1602,42 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+         expect("браузер: ручной WARP важнее второго выхода списка", browserWarp.decide(browserFlow, browserFlow.size, 1), 0)
+         expect("браузер: другой UID сохраняет второй выход списка", browserWarp.decide(linkedFlow, linkedFlow.size, 1), 1)
+ 
++        // Новый SYN тем же портом: владелец сменился (порт переиспользован) — чужой кэш не действует.
++        val reuseOwners = HashMap<Int, Int>()
++        val reuse = dev.warpscout.core.tunnel.AppExitTable(
++            mapOf(insta to e.SECOND), owner = { _, local, _ -> reuseOwners[local.port] ?: -1 }
++        )
++        reuseOwners[44000] = insta
++        val reuseFlow = syn(44000, "157.240.1.178")
++        expect("переиспользование порта: своё соединение второго выхода", reuse.decide(reuseFlow, reuseFlow.size, 0), 1)
++        reuseOwners[44000] = other
++        val reuseAck = syn(44000, "157.240.1.178").also { it[33] = 0x10 }
++        expect("переиспользование порта: идущее соединение кэш не меняет", reuse.decide(reuseAck, reuseAck.size, 0), 1)
++        expect("переиспользование порта: новый SYN другого приложения — не по чужому кэшу", reuse.decide(reuseFlow, reuseFlow.size, 0), 0)
++
++        // Владелец не назван: ни во второй по адресу, ни в кэш; следом правило применилось.
++        var flakyUid = -1
++        val flaky = dev.warpscout.core.tunnel.AppExitTable(
++            mapOf(insta to e.SECOND, other to e.WARP),
++            owner = { _, local, _ -> if (local.port == 44001) flakyUid else -1 },
++        )
++        val flakyFlow = syn(44001, "157.240.1.179")
++        expect("неизвестный владелец: через WARP, не по адресу во второй выход", flaky.decide(flakyFlow, flakyFlow.size, 1), 0)
++        flakyUid = insta
++        expect("неизвестный владелец не закэширован: правило приложения применилось следом", flaky.decide(flakyFlow, flakyFlow.size, 1), 1)
++
++        // IPv6 с заголовком расширения (Hop-by-Hop перед TCP): правило приложения работает.
++        val v6extBase = tcpSyn6("2606:4700:110::2", "2a03:2880::1")
++        val v6ext = ByteArray(v6extBase.size + 8)
++        System.arraycopy(v6extBase, 0, v6ext, 0, 40)
++        System.arraycopy(v6extBase, 40, v6ext, 48, v6extBase.size - 40)
++        v6ext[6] = 0
++        v6ext[40] = 6
++        val v6table = dev.warpscout.core.tunnel.AppExitTable(
++            mapOf(insta to e.SECOND), owner = { _, local, _ -> whose[local.port] ?: -1 }
++        )
++        expect("IPv6 заголовок расширения: правило приложения применяется", v6table.decide(v6ext, v6ext.size, 0), 1)
++
+         val manual = dev.warpscout.core.tunnel.AppExitTable(mapOf(insta to e.WARP), owner = { _, local, _ -> whose[local.port] ?: -1 })
+         manual.setAuto(mapOf(insta to e.SECOND))
+         check("автоправила: при ручном «Всегда WARP» не действуют", manual.autoRules().isEmpty())
+diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
+index 9e6914d..5579f62 100644
+--- a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
++++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
+@@ -132,6 +132,48 @@ class FlowKey private constructor(
+ 
+         private fun u16(p: ByteArray, off: Int): Int = ((p[off].toInt() and 0xFF) shl 8) or (p[off + 1].toInt() and 0xFF)
+ 
++        /**
++         * Верхний протокол IPv6 с учётом цепочки заголовков расширения (HopByHop/Routing/DestOpts,
++         * Fragment с нулевым смещением, AH): [протокол, смещение заголовка TCP/UDP] или null.
++         * Фрагмент с ненулевым смещением портов не несёт — как раньше, null (пакет решает адрес).
++         */
++        internal fun v6Upper(p: ByteArray, len: Int): IntArray? {
++            var proto = p[6].toInt() and 0xFF
++            var off = 40
++            var hops = 0
++            while (hops++ < 8) {
++                when (proto) {
++                    TCP, UDP -> return intArrayOf(proto, off)
++                    0, 43, 60 -> {
++                        if (len < off + 2) return null
++                        val hlen = ((p[off + 1].toInt() and 0xFF) + 1) * 8
++                        if (hlen <= 0 || len < off + hlen) return null
++                        proto = p[off].toInt() and 0xFF
++                        off += hlen
++                    }
++
++                    44 -> {
++                        if (len < off + 8) return null
++                        val frag = ((p[off + 2].toInt() and 0xFF) shl 8) or (p[off + 3].toInt() and 0xFF)
++                        if ((frag ushr 3) != 0) return null
++                        proto = p[off].toInt() and 0xFF
++                        off += 8
++                    }
++
++                    51 -> {
++                        if (len < off + 2) return null
++                        val hlen = ((p[off + 1].toInt() and 0xFF) + 2) * 4
++                        if (hlen <= 0 || len < off + hlen) return null
++                        proto = p[off].toInt() and 0xFF
++                        off += hlen
++                    }
++
++                    else -> return null
++                }
++            }
++            return null
++        }
++
+         fun of(p: ByteArray, len: Int = p.size): FlowKey? {
+             if (len < 1 || len > p.size) return null
+             when ((p[0].toInt() ushr 4) and 0x0F) {
+@@ -149,9 +191,11 @@ class FlowKey private constructor(
+ 
+                 6 -> {
+                     if (len < 44) return null
+-                    val proto = p[6].toInt() and 0xFF
+-                    if (proto != TCP && proto != UDP) return null
+-                    return FlowKey(proto, p.copyOfRange(8, 24), u16(p, 40), p.copyOfRange(24, 40), u16(p, 42))
++                    val up = v6Upper(p, len) ?: return null
++                    val proto = up[0]
++                    val off = up[1]
++                    if (len < off + 4) return null
++                    return FlowKey(proto, p.copyOfRange(8, 24), u16(p, off), p.copyOfRange(24, 40), u16(p, off + 2))
+                 }
+             }
+             return null
+@@ -173,8 +217,10 @@ class FlowKey private constructor(
+                 }
+ 
+                 6 -> {
+-                    if (len < 54 || (p[6].toInt() and 0xFF) != TCP) return false
+-                    p[53].toInt() and 0xFF
++                    val up = v6Upper(p, len) ?: return false
++                    val off = up[1]
++                    if (up[0] != TCP || len < off + 14) return false
++                    p[off + 13].toInt() and 0xFF
+                 }
+ 
+                 else -> return false
+@@ -345,6 +391,12 @@ class AppExitTable(
+     var misses: Long = 0L
+         private set
+ 
++    /**
++     * Последний [lookup] не назвал владельца: решение для этого пакета — не адресное (см. [decide]).
++     * Пишет и читает поток диспетчера, как [lastStrict].
++     */
++    private var lastMissed = false
++
+     @Volatile
+     var lookupNanos: Long = 0L
+         private set
+@@ -384,9 +436,10 @@ class AppExitTable(
+      */
+     fun decide(p: ByteArray, len: Int, base: Int): Int {
+         lastStrict = false
+-        // Без определения владельца адресное правило не должно случайно отправить не-браузерное
+-        // приложение во второй выход: безопасный запасной путь — основной WARP.
+-        if (disabled) return if (restrictAddressRouting && base == 1) 0 else base
++        lastMissed = false
++        // Владелец не определяется совсем (Android не отвечает): ни во второй выход по адресу,
++        // ни напрямую — безопасный запасной путь всегда основной WARP.
++        if (disabled) return 0
+         // Часы — только пока доживают соединения снятого правила (см. lingerSecond): это редкость.
+         if ((lingerSecond || lingerWarp) && clock() > lingerUntil) {
+             lingerSecond = false
+@@ -414,22 +467,35 @@ class AppExitTable(
+                 val dstIp = ((p[16].toInt() and 0xFF) shl 24) or ((p[17].toInt() and 0xFF) shl 16) or
+                     ((p[18].toInt() and 0xFF) shl 8) or (p[19].toInt() and 0xFF)
+                 scratchV4.set(proto, srcIp, sport, dstIp, dport)
+-                v4Flows[scratchV4] ?: run {
+-                    // Одиночный TCP RST для неизвестного (уже закрытого) соединения: владелец
+-                    // в ядре обычно уже отсутствует, и менять выход для сброса бессмысленно.
+-                    if (proto == FlowKey.TCP && len >= ihl + 14 && (p[ihl + 13].toInt() and 0x04) != 0) {
+-                        return base
++                val cached = v4Flows[scratchV4]
++                when {
++                    cached != null && proto == FlowKey.TCP && FlowKey.isTcpOpen(p, len) -> {
++                        val fk = FlowKey.of(p, len) ?: return base
++                        val fresh = refreshOnSyn(fk, p, len, cached)
++                        if (fresh != cached) v4Flows[scratchV4.copy()] = fresh
++                        fresh
+                     }
+-                    // Без ручных правил и без ограничения по адресу (только автовыбор) новые
+-                    // уже-идущие TCP-потоки (без SYN) и потоки во время linger гарантированно AUTO:
+-                    // не тратим 2–5 мс на Binder-запрос getConnectionOwnerUid.
+-                    if (rules.isEmpty() && !restrictAddressRouting && base == 0 &&
+-                        (!autoSecond || (proto == FlowKey.TCP && !FlowKey.isTcpOpen(p, len)))
+-                    ) {
+-                        return base
++
++                    cached != null -> cached
++                    else -> run {
++                        // Одиночный TCP RST для неизвестного (уже закрытого) соединения: владелец
++                        // в ядре обычно уже отсутствует, и менять выход для сброса бессмысленно.
++                        if (proto == FlowKey.TCP && len >= ihl + 14 && (p[ihl + 13].toInt() and 0x04) != 0) {
++                            return base
++                        }
++                        // Без ручных правил и без ограничения по адресу (только автовыбор) новые
++                        // уже-идущие TCP-потоки (без SYN) и потоки во время linger гарантированно AUTO:
++                        // не тратим 2–5 мс на Binder-запрос getConnectionOwnerUid.
++                        if (rules.isEmpty() && !restrictAddressRouting && base == 0 &&
++                            (!autoSecond || (proto == FlowKey.TCP && !FlowKey.isTcpOpen(p, len)))
++                        ) {
++                            return base
++                        }
++                        val fk = FlowKey.of(p, len) ?: return base
++                        // Неизвестного владельца не кэшируем: сокет может появиться в ядре уже
++                        // после первого пакета, и правило приложения должно примениться следом.
++                        lookup(fk, p, len).also { if (!lastMissed) v4Flows[scratchV4.copy()] = it }
+                     }
+-                    val fk = FlowKey.of(p, len) ?: return base
+-                    lookup(fk, p, len).also { v4Flows[scratchV4.copy()] = it }
+                 }
+             } else if (ver == 6) {
+                 // Автовыбор действует только на IPv4: без ручных правил и без addressScopedRouting
+@@ -437,7 +503,18 @@ class AppExitTable(
+                 if (rules.isEmpty() && !restrictAddressRouting && base == 0) return base
+                 val key = FlowKey.of(p, len) ?: return base
+                 if (key.dport == 53 || key.sport == 53) return base
+-                flows[key] ?: lookup(key, p, len).also { flows[key] = it }
++                val cached6 = flows[key]
++                if (cached6 != null) {
++                    if (key.proto == FlowKey.TCP && FlowKey.isTcpOpen(p, len)) {
++                        val fresh = refreshOnSyn(key, p, len, cached6)
++                        if (fresh != cached6) flows[key] = fresh
++                        fresh
++                    } else {
++                        cached6
++                    }
++                } else {
++                    lookup(key, p, len).also { if (!lastMissed) flows[key] = it }
++                }
+             } else {
+                 return base
+             }
+@@ -478,7 +555,10 @@ class AppExitTable(
+                         }
+                         2 + AppExit.customSlot(rule)
+                     } else {
+-                        addressBase
++                        // Владелец не назван системой: по адресу во второй выход не отправляем —
++                        // неизвестное приложение могло быть приложением второго выхода. Только WARP;
++                        // напрямую этот путь не выпускает ничего и так (диспетчер знает только выходы).
++                        if (lastMissed) 0 else addressBase
+                     }
+                 }
+             }
+@@ -487,6 +567,24 @@ class AppExitTable(
+         }
+     }
+ 
++    /**
++     * Новый SYN при живом кэше соединения: четырёхкортеж мог достаться другому приложению
++     * (эпизодический порт переиспользуется — так пакеты браузера могли уйти по правилу
++     * приложения второго выхода из чужого кэша). Спрашиваем владельца заново: тот же владелец —
++     * кэш оставляем (доживание снятого правила), спросить не удалось — тоже оставляем, другой
++     * владелец — берём свежее.
++     */
++    private fun refreshOnSyn(key: FlowKey, p: ByteArray, len: Int, cached: Int): Int {
++        val fresh = lookup(key, p, len)
++        if (lastMissed) {
++            lastMissed = false
++            return cached
++        }
++        val cachedUid = (cached ushr RULE_BITS) - 1
++        val freshUid = (fresh ushr RULE_BITS) - 1
++        return if (freshUid == cachedUid) cached else fresh
++    }
++
+     private fun lookup(key: FlowKey, p: ByteArray, len: Int): Int {
+         val t0 = System.nanoTime()
+         val uid = try {
+@@ -498,6 +596,7 @@ class AppExitTable(
+         lookups++
+         lookupNanos += dt
+         if (dt > maxLookupNanos) maxLookupNanos = dt
++        lastMissed = uid < 0
+         if (uid < 0) {
+             misses++
+             if (misses >= FAIL_LIMIT && misses == lookups) {
