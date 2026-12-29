@@ -318,10 +318,10 @@ index 5b55a78..4ace615 100644
          get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..353a218
+index 0000000..c09d3dd
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,254 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -334,6 +334,7 @@ index 0000000..353a218
 +import android.os.Build
 +import android.os.ParcelFileDescriptor
 +import androidx.core.app.NotificationCompat
++import dev.warpscout.core.crypto.Crypto
 +import dev.warpscout.app.R
 +import dev.warpscout.core.net.MasqueProbe
 +import java.io.File
