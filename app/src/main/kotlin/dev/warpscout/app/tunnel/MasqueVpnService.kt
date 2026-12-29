@@ -47,27 +47,41 @@ class MasqueVpnService : VpnService() {
         running = true
         val deviceFile = File(filesDir, "masque-device3.txt")
         Thread({
-            try {
-                val level = MasqueProbe.runLiveTunnel(
-                    savedDeviceFile = deviceFile,
-                    log = { line -> logLine(line) },
-                    isCancelled = { cancelled.get() },
-                    onSocketReady = { sock ->
-                        val ok = runCatching { protect(sock) }.getOrDefault(false)
-                        if (!ok) logLine("MASQUE-TUN: protect() сокета не удался — трафик к Cloudflare может закольцеваться в TUN")
-                    },
-                    onTunnelReady = { establishTun() },
-                    tunIn = { tunToSession.poll() },
-                    tunOut = { pkt -> writeTun(pkt) }
-                )
-                logLine("MASQUE-TUN: сессия завершена ($level)")
-            } catch (e: Exception) {
-                logLine("MASQUE-TUN: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
-            } finally {
+            // beta57: переподключение — до 5 попыток с паузой 3 с, пока не отменят вручную.
+            var attempt = 0
+            var level = ""
+            while (!cancelled.get() && attempt < 5) {
+                attempt++
+                try {
+                    level = MasqueProbe.runLiveTunnel(
+                        savedDeviceFile = deviceFile,
+                        log = { line -> logLine(line) },
+                        isCancelled = { cancelled.get() },
+                        onSocketReady = { sock ->
+                            val ok = runCatching { protect(sock) }.getOrDefault(false)
+                            if (!ok) logLine("MASQUE-TUN: protect() сокета не удался — трафик к Cloudflare может закольцеваться в TUN")
+                        },
+                        onTunnelReady = { establishTun() },
+                        tunIn = { tunToSession.poll() },
+                        tunOut = { pkt -> writeTun(pkt) }
+                    )
+                } catch (e: Exception) {
+                    logLine("MASQUE-TUN: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
+                    level = "CRASH"
+                }
                 closeTun()
-                running = false
-                runCatching { stopSelf() }
+                if (cancelled.get() || attempt >= 5) break
+                logLine("MASQUE-TUN: сессия завершена ($level) — перезапуск ${attempt + 1}/5 через 3 с")
+                var waited = 0
+                while (waited < 3000 && !cancelled.get()) {
+                    try { Thread.sleep(200) } catch (e: InterruptedException) { break }
+                    waited += 200
+                }
             }
+            logLine("MASQUE-TUN: сессия завершена ($level)")
+            closeTun()
+            running = false
+            runCatching { stopSelf() }
         }, "ws-masque-tun").apply { isDaemon = true; start() }
         return START_NOT_STICKY
     }
@@ -90,6 +104,7 @@ class MasqueVpnService : VpnService() {
         }
         tunFd = pfd
         tunOutStream = FileOutputStream(pfd.fileDescriptor)
+        tunUp = true
         startForegroundCompat("MASQUE: туннель работает")
         logLine("MASQUE-TUN: TUN поднят (172.16.0.2/32, MTU 1280, маршрут 0.0.0.0/0, DNS 1.1.1.1)")
         Thread({
@@ -114,6 +129,7 @@ class MasqueVpnService : VpnService() {
     }
 
     private fun closeTun() {
+        tunUp = false
         runCatching { tunOutStream?.close() }
         runCatching { tunFd?.close() }
         tunOutStream = null
@@ -183,7 +199,8 @@ class MasqueVpnService : VpnService() {
 
     private fun logLine(line: String) {
         val sink = logSink
-        if (sink != null) sink(line) else android.util.Log.i("MasqueTun", line)
+        if (sink != null) sink(line)
+        else runCatching { dev.warpscout.app.TunnelDebug.stage(line) }
     }
 
     companion object {
@@ -192,7 +209,22 @@ class MasqueVpnService : VpnService() {
         private const val NOTIF_ID = 4242
 
         @Volatile var running = false
+        @Volatile var tunUp = false
         @Volatile var logSink: ((String) -> Unit)? = null
+
+        /** beta57: старт + ожидание живого TUN (для автофолбэка и скана точек). */
+        fun startAndAwaitUp(context: Context, timeoutMs: Long): Boolean {
+            if (tunUp) return true
+            val started = runCatching { start(context) }.isSuccess
+            if (!started) return false
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                if (tunUp) return true
+                if (!running) return tunUp
+                try { Thread.sleep(250) } catch (e: InterruptedException) { break }
+            }
+            return tunUp
+        }
 
         fun start(context: Context) {
             val i = Intent(context, MasqueVpnService::class.java)

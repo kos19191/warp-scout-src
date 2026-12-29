@@ -80,6 +80,11 @@ class Prefs(private val context: Context) {
         get() = sp.getString("masqueProbeStatus", "") ?: ""
         set(v) = sp.edit().putString("masqueProbeStatus", v).apply()
 
+    /** beta57: запасной MASQUE-выход, когда AWG-точки недоступны (по умолчанию включён). */
+    var masqueFallback: Boolean
+        get() = sp.getBoolean("masqueFallbackOn", true)
+        set(v) = sp.edit().putBoolean("masqueFallbackOn", v).apply()
+
     /** Включённые профили шума (по именам из [JunkLibrary]). */
     var enabledJunk: Set<String>
         get() = sp.getStringSet("junk", junkNames.toSet()) ?: junkNames.toSet()

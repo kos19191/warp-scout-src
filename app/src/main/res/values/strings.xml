@@ -56,6 +56,7 @@
     <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
     <string name="btn_perimeter_probe">Зонд периметра (RU)</string>
     <string name="btn_masque_tun">MASQUE-туннель: включить/выключить</string>
+    <string name="banner_masque_fallback_ok">AWG недоступен — поднят запасной MASQUE-туннель (Cloudflare)</string>
     <string name="masque_tun_status_not_checked">MASQUE-туннель: выключен. Нажмите кнопку выше — трафик пойдёт через живой туннель Cloudflare (CONNECT-IP по QUIC).</string>
     <string name="masque_tun_status_running">MASQUE-туннель: запуск… подробности и статистика — в журнале (строки MASQUE-TUN).</string>
     <string name="masque_tun_hint">Живой туннель по MASQUE отдельным VPN-сервисом рядом с AWG: приложения ходят через Cloudflare (162.159.198.2), внутри туннеля DNS 1.1.1.1, MTU 1280. Нужно разрешение VPN и сохранённое одноразовое устройство (создаётся MASQUE-пробником выше). Одновременно работает только ОДИН VPN: поднятый AWG при запуске будет заменён системой. Пока только IPv4; повторное нажатие кнопки останавливает туннель.</string>

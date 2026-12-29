@@ -2474,7 +2474,7 @@ object QuicHandshakeProbe {
                             var rxL = 0
                             var dropL = 0
                             var lastSendMsL = System.currentTimeMillis()
-                            while (!isCancelled()) {
+                            pumpLoop@ while (!isCancelled() && appCloseInfo.isEmpty() && !socket.isClosed) {
                                 while (true) {
                                     val ipPkt = tunIn() ?: break
                                     if (ipPkt.isEmpty()) continue
@@ -2484,7 +2484,8 @@ object QuicHandshakeProbe {
                                         txL++
                                         lastSendMsL = System.currentTimeMillis()
                                     } catch (e: Exception) {
-                                        log("→ [$tag] MASQUE-TUN: отправка не ушла: ${e.javaClass.simpleName}: ${e.message}")
+                                        log("→ [$tag] MASQUE-TUN: отправка оборвалась (${e.javaClass.simpleName}: ${e.message}) — выхожу из насоса для переподключения")
+                                        break@pumpLoop
                                     }
                                 }
                                 collectUntil(System.currentTimeMillis() + 150) { false }

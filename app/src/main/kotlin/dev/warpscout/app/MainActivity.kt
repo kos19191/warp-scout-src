@@ -1892,6 +1892,16 @@ class MainActivity : AppCompatActivity() {
                 runCatching { tunnel.stop() }
                 runCatching { tunnel.waitStopped(2500) }
             }
+            // beta57: все AWG-точки молчат — запасной MASQUE-выход (Cloudflare CONNECT-IP).
+            var masqueUsed = false
+            if (winner == null && runCatching { prefs.masqueFallback }.getOrDefault(false)) {
+                sink().log("MASQUE-TUN: все точки AWG недоступны — пробую запасной MASQUE-выход…")
+                dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
+                masqueUsed = runCatching {
+                    dev.warpscout.app.tunnel.MasqueVpnService.startAndAwaitUp(this, 20_000)
+                }.getOrDefault(false)
+                if (masqueUsed) sink().log("MASQUE-TUN: запасной туннель поднят")
+            }
             val used = winner
             runOnUiThread {
                 connecting = false
@@ -1914,6 +1924,13 @@ class MainActivity : AppCompatActivity() {
                     runCatching { Backup.save(this, getString(R.string.backup_note_connected, used.endpoint.render())) }
                     // Ручное подключение тоже наполняет кеш: следующая «Подбор» начнётся с этой точки.
                     runCatching { TuningCache.save(this, used.endpoint, used.junk.name) }
+                    probeExitRegion()
+                } else if (masqueUsed) {
+                    tunnelStartedAtLocal = System.currentTimeMillis()
+                    exitRegion = ""
+                    renderShortlist()
+                    updateEndpointNote()
+                    banner(getString(R.string.banner_masque_fallback_ok))
                     probeExitRegion()
                 } else {
                     TunnelDebug.error(

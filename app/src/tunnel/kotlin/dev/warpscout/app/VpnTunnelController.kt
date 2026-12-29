@@ -3,6 +3,7 @@ package dev.warpscout.app
 import android.app.Activity
 import android.content.Context
 import android.net.VpnService
+import dev.warpscout.app.tunnel.MasqueVpnService
 import dev.warpscout.app.tunnel.TunnelState
 import dev.warpscout.app.tunnel.WarpVpnService
 import dev.warpscout.core.model.ResourceCheck
@@ -20,8 +21,10 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     }
 
     override val supported: Boolean get() = true
-    override val isUp: Boolean get() = TunnelState.up
-    override val status: String get() = TunnelState.status
+    // beta57: поднятый запасной MASQUE тоже «туннель поднят» для интерфейса и Engine.
+    override val isUp: Boolean get() = TunnelState.up || MasqueVpnService.tunUp
+    override val status: String get() =
+        if (!TunnelState.up && MasqueVpnService.tunUp) "MASQUE (запасной выход работает)" else TunnelState.status
 
     override fun ensurePermission(activity: Activity): Boolean {
         val request = runCatching { VpnService.prepare(activity) }.getOrNull()
@@ -78,7 +81,9 @@ class VpnTunnelController(private val context: Context) : TunnelController {
                 // строкой «посмотри журнал» мы объясняли очевидное — человек и так в нём.
                 val reason = WarpVpnService.failureReason() ?: "сервис остановился без причины"
                 TunnelDebug.error(reason, hintFor(reason))
-                return false
+                // beta57: запасной выход — только у длинного ожидания (Engine, 25 с),
+                // не на каждой точке скана (там 5 с — фолбэк один раз после всех точек).
+                return if (waitMs >= 15000) tryMasqueFallback() else false
             }
             Thread.sleep(150)
         }
@@ -95,7 +100,20 @@ class VpnTunnelController(private val context: Context) : TunnelController {
             "за ${waitMs} мс handshake не завершился (этап: ${stage.take(160)})",
             "обычно это endpoint, который не отвечает на инициацию: смени профиль шума или порт"
         )
-        return false
+        return if (waitMs >= 15000) tryMasqueFallback() else false
+    }
+
+    /** beta57: AWG не поднялся — пробуем запасной MASQUE-выход (Cloudflare CONNECT-IP). */
+    private fun tryMasqueFallback(): Boolean {
+        if (!runCatching { Prefs(context).masqueFallback }.getOrDefault(false)) return false
+        TunnelDebug.stage("AWG недоступен — поднимаю запасной MASQUE-выход (Cloudflare CONNECT-IP)")
+        if (MasqueVpnService.logSink == null) {
+            MasqueVpnService.logSink = { line -> TunnelDebug.stage(line) }
+        }
+        val ok = runCatching { MasqueVpnService.startAndAwaitUp(context, 20_000) }.getOrDefault(false)
+        if (ok) TunnelDebug.ok("туннель поднят через запасной MASQUE-выход")
+        else TunnelDebug.error("запасной MASQUE-выход не поднялся", "подробности — строки MASQUE-TUN в журнале")
+        return ok
     }
 
     /** Служебные отметки «мы остановились», в которых нет причины. */
@@ -117,7 +135,10 @@ class VpnTunnelController(private val context: Context) : TunnelController {
         else -> "нажми «Включить туннель» ещё раз — перебор точек начнётся с другой пары адрес:порт"
     }
 
-    override fun stop() = WarpVpnService.stop(context)
+    override fun stop() {
+        WarpVpnService.stop(context)
+        if (MasqueVpnService.running) MasqueVpnService.stop(context)
+    }
 
     override fun waitStopped(timeoutMs: Int): Boolean = WarpVpnService.waitDown(timeoutMs)
 
