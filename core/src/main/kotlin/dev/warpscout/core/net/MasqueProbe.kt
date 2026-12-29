@@ -240,6 +240,45 @@ object MasqueProbe {
                 log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
                 sleepUnlessCancelled(1000)
             }
+            // beta36: TP без 0x00. quiche decode() (is_server=true) на клиентском
+            // original_destination_connection_id возвращает InvalidTransportParam → соединение
+            // бросается молча — это и была RETRY_ONLY на всех валидных CH (TLS-слой их принимал:
+            // битые варианты ловили CONNECTION_CLOSE, валидные молчали после Retry). Параметр
+            // убран из билдера глобально; здесь: контроль BASE www/ivi, X25519-доли (v10),
+            // XONLY (v12: доля только X25519, гипотеза крупицы-2), ECH outer с/без TP
+            // (beta35 ECH поймал 0x16d на outer без TP — fallback-расшифровка или нет?).
+            log("→ beta36: TP w/o 0x00 — BASE www/ivi + X25519/XONLY www + ECH outer=1/0")
+            for ((ip, sni, variant) in listOf(
+                Triple(hsIp, "www.cloudflare.com", 0),
+                Triple(hsIp, FRONT_SNI, 0),
+                Triple(hsIp, "www.cloudflare.com", 10),
+                Triple(hsIp, "www.cloudflare.com", 12)
+            )) {
+                if (isCancelled()) break
+                val label = when (variant) { 10 -> "X25519"; 12 -> "XONLY"; else -> "BASE" }
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, sni, device, { line -> log(line) }, isCancelled, variant = variant)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS beta36 $label $ip SNI=$sni: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$ip SNI=$sni $label → ${outcome.level}"
+                log("→ QUIC-HS итог [$ip SNI=$sni $label]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
+            for (outerVariant in listOf(1, 0)) {
+                if (isCancelled()) break
+                val ip = hsIp
+                val outcome = runCatching {
+                    QuicHandshakeProbe.run(ip, DEFAULT_PORT, "cloudflare-ech.com", device, { line -> log(line) }, isCancelled, variant = outerVariant, ech = true)
+                }.getOrElse { e ->
+                    log("→ QUIC-HS beta36 ECH outer=$outerVariant $ip: необработанная ошибка ${e.javaClass.simpleName}: ${e.message}")
+                    QuicHandshakeProbe.Outcome("CRASH", "${e.javaClass.simpleName}: ${e.message}")
+                }
+                hsOutcomes += "$ip SNI=cloudflare-ech.com ECH(outer=$outerVariant) → ${outcome.level}"
+                log("→ QUIC-HS итог [$ip SNI=cloudflare-ech.com ECH outer=$outerVariant]: ${outcome.level} — ${outcome.detail}")
+                sleepUnlessCancelled(1000)
+            }
             // beta35: три дискриминатора. (a) Вариант 10: доля X25519 в key_share рядом с P-256
             // (quiche нативно с X25519; у нас доля была только P-256). (b) GOCH без ext27:
             // beta34 GOCH поймал 0x132 — compress_certificate в QUIC запрещён (RFC 9001 §8.2).

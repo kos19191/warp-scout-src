@@ -529,7 +529,7 @@ object QuicHandshakeProbe {
         byteArrayOf(type.toByte()) + len24(body.size) + body
 
     /** QUIC transport parameters для ClientHello (RFC 9000 §18 / RFC 9001 §8.2). */
-    internal fun buildTransportParameters(scid: ByteArray, origDcid: ByteArray, minimal: Boolean = false): ByteArray {
+    internal fun buildTransportParameters(scid: ByteArray, minimal: Boolean = false): ByteArray {
         val out = ByteArrayOutputStream()
         fun intParam(id: Long, value: Long) {
             val v = MasqueProbe.quicVarint(value)
@@ -546,8 +546,13 @@ object QuicHandshakeProbe {
         // до-RFC коды (0x00=initial_max_data и т.п.): conforming-сервер читал 0x00 как обязательный
         // original_destination_connection_id, получал мусор, валидация TP падала — сервер ACKал пакет
         // и молчал без ServerHello (полевой лог beta23: ACK-only Initial ×6 прогонов).
-        bytesParam(0x00, origDcid)  // original_destination_connection_id — DCID первого Initial
-        if (!minimal) { // beta29 V8: только обязательные id 0 + 0x0f, без лимитов потоков/майграции
+        // beta36: 0x00 original_destination_connection_id КЛИЕНТ НЕ ШЛЁТ — это серверный параметр:
+        // quiche transport_params.rs decode() при is_server (декодируем клиентские TP) возвращает
+        // InvalidTransportParam на любом 0x00 → recv Err → серверное приложение бросает соединение
+        // МОЛЧА (без CONNECTION_CLOSE) — ровно наш RETRY_ONLY на всех валидных CH с beta21. Тот же
+        // запрет в quic-go (marshal 0x00 только для PerspectiveServer) и в encode quiche (is_server).
+        // Значения у нас были верными (beta34-парсинг лога) — фатально само присутствие параметра.
+        if (!minimal) { // beta29 V8: только обязательный 0x0f, без лимитов потоков/майграции
         intParam(0x04, 0x1000000)   // initial_max_data
         intParam(0x05, 0x1000000)   // initial_max_stream_data_bidi_local
         intParam(0x06, 0x1000000)   // initial_max_stream_data_bidi_remote
@@ -575,6 +580,7 @@ object QuicHandshakeProbe {
         8 -> "TP_MINIMAL"
         9 -> "GOCH"
         10 -> "X25519"
+        12 -> "XONLY"
         else -> "V$variant"
     }
 
@@ -625,6 +631,7 @@ object QuicHandshakeProbe {
                 4 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018)
                 9 -> intArrayOf(0x001d, GROUP_SECP256R1, 0x0018, 0x0019) // GOCH: как crypto/tls
                 10 -> intArrayOf(0x001d, GROUP_SECP256R1) // X25519: две доли в key_share ниже
+                12 -> intArrayOf(0x001d, GROUP_SECP256R1) // XONLY: доля только X25519 ниже
                 else -> intArrayOf(GROUP_SECP256R1)
             }
             groupList.forEach { writeU16(groups, it) }
@@ -659,14 +666,16 @@ object QuicHandshakeProbe {
         // key_share
         run {
             val share = ByteArrayOutputStream()
-            if (variant == 10 && xPoint != null) { // beta35: доля X25519 первой, как у клиентов
+            if ((variant == 10 || variant == 12) && xPoint != null) { // доля X25519 первой, как у клиентов
                 writeU16(share, 0x001d)
                 writeU16(share, xPoint.size)
                 share.write(xPoint)
             }
-            writeU16(share, GROUP_SECP256R1)
-            writeU16(share, point.size)
-            share.write(point)
+            if (variant != 12) { // XONLY (beta36): P-256 доли нет вообще
+                writeU16(share, GROUP_SECP256R1)
+                writeU16(share, point.size)
+                share.write(point)
+            }
             val sb = share.toByteArray()
             val data = ByteArrayOutputStream()
             writeU16(data, sb.size)
@@ -688,8 +697,8 @@ object QuicHandshakeProbe {
         // QUIC transport parameters (beta29-бисекция: V1 — без ext 57, V8 — только id 0/15)
         when (variant) {
             1 -> Unit
-            8 -> exts.write(extension(57, buildTransportParameters(scid, origDcid, minimal = true)))
-            else -> exts.write(extension(57, buildTransportParameters(scid, origDcid)))
+            8 -> exts.write(extension(57, buildTransportParameters(scid, minimal = true)))
+            else -> exts.write(extension(57, buildTransportParameters(scid)))
         }
         // ECH (beta35): inner — плейсхолдер [0x01], outer — настоящее значение (buildEchHellos)
         if (echExtData != null) exts.write(extension(0xffce, echExtData))
@@ -942,7 +951,7 @@ object QuicHandshakeProbe {
     private val echConfigRaw: ByteArray = byteArrayOf(0xfe.toByte(), 0x0d, 0x00, 0x41, 0xaf.toByte(), 0x00, 0x20, 0x00, 0x20, 0x9b.toByte(), 0x2b, 0x59, 0x98.toByte(), 0x0d, 0x81.toByte(), 0x73, 0xfc.toByte(), 0x10, 0x27, 0xe9.toByte(), 0x2e, 0x6d, 0xf9.toByte(), 0x0f, 0xef.toByte(), 0xf8.toByte(), 0xe7.toByte(), 0xa3.toByte(), 0xdd.toByte(), 0xe1.toByte(), 0x4d, 0xc6.toByte(), 0xd3.toByte(), 0xd6.toByte(), 0x83.toByte(), 0x3e, 0x74, 0x7c, 0xd9.toByte(), 0xc5.toByte(), 0x3c, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01, 0x00, 0x12, 0x63, 0x6c, 0x6f, 0x75, 0x64, 0x66, 0x6c, 0x61, 0x72, 0x65, 0x2d, 0x65, 0x63, 0x68, 0x2e, 0x63, 0x6f, 0x6d, 0x00, 0x00)
     private val echConfigPubKey: ByteArray get() = echConfigRaw.copyOfRange(9, 41)
 
-    internal fun buildEchHellos(scid: ByteArray, origDcid: ByteArray, point: ByteArray): EchBuilt {
+    internal fun buildEchHellos(scid: ByteArray, origDcid: ByteArray, point: ByteArray, outerVariant: Int = 1): EchBuilt {
         val rnd = SecureRandom()
         // Внутренний CH: настоящий SNI + плейсхолдер ECH [0x01] (ECH_CLIENT_INNER).
         val innerMsg = buildClientHello(MasqueProbe.CONSUMER_SNI, scid, origDcid, point, 0, echExtData = byteArrayOf(1))
@@ -971,7 +980,7 @@ object QuicHandshakeProbe {
         echData.write(0); echData.write(enc.size); echData.write(enc)
         echData.write((payloadLen shr 8) and 0xFF); echData.write(payloadLen and 0xFF)
         echData.write(ByteArray(payloadLen))
-        val outerMsg = buildClientHello("cloudflare-ech.com", scid, origDcid, point, 1, echExtData = echData.toByteArray())
+        val outerMsg = buildClientHello("cloudflare-ech.com", scid, origDcid, point, outerVariant, echExtData = echData.toByteArray())
         val ct = Crypto.aesGcm(key, nonce, encoded, outerMsg)
         val wire = outerMsg.copyOf()
         ct.copyInto(wire, wire.size - payloadLen)
@@ -1080,10 +1089,10 @@ object QuicHandshakeProbe {
         val keyPair = newEcKeyPair()
         val point = ecPointBytes(keyPair.public)
         // beta35: вариант 10 — вторая доля X25519 (сервер выберет её — shared secret лестницей ниже).
-        val x25519Priv: ByteArray? = if (variant == 10) ByteArray(32).also { rnd.nextBytes(it) } else null
+        val x25519Priv: ByteArray? = if (variant == 10 || variant == 12) ByteArray(32).also { rnd.nextBytes(it) } else null
         val xPoint = x25519Priv?.let { x25519Curve(it, ByteArray(32).also { b -> b[0] = 9 }) }
         // beta35 ECH: на проводе внешний CH, в транскрипте секретов — внутренний (как BoringSSL).
-        val echBuilt = if (ech) buildEchHellos(scid, clientDcid0, point) else null
+        val echBuilt = if (ech) buildEchHellos(scid, clientDcid0, point, variant) else null
         val chMsg = echBuilt?.wireOuter ?: buildClientHello(sni, scid, clientDcid0, point, variant, xPoint = xPoint)
         val transcriptCh = echBuilt?.innerTranscript ?: chMsg
 

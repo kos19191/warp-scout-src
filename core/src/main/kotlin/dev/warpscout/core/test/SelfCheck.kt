@@ -582,8 +582,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("quic-hs var6 NO_SNI: ext 0 отсутствует", 0 !in extMapOf(chVar(6)))
         check("quic-hs var7 CIPHER_1301: список шифров — один 0x1301",
             ((chVar(7)[39].toInt() and 0xFF) shl 8 or (chVar(7)[40].toInt() and 0xFF)) == 2)
-        check("quic-hs var8 TP_MINIMAL: TP ext — только id 0 и 15 (20 байт)",
-            extMapOf(chVar(8))[57]?.size == 20)
+        check("quic-hs var8 TP_MINIMAL: TP ext — только id 0x0f (10 байт)",
+            extMapOf(chVar(8))[57]?.size == 10)
         check("quic-hs var9 GOCH: ext 27 отсутствует (compress_certificate в QUIC запрещён)",
             27 !in extMapOf(chVar(9)))
         // X25519-лестница (beta35): RFC 7748 §5.2 — приватный ключ Alice даёт публичный.
@@ -594,15 +594,20 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             ByteArray(32).also { it[0] = 9 })
         check("quic-hs: X25519 по RFC 7748 (вектор Alice)",
             x25519PubQhs.contentEquals(hexBytesQhs("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")))
+        // beta36 var12 XONLY: key_share — только X25519 (группа 0x001d, 32 байта), P-256 доли нет.
+        val chVar12 = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint, 12, xPoint = ByteArray(32))
+        check("quic-hs var12 XONLY: key_share — одна доля X25519",
+            extMapOf(chVar12)[51]?.contentEquals(byteArrayOf(0, 36, 0, 0x1d, 0, 32) + ByteArray(32)) == true)
         // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
         // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
         check("quic-hs: psk_key_exchange_modes точен ([len=1, psk_dhe_ke])",
             extMapOf(qhsCh)[45]?.contentEquals(byteArrayOf(1, 1)) == true)
-        // Транспортные параметры — ID по RFC 9000 §18.2: 0x00=original_dcid (обязателен, сверяется
-        // с DCID первого Initial), 0x04=initial_max_data, 0x08=streams_bidi, 0x0e=conn_id_limit,
-        // 0x0f=initial_source_connection_id. До beta24 коды были драфт-нумерацией — conforming-сервер
-        // читал мусор: ACK Initial был, полёта не было (лог beta23, INITIAL_DECRYPTED ×6).
-        val qhsTp = QuicHandshakeProbe.buildTransportParameters(qhsScid, qhsDcid)
+        // Транспортные параметры — ID по RFC 9000 §18.2: 0x04=initial_max_data, 0x08=streams_bidi,
+        // 0x0e=conn_id_limit, 0x0f=initial_source_connection_id. 0x00 КЛИЕНТ НЕ ШЛЁТ (beta36):
+        // quiche decode при is_server режет клиентский 0x00 в InvalidTransportParam → молчаливый
+        // дроп соединения — причина RETRY_ONLY beta21–beta35; значения 0x00 у нас были верны,
+        // фатально само присутствие. До beta24 коды были драфт-нумерацией — тот же симптом молчания.
+        val qhsTp = QuicHandshakeProbe.buildTransportParameters(qhsScid)
         val tpById = mutableMapOf<Long, ByteArray>()
         run {
             var tpOff = 0
@@ -615,8 +620,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
             }
         }
         check(
-            "quic-hs: TP по RFC9000 (0x00=original_dcid, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data)",
-            (tpById[0x00L] ?: ByteArray(0)).contentEquals(qhsDcid) &&
+            "quic-hs: TP по RFC9000 (0x00 отсутствует, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data)",
+            0x00L !in tpById &&
                 (tpById[0x0fL] ?: ByteArray(0)).contentEquals(qhsScid) &&
                 QuicHandshakeProbe.readVarint(tpById[0x0eL] ?: ByteArray(0), 0)?.first == 4L &&
                 QuicHandshakeProbe.readVarint(tpById[0x04L] ?: ByteArray(0), 0)?.first == 0x1000000L &&
