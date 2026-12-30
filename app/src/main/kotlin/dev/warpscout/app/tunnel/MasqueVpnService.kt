@@ -51,14 +51,10 @@ class MasqueVpnService : VpnService() {
         Thread({
             // beta60: heartbeat TUN-read каждые 10 с (виден даже при нуле трафика и погашенном экране)
             Thread({
-                var lastShown = -1
                 while (!cancelled.get()) {
                     try { Thread.sleep(10_000) } catch (e: InterruptedException) { break }
-                    val nNow = tunReadCount
-                    if (nNow != lastShown) {
-                        lastShown = nNow
-                        logLine("MASQUE-TUN: TUN-read всего = $nNow пакетов")
-                    }
+                    // beta61: безусловно каждые 10 с (хвост экспорта обязан видеть счётчик)
+                    logLine("MASQUE-TUN: TUN-read всего = $tunReadCount пакетов")
                 }
             }, "ws-masque-tun-hb").apply { isDaemon = true; start() }
             // beta57: переподключение — до 5 попыток с паузой 3 с, пока не отменят вручную.
@@ -109,6 +105,7 @@ class MasqueVpnService : VpnService() {
                 .addAddress("172.16.0.2", 32)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")
+                .setBlocking(true) // beta61: fd обязан быть блокирующим, иначе read() может хоронить читателя
                 .establish()
         }.getOrNull()
         if (pfd == null) {
@@ -127,8 +124,16 @@ class MasqueVpnService : VpnService() {
             var readCount = 0
             try {
                 while (!cancelled.get()) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
+                    val n = try {
+                        input.read(buf)
+                    } catch (e: java.nio.channels.BlockingIOException) {
+                        Thread.sleep(10); continue // beta61: неблокирующий остаток — не хороним читателя
+                    }
+                    if (n < 0) {
+                        if (cancelled.get() || tunFd == null) break
+                        Thread.sleep(10); continue // beta61: пустой read != конец TUN
+                    }
+                    if (n == 0) continue
                     if ((buf[0].toInt() ushr 4) != 4) continue // beta56: только IPv4
                     tunToSession.offer(buf.copyOf(n))
                     readCount++
@@ -144,6 +149,39 @@ class MasqueVpnService : VpnService() {
                 if (!cancelled.get()) logLine("MASQUE-TUN: чтение TUN оборвалось: ${e.javaClass.simpleName}: ${e.message}")
             }
         }, "ws-masque-tun-rd").apply { isDaemon = true; start() }
+        // beta61: самопроверка — собственный DNS-запрос НЕзащищённым сокетом обязан пройти TUN->насос->сервер->обратно
+        Thread({
+            try {
+                Thread.sleep(1500)
+                if (cancelled.get()) return@Thread
+                val sock = java.net.DatagramSocket() // beta61: специально НЕ protect() — иначе мимо TUN
+                try {
+                    sock.soTimeout = 6000
+                    val q = buildSelfDnsQuery()
+                    sock.send(java.net.DatagramPacket(q, q.size, java.net.InetAddress.getByName("1.1.1.1"), 53))
+                    logLine("MASQUE-TUN: самопроверка: DNS-запрос ушёл сокетом (1.1.1.1:53) — жду проход через TUN")
+                    val rbuf = ByteArray(1500)
+                    val respPkt = java.net.DatagramPacket(rbuf, rbuf.size)
+                    sock.receive(respPkt)
+                    logLine("MASQUE-TUN: САМОПРОВЕРКА ПРОЙДЕНА: DNS-ответ ${respPkt.length} Б вернулся через TUN от ${respPkt.address}")
+                } finally { runCatching { sock.close() } }
+            } catch (e: Exception) {
+                if (!cancelled.get()) logLine("MASQUE-TUN: самопроверка DNS через TUN не ответила (${e.javaClass.simpleName}: ${e.message})")
+            }
+        }, "ws-masque-selftest").apply { isDaemon = true; start() }
+    }
+
+    /** beta61: DNS-запрос A example.com (id=0x4242) для самопроверки пути сокет->TUN. */
+    private fun buildSelfDnsQuery(): ByteArray {
+        val qname = byteArrayOf(7) + "example".toByteArray(Charsets.US_ASCII) + byteArrayOf(3) + "com".toByteArray(Charsets.US_ASCII) + byteArrayOf(0)
+        val out = ByteArray(12 + qname.size + 4)
+        out[0] = 0x42; out[1] = 0x42 // transaction id
+        out[2] = 0x01 // RD=1
+        out[5] = 1 // QDCOUNT=1
+        System.arraycopy(qname, 0, out, 12, qname.size)
+        out[out.size - 3] = 1 // QTYPE=A
+        out[out.size - 1] = 1 // QCLASS=IN
+        return out
     }
 
     private fun writeTun(pkt: ByteArray) {

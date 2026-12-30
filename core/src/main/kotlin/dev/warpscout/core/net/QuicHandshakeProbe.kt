@@ -2485,6 +2485,7 @@ object QuicHandshakeProbe {
                             var lastBeatL = System.currentTimeMillis()
                             var rxHeadLoggedL = 0
                             var probeSentL = false
+                            var probeAnsweredL = false // beta61: вердикт пробы в каждом heartbeat (экспорт срезает голову лога)
                             val pumpStartL = System.currentTimeMillis()
                             pumpLoop@ while (!isCancelled() && appCloseInfo.isEmpty() && !socket.isClosed) {
                                 while (true) {
@@ -2521,6 +2522,7 @@ object QuicHandshakeProbe {
                                         log("← [$tag] MASQUE-TUN: RX#$rxHeadLoggedL ${pL.size}Б hex=${Crypto.hex(pL.copyOf(minOf(48, pL.size)))}")
                                     }
                                     if (pL.size >= 28 && pL[9] == 1.toByte() && pL[20] == 0.toByte()) {
+                                        probeAnsweredL = true
                                         log("← [$tag] MASQUE-TUN: СИНТЕТИЧЕСКАЯ ПРОБА ОТВЕЧЕНА сервером (${pL.size}Б) — путь насос<->сервер жив")
                                     }
                                     try {
@@ -2533,7 +2535,7 @@ object QuicHandshakeProbe {
                                 // beta58 вехи + beta60: heartbeat каждые 10 с даже при нуле трафика
                                 val beatNowL = System.currentTimeMillis()
                                 if (txL + rxL >= nextMilestoneL || beatNowL - lastBeatL >= 10_000) {
-                                    log("← [$tag] MASQUE-TUN: жив (tx=$txL rx=$rxL dropOversize=$dropL)")
+                                    log("← [$tag] MASQUE-TUN: жив (tx=$txL rx=$rxL dropOversize=$dropL, проба=${if (probeAnsweredL) "ОТВЕЧЕНА" else if (probeSentL) "ждём" else "-"})")
                                     lastBeatL = beatNowL
                                     nextMilestoneL = txL + rxL + 100
                                 }
