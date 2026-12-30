@@ -275,10 +275,11 @@ class MasqueVpnService : VpnService() {
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = getSystemService(NotificationManager::class.java)
+            runCatching { nm.deleteNotificationChannel("masque_vpn") } // beta69: сносим старый канал (важность у канала не меняется после создания)
             if (nm.getNotificationChannel(CHANNEL) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL, "MASQUE tunnel", NotificationManager.IMPORTANCE_MIN)
-                )
+                val ch = NotificationChannel(CHANNEL, "MASQUE tunnel", NotificationManager.IMPORTANCE_MIN)
+                ch.setShowBadge(false) // beta69: индикатор-точку на иконке приложения не показываем
+                nm.createNotificationChannel(ch)
             }
         }
     }
@@ -302,6 +303,7 @@ class MasqueVpnService : VpnService() {
             .setSmallIcon(R.drawable.ic_stat_blank)
             .setOngoing(true)
             .setSilent(true)
+            .setShowBadge(false) // beta69: без индикатора на иконке
             .setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
@@ -328,7 +330,7 @@ class MasqueVpnService : VpnService() {
 
     companion object {
         private const val ACTION_STOP = "dev.warpscout.app.tunnel.MASQUE_STOP"
-        private const val CHANNEL = "masque_vpn"
+        private const val CHANNEL = "masque_vpn_q" // beta69: новый id — старый канал мог остаться от старых бета с бейджем
         private const val NOTIF_ID = 4242
 
         @Volatile var running = false
