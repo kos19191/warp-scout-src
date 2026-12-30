@@ -34,6 +34,7 @@ class MasqueVpnService : VpnService() {
     private val cancelled = AtomicBoolean(false)
     private val tunToSession = ConcurrentLinkedQueue<ByteArray>()
     @Volatile private var tunFd: ParcelFileDescriptor? = null
+    @Volatile private var tunReadCount = 0 // beta60: всего пакетов прочитано из TUN (для heartbeat)
     @Volatile private var tunOutStream: FileOutputStream? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -48,6 +49,18 @@ class MasqueVpnService : VpnService() {
         running = true
         val deviceFile = File(filesDir, "masque-device3.txt")
         Thread({
+            // beta60: heartbeat TUN-read каждые 10 с (виден даже при нуле трафика и погашенном экране)
+            Thread({
+                var lastShown = -1
+                while (!cancelled.get()) {
+                    try { Thread.sleep(10_000) } catch (e: InterruptedException) { break }
+                    val nNow = tunReadCount
+                    if (nNow != lastShown) {
+                        lastShown = nNow
+                        logLine("MASQUE-TUN: TUN-read всего = $nNow пакетов")
+                    }
+                }
+            }, "ws-masque-tun-hb").apply { isDaemon = true; start() }
             // beta57: переподключение — до 5 попыток с паузой 3 с, пока не отменят вручную.
             var attempt = 0
             var level = ""
@@ -119,6 +132,7 @@ class MasqueVpnService : VpnService() {
                     if ((buf[0].toInt() ushr 4) != 4) continue // beta56: только IPv4
                     tunToSession.offer(buf.copyOf(n))
                     readCount++
+                    tunReadCount = readCount
                     // beta59: первые пакеты из TUN крупно + счётчик чтений
                     if (readCount <= 3) {
                         logLine("MASQUE-TUN: TUN-read #$readCount: $n Б hex=${Crypto.hex(buf.copyOf(minOf(48, n)))}")

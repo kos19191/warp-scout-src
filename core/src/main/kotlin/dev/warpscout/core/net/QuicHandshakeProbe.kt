@@ -2481,6 +2481,11 @@ object QuicHandshakeProbe {
                             var dropL = 0
                             var lastSendMsL = System.currentTimeMillis()
                             var nextMilestoneL = 100
+                            // beta60: heartbeat по времени + синтетическая проба через живой насос
+                            var lastBeatL = System.currentTimeMillis()
+                            var rxHeadLoggedL = 0
+                            var probeSentL = false
+                            val pumpStartL = System.currentTimeMillis()
                             pumpLoop@ while (!isCancelled() && appCloseInfo.isEmpty() && !socket.isClosed) {
                                 while (true) {
                                     val ipPkt = tunIn() ?: break
@@ -2495,9 +2500,29 @@ object QuicHandshakeProbe {
                                         break@pumpLoop
                                     }
                                 }
+                                // beta60: синтетическая ICMP-проба через живой насос — доказывает путь TX->сервер->RX без пользовательского трафика
+                                if (!probeSentL && System.currentTimeMillis() - pumpStartL > 2000) {
+                                    probeSentL = true
+                                    try {
+                                        sendIpLiveL(buildProbeIpPacket())
+                                        txL++
+                                        lastSendMsL = System.currentTimeMillis()
+                                        log("→ [$tag] MASQUE-TUN: синтетическая ICMP-проба ушла через насос (172.16.0.2 -> 1.1.1.1)")
+                                    } catch (e: Exception) {
+                                        log("→ [$tag] MASQUE-TUN: синтетическая проба не ушла (${e.javaClass.simpleName}: ${e.message})")
+                                    }
+                                }
                                 collectUntil(System.currentTimeMillis() + 150) { false }
                                 while (receivedIpPackets.isNotEmpty()) {
                                     val pL = receivedIpPackets.removeAt(0)
+                                    // beta60: первые RX-пакеты крупно; ICMP echo reply = ответ на синтетическую пробу
+                                    if (rxHeadLoggedL < 3) {
+                                        rxHeadLoggedL++
+                                        log("← [$tag] MASQUE-TUN: RX#$rxHeadLoggedL ${pL.size}Б hex=${Crypto.hex(pL.copyOf(minOf(48, pL.size)))}")
+                                    }
+                                    if (pL.size >= 28 && pL[9] == 1.toByte() && pL[20] == 0.toByte()) {
+                                        log("← [$tag] MASQUE-TUN: СИНТЕТИЧЕСКАЯ ПРОБА ОТВЕЧЕНА сервером (${pL.size}Б) — путь насос<->сервер жив")
+                                    }
                                     try {
                                         tunOut(pL)
                                         rxL++
@@ -2505,10 +2530,12 @@ object QuicHandshakeProbe {
                                         log("→ [$tag] MASQUE-TUN: запись в TUN не удалась: ${e.javaClass.simpleName}: ${e.message}")
                                     }
                                 }
-                                // beta58: вехи трафика в журнал (диагностика «кто реально несёт байты»)
-                                if (txL + rxL >= nextMilestoneL) {
+                                // beta58 вехи + beta60: heartbeat каждые 10 с даже при нуле трафика
+                                val beatNowL = System.currentTimeMillis()
+                                if (txL + rxL >= nextMilestoneL || beatNowL - lastBeatL >= 10_000) {
                                     log("← [$tag] MASQUE-TUN: жив (tx=$txL rx=$rxL dropOversize=$dropL)")
-                                    nextMilestoneL += 100
+                                    lastBeatL = beatNowL
+                                    nextMilestoneL = txL + rxL + 100
                                 }
                                 val nowL = System.currentTimeMillis()
                                 val needPingL = nowL - lastSendMsL > 10_000
