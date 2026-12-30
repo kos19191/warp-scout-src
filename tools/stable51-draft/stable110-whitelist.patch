@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..fa6f3ed 100644
+index c3c7e7a..a6f6b56 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..fa6f3ed 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 356
-+        versionName = "1.11.0-beta76"
++        versionCode = 357
++        versionName = "1.11.0-beta77"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -101,7 +101,7 @@ index 1192986..b32053d 100644
                  )
                  val tuner = AutoTuner(
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..33dc08f 100644
+index fe14d48..0564e0d 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -853,12 +853,12 @@ index fe14d48..33dc08f 100644
 +                buildString {
 +                    appendLine("WilyScout ${BuildConfig.VERSION_NAME} · сборка ${BuildConfig.BUILD_REV} (beta72: минимальная выгрузка)")
 +                    appendLine("полная сборка журнала упала: " + CrashLog.describe(e))
++                    appendLine()
++                    appendLine("── журнал туннеля ──")
++                    appendLine(runCatching { TunnelDebug.fullDump() }.getOrDefault(""))
                      appendLine()
 -                    appendLine("── последний подбор ──")
 -                    appendLine(scanText)
-+                    appendLine("── журнал туннеля ──")
-+                    appendLine(runCatching { TunnelDebug.fullDump() }.getOrDefault(""))
-+                    appendLine()
 +                    appendLine(runCatching { CrashLog.describe(app) }.getOrDefault(""))
                  }
 -                appendLine()
@@ -1656,7 +1656,29 @@ index fe14d48..33dc08f 100644
                  runCatching { renderShortlist() }
                  if (premium) {
                      runCatching { updateAdvOrb() }
-@@ -9219,6 +10037,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9205,9 +10023,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     private fun appExitsAvailable(): Boolean {
+         if (Build.VERSION.SDK_INT < 29) return false
+         if (secondExitAvailable()) return true
++        // beta77: выходы приложений доступны и когда второй выход — MASQUE: у него конфига WG нет
++        // (secondConf пуст), и secondExitAvailable() для него всегда false — кнопок выхода не было вовсе.
++        if (masqueAppExitAvailable()) return true
+         return runCatching { CustomExitConfigs.load(this).isNotEmpty() }.getOrDefault(false)
+     }
+ 
++    /**
++     * beta77: когда приложение можно назначить на MASQUE: MASQUE — основной выход или запасной
++     * с автопереключением (effectiveMasqueMode != 0), либо второй выход настроен именно MASQUE
++     * (правило заработает при включённом автопереключении/подъёме MASQUE).
++     */
++    private fun masqueAppExitAvailable(): Boolean =
++        runCatching { prefs.effectiveMasqueMode() }.getOrDefault(0) != 0 ||
++            (prefs.secondExitOn && prefs.secondProfile == 2)
++
+     /** Имя своего профиля по uuid назначения; null — назначения нет. */
+     private fun customNameOf(pkg: String): String? {
+         val uuid = prefs.appExitsCustom[pkg] ?: return null
+@@ -9219,6 +10049,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          when (rule) {
              AppExit.WARP -> R.string.app_exit_warp
              AppExit.SECOND -> R.string.app_exit_second
@@ -1664,15 +1686,42 @@ index fe14d48..33dc08f 100644
              else -> R.string.app_exit_auto
          }
      )
-@@ -9305,6 +10124,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9251,7 +10082,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             .sortedBy { labelOfPackage(it.key).lowercase() }
+             .joinToString(", ") { (pkg, rule) ->
+                 val exit = customNameOf(pkg)
+-                    ?: getString(if (rule == AppExit.SECOND) R.string.app_exit_second else R.string.app_exit_warp)
++                    ?: getString(
++                        when (rule) {
++                            AppExit.SECOND -> R.string.app_exit_second
++                            AppExit.MASQUE -> R.string.app_exit_masque // beta77: раньше MASQUE показывался как WARP
++                            else -> R.string.app_exit_warp
++                        }
++                    )
+                 "${labelOfPackage(pkg)} — $exit"
+             }
+     }
+@@ -9305,6 +10142,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
          val secondOn = secondExitAvailable()
          if (secondOn) menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
-+        if (secondOn || runCatching { prefs.effectiveMasqueMode() }.getOrDefault(0) != 0) menu.add(0, AppExit.MASQUE + 1, 3, getString(R.string.app_exit_menu_masque)) // beta64)
++        // beta77: вторая проверка — второй выход именно MASQUE (иначе пункт пропадал при выключенном автопереключении).
++        if (secondOn || masqueAppExitAvailable()) menu.add(0, AppExit.MASQUE + 1, 3, getString(R.string.app_exit_menu_masque)) // beta64)
          // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
          // 100+индекс. Текущий узнаём по uuid в назначениях (prefs.appExitsCustom): номер слота в
          // правиле при переименованиях/переупорядочении съезжается, uuid — нет. Профиль, удалённый
-@@ -11842,8 +12662,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9328,7 +10167,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         popup.setOnMenuItemClickListener { item ->
+             runCatching {
+                 when {
+-                    item.itemId in 1..3 -> onPick(item.itemId - 1, null)
++                    // beta77: 1..4 — 4 это MASQUE+1; раньше он попадал в ветку «свой профиль» с null-uuid,
++                    // и выбор MASQUE молча не срабатывал (правило не сохранялось).
++                    item.itemId in 1..4 -> onPick(item.itemId - 1, null)
+                     item.itemId == 10_000 -> { /* строка-индикатор удалённого профиля: не выбирается */ }
+                     else -> onPick(AppExit.CUSTOM_BASE, profiles.getOrNull(item.itemId - 100)?.id)
+                 }
+@@ -11842,8 +12683,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  runCatching { scanLog.setLength(0) }
                  // Экран — заново, с настройками по умолчанию (как первый запуск после установки).
                  runCatching { recreate() }.onFailure { t ->
@@ -1684,7 +1733,7 @@ index fe14d48..33dc08f 100644
                  }
              }
          }.apply { isDaemon = true; name = "warpscout-reset" }.start()
-@@ -12129,6 +12952,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12129,6 +12973,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      else -> R.string.theme_system
                  }
              ).lowercase())
@@ -1694,7 +1743,7 @@ index fe14d48..33dc08f 100644
              applyThemeMode(mode)
          }
      }
-@@ -12221,21 +13047,63 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12221,21 +13068,63 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  android.view.ViewGroup.LayoutParams.WRAP_CONTENT
              )
          )
@@ -1771,7 +1820,7 @@ index fe14d48..33dc08f 100644
      }
  
      private fun openExcludedSitesManualDialog() {
-@@ -12594,6 +13462,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12594,6 +13483,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -1779,7 +1828,7 @@ index fe14d48..33dc08f 100644
              binding.root.findViewWithTag<LinearLayout>("routeAppsHead") to R.drawable.ic_cards,
              binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
              binding.listsAccordionHead to R.drawable.ic_nav_routes,
-@@ -12905,6 +13774,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12905,6 +13795,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
           */
          @Volatile
          private var designOpenKeep: Set<String>? = null
