@@ -69,7 +69,7 @@ index 1192986..b70921b 100644
                  )
                  val tuner = AutoTuner(
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..fc44bb2 100644
+index fe14d48..2a674f2 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -401,32 +401,214 @@ index fe14d48..fc44bb2 100644
          // Конфиг второго выхода вставляют копипастом: пока он не разобран, включённый
          // переключатель ничего не значит. Поэтому состояние пересчитываем сразу, а не
          // после «Сохранить и применить».
-@@ -4939,6 +5128,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
-                     appendLine("── последний подбор ──")
-                     appendLine(scanText)
+@@ -4865,82 +5054,117 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         val app = applicationContext
+         Thread({
+             val now = java.util.Date()
+-            val text = buildString {
+-                appendLine("WilyScout ${BuildConfig.VERSION_NAME} · сборка ${BuildConfig.BUILD_REV}")
+-                appendLine(
+-                    "выгружено: " +
+-                        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(now)
+-                )
+-                appendLine(
+-                    "телефон: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} " +
+-                        "(API ${Build.VERSION.SDK_INT})"
+-                )
+-                if (snapshot != null) {
++            // beta72: раньше любое исключение при сборке текста умирало в фоновом потоке молча —
++            // ни файла, ни тоста («экспорт журнала не работает»). Теперь при сбое выгружается
++            // минимальный состав (сам журнал + описание ошибки), а не ничего.
++            var buildError: Throwable? = null
++            val text = try {
++                buildString {
++                    appendLine("WilyScout ${BuildConfig.VERSION_NAME} · сборка ${BuildConfig.BUILD_REV}")
+                     appendLine(
+-                        "состояние: " + (if (snapshot.up) "туннель работает" else "туннель не поднят") +
+-                            (if (snapshot.wanted) ", сервис держит туннель" else "") +
+-                            (if (snapshot.stoppedByUser) ", выключен вручную" else "") +
+-                            ", фаза ${snapshot.phase}" +
+-                            snapshot.endpoint.takeIf { it.isNotBlank() }?.let { ", точка $it" }.orEmpty() +
+-                            snapshot.status.takeIf { it.isNotBlank() }?.let { ", «$it»" }.orEmpty()
++                        "выгружено: " +
++                            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(now)
+                     )
+-                    // Итог последней проверки связи: «подключено» и «данные ходят» — разные вещи.
+-                    if (snapshot.linkAt > 0L) {
+-                        fun code(c: Int, ms: Int): String = when (c) {
+-                            TunnelStatus.LINK_OK -> "✓" + (if (ms >= 0) " $ms мс" else "")
+-                            TunnelStatus.LINK_FAIL -> "✗ нет ответа"
+-                            TunnelStatus.LINK_BYPASS -> "мимо туннеля"
+-                            else -> "?"
+-                        }
++                    appendLine(
++                        "телефон: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} " +
++                            "(API ${Build.VERSION.SDK_INT})"
++                    )
++                    if (snapshot != null) {
+                         appendLine(
+-                            "связь: интернет ${code(snapshot.linkWeb, snapshot.linkMs)}, " +
+-                                "Telegram ${code(snapshot.linkTg, snapshot.linkTgMs)}" +
+-                                snapshot.linkExit.takeIf { it.isNotBlank() }?.let { ", выход $it" }.orEmpty() +
+-                                ", проверено " + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+-                                .format(java.util.Date(snapshot.linkAt))
++                            "состояние: " + (if (snapshot.up) "туннель работает" else "туннель не поднят") +
++                                (if (snapshot.wanted) ", сервис держит туннель" else "") +
++                                (if (snapshot.stoppedByUser) ", выключен вручную" else "") +
++                                ", фаза ${snapshot.phase}" +
++                                snapshot.endpoint.takeIf { it.isNotBlank() }?.let { ", точка $it" }.orEmpty() +
++                                snapshot.status.takeIf { it.isNotBlank() }?.let { ", «$it»" }.orEmpty()
+                         )
++                        // Итог последней проверки связи: «подключено» и «данные ходят» — разные вещи.
++                        if (snapshot.linkAt > 0L) {
++                            fun code(c: Int, ms: Int): String = when (c) {
++                                TunnelStatus.LINK_OK -> "✓" + (if (ms >= 0) " $ms мс" else "")
++                                TunnelStatus.LINK_FAIL -> "✗ нет ответа"
++                                TunnelStatus.LINK_BYPASS -> "мимо туннеля"
++                                else -> "?"
++                            }
++                            appendLine(
++                                "связь: интернет ${code(snapshot.linkWeb, snapshot.linkMs)}, " +
++                                    "Telegram ${code(snapshot.linkTg, snapshot.linkTgMs)}" +
++                                    snapshot.linkExit.takeIf { it.isNotBlank() }?.let { ", выход $it" }.orEmpty() +
++                                    ", проверено " + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
++                                    .format(java.util.Date(snapshot.linkAt))
++                            )
++                        }
+                     }
+-                }
+-                appendLine(
+-                    "вид экрана: " + (if (prefs.simpleUi()) "упрощённый" else "расширенный") +
+-                        prefs.backupEndpoint.takeIf { it.isNotBlank() }?.let { ", резервная Wi-Fi $it" }.orEmpty() +
+-                        prefs.backupMobile.takeIf { it.isNotBlank() }?.let { ", резервная мобильной $it" }.orEmpty()
+-                )
+-                if (snapshot != null && snapshot.speedAt > 0L) {
+-                    val speedText = when (snapshot.speedState) {
+-                        TunnelStatus.SPEED_OK -> SpeedTest.human(snapshot.speedKbps)
+-                        TunnelStatus.SPEED_FROZEN -> "загрузка встаёт (${snapshot.speedBytes / 1024} КБ)"
+-                        TunnelStatus.SPEED_BYPASS -> "адрес замера вне туннеля"
+-                        else -> "замер не удался"
++                    appendLine(
++                        "вид экрана: " + (if (prefs.simpleUi()) "упрощённый" else "расширенный") +
++                            prefs.backupEndpoint.takeIf { it.isNotBlank() }?.let { ", резервная Wi-Fi $it" }.orEmpty() +
++                            prefs.backupMobile.takeIf { it.isNotBlank() }?.let { ", резервная мобильной $it" }.orEmpty()
++                    )
++                    if (snapshot != null && snapshot.speedAt > 0L) {
++                        val speedText = when (snapshot.speedState) {
++                            TunnelStatus.SPEED_OK -> SpeedTest.human(snapshot.speedKbps)
++                            TunnelStatus.SPEED_FROZEN -> "загрузка встаёт (${snapshot.speedBytes / 1024} КБ)"
++                            TunnelStatus.SPEED_BYPASS -> "адрес замера вне туннеля"
++                            else -> "замер не удался"
++                        }
++                        appendLine(
++                            "скорость через туннель: $speedText" +
++                                (if (snapshot.speedPingMs >= 0) ", пинг ${snapshot.speedPingMs} мс" else "") +
++                                (if (snapshot.speedFull) ", полный замер" else ", короткий замер") +
++                                ", " + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
++                                .format(java.util.Date(snapshot.speedAt))
++                        )
+                     }
+                     appendLine(
+-                        "скорость через туннель: $speedText" +
+-                            (if (snapshot.speedPingMs >= 0) ", пинг ${snapshot.speedPingMs} мс" else "") +
+-                            (if (snapshot.speedFull) ", полный замер" else ", короткий замер") +
+-                            ", " + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+-                            .format(java.util.Date(snapshot.speedAt))
++                        "сеть: " + NetIdentity.currentKey(app).ifBlank { "неизвестно" } +
++                            ", приложения: " + when (prefs.appsMode) {
++                                Prefs.APPS_ONLY -> "только выбранные (${prefs.appsSelected.size})"
++                                Prefs.APPS_EXCEPT -> "все, кроме ${prefs.appsSelected.size}"
++                                else -> "все"
++                            } +
++                            ", DNS: " + (if (DnsBook.isCustom(prefs.dnsIndex)) getString(R.string.dns_custom_choice) else DnsBook.preset(prefs.dnsIndex).name) + " " +
++                            prefs.dnsServers().joinToString(", ")
+                     )
++                    appendLine()
++                    appendLine("── журнал туннеля ──")
++                    appendLine(TunnelDebug.fullDump())
++                    if (scanText.isNotBlank()) {
++                        appendLine()
++                        appendLine("── последний подбор ──")
++                        appendLine(scanText)
++                    }
++                    // Полный журнал последней MASQUE-проверки: экранный журнал обрезан (30 КБ) и длинную
++                    // проверку не вмещает — начало тонуло в хвосте (полевой журнал beta11).
++                    val probeText = runCatching {
++                        java.io.File(app.filesDir, "masque-probe.txt").readText()
++                    }.getOrDefault("")
++                    if (probeText.isNotBlank()) {
++                        appendLine()
++                        appendLine("── MASQUE-пробник (полный журнал последней проверки) ──")
++                        appendLine(probeText.trimEnd())
++                    }
++                    val perimeterText = runCatching {
++                        java.io.File(app.filesDir, "perimeter-probe.txt").readText()
++                    }.getOrDefault("")
++                    if (perimeterText.isNotBlank()) {
++                        appendLine()
++                        appendLine("── Зонд периметра (полный журнал последней проверки) ──")
++                        appendLine(perimeterText.trimEnd())
++                    }
++                    appendLine()
++                    appendLine(CrashLog.describe(app))
                  }
-+                // Полный журнал последней MASQUE-проверки: экранный журнал обрезан (30 КБ) и длинную
-+                // проверку не вмещает — начало тонуло в хвосте (полевой журнал beta11).
-+                val probeText = runCatching {
-+                    java.io.File(app.filesDir, "masque-probe.txt").readText()
-+                }.getOrDefault("")
-+                if (probeText.isNotBlank()) {
+-                appendLine(
+-                    "сеть: " + NetIdentity.currentKey(app).ifBlank { "неизвестно" } +
+-                        ", приложения: " + when (prefs.appsMode) {
+-                            Prefs.APPS_ONLY -> "только выбранные (${prefs.appsSelected.size})"
+-                            Prefs.APPS_EXCEPT -> "все, кроме ${prefs.appsSelected.size}"
+-                            else -> "все"
+-                        } +
+-                        ", DNS: " + (if (DnsBook.isCustom(prefs.dnsIndex)) getString(R.string.dns_custom_choice) else DnsBook.preset(prefs.dnsIndex).name) + " " +
+-                        prefs.dnsServers().joinToString(", ")
+-                )
+-                appendLine()
+-                appendLine("── журнал туннеля ──")
+-                appendLine(TunnelDebug.fullDump())
+-                if (scanText.isNotBlank()) {
++            } catch (e: Throwable) {
++                buildError = e
++                buildString {
++                    appendLine("WilyScout ${BuildConfig.VERSION_NAME} · сборка ${BuildConfig.BUILD_REV} (beta72: минимальная выгрузка)")
++                    appendLine("полная сборка журнала упала: " + CrashLog.describe(e))
 +                    appendLine()
-+                    appendLine("── MASQUE-пробник (полный журнал последней проверки) ──")
-+                    appendLine(probeText.trimEnd())
-+                }
-+                val perimeterText = runCatching {
-+                    java.io.File(app.filesDir, "perimeter-probe.txt").readText()
-+                }.getOrDefault("")
-+                if (perimeterText.isNotBlank()) {
-+                    appendLine()
-+                    appendLine("── Зонд периметра (полный журнал последней проверки) ──")
-+                    appendLine(perimeterText.trimEnd())
-+                }
-                 appendLine()
-                 appendLine(CrashLog.describe(app))
++                    appendLine("── журнал туннеля ──")
++                    appendLine(runCatching { TunnelDebug.fullDump() }.getOrDefault(""))
+                     appendLine()
+-                    appendLine("── последний подбор ──")
+-                    appendLine(scanText)
++                    appendLine(runCatching { CrashLog.describe(app) }.getOrDefault(""))
+                 }
+-                appendLine()
+-                appendLine(CrashLog.describe(app))
              }
-@@ -5043,6 +5250,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(now)
+             val name = "WilyScout-log-$stamp.txt"
+@@ -4953,14 +5177,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 java.io.File(dir, name).apply { writeText(text) }
+             }.getOrNull()
+             val saved = runCatching { ConfigFiles.saveTextToDownloads(app, name, text) }.getOrNull()
++            if (buildError != null) {
++                runCatching { TunnelDebug.stage("экспорт журнала: полная сборка упала, выгружен минимум: " + CrashLog.describe(buildError!!)) }
++            }
+             runOnUiThread {
+                 if (shareFile == null && saved == null) {
+-                    toast(getString(R.string.log_export_failed))
++                    toast(getString(R.string.log_export_failed) + buildError?.let { ": " + CrashLog.describe(it) }.orEmpty())
+                     return@runOnUiThread
+                 }
+                 if (saved != null) toast(getString(R.string.log_export_saved, saved))
+                 if (shareFile != null) {
+-                    runCatching { startActivity(ConfigFiles.shareIntent(this, shareFile)) }
++                    // beta72: раньше сбой «поделиться» (FileProvider/chooser) глотался молча.
++                    val shareError = runCatching { startActivity(ConfigFiles.shareIntent(this, shareFile)) }.exceptionOrNull()
++                    if (shareError != null) {
++                        runCatching { TunnelDebug.stage("экспорт журнала: не удалось открыть «поделиться»: " + CrashLog.describe(shareError)) }
++                    }
+                 }
+             }
+         }, "warpscout-log-export").apply { isDaemon = true }.start()
+@@ -5043,6 +5274,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          override fun isCancelled(): Boolean = cancelled.get()
  
          override fun log(message: String) = runOnUiThread {
@@ -434,7 +616,7 @@ index fe14d48..fc44bb2 100644
              if (log.isNotEmpty()) log.append('\n')
              log.append(message)
              // Журнал подбора теперь накапливается между запусками (с 1.10.52.11) — подрезаем его
-@@ -5872,42 +6080,121 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5872,42 +6104,121 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      }
  
      /** Показать две отдельные сохранённые конфигурации и отметить активный выход. */
@@ -542,7 +724,11 @@ index fe14d48..fc44bb2 100644
 +            prefs.primaryProton && prefs.primaryOwn -> 2
 +            prefs.primaryProton -> 1
 +            else -> 0
-+        }
+         }
+-        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryProton")?.let {
+-            it.isEnabled = Build.VERSION.SDK_INT >= 29 && ProtonFree.isProton(prefs.secondProtonConf) &&
+-                runCatching { WgConf.toWarpConfig("Proton", prefs.secondProtonConf) != null }.getOrDefault(false)
+-            it.isChecked = prefs.primaryProton && !prefs.primaryOwn
 +        val primary = binding.root.findViewWithTag<android.widget.Spinner>("spinnerPrimaryExit")
 +        val second = binding.root.findViewWithTag<android.widget.Spinner>("spinnerSecondProfile")
 +        if (primary != null && primary.selectedItemPosition != pIdx) {
@@ -550,24 +736,20 @@ index fe14d48..fc44bb2 100644
 +            primary.setSelection(pIdx)
 +            exitSpinnerSync = false
          }
--        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryProton")?.let {
--            it.isEnabled = Build.VERSION.SDK_INT >= 29 && ProtonFree.isProton(prefs.secondProtonConf) &&
--                runCatching { WgConf.toWarpConfig("Proton", prefs.secondProtonConf) != null }.getOrDefault(false)
--            it.isChecked = prefs.primaryProton && !prefs.primaryOwn
+-        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryOwn")?.let {
+-            it.isEnabled = runCatching { WgConf.toWarpConfig("свой", prefs.secondOwnConf) != null }.getOrDefault(false)
+-            it.isChecked = prefs.primaryProton && prefs.primaryOwn
 +        val sIdx = when {
 +            !prefs.secondExitOn -> 0
 +            prefs.secondProfile == 2 -> 3
 +            prefs.secondProfile == 1 -> 2
 +            else -> 1
          }
--        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryOwn")?.let {
--            it.isEnabled = runCatching { WgConf.toWarpConfig("свой", prefs.secondOwnConf) != null }.getOrDefault(false)
--            it.isChecked = prefs.primaryProton && prefs.primaryOwn
 +        if (second != null && second.selectedItemPosition != sIdx) {
 +            exitSpinnerSync = true
 +            second.setSelection(sIdx)
 +            exitSpinnerSync = false
-         }
++        }
 +    }
 +
 +    private fun refreshSecondProfileChoices() {
@@ -583,7 +765,7 @@ index fe14d48..fc44bb2 100644
          binding.root.findViewWithTag<android.widget.TextView>("primaryExitNote")?.let { note ->
              note.visibility = if (prefs.primaryProton) View.VISIBLE else View.GONE
              if (prefs.primaryProton) {
-@@ -5922,6 +6209,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5922,6 +6233,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
  
      /** Выбрать главный egress. Proton использует прямой second data plane, full-tunnel routes и fail-closed. */
      private fun setPrimaryProton(enable: Boolean) {
@@ -591,7 +773,7 @@ index fe14d48..fc44bb2 100644
          if (enable && prefs.primaryProton) {
              // Уже Proton/свой: переключаем профиль, если человек нажал другую кнопку.
              if (enable && prefs.primaryOwn) {
-@@ -5960,6 +6248,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5960,6 +6272,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * напрямую: WARP в этом режиме не используется, а без своего конфига приложение трафик не пустит.
       */
      private fun setPrimaryOwn() {
@@ -599,7 +781,7 @@ index fe14d48..fc44bb2 100644
          val own = prefs.secondOwnConf
          if (runCatching { WgConf.toWarpConfig("свой", own) }.getOrNull() == null) {
              toast(getString(R.string.primary_own_need_config))
-@@ -5984,6 +6273,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5984,6 +6297,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * Второй выход = WARP: отдельного профиля нет, выбранные приложения идут как все — через
       * основной выход. Так же, как «WARP» в меню выхода приложения.
       */
@@ -625,7 +807,7 @@ index fe14d48..fc44bb2 100644
      private fun selectSecondWarp() {
          if (!prefs.secondExitOn) {
              refreshSecondProfileChoices()
-@@ -6435,6 +6743,88 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6435,6 +6767,88 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              setOnClickListener { onClick() }
          }
  
@@ -714,7 +896,7 @@ index fe14d48..fc44bb2 100644
          for (group in listOf(currentGroup, otherGroup)) {
              val entries = all.filter { ConfigShortlist.group(it.network) == group }.take(ConfigShortlist.MAX)
              val isCurrent = group == currentGroup
-@@ -6446,6 +6836,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6446,6 +6860,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      setPadding(0, dp(14), 0, dp(2))
                  }
              )
@@ -724,7 +906,7 @@ index fe14d48..fc44bb2 100644
              val hint = when {
                  entries.isEmpty() -> getString(R.string.sheet_group_empty)
                  entries.any { it.handshakeOnly } -> getString(R.string.sheet_group_handshake) +
-@@ -6554,6 +6947,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6554,6 +6971,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              } else if (group == ConfigShortlist.GROUP_WIFI) {
                  container.addView(caption(getString(R.string.points_scan_wifi_later)))
              }
@@ -733,7 +915,7 @@ index fe14d48..fc44bb2 100644
          }
  
          ensureCurrentOwnExitSaved()
-@@ -6602,7 +6997,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6602,7 +7021,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              },
              wrap().apply { topMargin = dp(4) }
          )
@@ -742,7 +924,7 @@ index fe14d48..fc44bb2 100644
      }
  
      /**
-@@ -7163,7 +7558,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7163,7 +7582,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  KeySource(
                      http = dev.warpscout.core.net.HttpClient(timeoutMs = 4000),
                      store = vault.accountStore(),
@@ -751,7 +933,7 @@ index fe14d48..fc44bb2 100644
                  ).fetchFresh()
              }.getOrNull()
              runOnUiThread {
-@@ -7193,6 +7588,171 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7193,6 +7612,171 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * @param allowUnknownSites человек явно разрешил подключиться к точкам с неизвестной площадкой
       *   (строгий запрет, с 1.10.52.0): без такого решения их не используем.
       */
@@ -923,7 +1105,7 @@ index fe14d48..fc44bb2 100644
      private fun connectWithFallback(base: WarpConfig, preferred: WarpConfig? = null, allowUnknownSites: Boolean = false) {
          if (connecting) {
              // Молча игнорировать нельзя: со стороны это выглядит как «кнопка не работает».
-@@ -7202,6 +7762,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7202,6 +7786,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Пока идёт подбор, подключаться нельзя: подбор перед замерами гасит туннель, и любая
          // попытка подъёма в это время обречена — плюс перегруженный процесс не успевает вызвать
          // startForeground() за отведённые пять секунд, за что система убивает приложение.
@@ -935,7 +1117,7 @@ index fe14d48..fc44bb2 100644
          if (engine.running) {
              banner(getString(R.string.connect_busy_scan))
              // И в журнал (с 1.10.52.11): без этой строки «мёртвый» клик по точке во время подбора
-@@ -7302,6 +7867,49 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7302,6 +7891,49 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  }
                  return manualStop
              }
@@ -985,7 +1167,7 @@ index fe14d48..fc44bb2 100644
              var winner: WarpConfig? = null
              val failures = StringBuilder()
              var preferredWhy = ""
-@@ -7313,7 +7921,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7313,7 +7945,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              // Внимание: здесь НЕЛЬЗЯ проверять cancelled — это флаг отмены скана. Он остаётся true
              // после любого нажатия «Стоп» и раньше тихо обрывал подключение на первой же итерации.
              for ((i, cfg) in candidates.withIndex()) {
@@ -994,7 +1176,7 @@ index fe14d48..fc44bb2 100644
                  // Выключили во время перебора — следующую точку не стартуем. Раньше перебор шёл
                  // дальше, а новый старт снимал отметку «выключил сам»: туннель включался вопреки
                  // человеку, выключившему его плиткой или из уведомления.
-@@ -7354,7 +7962,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7354,7 +7986,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  runCatching { tunnel.waitStopped(2500) }
              }
              var cancelled = stopRequested(fresh = true)
@@ -1003,7 +1185,7 @@ index fe14d48..fc44bb2 100644
                  // Ни одна точка не ответила. Если какая-то из очереди работала в последнюю минуту,
                  // это сильнее похоже на просадку сети после разбора туннеля, чем на её блокировку:
                  // ждём несколько секунд и даём ей контрольную попытку (журнал 10.12: «сетевая
-@@ -7408,6 +8016,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7408,6 +8040,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      TunnelDebug.stage("туннель выключен вручную во время перебора — следующие точки не пробую")
                  }
              }
@@ -1027,7 +1209,7 @@ index fe14d48..fc44bb2 100644
              val used = if (cancelled) null else winner
              runOnUiThread {
                  connecting = false
-@@ -7458,6 +8083,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7458,6 +8107,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      // Второй выход: страна выхода — когда он поднимется; адреса — если устарели.
                      scheduleSecondCheck()
                      refreshSecondIfStale()
@@ -1041,7 +1223,7 @@ index fe14d48..fc44bb2 100644
                  } else {
                      TunnelDebug.error(
                          getString(R.string.no_candidates_up, candidates.size),
-@@ -7555,7 +8187,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7555,7 +8211,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          updateServerNote()
          refreshRoutesState()
          setConfigPreview(runCatching { exportConfig()?.let { currentConfigText(it) } }.getOrNull().orEmpty())
@@ -1051,7 +1233,7 @@ index fe14d48..fc44bb2 100644
              val cfg = currentConfig()
              if (cfg == null) {
                  banner(getString(R.string.banner_saved_only))
-@@ -7563,6 +8196,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7563,6 +8220,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
              banner(upText ?: getString(R.string.banner_applying))
              Thread {
@@ -1059,7 +1241,7 @@ index fe14d48..fc44bb2 100644
                  runCatching { tunnel.stop() }
                  runCatching { tunnel.waitStopped(3000) }
                  tunnelStartedAtLocal = 0L
-@@ -7584,11 +8218,46 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7584,11 +8242,46 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       */
      private fun saveAndSend() {
          persistUi()
@@ -1106,7 +1288,7 @@ index fe14d48..fc44bb2 100644
          val text = currentConfigText(cfg)
          val name = runCatching { ConfigComposer.fileName(cfg, prefs) }.getOrDefault("warpscout.conf")
          val path = runCatching { ConfigFiles.saveToDownloads(this, cfg, text, name) }.getOrNull()
-@@ -8420,6 +9089,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8420,6 +9113,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private var probing = false
  
      /** «проверено 40 из 120» — ход подбора для упрощённого экрана (там нет журнала и полосы). */
@@ -1114,7 +1296,7 @@ index fe14d48..fc44bb2 100644
      private var scanProgressText = ""
  
      /**
-@@ -9219,6 +9889,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9219,6 +9913,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          when (rule) {
              AppExit.WARP -> R.string.app_exit_warp
              AppExit.SECOND -> R.string.app_exit_second
@@ -1122,7 +1304,7 @@ index fe14d48..fc44bb2 100644
              else -> R.string.app_exit_auto
          }
      )
-@@ -9305,6 +9976,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9305,6 +10000,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
          val secondOn = secondExitAvailable()
          if (secondOn) menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
@@ -1130,7 +1312,7 @@ index fe14d48..fc44bb2 100644
          // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
          // 100+индекс. Текущий узнаём по uuid в назначениях (prefs.appExitsCustom): номер слота в
          // правиле при переименованиях/переупорядочении съезжается, uuid — нет. Профиль, удалённый
-@@ -12594,6 +13266,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12594,6 +13290,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -3407,10 +3589,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..70d271f
+index 0000000..2ee3f70
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2728 @@
+@@ -0,0 +1,2762 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -5004,13 +5186,14 @@ index 0000000..70d271f
 +        var clientApKeysCache: TrafficKeys? = null
 +        var nextApPn = 0L
 +        val receivedApPns = mutableSetOf<Long>()
++        var receivedApMax = -1L // beta72: максимум pn держим инкрементом — maxOrNull() по растущему сету на каждый пакет дорога
 +        var h3Level = ""
 +        var connectStatus: String? = null
 +        val h3SettingsSeen = mutableListOf<String>()
 +        val capsuleLog = mutableListOf<String>()
 +        var datagramCount = 0
 +        var firstDatagramInfo = ""
-+        val receivedIpPackets = mutableListOf<ByteArray>()
++        val receivedIpPackets = ArrayDeque<ByteArray>() // beta72: очередь FIFO без O(n^2) removeAt(0)
 +        var dataplaneInfo = ""
 +        var h3InitSent = false
 +        val streamBins = mutableMapOf<Int, CryptoReassembler>()
@@ -5195,7 +5378,7 @@ index 0000000..70d271f
 +            // beta54/55: складываем IP-датаграммы и логируем каждую полностью
 +            if (ipOff > 0 && ipOff < payload.size && receivedIpPackets.size < 256) {
 +                val ipPkt = payload.copyOfRange(ipOff, payload.size)
-+                receivedIpPackets += ipPkt
++                receivedIpPackets.addLast(ipPkt) // beta72: ArrayDeque
 +                if (ipPkt.size >= 20 && (!liveTunnel || datagramCount <= 5)) {
 +                    fun dotted54(off: Int): String = (0..3).joinToString(".") { (ipPkt[off + it].toInt() and 0xFF).toString() }
 +                    fun u16at(off: Int): Int = ((ipPkt[off].toInt() and 0xFF) shl 8) or (ipPkt[off + 1].toInt() and 0xFF)
@@ -5287,6 +5470,7 @@ index 0000000..70d271f
 +                val payload = aesGcmDecrypt(keys.key, packetNonce(keys.iv, pn), ct, aad) ?: continue
 +                largestApPn = maxOf(largestApPn, pn)
 +                receivedApPns += pn
++                if (pn > receivedApMax) receivedApMax = pn // beta72
 +                if (receivedApPns.size <= 12) {
 +                    log("← [$tag] app pn=$pn payload ${payload.size}B head=${Crypto.hex(payload.copyOf(minOf(40, payload.size)))}")
 +                }
@@ -5609,14 +5793,22 @@ index 0000000..70d271f
 +            }
 +        }
 +
++        // beta72: recv-буфер один на весь прогон (раньше 16 КБ аллокация на КАЖДЫЙ сбор — в живом
++        // насосе это сотни аллокаций в секунду под нагрузкой). Безопасно: collectUntil зовётся только
++        // из потока run() последовательно, а processDatagram получает копию данных.
++        val collectBuf = ByteArray(16384)
++
 +        /** Сбор датаграмм до дедлайна; [stopWhen] — ранний выход, когда цель достигнута. */
 +        fun collectUntil(deadlineMs: Long, recvTimeoutMs: Int = 400, stopWhen: () -> Boolean) {
-+            val buf = ByteArray(16384)
++            var timeoutSetL = -1 // beta72: soTimeout ставим один раз на вызов, а не на каждый receive
 +            while (System.currentTimeMillis() < deadlineMs && !isCancelled()) {
 +                if (stopWhen()) return
-+                socket.soTimeout = recvTimeoutMs
++                if (timeoutSetL != recvTimeoutMs) {
++                    socket.soTimeout = recvTimeoutMs
++                    timeoutSetL = recvTimeoutMs
++                }
 +                try {
-+                    val dp = DatagramPacket(buf, buf.size)
++                    val dp = DatagramPacket(collectBuf, collectBuf.size)
 +                    socket.receive(dp)
 +                    processDatagram(dp.data.copyOf(dp.length))
 +                } catch (e: SocketTimeoutException) {
@@ -5868,10 +6060,14 @@ index 0000000..70d271f
 +                            val dcidL = serverInitialScid ?: serverScidFromPacket ?: currentDcid
 +                            var ackSentUpToL = -1L
 +                            fun ackDirtyL(): ByteArray {
-+                                val mx = receivedApPns.maxOrNull() ?: return ByteArray(0)
-+                                if (mx <= ackSentUpToL) return ByteArray(0)
-+                                ackSentUpToL = mx
-+                                return buildAckFrame(receivedApPns)
++                                if (receivedApMax <= ackSentUpToL) return ByteArray(0)
++                                ackSentUpToL = receivedApMax
++                                // beta72: ACK несёт только последние ~1024 pn. Весь сет строил ACK на сотни килобайт и сортировал его на КАЖДЫЙ TX-пакет.
++                                val floorL = receivedApMax - 1024
++                                val frameL = buildAckFrame(receivedApPns.filter { it > floorL })
++                                // beta72: уже подтверждённые pn из сета убираем — он перестал расти бесконечно и сортировать нечего.
++                                receivedApPns.removeAll { it <= ackSentUpToL - 1024 }
++                                return frameL
 +                            }
 +                            fun sendSealedL(payload: ByteArray) {
 +                                if (payload.isEmpty()) return
@@ -5902,6 +6098,8 @@ index 0000000..70d271f
 +                            var probeSentL = false
 +                            var probeAnsweredL = false // beta61: вердикт пробы в каждом heartbeat (экспорт срезает голову лога)
 +                            val pumpStartL = System.currentTimeMillis()
++                            var idleRoundsL = 0 // beta72: круги без трафика подряд (окно сбора растёт)
++                            var rxLastRoundL = 0 // beta72: RX прошлого круга
 +                            pumpLoop@ while (!isCancelled() && appCloseInfo.isEmpty() && !socket.isClosed) {
 +                                // beta62: пачка TX за итерацию ограничена (не морим голодом приём), сбор адаптивный
 +                                var sentL = 0
@@ -5932,9 +6130,26 @@ index 0000000..70d271f
 +                                    }
 +                                }
 +                                // beta62: адаптивное окно сбора (было фиксированные 150 мс — добавляло задержку и очереди; спидтест beta61: latency 479 мс под нагрузкой)
-+                                collectUntil(System.currentTimeMillis() + if (sentL > 0) 5 else 30, 30) { false }
++                                // beta72: простой круг растёт 30→200 мс. Фиксированные 30 мс будили CPU ~33 раза/с даже без трафика и не давали устройству уйти в сон при погашенном экране (главный расход батареи MASQUE против «почти ноль» у ядерного AWG). Входящий пакет receive() будит мгновенно при любом окне; платится только первый исходящий после долгого простоя (≤200 мс один раз — дальше насос снова быстрый).
++                                val collectWindowL = when {
++                                    sentL > 0 -> { idleRoundsL = 0; 5 }
++                                    rxLastRoundL > 0 -> { idleRoundsL = 0; 30 }
++                                    else -> {
++                                        idleRoundsL++
++                                        when (idleRoundsL) {
++                                            1, 2 -> 30
++                                            3 -> 60
++                                            4 -> 100
++                                            5 -> 150
++                                            else -> 200
++                                        }
++                                    }
++                                }
++                                collectUntil(System.currentTimeMillis() + collectWindowL, collectWindowL) { false }
++                                rxLastRoundL = 0
 +                                while (receivedIpPackets.isNotEmpty()) {
-+                                    val pL = receivedIpPackets.removeAt(0)
++                                    // beta72: ArrayDeque — removeAt(0) у MutableList копировал хвост очереди на каждый пакет (O(n^2) под нагрузкой)
++                                    val pL = receivedIpPackets.removeFirst()
 +                                    // beta60: первые RX-пакеты крупно; ICMP echo reply = ответ на синтетическую пробу
 +                                    if (rxHeadLoggedL < 3) {
 +                                        rxHeadLoggedL++
@@ -5947,6 +6162,7 @@ index 0000000..70d271f
 +                                    try {
 +                                        tunOut(pL)
 +                                        rxL++
++                                        rxLastRoundL++ // beta72
 +                                    } catch (e: Exception) {
 +                                        log("→ [$tag] MASQUE-TUN: запись в TUN не удалась: ${e.javaClass.simpleName}: ${e.message}")
 +                                    }
