@@ -4,15 +4,18 @@ name: desktop-restore
 # артефактов прошлого прогона CI и заново создаём релизы desktop-windows-preview и
 # desktop-linux-preview с теми же файлами (msi + portable.zip, deb + portable tar.gz).
 #
-# Нужно, когда релиз случайно удалили из GitHub: сами артефакты прогона живут
-# 30–90 дней, а файлы релиза восстановить из «корзины» нельзя — только перезалить.
+# Зачем: удалённый релиз восстановить «из корзины» нельзя — GitHub хранит файлы
+# только в самом релизе, зато артефакты прогона живут 30–90 дней. Поэтому берём
+# байты оттуда и перезаливаем.
 #
 # Запуск: вручную (workflow_dispatch) или пушем с меткой [restore-desktop-releases]
 # в сообщении коммита.
+#
+# Создание релиза и загрузка файлов сделаны обычным curl к REST API: `gh release create`
+# в этом репозитории получает 403 «Resource not accessible by integration» там, где тот же
+# POST через curl проходит.
 
 on:
-  # Пуш в ветку запускает восстановление только при явной метке в сообщении коммита,
-  # чтобы обычные коммиты никогда не трогали релизы.
   push:
     branches:
       - 'arena/**'
@@ -50,7 +53,6 @@ concurrency:
 jobs:
   restore:
     name: "Перезалить сборки в релизы desktop-*-preview"
-    # На push — только по метке в сообщении коммита (защита от случайного запуска).
     if: >-
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.head_commit.message, '[restore-desktop-releases]')
@@ -89,7 +91,7 @@ jobs:
               || gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "WilyScout-Linux-x64" -D out-linux
           fi
           # gh раскладывает артефакт в подкаталог со своим именем — поднимаем файлы наверх,
-          # иначе в релиз попадёт каталог и gh откажется его загружать.
+          # иначе в релиз попадёт каталог.
           for d in out-win out-linux; do
             find "$d" -mindepth 2 -type f -exec mv -f {} "$d"/ \; 2>/dev/null || true
             find "$d" -mindepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
@@ -97,62 +99,32 @@ jobs:
           echo "--- out-win ---"; ls -lh out-win || true
           echo "--- out-linux ---"; ls -lh out-linux || true
 
-      - name: "Права токена"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set +e
-          curl -s -D /tmp/h.txt -o /tmp/b.txt -X POST \
-            -H "Authorization: token $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases" \
-            -d '{"tag_name":"tokprobe-'$RANDOM'","name":"tokprobe","draft":true}'
-          echo "::warning::headers: $(grep -i 'x-accepted-github-permissions\|x-oauth-scopes\|x-ratelimit-remaining' /tmp/h.txt | tr '\n' ' ')"
-          echo "::warning::body: $(tr '\n' ' ' < /tmp/b.txt | tail -c 300)"
-
       - name: "Публикация desktop-windows-preview"
         if: ${{ github.event.inputs.publish_windows != 'false' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
-          publish() {
-            set -euo pipefail
-            TAG="desktop-windows-preview"
-            TITLE="WilyScout Desktop $VERSION (Windows)"
-            {
-              echo "WilyScout Desktop $VERSION (ранее WarpScout) для Windows 10/11 (x64)."
-              echo
-              echo "**Восстановлено из сборки прогона CI** — файлы те же, что были в удалённом релизе."
-              echo
-              echo "Подбирает рабочую точку Cloudflare WARP и профиль шума AmneziaWG, поднимает"
-              echo "собственный системный туннель одной кнопкой (встроенное ядро :core + подписанный драйвер Wintun),"
-              echo "включает встроенный обход DPI (ByeDPI) и подбор бесплатных Fake-TLS MTProto-прокси для Telegram."
-              echo
-              echo "**По умолчанию включён «Пресет обхода РФ»:** зарубежные сайты и сервисы идут через туннель, а российские (банки, Госуслуги, Яндекс, VK, маркетплейсы) и локальная сеть — напрямую. Настройки из старого каталога WarpScout переносятся автоматически."
-              echo
-              echo "| Файл | Описание |"
-              echo "|---|---|"
-              echo "| \`WilyScout-$VERSION-windows-x64.msi\` | **Установщик Windows** (ярлык в меню Пуск, встроенные JRE, Wintun и ByeDPI) |"
-              echo "| \`WilyScout-$VERSION-windows-x64-portable.zip\` | Портативная версия — распакуй и запусти \`WilyScout.exe\` |"
-              echo
-              echo "**Что нужно:** только Windows 10/11 (x64). Java, AmneziaWG и сторонние драйверы устанавливать не нужно — всё уже внутри."
-            } > notes-win.md
-            ls -1 out-win
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release delete "$TAG" --cleanup-tag --yes
-            fi
-            gh release create "$TAG" out-win/* \
-              --title "$TITLE" \
-              --notes-file notes-win.md \
-              --target "$SHA" \
-              --prerelease
-            gh release view "$TAG" --json tagName,assets --jq '"релиз \(.tagName): \([.assets[].name]|join(", "))"'
-          }
-          if ! publish 2>err-win.txt; then
-            echo "::error::Windows-релиз не создан: $(tr '\n' ' ' < err-win.txt | tail -c 900)"
-            exit 1
-          fi
+          TAG="desktop-windows-preview"
+          {
+            echo "WilyScout Desktop $VERSION (ранее WarpScout) для Windows 10/11 (x64)."
+            echo
+            echo "**Восстановлено из сборки прогона CI** — файлы те же, что были в удалённом релизе."
+            echo
+            echo "Подбирает рабочую точку Cloudflare WARP и профиль шума AmneziaWG, поднимает"
+            echo "собственный системный туннель одной кнопкой (встроенное ядро :core + подписанный драйвер Wintun),"
+            echo "включает встроенный обход DPI (ByeDPI) и подбор бесплатных Fake-TLS MTProto-прокси для Telegram."
+            echo
+            echo "**По умолчанию включён «Пресет обхода РФ»:** зарубежные сайты и сервисы идут через туннель, а российские (банки, Госуслуги, Яндекс, VK, маркетплейсы) и локальная сеть — напрямую. Настройки из старого каталога WarpScout переносятся автоматически."
+            echo
+            echo "| Файл | Описание |"
+            echo "|---|---|"
+            echo "| \`WilyScout-$VERSION-windows-x64.msi\` | **Установщик Windows** (ярлык в меню Пуск, встроенные JRE, Wintun и ByeDPI) |"
+            echo "| \`WilyScout-$VERSION-windows-x64-portable.zip\` | Портативная версия — распакуй и запусти \`WilyScout.exe\` |"
+            echo
+            echo "**Что нужно:** только Windows 10/11 (x64). Java, AmneziaWG и сторонние драйверы устанавливать не нужно — всё уже внутри."
+          } > notes-win.md
+          bash .github/scripts/publish-release.sh "$TAG" "WilyScout Desktop $VERSION (Windows)" notes-win.md out-win
 
       - name: "Публикация desktop-linux-preview"
         if: ${{ github.event.inputs.publish_linux != 'false' }}
@@ -160,49 +132,32 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
-          publish() {
-            set -euo pipefail
-            TAG="desktop-linux-preview"
-            TITLE="WilyScout Desktop $VERSION (Linux x64)"
-            {
-              echo "**WilyScout Desktop $VERSION для Linux (x86_64)** — полный порт с встроенным ядром AmneziaWG/WARP, Double-Hop (WARP → ProtonVPN), категориями маршрутов, встроенным ByeDPI (\`ciadpi\` v0.17.3) и системным треем."
-              echo
-              echo "**Восстановлено из сборки прогона CI** — файлы те же, что были в удалённом релизе."
-              echo
-              echo "### Установка"
-              echo "- **Ubuntu / Debian / Mint / Pop!_OS:**"
-              echo '  ```bash'
-              echo "  sudo apt install ./WilyScout-$VERSION-linux-x64.deb"
-              echo '  ```'
-              echo '  Запуск из меню приложений (при подключении туннеля нажмите «Перезапустить от администратора» — откроется системное окно `pkexec`) или командой `sudo -E WILY_USER_HOME="$HOME" /opt/wilyscout/bin/WilyScout`.'
-              echo "- **Arch / Fedora / Manjaro / любой x86_64 Linux (портативный архив):**"
-              echo '  ```bash'
-              echo "  tar -xzf WilyScout-$VERSION-linux-x64-portable.tar.gz"
-              echo "  cd WilyScout-$VERSION-linux-x64"
-              echo "  ./run-wilyscout.sh"
-              echo '  ```'
-              echo
-              echo "### Что внутри"
-              echo "- Нативный Linux TUN поверх встроенного \`/dev/net/tun\` (никаких сторонних драйверов!)."
-              echo "- Быстрая пакетная маршрутизация через \`ip -batch -\` + \`systemd-resolved\` (\`resolvectl\`) с автоматическим откатом на \`/etc/resolv.conf\`."
-              echo "- Double-Hop WARP → ProtonVPN / WireGuard с 1:1 NAT, MSS=1160, исправленным big-endian TAI64N, горячей синхронизацией DNS и живой проверкой \`chatgpt.com\`."
-              echo "- Встроенный ByeDPI \`ciadpi\` v0.17.3 (Linux x86_64) для обхода DPI YouTube/Discord без прав root."
-            } > notes-linux.md
-            ls -1 out-linux
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release delete "$TAG" --cleanup-tag --yes
-            fi
-            gh release create "$TAG" out-linux/* \
-              --title "$TITLE" \
-              --notes-file notes-linux.md \
-              --target "$SHA" \
-              --prerelease
-            gh release view "$TAG" --json tagName,assets --jq '"релиз \(.tagName): \([.assets[].name]|join(", "))"'
-          }
-          if ! publish 2>err-linux.txt; then
-            echo "::error::Linux-релиз не создан: $(tr '\n' ' ' < err-linux.txt | tail -c 900)"
-            exit 1
-          fi
+          TAG="desktop-linux-preview"
+          {
+            echo "**WilyScout Desktop $VERSION для Linux (x86_64)** — полный порт с встроенным ядром AmneziaWG/WARP, Double-Hop (WARP → ProtonVPN), категориями маршрутов, встроенным ByeDPI (\`ciadpi\` v0.17.3) и системным треем."
+            echo
+            echo "**Восстановлено из сборки прогона CI** — файлы те же, что были в удалённом релизе."
+            echo
+            echo "### Установка"
+            echo "- **Ubuntu / Debian / Mint / Pop!_OS:**"
+            echo '  ```bash'
+            echo "  sudo apt install ./WilyScout-$VERSION-linux-x64.deb"
+            echo '  ```'
+            echo '  Запуск из меню приложений (при подключении туннеля нажмите «Перезапустить от администратора» — откроется системное окно `pkexec`) или командой `sudo -E WILY_USER_HOME="$HOME" /opt/wilyscout/bin/WilyScout`.'
+            echo "- **Arch / Fedora / Manjaro / любой x86_64 Linux (портативный архив):**"
+            echo '  ```bash'
+            echo "  tar -xzf WilyScout-$VERSION-linux-x64-portable.tar.gz"
+            echo "  cd WilyScout-$VERSION-linux-x64"
+            echo "  ./run-wilyscout.sh"
+            echo '  ```'
+            echo
+            echo "### Что внутри"
+            echo "- Нативный Linux TUN поверх встроенного \`/dev/net/tun\` (никаких сторонних драйверов!)."
+            echo "- Быстрая пакетная маршрутизация через \`ip -batch -\` + \`systemd-resolved\` (\`resolvectl\`) с автоматическим откатом на \`/etc/resolv.conf\`."
+            echo "- Double-Hop WARP → ProtonVPN / WireGuard с 1:1 NAT, MSS=1160, исправленным big-endian TAI64N, горячей синхронизацией DNS и живой проверкой \`chatgpt.com\`."
+            echo "- Встроенный ByeDPI \`ciadpi\` v0.17.3 (Linux x86_64) для обхода DPI YouTube/Discord без прав root."
+          } > notes-linux.md
+          bash .github/scripts/publish-release.sh "$TAG" "WilyScout Desktop $VERSION (Linux x64)" notes-linux.md out-linux
 
       - name: "Итог"
         env:
