@@ -64,8 +64,15 @@ class MasqueVpnService : VpnService() {
             }, "ws-masque-tun-hb").apply { isDaemon = true; start() }
             // beta64: очередь эджей по рангу последнего скана (лучший первый), неранжированные — следом в исходном порядке.
             val rankedEdges: List<Pair<String, String>> = try {
-                val rank = dev.warpscout.app.Prefs(applicationContext).masqueEdgeRank.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                if (rank.isEmpty()) EDGES else EDGES.sortedBy { val ix = rank.indexOf(it.first); if (ix < 0) Int.MAX_VALUE else ix }
+                val mprefs = dev.warpscout.app.Prefs(applicationContext)
+                val rank = mprefs.masqueEdgeRank.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                val sorted = if (rank.isEmpty()) EDGES else EDGES.sortedBy { val ix = rank.indexOf(it.first); if (ix < 0) Int.MAX_VALUE else ix }
+                // beta70: отмеченный резерв — второй в очереди (первая замена после рабочей точки), как резервная у WARP.
+                val backup = mprefs.masqueEdgeBackup
+                if (backup.isNotBlank() && sorted.size > 1 && sorted.any { it.first == backup } && sorted[1].first != backup) {
+                    val b = sorted.first { it.first == backup }
+                    listOf(sorted[0], b) + sorted.filter { it.first != backup && it.first != sorted[0].first }
+                } else sorted
             } catch (e: Exception) { EDGES }
             // beta57: переподключение; beta63: очередь MASQUE-эджей с ротацией (2 круга по 4 эджа), пауза 3 с.
             var attempt = 0
