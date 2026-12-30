@@ -2197,7 +2197,7 @@ object QuicHandshakeProbe {
         }
 
         /** Сбор датаграмм до дедлайна; [stopWhen] — ранний выход, когда цель достигнута. */
-        fun collectUntil(deadlineMs: Long, stopWhen: () -> Boolean, recvTimeoutMs: Int = 400) {
+        fun collectUntil(deadlineMs: Long, recvTimeoutMs: Int = 400, stopWhen: () -> Boolean) {
             val buf = ByteArray(16384)
             while (System.currentTimeMillis() < deadlineMs && !isCancelled()) {
                 if (stopWhen()) return
@@ -2519,7 +2519,7 @@ object QuicHandshakeProbe {
                                     }
                                 }
                                 // beta62: адаптивное окно сбора (было фиксированные 150 мс — добавляло задержку и очереди; спидтест beta61: latency 479 мс под нагрузкой)
-                                collectUntil(System.currentTimeMillis() + if (sentL > 0) 5 else 30, { false }, 30)
+                                collectUntil(System.currentTimeMillis() + if (sentL > 0) 5 else 30, 30) { false }
                                 while (receivedIpPackets.isNotEmpty()) {
                                     val pL = receivedIpPackets.removeAt(0)
                                     // beta60: первые RX-пакеты крупно; ICMP echo reply = ответ на синтетическую пробу
