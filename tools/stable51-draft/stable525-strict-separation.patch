@@ -12,7 +12,7 @@ index f08b783..dfa9077 100644
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index 607d4e6..cc5853d 100644
+index 607d4e6..99e1137 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -2082,6 +2082,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -34,7 +34,7 @@ index 607d4e6..cc5853d 100644
              binding.editSecondDomains.setText(now.secondSites)
              binding.spinnerRoutes.setSelection(routeSpinnerPosition(now.routes))
              binding.switchBrowserSites.isChecked = now.browserSites
-+            binding.switchStrictSeparation.isChecked = now.strictSeparation
++            binding.switchStrictSeparation.isChecked = prefs.featStrictSeparation
              buildListsChecks()
              binding.tunnelKindGroup.check(
                  when (now.routes) {
