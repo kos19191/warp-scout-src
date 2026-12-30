@@ -94,6 +94,19 @@ jobs:
           echo "--- out-win ---"; ls -lh out-win || true
           echo "--- out-linux ---"; ls -lh out-linux || true
 
+      - name: "Проверка прав токена"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          perms=$(gh api --include "repos/$GITHUB_REPOSITORY/releases" -X POST \
+            -f tag_name=tok-probe -f name=tok-probe -draft=true 2>&1 | tr '\n' ' ' | tail -c 700)
+          echo "::warning::POST /releases → $perms"
+          defperms=$(gh api "repos/$GITHUB_REPOSITORY/actions/permissions/workflow" 2>&1 | tr '\n' ' ' | tail -c 300)
+          echo "::warning::workflow-permissions → $defperms"
+          ins=$(gh api -i user 2>&1 | grep -i "x-oauth-scopes" | tail -2)
+          echo "::warning::scopes → $ins"
+
       - name: "Публикация desktop-windows-preview"
         if: ${{ github.event.inputs.publish_windows != 'false' }}
         env:
