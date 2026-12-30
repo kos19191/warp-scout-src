@@ -101,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p before out
-          gh release download v1.10.51.4 --pattern WilyScout-1.10.51.4.apk --dir before
+          gh release download v1.10.52.5 --pattern WilyScout-1.10.52.5.apk --dir before
           APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' | head -1)
           [ -n "$APK" ]
           TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
@@ -109,7 +109,7 @@ jobs:
           pkg() { info "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
           ver() { info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
-          old=before/WilyScout-1.10.51.4.apk
+          old=before/WilyScout-1.10.52.5.apk
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel' ]
           [ "$(pkg "$APK")" = "$(pkg "$old")" ]
           [ "$(ver "$APK")" = '278' ]
