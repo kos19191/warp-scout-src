@@ -12,29 +12,36 @@ index f08b783..dfa9077 100644
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index 607d4e6..99e1137 100644
+index 607d4e6..0d0da2b 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-@@ -2082,6 +2082,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2082,6 +2082,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              updateTunnelSummary()
              markSettingsDirty(getString(R.string.browser_sites_switch))
          }
 +        // Строгое раздельное туннелирование (1.10.52.5): применяется при сохранении (переподключение
 +        // туннеля) — Android не умеет менять это на лету, и плашка «не применено» об этом говорит.
-+        binding.switchStrictSeparation.isChecked = prefs.featStrictSeparation
-+        binding.switchStrictSeparation.setOnCheckedChangeListener { _, isChecked ->
-+            if (isChecked == prefs.featStrictSeparation) return@setOnCheckedChangeListener
-+            prefs.featStrictSeparation = isChecked
-+            markSettingsDirty(getString(R.string.dirty_strict_separation))
++        // Свитч без android:id (tag): у binding почти исчерпан предел параметров конструктора.
++        binding.panelApps.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>(
++            "switchStrictSeparation"
++        )?.let { strictSwitch ->
++            strictSwitch.isChecked = prefs.featStrictSeparation
++            strictSwitch.setOnCheckedChangeListener { _, isChecked ->
++                if (isChecked == prefs.featStrictSeparation) return@setOnCheckedChangeListener
++                prefs.featStrictSeparation = isChecked
++                markSettingsDirty(getString(R.string.dirty_strict_separation))
++            }
 +        }
          updateSitesState()
          updateTunnelSummary()
      }
-@@ -11730,6 +11738,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11730,6 +11743,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.editSecondDomains.setText(now.secondSites)
              binding.spinnerRoutes.setSelection(routeSpinnerPosition(now.routes))
              binding.switchBrowserSites.isChecked = now.browserSites
-+            binding.switchStrictSeparation.isChecked = prefs.featStrictSeparation
++            binding.panelApps.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>(
++                "switchStrictSeparation"
++            )?.isChecked = prefs.featStrictSeparation
              buildListsChecks()
              binding.tunnelKindGroup.check(
                  when (now.routes) {
@@ -70,10 +77,10 @@ index 9d3df56..1010159 100644
      }
  
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..d01d469 100644
+index 9d06567..8274f03 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -873,6 +873,25 @@
+@@ -873,6 +873,26 @@
                          android:text="@string/browser_sites_note"
                          android:textAppearance="?attr/textAppearanceBodySmall" />
  
@@ -81,16 +88,17 @@ index 9d06567..d01d469 100644
 +                      1.10.52.5: строгое раздельное туннелирование — приложение вне туннеля не сможет
 +                      отправить пакет через VPN-интерфейс и узнать внешний IP выхода: пакеты таких
 +                      приложений блокируются в туннеле. Применяется при сохранении (переподключение).
++                      Без android:id (только tag): у сгенерированного binding предел параметров
++                      конструктора почти исчерпан, +2 id его превышали («too many parameters»).
 +                    -->
 +                    <com.google.android.material.materialswitch.MaterialSwitch
-+                        android:id="@+id/switchStrictSeparation"
++                        android:tag="switchStrictSeparation"
 +                        android:layout_width="match_parent"
 +                        android:layout_height="wrap_content"
 +                        android:layout_marginTop="8dp"
 +                        android:text="@string/strict_separation_switch" />
 +
 +                    <TextView
-+                        android:id="@+id/textStrictSeparationNote"
 +                        android:layout_width="match_parent"
 +                        android:layout_height="wrap_content"
 +                        android:text="@string/strict_separation_note"
