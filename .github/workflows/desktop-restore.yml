@@ -80,6 +80,16 @@ jobs:
           echo "SHA=$SHA" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "::notice::Прогон $RUN_ID, коммит $SHA, версия $VERSION"
+          # Описание релиза: если в docs/release-notes-desktop.md верхняя секция — про эту же
+          # версию, берём её (так свежая сборка публикуется как обычный выпуск, а не «восстановление»).
+          DOC_VER=$(grep -oP '^\*\*Новое в \K[0-9.]+' docs/release-notes-desktop.md 2>/dev/null | head -1 || true)
+          if [ "${DOC_VER:-}" = "$VERSION" ]; then
+            awk 'BEGIN{n=0} /^\*\*Новое в /{n++; if(n==2) exit} {print}' docs/release-notes-desktop.md > notes-version.md
+            echo "::notice::Описание релиза взято из docs/release-notes-desktop.md ($DOC_VER)"
+          else
+            echo "Собранная версия **$VERSION** (подробности — в истории версий)." > notes-version.md
+            echo "::warning::В docs верхняя секция про ${DOC_VER:-?}, а сборка $VERSION — описание без релиз-нот"
+          fi
           mkdir -p out-win out-linux
           if [ "$WANT_WIN" = "true" ]; then
             gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "$WIN_ART" -D out-win
@@ -109,11 +119,13 @@ jobs:
           {
             echo "WilyScout Desktop $VERSION (ранее WarpScout) для Windows 10/11 (x64)."
             echo
-            echo "**Восстановлено из сборки прогона CI** — файлы те же, что были в удалённом релизе."
+            cat notes-version.md
             echo
             echo "Подбирает рабочую точку Cloudflare WARP и профиль шума AmneziaWG, поднимает"
             echo "собственный системный туннель одной кнопкой (встроенное ядро :core + подписанный драйвер Wintun),"
             echo "включает встроенный обход DPI (ByeDPI) и подбор бесплатных Fake-TLS MTProto-прокси для Telegram."
+            echo
+            echo "Собрано из коммита \`$SHA\` (прогон CI \`$RUN_ID\`)."
             echo
             echo "**По умолчанию включён «Пресет обхода РФ»:** зарубежные сайты и сервисы идут через туннель, а российские (банки, Госуслуги, Яндекс, VK, маркетплейсы) и локальная сеть — напрямую. Настройки из старого каталога WarpScout переносятся автоматически."
             echo
@@ -136,7 +148,9 @@ jobs:
           {
             echo "**WilyScout Desktop $VERSION для Linux (x86_64)** — полный порт с встроенным ядром AmneziaWG/WARP, Double-Hop (WARP → ProtonVPN), категориями маршрутов, встроенным ByeDPI (\`ciadpi\` v0.17.3) и системным треем."
             echo
-            echo "**Восстановлено из сборки прогона CI** — файлы те же, что были в удалённом релизе."
+            cat notes-version.md
+            echo
+            echo "Собрано из коммита \`$SHA\` (прогон CI \`$RUN_ID\`)."
             echo
             echo "### Установка"
             echo "- **Ubuntu / Debian / Mint / Pop!_OS:**"
