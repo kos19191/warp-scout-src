@@ -11,9 +11,9 @@ name: desktop-restore
 # Запуск: вручную (workflow_dispatch) или пушем с меткой [restore-desktop-releases]
 # в сообщении коммита.
 #
-# Создание релиза и загрузка файлов сделаны обычным curl к REST API: `gh release create`
-# в этом репозитории получает 403 «Resource not accessible by integration» там, где тот же
-# POST через curl проходит.
+# Публикация — через `gh release create --target` (как в штатных desktop-windows/desktop-linux):
+# curl-вариант (.github/scripts/publish-release.sh) перестал создавать релиз, хотя тот же
+# запрос через gh с тем же токеном проходит.
 
 on:
   push:
@@ -136,7 +136,17 @@ jobs:
             echo
             echo "**Что нужно:** только Windows 10/11 (x64). Java, AmneziaWG и сторонние драйверы устанавливать не нужно — всё уже внутри."
           } > notes-win.md
-          bash .github/scripts/publish-release.sh "$TAG" "WilyScout Desktop $VERSION (Windows)" notes-win.md out-win
+          # Публикуем тем же способом, что и штатные workflow (gh release create --target):
+          # curl-вариант из .github/scripts/publish-release.sh в этом репозитории стал падать
+          # на создании релиза, хотя тот же запрос через gh проходит.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Удаляю прежний релиз $TAG"
+            gh release delete "$TAG" --cleanup-tag --yes || true
+          fi
+          gh release create "$TAG" out-win/* \
+            --title "WilyScout Desktop $VERSION (Windows)" \
+            --notes-file notes-win.md \
+            --target "$SHA"
 
       - name: "Публикация desktop-linux-preview"
         if: ${{ github.event.inputs.publish_linux != 'false' }}
@@ -171,7 +181,14 @@ jobs:
             echo "- Double-Hop WARP → ProtonVPN / WireGuard с 1:1 NAT, MSS=1160, исправленным big-endian TAI64N, горячей синхронизацией DNS и живой проверкой \`chatgpt.com\`."
             echo "- Встроенный ByeDPI \`ciadpi\` v0.17.3 (Linux x86_64) для обхода DPI YouTube/Discord без прав root."
           } > notes-linux.md
-          bash .github/scripts/publish-release.sh "$TAG" "WilyScout Desktop $VERSION (Linux x64)" notes-linux.md out-linux
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Удаляю прежний релиз $TAG"
+            gh release delete "$TAG" --cleanup-tag --yes || true
+          fi
+          gh release create "$TAG" out-linux/* \
+            --title "WilyScout Desktop $VERSION (Linux x64)" \
+            --notes-file notes-linux.md \
+            --target "$SHA"
 
       - name: "Итог"
         env:

@@ -455,8 +455,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          APP_ID=$(gh api repos/kos19191/warp-scout-src/releases/tags/v1.10.51.2 --jq .id)
+          # Android-релиз ищем динамически: почти все сборки приложения — Draft, и жёсткий
+          # якорь на конкретный тег (раньше v1.10.51.2) ронял весь прогон, стоило тому уйти в Draft.
+          APP_TAG=$(gh api "repos/kos19191/warp-scout-src/releases?per_page=100" \
+            --jq '[.[] | select(.draft == false) | select(.tag_name | test("^(desktop-|openwrt-)") | not)][0].tag_name // empty')
+          if [ -z "${APP_TAG:-}" ]; then
+            echo "::warning::Опубликованного релиза Android-приложения нет — Latest не трогаю"
+            exit 0
+          fi
+          APP_ID=$(gh api "repos/kos19191/warp-scout-src/releases/tags/$APP_TAG" --jq .id)
           DESKTOP_ID=$(gh api repos/kos19191/warp-scout-src/releases/tags/desktop-windows-preview --jq .id)
           gh api repos/kos19191/warp-scout-src/releases/$DESKTOP_ID --method PATCH -F make_latest=false >/dev/null
           gh api repos/kos19191/warp-scout-src/releases/$APP_ID --method PATCH -F make_latest=true >/dev/null
-          echo "Общий Latest восстановлен: v1.10.51.2 (Android); desktop остаётся в отдельных тегах desktop-*-preview."
+          echo "Общий Latest восстановлен: $APP_TAG (Android); desktop остаётся в отдельных тегах desktop-*-preview."
