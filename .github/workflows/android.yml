@@ -28,7 +28,7 @@ permissions:
 jobs:
   core:
     name: "Ядро: самопроверка + интеграция с фейковым эндпоинтом"
-    if: github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft' && github.event.inputs.release_tag != 'stable521-draft' && github.event.inputs.release_tag != 'stable522-draft' && github.event.inputs.release_tag != 'stable523-draft' && github.event.inputs.release_tag != 'stable524-draft' && github.event.inputs.release_tag != 'beta110-draft')
+    if: github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft' && github.event.inputs.release_tag != 'stable521-draft' && github.event.inputs.release_tag != 'stable522-draft' && github.event.inputs.release_tag != 'stable523-draft' && github.event.inputs.release_tag != 'stable524-draft' && github.event.inputs.release_tag != 'beta110-draft' && github.event.inputs.release_tag != 'mkdraft')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -161,7 +161,7 @@ jobs:
 
   apk:
     name: "APK (scout + tunnel)"
-    if: github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft' && github.event.inputs.release_tag != 'stable521-draft' && github.event.inputs.release_tag != 'stable522-draft' && github.event.inputs.release_tag != 'stable523-draft' && github.event.inputs.release_tag != 'stable524-draft' && github.event.inputs.release_tag != 'beta110-draft')
+    if: github.event_name != 'workflow_dispatch' || (github.event.inputs.release_tag != 'opera-draft' && github.event.inputs.release_tag != 'opera-lan-draft' && github.event.inputs.release_tag != 'stable521-draft' && github.event.inputs.release_tag != 'stable522-draft' && github.event.inputs.release_tag != 'stable523-draft' && github.event.inputs.release_tag != 'stable524-draft' && github.event.inputs.release_tag != 'beta110-draft' && github.event.inputs.release_tag != 'mkdraft')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -460,3 +460,56 @@ jobs:
       contents: write
       actions: read
     uses: ./.github/workflows/beta110-release.yml
+
+  mkdraft:
+    name: "Restore drafts from artifacts"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag == 'mkdraft'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: "Создать черновики релизов из артефактов"
+        run: |
+          set -uo pipefail
+          mk() {
+            RUN_ID=$1; ART=$2; TAG=$3; TARGET=$4
+            VER=${TAG#v}
+            echo "::warning title=mkdraft::MK $TAG start (run $RUN_ID art $ART)"
+            rm -rf apkdl out; mkdir -p out
+            gh run download "$RUN_ID" -n "$ART" -D apkdl || { echo "::error title=mkdraft::$TAG download failed"; return 1; }
+            find apkdl -type f
+            TUNNEL=$(find apkdl -name '*tunnel*.apk' | head -1)
+            [ -n "$TUNNEL" ] || TUNNEL=$(find apkdl -name '*.apk' | head -1)
+            [ -n "$TUNNEL" ] || { echo "::error title=mkdraft::$TAG no apk in artifact"; return 1; }
+            SCOUT=$(find apkdl -name '*scout*.apk' | head -1)
+            cp "$TUNNEL" "out/WilyScout-$VER.apk" || { echo "::error title=mkdraft::$TAG cp failed"; return 1; }
+            EXTRA=""
+            if [ -n "$SCOUT" ] && [ "$SCOUT" != "$TUNNEL" ]; then cp "$SCOUT" "out/WilyScout-$VER-scout.apk" || return 1; EXTRA="out/WilyScout-$VER-scout.apk"; fi
+            (cd out && sha256sum *.apk > SHA256SUMS.txt) || { echo "::error title=mkdraft::$TAG sha failed"; return 1; }
+            {
+              echo "WilyScout $VER — восстановленная сборка (черновик)."
+              echo
+              echo "Ранее опубликованный релиз $TAG был удалён автоматической очисткой «три последних релиза» в CI. Этот APK пересобран из исходного коммита $TARGET (прогон https://github.com/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID) и подписан тем же ключом."
+              echo
+              echo "| Файл | Назначение |"
+              echo "|---|---|"
+              echo "| \`WilyScout-$VER.apk\` | приложение (tunnel) |"
+            } > notes.md
+            gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes || true
+            if gh release create "$TAG" --draft --title "WilyScout $VER" --notes-file notes.md --target "$TARGET" out/WilyScout-$VER.apk $EXTRA out/SHA256SUMS.txt; then
+              echo "::warning title=mkdraft::$TAG created (with target)"
+            elif gh release create "$TAG" --draft --title "WilyScout $VER" --notes-file notes.md out/WilyScout-$VER.apk $EXTRA out/SHA256SUMS.txt; then
+              echo "::warning title=mkdraft::$TAG created (no target)"
+            else
+              echo "::error title=mkdraft::$TAG create failed both ways"
+              return 1
+            fi
+          }
+          FAIL=0
+          mk 52684502074 warpscout-debug-apk v1.10.49 0829ced4cc370deeec9ead95b4c6b861a5b7fe0c || FAIL=1
+          echo "FAIL=$FAIL"
+          exit $FAIL
