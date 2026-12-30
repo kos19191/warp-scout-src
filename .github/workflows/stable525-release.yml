@@ -21,7 +21,7 @@ jobs:
       - name: Apply patches
         run: |
           set -euo pipefail
-          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch stable525-routing-hardening.patch stable525-second-ui.patch; do
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch stable525-routing-hardening.patch stable525-second-ui.patch stable525-strict-separation.patch; do
             git -C stable apply "../branch/tools/stable51-draft/$patch"
           done
       - uses: actions/setup-java@v5
@@ -75,7 +75,7 @@ jobs:
       - name: Apply patches
         run: |
           set -euo pipefail
-          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch stable525-routing-hardening.patch stable525-second-ui.patch; do
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch stable525-routing-hardening.patch stable525-second-ui.patch stable525-strict-separation.patch; do
             git -C stable apply "../branch/tools/stable51-draft/$patch"
           done
       - uses: actions/setup-java@v5
@@ -112,7 +112,7 @@ jobs:
           old=before/WilyScout-1.10.51.4.apk
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel' ]
           [ "$(pkg "$APK")" = "$(pkg "$old")" ]
-          [ "$(ver "$APK")" = '286' ]
+          [ "$(ver "$APK")" = '287' ]
           signature=$(cert "$APK")
           [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
           info "$APK" | grep -F "versionName='1.10.52.5'"
@@ -142,7 +142,7 @@ jobs:
           cd out
           SHA=$(sha256sum WilyScout-1.10.52.5.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.10.52.5.apk и открыть на устройстве (поверх 1.10.52.4 или 1.10.51.4, тот же ключ подписи, versionCode 286). Основа — черновик 1.10.52.4 (этап 4, LAN/Wi-Fi прокси) без изменений, кроме предупреждения ниже.
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.10.52.5.apk и открыть на устройстве (поверх 1.10.52.4 или 1.10.51.4, тот же ключ подписи, versionCode 287). Основа — черновик 1.10.52.4 (этап 4, LAN/Wi-Fi прокси) без изменений, кроме предупреждения ниже.
 
           ## «Браузер — только к нужным сайтам» и «Второй выход»
           - На экране «Туннелирование» — честное пояснение: туннель ради приложений второго выхода забирает весь трафик выбранных приложений, но адреса браузера вне заданных маршрутов выпускаются напрямую мимо туннеля (TCP и UDP). Приложения с ручным выходом напрямую не уходят, включая случай общего UID с браузером.
@@ -151,6 +151,7 @@ jobs:
           - Вторая проверка кода: настройки прямого релея сервис теперь берёт только из снимка настроек (межпроцессные SharedPreferences не читает), владелец прямого UDP перепроверяется на каждый пакет, число прямых UDP-потоков ограничено, а IPv6 с заголовками расширения разбирается релеем на всём пути (не только в таблице выходов).
           - Третья проверка кода: прямое реле включается только когда все правила собраны целиком (списки, «Мои сайты», сети приложений актуальны одновременно) — до сборки браузер идёт выходами, и это видно в журнале; фрагментированные UDP-датаграммы реле напрямую не отправляет (целиком — выходами), а достижение предела UDP-потоков пишется в журнал.
           - UI: кнопки выбора профиля второго/основного выхода сразу перерисовываются после нажатия — больше не бывает «активны две кнопки» или «ни одной при включённом свитче» до перезахода на экран.
+          - Новое (выключено по умолчанию): «Строгое раздельное туннелирование» на экране «Туннелирование». При включении пакеты приложений, не допущенных в туннель правилами разделения, блокируются в туннеле: они не уйдут ни во WARP, ни во второй выход, даже если приложение специально выберет VPN-сеть, и не узнают внешний IP выхода. Владелец пакета не назван Android — тоже блокируется. DNS работает как раньше. Android младше 10 — режим честно не включается (строка в журнале).
           - Поведение туннеля не изменено — только предупреждение. Если конфликта нет (например, режим «все приложения»), надписи нет.
 
           ## Прокси в LAN / по Wi-Fi (без изменений с 1.10.52.4)
