@@ -149,7 +149,26 @@ object TunnelDebug {
         add("✓ $message")
     }
 
-    private fun add(line: String) {
+    private val journalSecretPatterns = listOf(
+        Regex("""(?i)\b(private[_ -]?key|preshared[_ -]?key|password|passwd|token|secret|api[_-]?key|authorization|session)\b(\s*[:=]\s*)\S+""") to "$1$2***",
+        Regex("""(?i)(device[_ ]?id\s*[:=]\s*)\S+""") to "$1***",
+        Regex("""(?i)(ssid\s*[:=]\s*)\S+""") to "$1***",
+        Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""") to "***",
+        Regex("""://[^/\s@]+@""") to "://***@",
+        Regex("""\bhex=([0-9a-fA-F]{64})[0-9a-fA-F]+""") to "hex=$1…",
+        Regex("""\b(?![0-9a-fA-F]{40,}\b)[A-Za-z0-9+/_-]{40,}={0,2}\b""") to "***"
+    )
+
+    /** Санитизация журнала: секреты, ключи, токены и личные идентификаторы не должны
+     * попадать ни на экран, ни в файл журнала, ни в экспорт для разбора. */
+    fun scrubJournalLine(line: String): String {
+        var out = line
+        for ((re, repl) in journalSecretPatterns) out = re.replace(out, repl)
+        return out
+    }
+
+    private fun add(rawLine: String) {
+        val line = scrubJournalLine(rawLine)
         lastStageMs = System.currentTimeMillis()
         val full = "${stamp.get()!!.format(Date())} $line"
         synchronized(lock) {

@@ -95,7 +95,7 @@ object MasqueProbe {
                 log("→ Регистрация не удалась: ${enrolled.exceptionOrNull()?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестно"}")
             }
         } else {
-            log("→ Использую сохранённое устройство (id=${device?.deviceId})")
+            log("→ Использую сохранённое устройство")
         }
         val outcome = QuicHandshakeProbe.run(
             edgeIp, DEFAULT_PORT, edgeSni, device, { line -> log(line) }, isCancelled,

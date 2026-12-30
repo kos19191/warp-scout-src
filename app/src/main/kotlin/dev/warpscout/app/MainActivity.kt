@@ -1261,6 +1261,7 @@ class MainActivity : AppCompatActivity() {
         override fun isCancelled(): Boolean = cancelled.get()
 
         override fun log(message: String) = runOnUiThread {
+            val message = TunnelDebug.scrubJournalLine(message)
             if (log.isNotEmpty()) log.append('\n')
             log.append(message)
             // После очистки подсказка другая; как только пошли строки, возвращаем обычную —

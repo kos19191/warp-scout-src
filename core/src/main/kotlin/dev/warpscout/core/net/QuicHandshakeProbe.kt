@@ -1687,11 +1687,11 @@ object QuicHandshakeProbe {
             apKeysCache = trafficKeys(sApSecret)
             clientApKeysCache = trafficKeys(cApSecret)
             // beta39: полная отладочная картина деривации 1-RTT для оффлайн-пересчёта
-            log("→ [$tag] ap-derive debug: master=${Crypto.hex(master)} thAp=${Crypto.hex(thAp)}")
+            log("→ [$tag] ap-derive debug: master=${master.size}Б thAp=${thAp.size}Б")
             log("→ [$tag] ap-derive debug: parts ch=${transcriptCh.size} sh=${shMsg!!.size} flight=${serverFlightMsgs.map { it.size }}")
-            log("→ [$tag] ap-derive debug: cAp=${Crypto.hex(cApSecret)} sAp=${Crypto.hex(sApSecret)}")
-            log("→ [$tag] ap-derive debug: cKey=${Crypto.hex(clientApKeysCache!!.key)} cIv=${Crypto.hex(clientApKeysCache!!.iv)} cHp=${Crypto.hex(clientApKeysCache!!.hp)}")
-            log("→ [$tag] ap-derive debug: sKey=${Crypto.hex(apKeysCache!!.key)} sIv=${Crypto.hex(apKeysCache!!.iv)} sHp=${Crypto.hex(apKeysCache!!.hp)}")
+            log("→ [$tag] ap-derive debug: cAp=${cApSecret.size}Б sAp=${sApSecret.size}Б")
+            log("→ [$tag] ap-derive debug: cKey=${clientApKeysCache!!.key.size}Б cIv=${clientApKeysCache!!.iv.size}Б cHp=${clientApKeysCache!!.hp.size}Б")
+            log("→ [$tag] ap-derive debug: sKey=${apKeysCache!!.key.size}Б sIv=${apKeysCache!!.iv.size}Б sHp=${apKeysCache!!.hp.size}Б")
             return true
         }
 
@@ -2077,7 +2077,7 @@ object QuicHandshakeProbe {
             serverHsTrafficSecret = deriveSecret(hsSecret, "s hs traffic", th)
             clientHsKeys = trafficKeys(clientHsTrafficSecret!!)
             serverHsKeys = trafficKeys(serverHsTrafficSecret!!)
-            log("→ [$tag] handshake-ключи выведены (ECDH P-256 + derived-шаг, RFC 8446 §7.1; th=${Crypto.hex(th)} hsSecret=${Crypto.hex(hsSecret)})")
+            log("→ [$tag] handshake-ключи выведены (ECDH P-256 + derived-шаг, RFC 8446 §7.1; th=${Crypto.hex(th).take(8)}… hsSecret=${hsSecret.size}Б)")
             val pending = bufferedHandshakePackets.toList()
             bufferedHandshakePackets.clear()
             pending.forEach { processHandshakePacket(it) }

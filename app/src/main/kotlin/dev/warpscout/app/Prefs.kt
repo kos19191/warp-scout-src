@@ -95,6 +95,11 @@ class Prefs(private val context: Context) {
         get() = sp.getBoolean("masqueAutoFailoverOn", true)
         set(v) = sp.edit().putBoolean("masqueAutoFailoverOn", v).apply()
 
+    /** beta65: прямая регистрация WARP-аккаунта (без туннеля) — первый метод получения аккаунта; выкл — только через туннель. */
+    var warpDirectRegistration: Boolean
+        get() = sp.getBoolean("warpDirectRegistrationOn", true)
+        set(v) = sp.edit().putBoolean("warpDirectRegistrationOn", v).apply()
+
     /** beta64: MASQUE выбран основным выходом. */
     var primaryMasque: Boolean
         get() = sp.getBoolean("primaryMasqueOn", false)

@@ -126,7 +126,7 @@ class Engine(private val context: Context) {
         val keySource = KeySource(
             http = HttpClient(timeoutMs = 4000),
             store = vault.accountStore(),
-            config = KeySourceConfig(),
+            config = KeySourceConfig(useDirect = prefs.warpDirectRegistration),
             manual = manual?.account
         )
         val tuner = AutoTuner(
