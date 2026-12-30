@@ -45,8 +45,6 @@ on:
 permissions:
   contents: write
   actions: read
-  # Создание тега на коммите, где лежат файлы .github/workflows, требует и этого права.
-  workflows: write
 
 concurrency:
   group: desktop-restore-${{ github.run_id }}
@@ -62,7 +60,6 @@ jobs:
     permissions:
       contents: write
       actions: read
-      workflows: write
     steps:
       - uses: actions/checkout@v5
 

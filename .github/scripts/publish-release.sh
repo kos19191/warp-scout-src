@@ -3,9 +3,14 @@
 #
 #   publish-release.sh <тег> <заголовок> <файл-с-описанием> <каталог-с-файлами>
 #
-# Требует GH_TOKEN с правами contents: write и SHA (коммит, на который ставим тег).
-# Использует curl вместо `gh release create`: в этом репозитории gh получает
-# 403 «Resource not accessible by integration» там, где тот же POST проходит.
+# Требует GH_TOKEN с правами contents: write и SHA — коммит, на который ставим тег.
+#
+# Почему через curl, а не `gh release create`:
+#   1) `gh release create` в этом репозитории получает 403 «Resource not accessible
+#      by integration» там, где тот же POST через curl проходит;
+#   2) POST /releases с target_commitish на произвольный коммит тоже даёт 403, поэтому
+#      тег создаём отдельно через /git/refs, а релиз — без target_commitish (GitHub
+#      привяжет его к уже существующему тегу).
 set -uo pipefail
 
 TAG="${1:?тег}"
@@ -19,38 +24,34 @@ API="https://api.github.com/repos/$REPO"
 
 auth=(-H "Authorization: token $TOKEN" -H "Accept: application/vnd.github+json")
 
-# 1. Убрать прежний релиз (и его тег) — иначе create может отдать 422 «already_exists».
+# 1. Убрать прежний релиз (тег не трогаем — он нужен как цель нового релиза).
 old_id=$(curl -s "${auth[@]}" "$API/releases/tags/$TAG" | jq -r '.id // empty')
 if [ -n "${old_id:-}" ]; then
   echo "Удаляю прежний релиз $TAG (id=$old_id)"
   curl -s -X DELETE "${auth[@]}" "$API/releases/$old_id" >/dev/null
 fi
-curl -s -X DELETE "${auth[@]}" "$API/git/refs/tags/$TAG" >/dev/null
 
-# 2. Создать релиз.
-body=$(jq -n --arg tag "$TAG" --arg name "$TITLE" --arg sha "$SHA" \
-  --rawfile notes "$NOTES_FILE" \
-  '{tag_name: $tag, name: $name, body: $notes, target_commitish: $sha,
-    draft: false, prerelease: true, make_latest: "false"}')
+# 2. Тег на нужный коммит: если его нет — создаём (не получилось — не беда,
+#    GitHub поставит тег на HEAD ветки по умолчанию).
+if ! curl -sf "${auth[@]}" "$API/git/ref/tags/$TAG" >/dev/null 2>&1; then
+  tag_resp=$(curl -s -X POST "${auth[@]}" \
+    -d "{\"ref\":\"refs/tags/$TAG\",\"sha\":\"$SHA\"}" "$API/git/refs")
+  echo "Тег $TAG: $(echo "$tag_resp" | jq -r '.ref // (.message // "?")')"
+fi
+
+# 3. Создать релиз.
+body=$(jq -n --arg tag "$TAG" --arg name "$TITLE" --rawfile notes "$NOTES_FILE" \
+  '{tag_name: $tag, name: $name, body: $notes, draft: false, prerelease: true, make_latest: "false"}')
 
 resp=$(curl -s -X POST "${auth[@]}" -d "$body" "$API/releases")
 rel_id=$(echo "$resp" | jq -r '.id // empty')
-if [ -z "${rel_id:-}" ]; then
-  # Токен Actions иногда не может поставить тег на произвольный коммит (403 на
-  # target_commitish). Тогда создаём релиз без цели: тег встанет на HEAD ветки
-  # по умолчанию. Файлы релиза от этого не меняются.
-  echo "Повтор без target_commitish (причина: $(echo "$resp" | jq -r '.message // "?"'))"
-  body=$(echo "$body" | jq 'del(.target_commitish)')
-  resp=$(curl -s -X POST "${auth[@]}" -d "$body" "$API/releases")
-  rel_id=$(echo "$resp" | jq -r '.id // empty')
-fi
 if [ -z "${rel_id:-}" ]; then
   echo "::error::Не удалось создать релиз $TAG: $(echo "$resp" | tr '\n' ' ' | tail -c 400)"
   exit 1
 fi
 echo "Релиз $TAG создан (id=$rel_id)"
 
-# 3. Залить файлы.
+# 4. Залить файлы.
 fail=0
 shopt -s nullglob
 files=("$ASSET_DIR"/*)
