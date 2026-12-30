@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..127dd73 100644
+index c3c7e7a..1735330 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..127dd73 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 354
-+        versionName = "1.11.0-beta74"
++        versionCode = 355
++        versionName = "1.11.0-beta75"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -1750,10 +1750,10 @@ index 2dcc395..6bbfa46 100644
       * Сервис держит туннель: он поднят, поднимается, переподключается или ждёт повтора. Пока это
       * так, кнопка предлагает «Выключить» — иначе туннель, который ждёт повтора, выключить было
 diff --git a/app/src/main/kotlin/dev/warpscout/app/TunnelDebug.kt b/app/src/main/kotlin/dev/warpscout/app/TunnelDebug.kt
-index 5aa7170..ef01828 100644
+index 5aa7170..3d29732 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/TunnelDebug.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/TunnelDebug.kt
-@@ -168,7 +168,26 @@ object TunnelDebug {
+@@ -168,7 +168,28 @@ object TunnelDebug {
          add("  $message")
      }
  
@@ -1765,6 +1765,8 @@ index 5aa7170..ef01828 100644
 +        Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""") to "***",
 +        Regex("""://[^/\s@]+@""") to "://***@",
 +        Regex("""\bhex=([0-9a-fA-F]{64})[0-9a-fA-F]+""") to "hex=$1…",
++        Regex("""(?i)(Bearer\s+)\S+""") to "$1***", // beta75
++        Regex("""\b[0-9a-fA-F]{64,}\b""") to "***", // beta75: длинные hex-данные (не ключи вслух — но и не в журнал)
 +        Regex("""\b(?![0-9a-fA-F]{40,}\b)[A-Za-z0-9+/_-]{40,}={0,2}\b""") to "***"
 +    )
 +
@@ -1783,10 +1785,10 @@ index 5aa7170..ef01828 100644
          synchronized(lock) {
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..705f805
+index 0000000..4b8d988
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,449 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -1794,18 +1796,18 @@ index 0000000..705f805
 +import android.app.PendingIntent
 +import android.content.Context
 +import android.content.Intent
++import android.content.pm.PackageManager
 +import android.content.pm.ServiceInfo
 +import android.net.VpnService
 +import android.os.Build
 +import android.os.ParcelFileDescriptor
 +import androidx.core.app.NotificationCompat
-+import dev.warpscout.core.crypto.Crypto
 +import dev.warpscout.app.R
 +import dev.warpscout.core.net.MasqueProbe
 +import java.io.File
 +import java.io.FileInputStream
 +import java.io.FileOutputStream
-+import java.util.concurrent.ConcurrentLinkedQueue
++import java.util.concurrent.ArrayBlockingQueue
 +import java.util.concurrent.atomic.AtomicBoolean
 +
 +/**
@@ -1821,7 +1823,10 @@ index 0000000..705f805
 +class MasqueVpnService : VpnService() {
 +
 +    private val cancelled = AtomicBoolean(false)
-+    private val tunToSession = ConcurrentLinkedQueue<ByteArray>()
++    // beta75: очередь TUN->сессия ОГРАНИЧЕНА (была безразмерная ConcurrentLinkedQueue):
++    // при залипшем насосе читатель копил пакеты без bound. Переполнение = дроп с счётчиком.
++    private val tunToSession = ArrayBlockingQueue<ByteArray>(512)
++    @Volatile private var tunDropCount = 0 // beta75: отброшено из-за переполнения очереди
 +    @Volatile private var tunFd: ParcelFileDescriptor? = null
 +    @Volatile private var tunReadCount = 0 // beta60: всего пакетов прочитано из TUN (для heartbeat)
 +    @Volatile private var edgeIndex = 0 // beta63: начальный эдж очереди (из intent)
@@ -1870,6 +1875,7 @@ index 0000000..705f805
 +                attempt++
 +                val edge = rankedEdges[(edgeIndex + attempt - 1) % rankedEdges.size]
 +                currentEdgeIp = edge.first // beta68
++                tunToSession.clear() // beta75: пакеты мёртвой сессии в новую не переносим
 +                try {
 +                    logLine("MASQUE-TUN: попытка $attempt/8: эдж ${edge.first} (SNI ${edge.second})")
 +                    level = MasqueProbe.runLiveTunnel(
@@ -1879,8 +1885,15 @@ index 0000000..705f805
 +                        log = { line -> logLine(line) },
 +                        isCancelled = { cancelled.get() },
 +                        onSocketReady = { sock ->
++                            // beta75: protect()=false — ФАТАЛЬНО (как в WarpVpnService): по
++                            // незащищённому сокету трафик закольцевался бы в собственный TUN.
++                            // Бросаем: QuicHandshakeProbe закроет сокет и прекратит попытку.
 +                            val ok = runCatching { protect(sock) }.getOrDefault(false)
-+                            logLine("MASQUE-TUN: protect(sock) = $ok")
++                            if (!ok) {
++                                logLine("MASQUE-TUN: protect(sock) = false — сокет НЕ защищён, сессия прекращена (работа по такому сокету запрещена)")
++                                throw IllegalStateException("VpnService.protect() вернул false")
++                            }
++                            logLine("MASQUE-TUN: protect(sock) = true")
 +                        },
 +                        onTunnelReady = { establishTun() },
 +                        tunIn = { tunToSession.poll() },
@@ -1919,7 +1932,13 @@ index 0000000..705f805
 +            .addAddress("fd00::2", 128) // beta62: адрес нужен, чтобы маршрут ::/0 встал
 +            .addRoute("::", 0) // beta62: IPv6 туннелируется в никуда (читатель дропает не-IPv4) — нет утечки мимо туннеля
 +            .setBlocking(true) // beta61: fd обязан быть блокирующим, иначе read() может хоронить читателя
-+        applyPerApp(builder, startReason) // beta63/beta64: per-app как у AWG
++        // beta75: per-app не применился безопасно — TUN не поднимаем вовсе (нет молчаливого
++        // расширения области VPN на все приложения).
++        if (!applyPerApp(builder, startReason)) {
++            logLine("MASQUE-TUN: per-app ограничение не применено — сессия остановлена, TUN не поднят")
++            cancelled.set(true)
++            return
++        }
 +        val pfd = runCatching { builder.establish() }.getOrNull()
 +        if (pfd == null) {
 +            logLine("MASQUE-TUN: TUN не поднялся (establish() == null: нет разрешения VPN или другой туннель активен) — останавливаю сессию")
@@ -1950,13 +1969,18 @@ index 0000000..705f805
 +                        Thread.sleep(10); continue // beta61: пустой read != конец TUN
 +                    }
 +                    if (n == 0) continue
-+                    if ((buf[0].toInt() ushr 4) != 4) continue // beta56: только IPv4
-+                    tunToSession.offer(buf.copyOf(n))
++                    if ((buf[0].toInt() ushr 4) != 4) continue // beta56: только IPv4 (IPv6 режется здесь; маршрут ::/0 в TUN это глушит, утечки мимо нет)
++                    if (!tunToSession.offer(buf.copyOf(n))) {
++                        tunDropCount++ // beta75: переполнение ограниченной очереди — дроп с учётом, не рост памяти
++                        if (tunDropCount == 1 || tunDropCount % 100 == 0) {
++                            logLine("MASQUE-TUN: очередь TUN->сессия полна (512), отброшено пакетов: $tunDropCount")
++                        }
++                    }
 +                    readCount++
 +                    tunReadCount = readCount
-+                    // beta59: первые пакеты из TUN крупно + счётчик чтений
++                    // beta59 + beta75: первые пакеты — только размер и протокол, без содержимого/адресов
 +                    if (readCount <= 3) {
-+                        logLine("MASQUE-TUN: TUN-read #$readCount: $n Б hex=${Crypto.hex(buf.copyOf(minOf(48, n)))}")
++                        logLine("MASQUE-TUN: TUN-read #$readCount: $n Б proto=${if (n >= 10) buf[9].toInt() and 0xFF else -1}")
 +                    } else if (readCount % 50 == 0) {
 +                        logLine("MASQUE-TUN: TUN-read: всего $readCount пакетов")
 +                    }
@@ -2001,41 +2025,80 @@ index 0000000..705f805
 +    }
 +
 +    /** beta63/beta64: per-app маршрутизация. Основной выход MASQUE (reason=1) — весь трафик;
-+     *  запасной (reason=2) — приложения, назначенные MASQUE; ручной — правила appsMode как у AWG. */
-+    private fun applyPerApp(builder: VpnService.Builder, reason: Int) {
++     *  запасной (reason=2) — приложения, назначенные MASQUE; ручной — правила appsMode как у AWG.
++     *
++     *  beta75: ошибки больше не глотаются молча, а область VPN не расширяется молча:
++     *   - своё приложение добавить не удалось → false (TUN не поднимается: без него
++     *     туннель ушёл бы во ВСЕ приложения);
++     *   - «только выбранные» при пустом списке → в туннель допущено ТОЛЬКО своё приложение
++     *     + явная строка-ошибка в журнал (раньше молча шли все);
++     *   - приложение из списка отсутствует на устройстве → пропуск с записью в журнал
++     *     (утечки нет: такого приложения нет); прочие ошибки добавления/исключения —
++     *     явная строка в журнал.
++     *  Возврат false = вызывающий не поднимает TUN и останавливает сессию. */
++    private fun applyPerApp(builder: VpnService.Builder, reason: Int): Boolean {
 +        try {
 +            val prefs = dev.warpscout.app.Prefs(applicationContext)
 +            if (reason == 1) {
 +                logLine("MASQUE-TUN: приложения: основной выход MASQUE — весь трафик через MASQUE")
-+                return
++                return true
++            }
++            fun ownOrFail(): Boolean = try {
++                builder.addAllowedApplication(packageName)
++                true
++            } catch (e: Exception) {
++                logLine("MASQUE-TUN: ОШИБКА: не удалось ограничить туннель своим приложением (${e.javaClass.simpleName}: ${e.message}) — туннель не поднимаю")
++                false
++            }
++            fun addAllowedLogged(pkg: String) {
++                try {
++                    builder.addAllowedApplication(pkg)
++                } catch (e: PackageManager.NameNotFoundException) {
++                    logLine("MASQUE-TUN: приложение из списка отсутствует на устройстве, пропущено: $pkg")
++                } catch (e: Exception) {
++                    logLine("MASQUE-TUN: ОШИБКА: приложение не добавлено в туннель ($pkg): ${e.javaClass.simpleName}: ${e.message} — его трафик НЕ пойдёт через туннель")
++                }
 +            }
 +            if (reason == 2) {
 +                val mApps = prefs.masqueApps.filter { it != packageName }
 +                if (mApps.isNotEmpty()) {
-+                    runCatching { builder.addAllowedApplication(packageName) }
-+                    mApps.forEach { runCatching { builder.addAllowedApplication(it) } }
++                    if (!ownOrFail()) return false
++                    mApps.forEach { addAllowedLogged(it) }
 +                    logLine("MASQUE-TUN: приложения: назначенные MASQUE (${mApps.size} + своё)")
-+                    return
++                    return true
 +                }
++                // beta64: у запасного выхода без назначенных MASQUE-приложений дальше — общие правила appsMode.
 +            }
 +            val selected = prefs.appsSelected.filter { it != packageName }
 +            when (prefs.appsMode) {
 +                dev.warpscout.app.Prefs.APPS_ONLY -> {
 +                    if (selected.isEmpty()) {
-+                        logLine("MASQUE-TUN: приложения: режим «только выбранные», но список пуст — идут все")
-+                    } else {
-+                        runCatching { builder.addAllowedApplication(packageName) }
-+                        selected.forEach { runCatching { builder.addAllowedApplication(it) } }
-+                        logLine("MASQUE-TUN: приложения: только выбранные (${selected.size} + своё)")
++                        logLine("MASQUE-TUN: ОШИБКА КОНФИГУРАЦИИ: режим «только выбранные приложения», но список пуст — в туннель допущено только это приложение (область VPN не расширена). Выберите приложения в настройках.")
++                        return ownOrFail()
 +                    }
++                    if (!ownOrFail()) return false
++                    selected.forEach { addAllowedLogged(it) }
++                    logLine("MASQUE-TUN: приложения: только выбранные (${selected.size} + своё)")
 +                }
 +                dev.warpscout.app.Prefs.APPS_EXCEPT -> {
-+                    selected.forEach { runCatching { builder.addDisallowedApplication(it) } }
-+                    logLine("MASQUE-TUN: приложения: все, кроме выбранных (${selected.size})")
++                    var failed = 0
++                    selected.forEach { pkg ->
++                        try {
++                            builder.addDisallowedApplication(pkg)
++                        } catch (e: PackageManager.NameNotFoundException) {
++                            logLine("MASQUE-TUN: исключаемое приложение отсутствует на устройстве, пропущено: $pkg")
++                        } catch (e: Exception) {
++                            failed++
++                            logLine("MASQUE-TUN: ОШИБКА: приложение не исключено из туннеля ($pkg): ${e.javaClass.simpleName}: ${e.message} — его трафик пойдёт через туннель")
++                        }
++                    }
++                    logLine("MASQUE-TUN: приложения: все, кроме выбранных (${selected.size})" + if (failed > 0) ", ошибок исключения: $failed" else "")
 +                }
 +            }
++            return true
 +        } catch (e: Exception) {
-+            logLine("MASQUE-TUN: per-app не применился: ${e.javaClass.simpleName}: ${e.message}")
++            logLine("MASQUE-TUN: per-app не применился: ${e.javaClass.simpleName}: ${e.message} — туннель не поднимаю")
++            return false
 +        }
 +    }
 +
@@ -2395,7 +2458,7 @@ index 9d06567..df0c516 100644
                          android:layout_width="match_parent"
                          android:layout_height="wrap_content"
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index bc169bf..1770183 100644
+index bc169bf..8c51b2e 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
 @@ -340,6 +340,7 @@
@@ -2406,8 +2469,14 @@ index bc169bf..1770183 100644
      <string name="second_need_cidrs">On, but no addresses yet: tap \"Save and apply\" — I will build them myself.</string>
      <string name="second_on_summary">Server %1$s · %2$s\\n%3$s · refreshed %4$s</string>
      <string name="second_resolving">Building site addresses for the second exit…</string>
+@@ -1378,4 +1379,5 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
+     <string name="unknown_site_declined">Not connected: endpoint with an unknown site. You can continue searching for allowed endpoints.</string>
+     <string name="connect_unknown_warning">Strict ban is off: %1$d endpoints have an unknown site — it may turn out to be DME.</string>
+     <string name="connect_failed_unknown">None of the %1$d endpoints came up; another %2$d were skipped by the strict ban — site unknown.</string>
++    <string name="top_masque_hint">Backup queue: if the live edge goes silent, the tunnel switches to the next one. Note: when the tunnel drops, app traffic is not blocked by itself — full leak protection requires Android settings "Always-on VPN" and "Block connections without VPN" (Lockdown) to be enabled.</string>
+ </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..7df1e21 100644
+index ba3ef70..0d55c5d 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,34 @@
@@ -2429,7 +2498,7 @@ index ba3ef70..7df1e21 100644
 +    <string name="masque_scan_done">Подбор MASQUE: лучший эдж %1$s, живых %2$d из %3$d</string>
 +    <string name="masque_scan_none">Живых эджей MASQUE не нашлось: ни один не завершил хэндшейк</string>
 +    <string name="masque_edge_failed">Эдж MASQUE %1$s не поднялся</string>
-+    <string name="top_masque_hint">Резервная очередь: если рабочая точка замолчит, туннель сам перейдёт на следующую.</string>
++    <string name="top_masque_hint">Резервная очередь: если рабочая точка замолчит, туннель сам перейдёт на следующую. Учтите: при падении туннеля трафик приложения не блокируется сам — полная защита от утечек требует включённых в настройках Android «Always-on VPN» и «Блокировать подключения без VPN» (Lockdown).</string>
 +    <string name="top_masque_live">работает сейчас</string>
 +    <string name="top_masque_scan">Подобрать точки MASQUE</string>
 +    <string name="top_masque_alive">живой эдж</string>
@@ -2666,10 +2735,10 @@ index 36ab599..c4023dd 100644
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..5161142
+index 0000000..285b073
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1002 @@
+@@ -0,0 +1,1010 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -2682,8 +2751,6 @@ index 0000000..5161142
 +import javax.net.ssl.SNIHostName
 +import javax.net.ssl.SSLContext
 +import javax.net.ssl.SSLSocket
-+import javax.net.ssl.TrustManager
-+import javax.net.ssl.X509TrustManager
 +import dev.warpscout.core.crypto.Crypto
 +
 +/**
@@ -3218,12 +3285,6 @@ index 0000000..5161142
 +    /** Клиентский серт одноразового зарегистрированного устройства (см. [registerThrowawayDevice]). */
 +    internal class ClientCert(val chain: Array<X509Certificate>, val key: PrivateKey)
 +
-+    private val TRUST_ALL = object : X509TrustManager {
-+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-+        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-+    }
-+
 +    // --------------------------------- одноразовое устройство (доп. попытки с сертом)
 +
 +    internal class EnrolledDevice(
@@ -3413,12 +3474,19 @@ index 0000000..5161142
 +    }
 +
 +    /**
-+     * Регистрация фронтингом напрямик: TLS к IP api.cloudflareclient.com с SNI разрешённого
-+     * домена и HTTP/1.1-запрос с Host: api.cloudflareclient.com. Нужно там, где сам хост API
-+     * фильтруется (полевой журнал beta6: прямой POST — таймаут), а разрешённые домены проходят:
-+     * Cloudflare-edge роутит API по Host. Чистая разведка, trust-all (серт на IP+SNI чужой).
++     * Регистрация фронтингом напрямик: TLS к IP с SNI разрешённого домена и HTTP/1.1-запрос
++     * с Host: api.cloudflareclient.com. Нужно там, где сам хост API фильтруется (полевой
++     * журнал beta6: прямой POST — таймаут), а разрешённые домены проходят: Cloudflare-edge
++     * роутит API по Host.
++     *
++     * beta75: TLS здесь ПРОВЕРЯЕМ как обычный. До beta75 стоял trust-all без проверки имени —
++     * и по такому соединению уходил Bearer-токен аккаунта, т.е. любой посредник с любым
++     * сертификатом получал токен. Теперь: системный trust manager + проверка имени по SNI
++     * (endpointIdentificationAlgorithm="HTTPS", peerHost=SNI), handshake обязан завершиться
++     * ДО отправки запроса с токеном; ошибка сертификата = IOException с понятным текстом,
++     * запрос (и токен) серверу не отправляется никогда. Режима без проверки нет.
 +     */
-+    private fun cfApiFronted(
++    internal fun cfApiFronted(
 +        method: String,
 +        path: String,
 +        json: String?,
@@ -3426,25 +3494,34 @@ index 0000000..5161142
 +        timeoutMs: Int,
 +        log: (String) -> Unit,
 +        ip: java.net.InetAddress,
-+        sni: String
++        sni: String,
++        port: Int = DEFAULT_PORT
 +    ): Pair<Int, String> {
 +        val host = "api.cloudflareclient.com"
-+        log("→ Фронтинг: подключаюсь к ${ip.hostAddress}:$DEFAULT_PORT с SNI=$sni (Host: $host)...")
++        log("→ Фронтинг: подключаюсь к ${ip.hostAddress}:$port с SNI=$sni (Host: $host), TLS с проверкой серта...")
 +        val plain = Socket()
-+        plain.connect(InetSocketAddress(ip, DEFAULT_PORT), timeoutMs)
++        plain.connect(InetSocketAddress(ip, port), timeoutMs)
 +        val ctx = SSLContext.getInstance("TLS")
-+        ctx.init(null, arrayOf<TrustManager>(TRUST_ALL), null)
-+        val ssl = ctx.socketFactory.createSocket(plain, sni, DEFAULT_PORT, true) as SSLSocket
-+        runCatching {
-+            val params = ssl.sslParameters
-+            params.serverNames = listOf(SNIHostName(sni))
-+            params.applicationProtocols = arrayOf("http/1.1")
-+            params.endpointIdentificationAlgorithm = null
-+            ssl.sslParameters = params
-+        }
++        ctx.init(null, null, null) // beta75: системное хранилище доверия, без самодельных менеджеров
++        val ssl = ctx.socketFactory.createSocket(plain, sni, port, true) as SSLSocket
++        // beta75: без runCatching — если параметры (в т.ч. проверку имени) применить не удалось,
++        // исключение уходит наружу и кандидат отбрасывается, а не продолжается без проверки.
++        val params = ssl.sslParameters
++        params.serverNames = listOf(SNIHostName(sni))
++        params.applicationProtocols = arrayOf("http/1.1")
++        params.endpointIdentificationAlgorithm = "HTTPS" // beta75: имя сверяется с сертом по SNI (peerHost)
++        ssl.sslParameters = params
 +        ssl.soTimeout = timeoutMs
-+        ssl.startHandshake()
-+        log("→ Фронтинг: TLS до ${ip.hostAddress}:443 с SNI=$sni OK")
++        try {
++            ssl.startHandshake()
++        } catch (e: Exception) {
++            runCatching { ssl.close() }
++            if (e is javax.net.ssl.SSLHandshakeException || e is javax.net.ssl.SSLPeerUnverifiedException) {
++                throw java.io.IOException("Фронтинг отклонён: TLS-сертификат не прошёл проверку (цепочка/имя при SNI=$sni): ${e.message}")
++            }
++            throw e
++        }
++        log("→ Фронтинг: TLS до ${ip.hostAddress}:$port с SNI=$sni OK (сертификат проверен)")
 +        val body = json?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
 +        val head = buildString {
 +            append("$method $path HTTP/1.1\r\n")
@@ -3898,10 +3975,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..2ee3f70
+index 0000000..b4c186c
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2762 @@
+@@ -0,0 +1,2839 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -5450,6 +5527,14 @@ index 0000000..2ee3f70
 +        var certInfo = ""
 +        var serverFinishedVerified = false
 +        var finishedMismatch = false
++        // beta75: аутентификация сервера — цепочка сертификатов, имя (SNI) и подпись
++        // CertificateVerify (см. ServerAuth). Finished-HMAC один сервер не аутентифицирует.
++        val serverCertChain = mutableListOf<java.security.cert.X509Certificate>()
++        var serverCvVerified = false
++        var serverChainOk = false
++        var serverHostOk = false
++        var serverAuthChecked = false
++        var serverAuthOk = false
 +        var handshakeDoneSeen = false
 +        var ackedAppMax = -1L // beta50: макс. pn наших 1-RTT, подтверждённых серверным ACK
 +        var appCloseInfo = "" // beta51: CONNECTION_CLOSE в 1-RTT (код+причина)
@@ -5458,8 +5543,15 @@ index 0000000..2ee3f70
 +        val socket = DatagramSocket()
 +        // beta62: большие буферы сокета — режем потери на всплесках трафика (спидтест beta61: 9% потерь)
 +        runCatching { socket.receiveBufferSize = 4_194_304; socket.sendBufferSize = 4_194_304 }
-+        // beta56: Android защищает сокет от собственного TUN (VpnService.protect) до любых отправок
-+        runCatching { onSocketReady?.invoke(socket) }
++        // beta56: Android защищает сокет от собственного TUN (VpnService.protect) до любых отправок.
++        // beta75: отказ protect() (false/исключение) фатален — по незащищённому сокету не
++        // работаем (трафик закольцевался бы в собственный TUN). Сокет закрыт, попытка мертва.
++        val sockErr = runCatching { onSocketReady?.invoke(socket) }.exceptionOrNull()
++        if (sockErr != null) {
++            log("MASQUE: защита сокета не удалась (${sockErr.javaClass.simpleName}: ${sockErr.message}) — соединение прекращено, незащищённый сокет не используется")
++            runCatching { socket.close() }
++            return Outcome("SOCKET_NOT_PROTECTED", "protect() сокета не сработал (${sockErr.message}) — попытка остановлена во избежание петли через TUN")
++        }
 +        try {
 +            socket.connect(InetSocketAddress(InetAddress.getByName(ip), port))
 +        } catch (e: Exception) {
@@ -5584,7 +5676,7 @@ index 0000000..2ee3f70
 +        fun ensureApKeys(): Boolean {
 +            if (apKeysCache != null && clientApKeysCache != null) return true
 +            val hs = hsSecretHolder ?: return false
-+            if (!serverFinishedVerified || shMsg == null) return false
++            if (!serverFinishedVerified || !serverAuthOk || shMsg == null) return false
 +            val master = hkdfExtract(derivedSecret(hs), ByteArray(32))
 +            val thAp = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs)
 +            val sApSecret = deriveSecret(master, "s ap traffic", thAp)
@@ -5636,7 +5728,7 @@ index 0000000..2ee3f70
 +                                parts += "0x${sid.toString(16)}=$sval"; p = q2
 +                            }
 +                            h3SettingsSeen += parts
-+                            log("← [$tag] H3 SETTINGS сервера (stream $id): ${parts.joinToString(" ")} hex=${Crypto.hex(body)}")
++                            log("← [$tag] H3 SETTINGS сервера (stream $id): ${parts.joinToString(" ")}")
 +                            if (h3LevelRank(h3Level) < 4) h3Level = "H3_SETTINGS_OK"
 +                        }
 +                        0x07L -> log("← [$tag] H3 GOAWAY (stream $id, ${body.size} байт)")
@@ -5647,7 +5739,7 @@ index 0000000..2ee3f70
 +                            val (fields, err) = qpackDecodeFieldSection(body)
 +                            connectStatus = fields.firstOrNull { it.first == ":status" }?.second
 +                            log("← [$tag] H3 HEADERS ответа (stream 0): status=$connectStatus fields=$fields" + (err?.let { " (decode: $it)" } ?: ""))
-+                            if (err != null && fields.isEmpty()) log("← [$tag] H3 HEADERS hex=${Crypto.hex(body)}")
++                            if (err != null && fields.isEmpty()) log("← [$tag] H3 HEADERS не декодировались (${body.size} байт)")
 +                            if (connectStatus == "200" && h3LevelRank(h3Level) < 5) h3Level = "CONNECT_200"
 +                        }
 +                        0x00L -> { // DATA — капсулы CONNECT-IP
@@ -5658,7 +5750,7 @@ index 0000000..2ee3f70
 +                                if (clen < 0 || c2 + clen > body.size) break
 +                                val cbody = body.copyOfRange(c2, (c2 + clen).toInt())
 +                                capsuleLog += "type=$ctype len=$clen"
-+                                log("← [$tag] H3 DATA капсула (stream 0): type=$ctype len=$clen hex=${Crypto.hex(cbody.copyOf(minOf(48, cbody.size)))}")
++                                log("← [$tag] H3 DATA капсула (stream 0): type=$ctype len=$clen")
 +                                if (h3LevelRank(h3Level) < 6) h3Level = "CONNECT_CAPSULE"
 +                                p = (c2 + clen).toInt()
 +                            }
@@ -5689,22 +5781,20 @@ index 0000000..2ee3f70
 +                val ipPkt = payload.copyOfRange(ipOff, payload.size)
 +                receivedIpPackets.addLast(ipPkt) // beta72: ArrayDeque
 +                if (ipPkt.size >= 20 && (!liveTunnel || datagramCount <= 5)) {
-+                    fun dotted54(off: Int): String = (0..3).joinToString(".") { (ipPkt[off + it].toInt() and 0xFF).toString() }
 +                    fun u16at(off: Int): Int = ((ipPkt[off].toInt() and 0xFF) shl 8) or (ipPkt[off + 1].toInt() and 0xFF)
 +                    val proto54 = ipPkt[9].toInt() and 0xFF
++                    // beta75: без адресов/портов/первых байт пакета — только тип ICMP для диагностики пробы.
 +                    val extra54 = when (proto54) {
 +                        1 -> if (ipPkt.size >= 28) " icmpType=${ipPkt[20].toInt() and 0xFF} icmpCode=${ipPkt[21].toInt() and 0xFF} id=${"%04x".format(u16at(24))}" else ""
-+                        17 -> if (ipPkt.size >= 24) " ports=${u16at(20)}->${u16at(22)}" else ""
-+                        6 -> if (ipPkt.size >= 34) " ports=${u16at(20)}->${u16at(22)} flags=0x${"%02x".format(ipPkt[33].toInt() and 0xFF)}" else ""
 +                        else -> ""
 +                    }
-+                    log("← [$tag] IP-датаграмма #$datagramCount: ${ipPkt.size}Б proto=$proto54 ${dotted54(12)}->${dotted54(16)}$extra54 hex=${Crypto.hex(ipPkt.copyOf(minOf(48, ipPkt.size)))}")
++                    log("← [$tag] IP-датаграмма #$datagramCount: ${ipPkt.size}Б proto=$proto54$extra54")
 +                    logged54 = true
 +                }
 +            }
 +            if (firstDatagramInfo.isEmpty()) {
 +                val ipByte = if (ipOff < payload.size) payload[ipOff].toInt() and 0xFF else -1
-+                firstDatagramInfo = "quarter=${q?.first} ctx=${ctx?.first} ipByte=0x${"%02x".format(ipByte)} hex=${Crypto.hex(payload.copyOf(minOf(32, payload.size)))}"
++                firstDatagramInfo = "quarter=${q?.first} ctx=${ctx?.first} ipByte=0x${"%02x".format(ipByte)} size=${payload.size}"
 +            }
 +            if (!logged54 && datagramCount <= 3) {
 +                log("← [$tag] H3 DATAGRAM от сервера #$datagramCount: ${payload.size} байт: $firstDatagramInfo")
@@ -5726,10 +5816,10 @@ index 0000000..2ee3f70
 +                    w
 +                } else pkt
 +                socket.send(DatagramPacket(wire, wire.size))
-+                if (debugLabel.isNotEmpty()) log("→ [$tag] $debugLabel hex=${Crypto.hex(pkt)}")
++                if (debugLabel.isNotEmpty()) log("→ [$tag] $debugLabel (${pkt.size}Б)")
 +                return pkt
 +            }
-+            log("→ [$tag] H3 debug: dcid(${dcid.size}B)=${Crypto.hex(dcid)} initialScid=${serverInitialScid?.let { Crypto.hex(it) }} retryScid=${serverScidFromPacket?.let { Crypto.hex(it) }}")
++            log("→ [$tag] H3 debug: dcid=${dcid.size}Б initialScid=${serverInitialScid?.size ?: -1}Б retryScid=${serverScidFromPacket?.size ?: -1}Б")
 +            // beta39: сначала PING-only пакет — изолирует DCID/HP/PN/ключи от содержимого H3
 +            sendApp(byteArrayOf(0x01), "debug PING-пакет pn=${nextApPn}")
 +            val ack = if (receivedApPns.isNotEmpty()) buildAckFrame(receivedApPns) else ByteArray(0)
@@ -5781,7 +5871,7 @@ index 0000000..2ee3f70
 +                receivedApPns += pn
 +                if (pn > receivedApMax) receivedApMax = pn // beta72
 +                if (receivedApPns.size <= 12) {
-+                    log("← [$tag] app pn=$pn payload ${payload.size}B head=${Crypto.hex(payload.copyOf(minOf(40, payload.size)))}")
++                    log("← [$tag] app pn=$pn payload ${payload.size}B")
 +                }
 +                parseFrames(
 +                    payload,
@@ -5808,9 +5898,28 @@ index 0000000..2ee3f70
 +            }
 +            if (h3InitSent && !apFailLogged) {
 +                apFailLogged = true
-+                log("← [$tag] debug: 1-RTT пакет после H3 init не расшифровался; hex=${Crypto.hex(pkt)}")
++                log("← [$tag] debug: 1-RTT пакет после H3 init не расшифровался (${pkt.size}Б)")
 +            }
 +            return false
++        }
++
++        // beta75: проверка подписи серверного CertificateVerify (RFC 8446 §4.4.3): вход
++        // подписи = 64 пробела + "TLS 1.3, server CertificateVerify" + 0x00 +
++        // SHA256(транскрипт до Certificate включительно). [msgIndex] — позиция CV в
++        // serverFlightMsgs на момент разбора (serverFlightParsed уже увеличен).
++        fun verifyServerCertificateVerify(msg: ByteArray, msgIndex: Int) {
++            val alg = runCatching { u16(msg, 4) }.getOrDefault(-1)
++            val sigLen = runCatching { u16(msg, 6) }.getOrDefault(-1)
++            val leaf = serverCertChain.firstOrNull()
++            val ok = runCatching {
++                require(alg in 0x0403..0x0807 && sigLen > 0 && 8 + sigLen <= msg.size) { "CV: битые длины" }
++                require(leaf != null) { "CV: нет сертификата сервера" }
++                require(shMsg != null) { "CV: нет ServerHello" }
++                val th = sha256Of(listOf(transcriptCh, shMsg!!) + serverFlightMsgs.subList(0, msgIndex))
++                ServerAuth.verifyCertificateVerify(leaf!!.publicKey, alg, msg.copyOfRange(8, 8 + sigLen), th)
++            }.getOrDefault(false)
++            serverCvVerified = ok
++            log("← [$tag] CertificateVerify сервера: alg=0x${"%04x".format(alg)}, подпись $sigLen байт — ${if (ok) "ВЕРНА" else "НЕ ВЕРНА"}")
 +        }
 +
 +        fun tryParseServerFlight() {
@@ -5819,7 +5928,7 @@ index 0000000..2ee3f70
 +                val msg = msgs[serverFlightParsed]
 +                serverFlightMsgs += msg
 +                serverFlightParsed += 1
-+                log("← [$tag] flight msg type=${msg[0].toInt() and 0xFF} (${msg.size}B): ${Crypto.hex(msg)}")
++                log("← [$tag] flight msg type=${msg[0].toInt() and 0xFF} (${msg.size}B)")
 +                when (msg[0].toInt()) {
 +                    8 -> {
 +                        eeSeen = true
@@ -5861,15 +5970,44 @@ index 0000000..2ee3f70
 +                            der.size
 +                        }.getOrDefault(-1)
 +                        log("← [$tag] Certificate сервера (${if (certLen < 0) "размер?" else "$certLen байт"}; $certInfo)")
++                        // beta75: полная цепочка для проверки ServerAuth (разбор выше — первый серт для лога).
++                        runCatching {
++                            var off = 4
++                            val ctxLen = msg[off].toInt() and 0xFF
++                            off += 1 + ctxLen
++                            require(msg.size >= off + 3) { "Certificate: нет длины списка" }
++                            val listLen = ((msg[off].toInt() and 0xFF) shl 16) or
++                                ((msg[off + 1].toInt() and 0xFF) shl 8) or (msg[off + 2].toInt() and 0xFF)
++                            off += 3
++                            val listEnd = minOf(msg.size, off + listLen)
++                            while (off + 3 <= listEnd) {
++                                val entryLen = ((msg[off].toInt() and 0xFF) shl 16) or
++                                    ((msg[off + 1].toInt() and 0xFF) shl 8) or (msg[off + 2].toInt() and 0xFF)
++                                off += 3
++                                if (entryLen <= 0 || off + entryLen > listEnd) break
++                                val der = msg.copyOfRange(off, off + entryLen)
++                                off += entryLen
++                                if (off + 2 <= listEnd) { // extensions записи (пусты у CF)
++                                    val extLen = ((msg[off].toInt() and 0xFF) shl 8) or (msg[off + 1].toInt() and 0xFF)
++                                    off += 2 + extLen
++                                }
++                                val parsed = CertificateFactory.getInstance("X.509")
++                                    .generateCertificate(der.inputStream())
++                                if (parsed is java.security.cert.X509Certificate) serverCertChain.add(parsed)
++                            }
++                        }
++                    }
++                    15 -> {
++                        // beta75: CertificateVerify нормального типа 15 — подпись должна сойтись.
++                        verifyServerCertificateVerify(msg, serverFlightParsed - 1)
 +                    }
 +                    20 -> {
 +                        // type=20 — и CertificateVerify, и Finished. Различаем по ТИПИЧНОЙ длине:
 +                        // verify_data Finished = 32 байта; CV несёт алгоритм+подпись (длиннее).
 +                        val bodyLen = msg.size - 4
 +                        if (bodyLen > 34) {
-+                            val alg = "0x%04x".format(u16(msg, 4))
-+                            val sigLen = runCatching { u16(msg, 6) }.getOrDefault(-1)
-+                            log("← [$tag] CertificateVerify (alg=$alg, подпись $sigLen байт)")
++                            // beta75: так раньше метился CV; подпись проверяем в любом случае.
++                            verifyServerCertificateVerify(msg, serverFlightParsed - 1)
 +                        } else if (bodyLen == 32) {
 +                            val beforeFinished = serverFlightMsgs.dropLast(1)
 +                            val th = sha256Of(listOf(transcriptCh, shMsg!!) + beforeFinished)
@@ -5879,6 +6017,17 @@ index 0000000..2ee3f70
 +                                serverFinishedVerified = true
 +                                level = if (certRequested) "CERT_REQUESTED" else "SERVER_FINISHED_OK"
 +                                log("← [$tag] серверный Finished ПРОВЕРЕН (HMAC транскрипта совпал)")
++                                // beta75: Finished доказывает лишь DH-сессию. Сервер аутентифицирован,
++                                // только если верны ВСЕ три: цепочка до системного якоря, имя == SNI
++                                // и подпись CertificateVerify. Иначе — отказ ниже, до клиентского серта.
++                                serverChainOk = serverCertChain.isNotEmpty() &&
++                                    ServerAuth.verifyChain(serverCertChain, ServerAuth.systemAnchors())
++                                serverHostOk = serverCertChain.firstOrNull()
++                                    ?.let { ServerAuth.hostnameMatches(it, sni) } == true
++                                serverAuthChecked = true
++                                serverAuthOk = serverChainOk && serverHostOk && serverCvVerified
++                                log("← [$tag] аутентификация сервера: chainOk=$serverChainOk hostOk=$serverHostOk cvOk=$serverCvVerified -> ${if (serverAuthOk) "OK" else "ОТКАЗ"}")
++                                if (!serverAuthOk) level = "SERVER_AUTH_FAILED"
 +                            } else {
 +                                finishedMismatch = true
 +                                log("← [$tag] серверный Finished НЕ совпал с нашим HMAC — " +
@@ -5951,7 +6100,7 @@ index 0000000..2ee3f70
 +            }
 +            shMsg = sh
 +            shInfo = info
-+            log("← [$tag] SH hex(${sh.size}B): ${Crypto.hex(sh)}")
++            log("← [$tag] SH (${sh.size}B)")
 +            initialDecrypted = true
 +            if (info.helloRetry) {
 +                level = "HELLO_RETRY"
@@ -5983,7 +6132,7 @@ index 0000000..2ee3f70
 +            serverHsTrafficSecret = deriveSecret(hsSecret, "s hs traffic", th)
 +            clientHsKeys = trafficKeys(clientHsTrafficSecret!!)
 +            serverHsKeys = trafficKeys(serverHsTrafficSecret!!)
-+            log("→ [$tag] handshake-ключи выведены (ECDH P-256 + derived-шаг, RFC 8446 §7.1; th=${Crypto.hex(th).take(8)}… hsSecret=${hsSecret.size}Б)")
++            log("→ [$tag] handshake-ключи выведены (ECDH P-256 + derived-шаг, RFC 8446 §7.1; th=${th.size}Б hsSecret=${hsSecret.size}Б)")
 +            val pending = bufferedHandshakePackets.toList()
 +            bufferedHandshakePackets.clear()
 +            pending.forEach { processHandshakePacket(it) }
@@ -6007,7 +6156,7 @@ index 0000000..2ee3f70
 +            if (opened == null) {
 +                if (!undecryptableLogged) {
 +                    undecryptableLogged = true
-+                    log("← [$tag] Initial-пакет сервера не расшифровался (hp/AEAD ключами от DCID=${Crypto.hex(currentDcid)})")
++                    log("← [$tag] Initial-пакет сервера не расшифровался (hp/AEAD ключами от нашего DCID)")
 +                }
 +                return
 +            }
@@ -6019,7 +6168,7 @@ index 0000000..2ee3f70
 +            }
 +            if (!initPayloadHexLogged) {
 +                initPayloadHexLogged = true
-+                log("← [$tag] Initial payload hex: ${Crypto.hex(opened.payload.copyOf(minOf(16, opened.payload.size)))}")
++                log("← [$tag] Initial payload ${opened.payload.size}Б")
 +            }
 +            initialDecrypted = true
 +            if (level == "NO_RESPONSE" || level == "RETRY_ONLY") level = "INITIAL_DECRYPTED"
@@ -6052,7 +6201,7 @@ index 0000000..2ee3f70
 +            val logThis = datagramLogCount < 16
 +            if (logThis) {
 +                datagramLogCount += 1
-+                log("← [$tag] датаграмма #$datagramLogCount: ${data.size}Б hex=${Crypto.hex(data.copyOf(minOf(64, data.size)))}")
++                log("← [$tag] датаграмма #$datagramLogCount: ${data.size}Б")
 +            }
 +            var sliceOff = 0
 +            for (packet in splitDatagram(data)) {
@@ -6065,7 +6214,7 @@ index 0000000..2ee3f70
 +                    if (packet.all { it == 0.toByte() }) continue // zero-padding датаграммы до 1200, не пакет
 +                    bufferedShortPackets += packet
 +                    if (firstShortInfo == null) {
-+                        firstShortInfo = "${packet.size}Б hex=${Crypto.hex(packet.copyOf(minOf(8, packet.size)))}"
++                        firstShortInfo = "${packet.size}Б"
 +                        log("← [$tag] короткий пакет: $firstShortInfo — до ключей 1-RTT взяться неоткуда (Stateless Reset от сервера?)")
 +                    }
 +                    if (tryShortPacket(packet)) appTrafficOk = true
@@ -6093,7 +6242,7 @@ index 0000000..2ee3f70
 +                            sawRetry = true
 +                            retryToken = retry.second
 +                            level = "RETRY_ONLY"
-+                            log("← [$tag] Retry получен: SCID сервера ${Crypto.hex(retry.first)}, " +
++                            log("← [$tag] Retry получен: SCID сервера ${retry.first.size} байт, " +
 +                                "токен ${retry.second.size} байт — повторю Initial с ним")
 +                        }
 +                    }
@@ -6133,8 +6282,7 @@ index 0000000..2ee3f70
 +
 +        try {
 +            log("→ [$tag] QUIC-HS старт: ClientHello ${chMsg.size} байт (SNI=$sni, ALPN=h3, secp256r1 key_share)")
-+            log("→ [$tag] ClientHello hex: ${Crypto.hex(chMsg)}")
-+            if (echBuilt != null) log("→ [$tag] ECH inner ClientHello ${echBuilt.innerTranscript.size} байт (транскрипт), hex: ${Crypto.hex(echBuilt.innerTranscript)}")
++            if (echBuilt != null) log("→ [$tag] ECH inner ClientHello ${echBuilt.innerTranscript.size} байт (транскрипт)")
 +            sendInitialPacket("первый Initial, DCID случайный")
 +            collectUntil(System.currentTimeMillis() + 2500) { sawRetry || sawVn || shInfo != null }
 +
@@ -6233,6 +6381,13 @@ index 0000000..2ee3f70
 +                )
 +            }
 +
++            // beta75: сервер не аутентифицирован (цепочка/имя/подпись CV) — соединение
++            // отклоняем: клиентский серт не отправляем, туннель не строим.
++            if (serverFinishedVerified && serverAuthChecked && !serverAuthOk) {
++                log("← [$tag] ОТКАЗ: серверная аутентификация не пройдена (chainOk=$serverChainOk hostOk=$serverHostOk cvOk=$serverCvVerified) — соединение отклонено")
++                return Outcome("SERVER_AUTH_FAILED", "серверная аутентификация не пройдена: chainOk=$serverChainOk hostOk=$serverHostOk cvOk=$serverCvVerified — клиентский серт не отправлен; $certInfo")
++            }
++
 +            // mTLS: только если сервер попросил серт, Finished верен и устройство есть.
 +            if (serverFinishedVerified && device != null) {
 +                if (!certRequested && !plainGet) {
@@ -6295,9 +6450,9 @@ index 0000000..2ee3f70
 +                }
 +                socket.send(DatagramPacket(flightWire, flightWire.size))
 +                level = "MTLS_SENT"
-+                log("→ [$tag] flight hex(${packet.size}B): ${Crypto.hex(packet)}")
++                log("→ [$tag] flight mTLS ушёл (${packet.size}B)")
 +                log("→ [$tag] клиентские серт+CV+Finished ушли Handshake-пакетом (${packet.size} байт): " +
-+                    "сертификат устройства ${certDer?.size ?: 0} байт, подпись ${cvSig.size} байт, thCV=${Crypto.hex(thClean)} — жду подтверждения сервера")
++                    "сертификат устройства ${certDer?.size ?: 0} байт, подпись ${cvSig.size} байт, thCV=${thClean.size}Б — жду подтверждения сервера")
 +                collectUntil(System.currentTimeMillis() + 4000) {
 +                    (0L in ackedByServer) || handshakeDoneSeen || appTrafficOk
 +                }
@@ -6388,7 +6543,7 @@ index 0000000..2ee3f70
 +                                // beta59: первые TX-пакеты крупно (диагностика «TUN->сервер»)
 +                                if (txHeadLoggedL < 3) {
 +                                    txHeadLoggedL++
-+                                    log("→ [$tag] MASQUE-TUN: TX#$txHeadLoggedL ${ipPkt.size}Б hex=${Crypto.hex(ipPkt.copyOf(minOf(48, ipPkt.size)))}")
++                                    log("→ [$tag] MASQUE-TUN: TX#$txHeadLoggedL ${ipPkt.size}Б proto=${if (ipPkt.size >= 10) ipPkt[9].toInt() and 0xFF else -1}")
 +                                }
 +                                val dgBody = MasqueProbe.quicVarint(0) + MasqueProbe.quicVarint(0) + ipPkt
 +                                val dgFrame = MasqueProbe.quicVarint(0x31) + MasqueProbe.quicVarint(dgBody.size.toLong()) + dgBody
@@ -6439,7 +6594,7 @@ index 0000000..2ee3f70
 +                                    }
 +                                }
 +                                // beta62: адаптивное окно сбора (было фиксированные 150 мс — добавляло задержку и очереди; спидтест beta61: latency 479 мс под нагрузкой)
-+                                // beta72: простой круг растёт 30→200 мс. Фиксированные 30 мс будили CPU ~33 раза/с даже без трафика и не давали устройству уйти в сон при погашенном экране (главный расход батареи MASQUE против «почти ноль» у ядерного AWG). Входящий пакет receive() будит мгновенно при любом окне; платится только первый исходящий после долгого простоя (≤200 мс один раз — дальше насос снова быстрый).
++                                // beta72: простой круг растёт 30→100 мс (beta75: потолок снижен со 200 мс beta72 — первый исходящий после простоя ждёт ≤100 мс; на устройстве не замерялось). Фиксированные 30 мс будили CPU ~33 раза/с даже без трафика и не давали устройству уйти в сон при погашенном экране (главный расход батареи MASQUE против «почти ноль» у ядерного AWG). Входящий пакет receive() будит мгновенно при любом окне; платится только первый исходящий после долгого простоя (≤100 мс один раз — дальше насос снова быстрый).
 +                                val collectWindowL = when {
 +                                    sentL > 0 -> { idleRoundsL = 0; 5 }
 +                                    rxLastRoundL > 0 -> { idleRoundsL = 0; 30 }
@@ -6447,10 +6602,9 @@ index 0000000..2ee3f70
 +                                        idleRoundsL++
 +                                        when (idleRoundsL) {
 +                                            1, 2 -> 30
-+                                            3 -> 60
-+                                            4 -> 100
-+                                            5 -> 150
-+                                            else -> 200
++                                            3 -> 50
++                                            4 -> 75
++                                            else -> 100
 +                                        }
 +                                    }
 +                                }
@@ -6462,7 +6616,7 @@ index 0000000..2ee3f70
 +                                    // beta60: первые RX-пакеты крупно; ICMP echo reply = ответ на синтетическую пробу
 +                                    if (rxHeadLoggedL < 3) {
 +                                        rxHeadLoggedL++
-+                                        log("← [$tag] MASQUE-TUN: RX#$rxHeadLoggedL ${pL.size}Б hex=${Crypto.hex(pL.copyOf(minOf(48, pL.size)))}")
++                                        log("← [$tag] MASQUE-TUN: RX#$rxHeadLoggedL ${pL.size}Б proto=${if (pL.size >= 10) pL[9].toInt() and 0xFF else -1}")
 +                                    }
 +                                    if (pL.size >= 28 && pL[9] == 1.toByte() && pL[20] == 0.toByte()) {
 +                                        probeAnsweredL = true
@@ -6664,8 +6818,195 @@ index 0000000..2ee3f70
 +        }
 +    }
 +}
+diff --git a/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt b/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt
+new file mode 100644
+index 0000000..146523f
+--- /dev/null
++++ b/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt
+@@ -0,0 +1,181 @@
++package dev.warpscout.core.net
++
++import java.net.InetAddress
++import java.security.PublicKey
++import java.security.Signature
++import java.security.cert.CertPath
++import java.security.cert.CertPathValidator
++import java.security.cert.PKIXParameters
++import java.security.cert.TrustAnchor
++import java.security.cert.X509Certificate
++import java.security.interfaces.ECPublicKey
++import java.security.spec.MGF1ParameterSpec
++import java.security.spec.PSSParameterSpec
++import java.util.Date
++import javax.net.ssl.TrustManagerFactory
++import javax.net.ssl.X509TrustManager
++
++/**
++ * beta75: аутентификация MASQUE-сервера.
++ *
++ * До этого рукопожатие проверяло только серверный Finished (HMAC по транскрипту от
++ * эфемерного DH-секрета) — но Finished доказывает лишь владение DH-приватом именно
++ * этой сессии: посредник со своим DH и любым (в т.ч. самоподписанным) сертификатом
++ * проходил бы проверку так же. Настоящая аутентификация сервера по TLS 1.3 —
++ * три вещи сразу, и здесь они все обязательны, отказать нельзя ни одной:
++ *
++ *  1. цепочка сертификатов валидна до доверенного якоря системного хранилища
++ *     (PKIX: подписи, сроки, базовые ограничения) — [verifyChain];
++ *  2. имя сервера (SNI из ClientHello) покрывается SAN сертификата — [hostnameMatches];
++ *  3. подпись CertificateVerify сходится по транскрипту рукопожатия ключом из
++ *     сертификата сервера — [verifyCertificateVerify].
++ *
++ * Режимов отключения проверки нет и не будет: любая ошибка = false = соединение
++ * отклоняется вызывающим кодом (QuicHandshakeProbe).
++ */
++internal object ServerAuth {
++
++    /** Системные доверенные якоря (AndroidCAStore на Android, cacerts на JVM). */
++    fun systemAnchors(): Set<TrustAnchor> = runCatching {
++        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
++        tmf.init(null as java.security.KeyStore?)
++        tmf.trustManagers.filterIsInstance<X509TrustManager>()
++            .flatMap { (it.acceptedIssuers ?: emptyArray<X509Certificate>()).asIterable() }
++            .map { TrustAnchor(it, null) }
++            .toSet()
++    }.getOrDefault(emptySet())
++
++    /** Полная проверка цепочки leaf→…→anchor: подписи, сроки действия на [atMillis], CA-ограничения. */
++    fun verifyChain(
++        chain: List<X509Certificate>,
++        anchors: Set<TrustAnchor>,
++        atMillis: Long = System.currentTimeMillis()
++    ): Boolean = runCatching {
++        if (chain.isEmpty() || anchors.isEmpty()) return false
++        // Сервер иногда присылает и корень в цепочке: якорь из пути убираем, validate его не ждёт.
++        val anchorCerts = anchors.mapNotNull { it.trustedCert }
++        val path = chain.dropLastWhile { cert ->
++            anchorCerts.any {
++                it.subjectX500Principal == cert.subjectX500Principal && it.encoded.contentEquals(cert.encoded)
++            }
++        }
++        if (path.isEmpty()) return false
++        val params = PKIXParameters(anchors)
++        params.isRevocationEnabled = false // OCSP/CRL в поле недоступны и не требуются для отказа по цепочке
++        params.date = Date(atMillis)
++        CertPathValidator.getInstance("PKIX").validate(CertPath(path), params)
++        true
++    }.getOrDefault(false)
++
++    /**
++     * Покрывает ли SAN сертификата [host] (имя из SNI). Совпадение точное, либо wildcard
++     * `*.домен` — ровно на одну левую метку (RFC 6125). Для IP-хоста сверяем iPAddress SAN
++     * по байтам адреса. Нет SAN — не совпало (CN больше не используется).
++     */
++    fun hostnameMatches(cert: X509Certificate, host: String): Boolean = runCatching {
++        val sans = cert.subjectAlternativeNames ?: return false
++        val h = host.trim().lowercase().trimEnd('.')
++        if (h.isEmpty()) return false
++        val isIp = h.contains(':') || h.all { it.isDigit() || it == '.' }
++        if (isIp) {
++            val target = InetAddress.getByName(h).address
++            sans.filter { it[0] == 7 }.any { entry ->
++                val text = entry.getOrNull(1) as? String
++                text != null && runCatching {
++                    InetAddress.getByName(text).address.contentEquals(target)
++                }.getOrDefault(false)
++            }
++        } else {
++            sans.filter { it[0] == 2 }.any { entry ->
++                val name = (entry.getOrNull(1) as? String)?.lowercase()?.trimEnd('.')
++                name != null && nameMatches(name, h)
++            }
++        }
++    }.getOrDefault(false)
++
++    private fun nameMatches(pattern: String, host: String): Boolean {
++        if (pattern == host) return true
++        if (!pattern.startsWith("*.")) return false
++        val suffix = pattern.substring(1) // ".cloudflare.com"
++        if (suffix.isEmpty() || !host.endsWith(suffix)) return false
++        val leftmost = host.removeSuffix(suffix)
++        return leftmost.isNotEmpty() && !leftmost.contains('.')
++    }
++
++    /**
++     * Подпись TLS 1.3 CertificateVerify сервера: по RFC 8446 §4.4.3 вход подписи —
++     * 64 пробела + "TLS 1.3, server CertificateVerify" + 0x00 + Hash(транскрипт до
++     * Certificate включительно). [transcriptHash] — уже посчитанный SHA-256 транскрипта.
++     * Поддерживаются схемы из CertificateRequest обычных зеркал: ECDSA (P-256/384/521),
++     * RSA-PSS (SHA-256/384/512) и Ed25519. Неизвестная схема — отказ.
++     */
++    fun verifyCertificateVerify(
++        publicKey: PublicKey,
++        alg: Int,
++        signature: ByteArray,
++        transcriptHash: ByteArray
++    ): Boolean = runCatching {
++        if (signature.isEmpty() || transcriptHash.isEmpty()) return false
++        val input = ByteArray(64) { 0x20 } +
++            "TLS 1.3, server CertificateVerify".toByteArray(Charsets.US_ASCII) +
++            byteArrayOf(0) + transcriptHash
++        val sig = Signature.getInstance(
++            when (alg) {
++                0x0403 -> "SHA256withECDSA"
++                0x0503 -> "SHA384withECDSA"
++                0x0603 -> "SHA512withECDSA"
++                0x0804, 0x0805, 0x0806 -> "RSASSA-PSS"
++                0x0807 -> "Ed25519"
++                else -> return false
++            }
++        )
++        if (alg in 0x0804..0x0806) {
++            val hashName = when (alg) {
++                0x0804 -> "SHA-256"
++                0x0805 -> "SHA-384"
++                else -> "SHA-512"
++            }
++            val digestLen = when (alg) {
++                0x0804 -> 32
++                0x0805 -> 48
++                else -> 64
++            }
++            sig.setParameter(PSSParameterSpec(hashName, "MGF1", MGF1ParameterSpec(hashName), digestLen, 1))
++        }
++        sig.initVerify(publicKey)
++        sig.update(input)
++        if (alg in 0x0403..0x0603) {
++            // Сервер может прислать DER (BoringSSL) или raw r||s; первый байт raw бывает
++            // 0x30 случайно — поэтому пробуем обе формы (ВЕРНА — любая сошедшаяся).
++            if (runCatching { sig.verify(signature) }.getOrDefault(false)) return true
++            val der = ecdsaToDer(publicKey, signature) ?: return false
++            val sig2 = Signature.getInstance(
++                when (alg) {
++                    0x0403 -> "SHA256withECDSA"
++                    0x0503 -> "SHA384withECDSA"
++                    else -> "SHA512withECDSA"
++                }
++            )
++            sig2.initVerify(publicKey)
++            sig2.update(input)
++            return sig2.verify(der)
++        }
++        sig.verify(signature)
++    }.getOrDefault(false)
++
++    /** Сырая ECDSA-подпись r||s (TLS-форма) → DER для Java Signature. Без проверки префикса:
++     *  вызывающий сначала пробует подпись как есть (DER от BoringSSL), эта функция — вторая попытка. */
++    private fun ecdsaToDer(publicKey: PublicKey, sig: ByteArray): ByteArray? {
++        val ec = publicKey as? ECPublicKey ?: return null
++        val coord = (ec.params.curve.fieldSize + 7) / 8
++        if (coord <= 0 || sig.size != coord * 2) return null
++        fun integer(raw: ByteArray): ByteArray {
++            var v = raw.dropWhile { it == 0.toByte() }.toByteArray()
++            if (v.isEmpty()) v = byteArrayOf(0)
++            val body = if (v[0].toInt() and 0x80 != 0) byteArrayOf(0) + v else v
++            return byteArrayOf(0x02, body.size.toByte()) + body
++        }
++        val body = integer(sig.copyOfRange(0, coord)) + integer(sig.copyOfRange(coord, sig.size))
++        return byteArrayOf(0x30, body.size.toByte()) + body
++    }
++}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..d768ec0 100644
+index e2d0ab1..3113d3e 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -27,6 +27,7 @@ import dev.warpscout.core.model.AwgParams
@@ -6676,19 +7017,20 @@ index e2d0ab1..d768ec0 100644
  import dev.warpscout.core.model.ProbeSample
  import dev.warpscout.core.model.Verdict
  import dev.warpscout.core.model.WarpConfig
-@@ -55,6 +56,11 @@ import dev.warpscout.core.model.Candidate
+@@ -55,6 +56,12 @@ import dev.warpscout.core.model.Candidate
  import dev.warpscout.core.tune.Scoring
  import dev.warpscout.core.tune.Shortlist
  import dev.warpscout.core.tune.TuningPriority
 +import dev.warpscout.core.net.MasqueProbe
 +import dev.warpscout.core.net.QuicHandshakeProbe
++import dev.warpscout.core.net.ServerAuth
 +import dev.warpscout.core.net.PerimeterProbe
 +import dev.warpscout.core.net.WarpDefaults
 +import dev.warpscout.core.tune.TuningSpec
  import dev.warpscout.core.tune.Weights
  import dev.warpscout.core.wg.Wg
  import dev.warpscout.core.tune.NoiseBook
-@@ -111,6 +117,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -111,6 +118,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
              quicMaskRoundTrip()
              templateRendering()
          }
@@ -6700,7 +7042,7 @@ index e2d0ab1..d768ec0 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -2915,6 +2926,394 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +2927,500 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -7067,6 +7409,112 @@ index e2d0ab1..d768ec0 100644
 +            certMsg[0] == 11.toByte() && certMsg.size == 53 &&
 +                certMsg.copyOfRange(11, 51).contentEquals(fakeCert)
 +        )
++        // beta75: аутентификация MASQUE-сервера (ServerAuth) — цепочка до доверенного якоря,
++        // имя == SNI, подпись CertificateVerify по транскрипту (RFC 8446 §4.4.3).
++        // Фикстуры — тестовая EC P-256 иерархия root->intermediate->leaf (openssl):
++        // leaf-good SAN=www.cloudflare.com, leaf-wild SAN=*.cloudflare.com,
++        // leaf-wrong SAN=wrong.example.com, leaf-self — самоподписанный на www.cloudflare.com.
++        // Приватный ключ leaf-good нужен только чтобы подписать CV в тесте.
++        run {
++            fun certOf(b64: String): java.security.cert.X509Certificate =
++                java.security.cert.CertificateFactory.getInstance("X.509")
++                    .generateCertificate(Crypto.unBase64(b64).inputStream())
++                    as java.security.cert.X509Certificate
++            val fxRoot = certOf("MIIBoTCCAUegAwIBAgIUBSmlGea4G45o/PXG4RrJYoXZ+wwwCgYIKoZIzj0EAwIwHjEcMBoGA1UEAwwTQmV0YTc1IFRlc3QgUm9vdCBDQTAeFw0yNjEyMzAxMDAyNTdaFw0zNjEyMjcxMDAyNTdaMB4xHDAaBgNVBAMME0JldGE3NSBUZXN0IFJvb3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAR96CqrkjDv+7Db9x0yar25+9sRSK8HjbjjWh5jc07ezqH4bHaTEXptDZ0RqTmk9FcssOh6eNiirN+B6TFVO8CYo2MwYTAdBgNVHQ4EFgQUAwAankf8WAIDUgt4aJlkpXmfvfAwHwYDVR0jBBgwFoAUAwAankf8WAIDUgt4aJlkpXmfvfAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwCgYIKoZIzj0EAwIDSAAwRQIhAOvXefMfclJYlUcLqFYJ5mrkGqjY8A7bD0nelafmcl/HAiB2Tk/YtHYpDcgCoyUh5qpQTvAy9hAQeMsiohsa9fQqCw==")
++            val fxInt = certOf("MIIBqzCCAVKgAwIBAgIUM2iB7j2BwjQkhItheMOq6Nr0508wCgYIKoZIzj0EAwIwHjEcMBoGA1UEAwwTQmV0YTc1IFRlc3QgUm9vdCBDQTAeFw0yNjEyMzAxMDAyNTdaFw0zMTEyMjkxMDAyNTdaMCYxJDAiBgNVBAMMG0JldGE3NSBUZXN0IEludGVybWVkaWF0ZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABOpkMKeyil9L3FFDF3bd7gXdt6tGyRGotlUZ6Yr3+k99XEyfdLRgQJG8T2OeTjbfoMe0lwdUV2ssZOFAPUCCl2ujZjBkMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBSSIZfgPm3H/8OCLMVKXqdCqKiM2zAfBgNVHSMEGDAWgBQDABqeR/xYAgNSC3homWSleZ+98DAKBggqhkjOPQQDAgNHADBEAiBXriBLWY1E0OlFLrl8vnhUvRTttuj7ZeqyHE8t+SrWNgIgEtNycLe7L3NmuriPZ8edXESwb3V0ZMY2BIvowfsZJsc=")
++            val fxGood = certOf("MIIByjCCAXCgAwIBAgIUBFah8fjcoJhT8lJsyeP70baOKIIwCgYIKoZIzj0EAwIwJjEkMCIGA1UEAwwbQmV0YTc1IFRlc3QgSW50ZXJtZWRpYXRlIENBMB4XDTI2MTIzMDEwMDI1N1oXDTI3MTIzMDEwMDI1N1owHTEbMBkGA1UEAwwSd3d3LmNsb3VkZmxhcmUuY29tMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEyOD5TtHO3CCkIj0Xa2LyIlPD073Txxf/qGms3S/Q2CZ9pfBIM3Wcra7Sj9EHcfGgc2Ygke7oCBp0iHK1mee1GaOBhDCBgTAdBgNVHREEFjAUghJ3d3cuY2xvdWRmbGFyZS5jb20wCwYDVR0PBAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMB0GA1UdDgQWBBQrk6Fia4OfRoiWEIwxei1rJ9cLqzAfBgNVHSMEGDAWgBSSIZfgPm3H/8OCLMVKXqdCqKiM2zAKBggqhkjOPQQDAgNIADBFAiAGORi5I5BQM2F/0mRw/CdXMwKtASbPPkkgKX1fWbMjjwIhAOWl8JvGR4j7CGS/1RkSaVl3QbtITzf+bqCOo9QfwcLh")
++            val fxWild = certOf("MIIBxjCCAW2gAwIBAgIUBFah8fjcoJhT8lJsyeP70baOKIMwCgYIKoZIzj0EAwIwJjEkMCIGA1UEAwwbQmV0YTc1IFRlc3QgSW50ZXJtZWRpYXRlIENBMB4XDTI2MTIzMDEwMDI1N1oXDTI3MTIzMDEwMDI1N1owHTEbMBkGA1UEAwwSd3d3LmNsb3VkZmxhcmUuY29tMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVfbd1aPepDcWI3teZVWepNoG5hGH2xJkYOTTlVhCr4mhpzpDUYMuNV5e79/y0oihqml8vNl9Pmp2sGDaFkpS+6OBgTB/MBsGA1UdEQQUMBKCECouY2xvdWRmbGFyZS5jb20wCwYDVR0PBAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMB0GA1UdDgQWBBTzpC9SyC5I6uJZWP3mI8lUHLF3wDAfBgNVHSMEGDAWgBSSIZfgPm3H/8OCLMVKXqdCqKiM2zAKBggqhkjOPQQDAgNHADBEAiAmfjrnH5sIIW+/e96s02tdQcr58+B3yRqATb+T0eS2rQIgEAXxnNAcCe7BEvZp7ozcC54nSrOAGbVsgCwffP2LSNw=")
++            val fxWrong = certOf("MIIByDCCAW6gAwIBAgIUBFah8fjcoJhT8lJsyeP70baOKIQwCgYIKoZIzj0EAwIwJjEkMCIGA1UEAwwbQmV0YTc1IFRlc3QgSW50ZXJtZWRpYXRlIENBMB4XDTI2MTIzMDEwMDI1OFoXDTI3MTIzMDEwMDI1OFowHDEaMBgGA1UEAwwRd3JvbmcuZXhhbXBsZS5jb20wWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARQ9DLVeMBfjG02TYuGAGWqp2XYxR/L5VIFvNipySBOBRk5aayB1KM/+LV7d1iqhVnrHaGsUOsDzV2T9u7GWO5Jo4GDMIGAMBwGA1UdEQQVMBOCEXdyb25nLmV4YW1wbGUuY29tMAsGA1UdDwQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQUH0NOShn+IgYX81vRK2M4PfvkcJAwHwYDVR0jBBgwFoAUkiGX4D5tx//DgizFSl6nQqiojNswCgYIKoZIzj0EAwIDSAAwRQIhAL0ZcPKeaSTLGzbJr0qWWf0dfS8i/vTXkgTpMPWNpjl/AiAeJ8+E5l9dzp3N393cU1edDrmeQbtmmfMtZXTUWugLBA==")
++            val fxSelf = certOf("MIIB0jCCAXigAwIBAgIUCUnYoYflLgM3nC/VImtI7qtUzqowCgYIKoZIzj0EAwIwHTEbMBkGA1UEAwwSd3d3LmNsb3VkZmxhcmUuY29tMB4XDTI2MTIzMDEwMDI1OFoXDTI3MTIzMDEwMDI1OFowHTEbMBkGA1UEAwwSd3d3LmNsb3VkZmxhcmUuY29tMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/xshHGG8lg79Nhlio+G0xaO02pI625K5FnhQ5Xv+X07w5jmxaIhvu2UxGzndG3qVj8+PY0ZufDnFC4IA75X57qOBlTCBkjAdBgNVHQ4EFgQUgT16QReRgs54oVwipu6Xur3pRnMwHwYDVR0jBBgwFoAUgT16QReRgs54oVwipu6Xur3pRnMwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHREEFjAUghJ3d3cuY2xvdWRmbGFyZS5jb20wCwYDVR0PBAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0gAMEUCIQCM93k2UA51Tbzg/RAem7p2LbJwAnMQg4IBSrNADpFFJwIgTHZcMrd2EJX1souuQ3l6lgHOFmlXjGZe1rMKTNTY7y8=")
++            val fxAnchors = setOf(java.security.cert.TrustAnchor(fxRoot, null))
++            val fxChain = listOf(fxGood, fxInt)
++            check("masque-auth: валидная цепочка до якоря принимается", ServerAuth.verifyChain(fxChain, fxAnchors))
++            check("masque-auth: самоподписанный вне доверия отклоняется", !ServerAuth.verifyChain(listOf(fxSelf), fxAnchors))
++            check("masque-auth: нет доверенных якорей — отклоняется", !ServerAuth.verifyChain(fxChain, emptySet()))
++            check(
++                "masque-auth: просроченная цепочка отклоняется (дата +10 лет)",
++                !ServerAuth.verifyChain(fxChain, fxAnchors, System.currentTimeMillis() + 10L * 365 * 24 * 3600 * 1000)
++            )
++            check("masque-auth: имя == SAN принимается", ServerAuth.hostnameMatches(fxGood, "www.cloudflare.com"))
++            check("masque-auth: чужое имя отклоняется", !ServerAuth.hostnameMatches(fxGood, "evil.cloudflare.com"))
++            check(
++                "masque-auth: wildcard ровно на одну метку",
++                ServerAuth.hostnameMatches(fxWild, "www.cloudflare.com") &&
++                    !ServerAuth.hostnameMatches(fxWild, "a.b.cloudflare.com")
++            )
++            check("masque-auth: сертификат на другое имя отклоняется", !ServerAuth.hostnameMatches(fxWrong, "www.cloudflare.com"))
++            val fxKey: java.security.PrivateKey = java.security.KeyFactory.getInstance("EC")
++                .generatePrivate(java.security.spec.PKCS8EncodedKeySpec(Crypto.unBase64("MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgeodyMByZrA/6H8Rh+cT8OzNGB71yPkMLzIMME4SXhy2hRANCAATI4PlO0c7cIKQiPRdrYvIiU8PTvdPHF/+oaazdL9DYJn2l8EgzdZytrtKP0Qdx8aBzZiCR7ugIGnSIcrWZ57UZ")))
++            val fxTh = QuicHandshakeProbe.sha256Of(listOf(byteArrayOf(1, 2, 3, 4)))
++            val fxInput = ByteArray(64) { 0x20 } +
++                "TLS 1.3, server CertificateVerify".toByteArray(Charsets.US_ASCII) + byteArrayOf(0) + fxTh
++            val fxDerSig = java.security.Signature.getInstance("SHA256withECDSA").run {
++                initSign(fxKey); update(fxInput); sign()
++            }
++            val fxRawSig = QuicHandshakeProbe.ecdsaDerToRaw(fxDerSig)
++            check(
++                "masque-auth: подпись CV (DER) принимается",
++                ServerAuth.verifyCertificateVerify(fxGood.publicKey, 0x0403, fxDerSig, fxTh)
++            )
++            check(
++                "masque-auth: подпись CV (raw r||s) принимается",
++                ServerAuth.verifyCertificateVerify(fxGood.publicKey, 0x0403, fxRawSig, fxTh)
++            )
++            val fxBadSig = fxDerSig.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
++            check(
++                "masque-auth: битая подпись CV отклоняется",
++                !ServerAuth.verifyCertificateVerify(fxGood.publicKey, 0x0403, fxBadSig, fxTh)
++            )
++            check(
++                "masque-auth: неизвестный алгоритм CV отклоняется",
++                !ServerAuth.verifyCertificateVerify(fxGood.publicKey, 0x9999, fxDerSig, fxTh)
++            )
++            check(
++                "masque-auth: CV под чужой транскрипт отклоняется",
++                !ServerAuth.verifyCertificateVerify(
++                    fxGood.publicKey, 0x0403, fxDerSig,
++                    QuicHandshakeProbe.sha256Of(listOf(byteArrayOf(9, 9, 9)))
++                )
++            )
++        }
++        // beta75: фронтинг регистрации обязан отвергать плохой сертификат и НЕ слать токен:
++        // локальный TLS-сервер с самоподписанным сертом на unit.test; клиент — cfApiFronted
++        // с Bearer-токеном. Ожидается: handshake провален по сертификату, сервер не получил ни байта.
++        run {
++            val fxP12 = Crypto.unBase64("MIIEVQIBAzCCBAsGCSqGSIb3DQEHAaCCA/wEggP4MIID9DCCApIGCSqGSIb3DQEHBqCCAoMwggJ/AgEAMIICeAYJKoZIhvcNAQcBMFcGCSqGSIb3DQEFDTBKMCkGCSqGSIb3DQEFDDAcBAjOF/c6sN6I4AICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEJjBBf2zWW+sHri7lhbIVNyAggIQ3sMwqG5E7AgpiQCOdDjH2zoWNKhE5lJO/Qh+5w1EmWElZ3Rrl9+bl2TLGdMLoiKm0Y44MeHQmQ1WZWxr50MBqMYJGXpWubxSTjCtqes1Rh0v3UeMLq115HwUAamayLGB6LnNdko+81SEre5tnbxD9bnbN5WKzuY0VGHrDqzrypZjfPe2pt8mKOPJTZnu4cvSQY0EKwOZy7Dm3YzbXsqh9Fl2Vha630/NAso3inrciSEz3Wdx1DGDppzoKZtWu+9VF34aLx5mblfELmUptpC6dPVpOtMB92J7zpHvCTJ+jghRBebuN8iwpSTp6JGW7H1d2ZopTBIugb0LWiHajH0WwNsBnUEynvcp50e27EwRSut8MqugPwjvg4cvhlPFBobdwnYGVLwpZZR8tSRmsBv4IL5PgK0woX3357eru1AnuBzOl72O5U5YIxRL6kUz5kq1aj+s4vHWjBnI07T32N+NlKLjuJeKTxA31hgsDxn1r3g/mHUxE0Sl7rtb8IQx3LJYEIm9WQK5I/rITopnb7WP8bbTbSJIRjbowbP06SLscecON5tVYg9ScAZ5Lm3lJM8jLpJBFt9MfMh+KgfFWMZ70bJD1fZLX/B5+4BjyJ4ICqAOnhyq3C52mbB80aIyC01DWiBggo3isIrdGMpPTu2y1G6au/bq2GJ+G8u0OUX6VKIbX+eXcaT4yR6XizOZ/I4xMIIBWgYJKoZIhvcNAQcBoIIBSwSCAUcwggFDMIIBPwYLKoZIhvcNAQwKAQKgge8wgewwVwYJKoZIhvcNAQUNMEowKQYJKoZIhvcNAQUMMBwECMzdl2lTn44gAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQ4lwIUAOavxCe6p/g622YWQSBkKlyj6+ZbQ43UmWFc3SVxf4Qy/KJVugRvGog3rBuG11vj+zkv5CLsGqNiS95EfZVd4/qp+X1K17Jhsb6CnuOUaaIpB1LisXM5AUbNkhIl7bBZfi/Zhz0bMTXypB5ZKPOXoE6zsz3nJdW7AbFhU8GhtG/SmCYQJol7GAVYO97Eu+ZLOb3RvlNj3EcZ6GmoJlsgTE+MBcGCSqGSIb3DQEJFDEKHggAdABlAHMAdDAjBgkqhkiG9w0BCRUxFgQUu4RrAPCPOop6alLkiQM7gpZQLE4wQTAxMA0GCWCGSAFlAwQCAQUABCDmVBfPOuErcfnAAeVI2tizqoKAeHxYhLdLFQYObb5MNwQIztp3uARNh7oCAggA")
++            val ks = java.security.KeyStore.getInstance("PKCS12").apply { load(fxP12.inputStream(), "testpass".toCharArray()) }
++            val kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm())
++            kmf.init(ks, "testpass".toCharArray())
++            val sctx = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }
++            val server = sctx.serverSocketFactory.createServerSocket(0)
++            val sawBytes = java.util.concurrent.atomic.AtomicBoolean(false)
++            val srvThread = Thread {
++                try {
++                    val s = server.accept() as javax.net.ssl.SSLSocket
++                    s.soTimeout = 3000
++                    try { s.startHandshake() } catch (e: Exception) { /* клиент отверг наш серт — ожидаемо */ }
++                    try {
++                        val bb = ByteArray(128)
++                        if (s.inputStream.read(bb) > 0) sawBytes.set(true)
++                    } catch (e: Exception) { /* EOF/сброс после аборта handshake: HTTP не прислали */ }
++                    runCatching { s.close() }
++                } catch (e: Exception) { /* accept закрыт тестом */ }
++            }.apply { isDaemon = true; start() }
++            val clientErr = runCatching {
++                MasqueProbe.cfApiFronted(
++                    "PATCH", "/reg/test-id", "{}", "TOPSECRET-TOKEN", 4000, { },
++                    java.net.InetAddress.getByName("127.0.0.1"), "unit.test", server.localPort
++                )
++            }.exceptionOrNull()
++            runCatching { server.close() }
++            srvThread.join(4000)
++            check(
++                "masque-front: плохой сертификат отклонён с понятной ошибкой",
++                clientErr != null && (clientErr.message ?: "").contains("сертификат"),
++                "${clientErr?.javaClass?.simpleName}: ${clientErr?.message}"
++            )
++            check("masque-front: ни байта (с токеном) серверу не ушло", !sawBytes.get())
++        }
 +        val probeIp = QuicHandshakeProbe.buildProbeIpPacket()
 +        check(
 +            "quic-hs: probe IP packet (IPv4 ICMP echo 44B, dst 1.1.1.1)",
