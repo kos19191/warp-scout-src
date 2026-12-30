@@ -510,6 +510,7 @@ jobs:
             fi
           }
           FAIL=0
+          mk 52685234280 warpscout-debug-apk v1.10.48 13dc0ea33075ed4129156080a0d37e1b0f92076b || FAIL=1
           mk 52684502074 warpscout-debug-apk v1.10.49 0829ced4cc370deeec9ead95b4c6b861a5b7fe0c || FAIL=1
           echo "FAIL=$FAIL"
           exit $FAIL
