@@ -45,6 +45,8 @@ on:
 permissions:
   contents: write
   actions: read
+  # Создание тега на коммите, где лежат файлы .github/workflows, требует и этого права.
+  workflows: write
 
 concurrency:
   group: desktop-restore-${{ github.run_id }}
@@ -60,6 +62,7 @@ jobs:
     permissions:
       contents: write
       actions: read
+      workflows: write
     steps:
       - uses: actions/checkout@v5
 
@@ -98,37 +101,6 @@ jobs:
           done
           echo "--- out-win ---"; ls -lh out-win || true
           echo "--- out-linux ---"; ls -lh out-linux || true
-
-      - name: "Матрица проверок API"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set +uo pipefail
-          api="https://api.github.com/repos/$GITHUB_REPOSITORY/releases"
-          tryit() {
-            local label="$1" payload="$2"
-            local resp code
-            resp=$(curl -s -w '\n%{http_code}' -X POST -H "Authorization: token $GH_TOKEN" \
-              -H "Accept: application/vnd.github+json" -d "$payload" "$api")
-            code=$(echo "$resp" | tail -1)
-            body=$(echo "$resp" | head -n -1 | tr '\n' ' ' | tail -c 200)
-            echo "::warning::$label → HTTP $code $body"
-          }
-          R=$RANDOM
-          tryit "1 draft-no-target" "{\"tag_name\":\"probe1-$R\",\"name\":\"p1\",\"draft\":true}"
-          tryit "2 draft+sha" "{\"tag_name\":\"probe2-$R\",\"name\":\"p2\",\"draft\":true,\"target_commitish\":\"$SHA\"}"
-          tryit "3 prerelease+sha+make_latest" "{\"tag_name\":\"probe3-$R\",\"name\":\"p3\",\"prerelease\":true,\"make_latest\":\"false\",\"target_commitish\":\"$SHA\"}"
-          tryit "4 tag=desktop-windows-preview draft" "{\"tag_name\":\"desktop-windows-preview\",\"name\":\"p4\",\"draft\":true}"
-          # убрать за собой
-          for t in probe1-$R probe2-$R probe3-$R; do
-            id=$(curl -s -H "Authorization: token $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$t" | jq -r '.id // empty')
-            [ -n "$id" ] && curl -s -X DELETE -H "Authorization: token $GH_TOKEN" \
-              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/$id" >/dev/null
-          done
-          id=$(curl -s -H "Authorization: token $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/desktop-windows-preview" | jq -r '.id // empty')
-          [ -n "$id" ] && curl -s -X DELETE -H "Authorization: token $GH_TOKEN" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/$id" >/dev/null
-          true
 
       - name: "Публикация desktop-windows-preview"
         if: ${{ github.event.inputs.publish_windows != 'false' }}

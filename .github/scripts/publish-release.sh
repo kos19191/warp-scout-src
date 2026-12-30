@@ -36,6 +36,15 @@ body=$(jq -n --arg tag "$TAG" --arg name "$TITLE" --arg sha "$SHA" \
 resp=$(curl -s -X POST "${auth[@]}" -d "$body" "$API/releases")
 rel_id=$(echo "$resp" | jq -r '.id // empty')
 if [ -z "${rel_id:-}" ]; then
+  # Токен Actions иногда не может поставить тег на произвольный коммит (403 на
+  # target_commitish). Тогда создаём релиз без цели: тег встанет на HEAD ветки
+  # по умолчанию. Файлы релиза от этого не меняются.
+  echo "Повтор без target_commitish (причина: $(echo "$resp" | jq -r '.message // "?"'))"
+  body=$(echo "$body" | jq 'del(.target_commitish)')
+  resp=$(curl -s -X POST "${auth[@]}" -d "$body" "$API/releases")
+  rel_id=$(echo "$resp" | jq -r '.id // empty')
+fi
+if [ -z "${rel_id:-}" ]; then
   echo "::error::Не удалось создать релиз $TAG: $(echo "$resp" | tr '\n' ' ' | tail -c 400)"
   exit 1
 fi
