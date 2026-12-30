@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..ec5ee4e 100644
+index c3c7e7a..055b40e 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..ec5ee4e 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 340
-+        versionName = "1.11.0-beta60"
++        versionCode = 341
++        versionName = "1.11.0-beta61"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -318,10 +318,10 @@ index 5b55a78..4ace615 100644
          get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..655c4b0
+index 0000000..c0c65c2
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,306 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -375,14 +375,10 @@ index 0000000..655c4b0
 +        Thread({
 +            // beta60: heartbeat TUN-read каждые 10 с (виден даже при нуле трафика и погашенном экране)
 +            Thread({
-+                var lastShown = -1
 +                while (!cancelled.get()) {
 +                    try { Thread.sleep(10_000) } catch (e: InterruptedException) { break }
-+                    val nNow = tunReadCount
-+                    if (nNow != lastShown) {
-+                        lastShown = nNow
-+                        logLine("MASQUE-TUN: TUN-read всего = $nNow пакетов")
-+                    }
++                    // beta61: безусловно каждые 10 с (хвост экспорта обязан видеть счётчик)
++                    logLine("MASQUE-TUN: TUN-read всего = $tunReadCount пакетов")
 +                }
 +            }, "ws-masque-tun-hb").apply { isDaemon = true; start() }
 +            // beta57: переподключение — до 5 попыток с паузой 3 с, пока не отменят вручную.
@@ -433,6 +429,7 @@ index 0000000..655c4b0
 +                .addAddress("172.16.0.2", 32)
 +                .addRoute("0.0.0.0", 0)
 +                .addDnsServer("1.1.1.1")
++                .setBlocking(true) // beta61: fd обязан быть блокирующим, иначе read() может хоронить читателя
 +                .establish()
 +        }.getOrNull()
 +        if (pfd == null) {
@@ -451,8 +448,16 @@ index 0000000..655c4b0
 +            var readCount = 0
 +            try {
 +                while (!cancelled.get()) {
-+                    val n = input.read(buf)
-+                    if (n <= 0) break
++                    val n = try {
++                        input.read(buf)
++                    } catch (e: java.nio.channels.BlockingIOException) {
++                        Thread.sleep(10); continue // beta61: неблокирующий остаток — не хороним читателя
++                    }
++                    if (n < 0) {
++                        if (cancelled.get() || tunFd == null) break
++                        Thread.sleep(10); continue // beta61: пустой read != конец TUN
++                    }
++                    if (n == 0) continue
 +                    if ((buf[0].toInt() ushr 4) != 4) continue // beta56: только IPv4
 +                    tunToSession.offer(buf.copyOf(n))
 +                    readCount++
@@ -468,6 +473,39 @@ index 0000000..655c4b0
 +                if (!cancelled.get()) logLine("MASQUE-TUN: чтение TUN оборвалось: ${e.javaClass.simpleName}: ${e.message}")
 +            }
 +        }, "ws-masque-tun-rd").apply { isDaemon = true; start() }
++        // beta61: самопроверка — собственный DNS-запрос НЕзащищённым сокетом обязан пройти TUN->насос->сервер->обратно
++        Thread({
++            try {
++                Thread.sleep(1500)
++                if (cancelled.get()) return@Thread
++                val sock = java.net.DatagramSocket() // beta61: специально НЕ protect() — иначе мимо TUN
++                try {
++                    sock.soTimeout = 6000
++                    val q = buildSelfDnsQuery()
++                    sock.send(java.net.DatagramPacket(q, q.size, java.net.InetAddress.getByName("1.1.1.1"), 53))
++                    logLine("MASQUE-TUN: самопроверка: DNS-запрос ушёл сокетом (1.1.1.1:53) — жду проход через TUN")
++                    val rbuf = ByteArray(1500)
++                    val respPkt = java.net.DatagramPacket(rbuf, rbuf.size)
++                    sock.receive(respPkt)
++                    logLine("MASQUE-TUN: САМОПРОВЕРКА ПРОЙДЕНА: DNS-ответ ${respPkt.length} Б вернулся через TUN от ${respPkt.address}")
++                } finally { runCatching { sock.close() } }
++            } catch (e: Exception) {
++                if (!cancelled.get()) logLine("MASQUE-TUN: самопроверка DNS через TUN не ответила (${e.javaClass.simpleName}: ${e.message})")
++            }
++        }, "ws-masque-selftest").apply { isDaemon = true; start() }
++    }
++
++    /** beta61: DNS-запрос A example.com (id=0x4242) для самопроверки пути сокет->TUN. */
++    private fun buildSelfDnsQuery(): ByteArray {
++        val qname = byteArrayOf(7) + "example".toByteArray(Charsets.US_ASCII) + byteArrayOf(3) + "com".toByteArray(Charsets.US_ASCII) + byteArrayOf(0)
++        val out = ByteArray(12 + qname.size + 4)
++        out[0] = 0x42; out[1] = 0x42 // transaction id
++        out[2] = 0x01 // RD=1
++        out[5] = 1 // QDCOUNT=1
++        System.arraycopy(qname, 0, out, 12, qname.size)
++        out[out.size - 3] = 1 // QTYPE=A
++        out[out.size - 1] = 1 // QCLASS=IN
++        return out
 +    }
 +
 +    private fun writeTun(pkt: ByteArray) {
@@ -2068,10 +2106,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..7af2965
+index 0000000..44986a0
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2720 @@
+@@ -0,0 +1,2722 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -4559,6 +4597,7 @@ index 0000000..7af2965
 +                            var lastBeatL = System.currentTimeMillis()
 +                            var rxHeadLoggedL = 0
 +                            var probeSentL = false
++                            var probeAnsweredL = false // beta61: вердикт пробы в каждом heartbeat (экспорт срезает голову лога)
 +                            val pumpStartL = System.currentTimeMillis()
 +                            pumpLoop@ while (!isCancelled() && appCloseInfo.isEmpty() && !socket.isClosed) {
 +                                while (true) {
@@ -4595,6 +4634,7 @@ index 0000000..7af2965
 +                                        log("← [$tag] MASQUE-TUN: RX#$rxHeadLoggedL ${pL.size}Б hex=${Crypto.hex(pL.copyOf(minOf(48, pL.size)))}")
 +                                    }
 +                                    if (pL.size >= 28 && pL[9] == 1.toByte() && pL[20] == 0.toByte()) {
++                                        probeAnsweredL = true
 +                                        log("← [$tag] MASQUE-TUN: СИНТЕТИЧЕСКАЯ ПРОБА ОТВЕЧЕНА сервером (${pL.size}Б) — путь насос<->сервер жив")
 +                                    }
 +                                    try {
@@ -4607,7 +4647,7 @@ index 0000000..7af2965
 +                                // beta58 вехи + beta60: heartbeat каждые 10 с даже при нуле трафика
 +                                val beatNowL = System.currentTimeMillis()
 +                                if (txL + rxL >= nextMilestoneL || beatNowL - lastBeatL >= 10_000) {
-+                                    log("← [$tag] MASQUE-TUN: жив (tx=$txL rx=$rxL dropOversize=$dropL)")
++                                    log("← [$tag] MASQUE-TUN: жив (tx=$txL rx=$rxL dropOversize=$dropL, проба=${if (probeAnsweredL) "ОТВЕЧЕНА" else if (probeSentL) "ждём" else "-"})")
 +                                    lastBeatL = beatNowL
 +                                    nextMilestoneL = txL + rxL + 100
 +                                }
