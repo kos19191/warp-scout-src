@@ -666,3 +666,11 @@ jobs:
           latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>/dev/null)
           echo "::notice title=восстановление::Latest = $latest"
           exit $fail
+
+  restore48:
+    name: "Restore48 build (artifact only)"
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag == 'restore48-draft'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/restore48.yml
