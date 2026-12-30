@@ -8,6 +8,31 @@ import dev.warpscout.desktop.tunnel.ByeDpiPac
 import dev.warpscout.desktop.tunnel.ByeDpiPresets
 import dev.warpscout.desktop.tunnel.SecondExitCatalog
 
+/**
+ * Свой WireGuard/AmneziaWG-конфиг, сохранённый владельцем (1.10.80).
+ *
+ * Зачем: раньше «Второй выход» держал ровно один конфиг в настройках — чтобы вернуться к другому
+ * серверу, приходилось заново искать файл. В Android-черновике для этого есть список своих конфигов
+ * с переключением; здесь то же самое, но хранится в общих настройках приложения (отдельного файла
+ * не заводим — иначе профили разъедутся с резервной копией).
+ *
+ * [conf] — исходный текст `.conf` (или развёрнутый ключ Amnezia), чтобы переключение не зависело от
+ * того, что сейчас записано в activeConfText.
+ */
+data class OwnConfig(
+    val id: String,
+    val name: String,
+    val conf: String,
+    val addedAtMs: Long = 0L,
+    val lastUsedAtMs: Long = 0L
+)
+
+/** Язык интерфейса приложения. Выбор хранится в настройках и не зависит от языка ОС. */
+enum class InterfaceLanguage(val title: String) {
+    RU("Русский"),
+    EN("English")
+}
+
 enum class ThemeMode(val title: String) {
     DARK("Тёмная"),
     LIGHT("Светлая"),
@@ -113,6 +138,7 @@ val TuningPriority.hint: String
 
 /** Все пользовательские настройки десктопного приложения. */
 data class DesktopSettings(
+    val interfaceLanguage: InterfaceLanguage = InterfaceLanguage.RU,
     val theme: ThemeMode = ThemeMode.DARK,
     val designStyle: DesignStyle = DesignStyle.PREMIUM,
     val softTone: SoftTone = SoftTone.LAVENDER,
@@ -126,6 +152,12 @@ data class DesktopSettings(
     val disconnectOnExit: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val includePrereleaseUpdates: Boolean = true,
+    /**
+     * «Меньше движения» (1.10.77): вращение кольца, бегущая линия карты и вспышка подключения
+     * заменяются статичными кадрами. Нужно на слабых ПК и встроенной графике: интерфейс перестаёт
+     * дёргаться, а в покое приложение совсем не нагружает процессор.
+     */
+    val reduceMotion: Boolean = false,
 
     // Движок туннеля (по умолчанию — встроенный Wintun + DataPlane из :core, без сторонних программ)
     val backendMode: TunnelBackendMode = TunnelBackendMode.BUILTIN_WINTUN,
@@ -174,10 +206,24 @@ data class DesktopSettings(
     // Второй выход (свой WireGuard/AmneziaWG/ProtonVPN сервер для выбранных списков и сайтов)
     val secondExitEnabled: Boolean = false,
     val secondExitConf: String = "",
+    /** Имя выбранного профиля из [ownConfigs]; пусто — конфиг вставлен вручную. */
+    val secondExitConfName: String = "",
     val secondExitListIds: List<String> = SecondExitCatalog.DEFAULT_LIST_IDS,
     val secondExitViaWarp: Boolean = true,
     val secondExitDomains: String = "",
     val secondExitCidrs: String = "",
+
+    /**
+     * Свои конфиги (1.10.80): сохранённые `.conf`/Amnezia-ключи, между которыми владелец
+     * переключается на экране «Маршруты» → «Второй выход». Пустой список — только ручной ввод.
+     */
+    val ownConfigs: List<OwnConfig> = emptyList(),
+
+    /**
+     * Несколько своих выходов (1.10.81): «эти списки — в эту страну». Номер 1 — тот же Второй
+     * выход, дальше — свои серверы. Пустой список — прежнее поведение (один Второй выход).
+     */
+    val exits: List<dev.warpscout.desktop.tunnel.ExitSlot> = emptyList(),
 
     // «Свои сайты»: домены и подсети, которым выход назначает сам пользователь.
     // ownSitesTunnel — через основной туннель (перебивает «Обход РФ»: RuTracker и подобное),
@@ -219,6 +265,12 @@ data class DesktopSettings(
     val lastTuneDurationSec: Int = 0,
     val lastTuneEndpoint: String = "",
     val lastTuneJunk: String = "",
+    /**
+     * Сеть, на которой точка из [lastTuneEndpoint] действительно проверялась (1.10.78).
+     * Пусто у настроек, записанных до 1.10.78: там метки не было, и быстрый старт работал
+     * «на любой сети», то есть мог подсунуть точку с домашнего Wi-Fi в мобильной сети.
+     */
+    val lastTuneNetwork: String = "",
     val lastTuneSummary: String = "",
     val lastAccountSource: String = "",
     /**

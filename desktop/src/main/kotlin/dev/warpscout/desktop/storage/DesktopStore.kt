@@ -145,6 +145,7 @@ class DesktopStore(val paths: DesktopPaths) {
 
     companion object {
         fun settingsToJson(s: DesktopSettings): JsonVal.Obj = JsonVal.obj(
+            "interfaceLanguage" to JsonVal.str(s.interfaceLanguage.name),
             "theme" to JsonVal.str(s.theme.name),
             "designStyle" to JsonVal.str(s.designStyle.name),
             "softTone" to JsonVal.str(s.softTone.name),
@@ -158,6 +159,7 @@ class DesktopStore(val paths: DesktopPaths) {
             "disconnectOnExit" to JsonVal.bool(s.disconnectOnExit),
             "autoCheckUpdates" to JsonVal.bool(s.autoCheckUpdates),
             "includePrereleaseUpdates" to JsonVal.bool(s.includePrereleaseUpdates),
+            "reduceMotion" to JsonVal.bool(s.reduceMotion),
             "backendMode" to JsonVal.str(s.backendMode.name),
             "customEnginePath" to JsonVal.str(s.customEnginePath),
             "autoElevateUac" to JsonVal.bool(s.autoElevateUac),
@@ -191,6 +193,32 @@ class DesktopStore(val paths: DesktopPaths) {
             "manualAllowedIps" to JsonVal.str(s.manualAllowedIps),
             "secondExitEnabled" to JsonVal.bool(s.secondExitEnabled),
             "secondExitConf" to JsonVal.str(s.secondExitConf),
+            "secondExitConfName" to JsonVal.str(s.secondExitConfName),
+            "exits" to JsonVal.arr(
+                s.exits.map { e ->
+                    JsonVal.obj(
+                        "index" to JsonVal.num(e.index),
+                        "name" to JsonVal.str(e.name),
+                        "conf" to JsonVal.str(e.confText),
+                        "cidrs" to JsonVal.str(e.cidrsCsv),
+                        "lists" to JsonVal.arr(e.listIds.map { JsonVal.str(it) }),
+                        "custom" to JsonVal.str(e.customSites),
+                        "enabled" to JsonVal.bool(e.enabled),
+                        "builtAtMs" to JsonVal.num(e.builtAtMs)
+                    )
+                }
+            ),
+            "ownConfigs" to JsonVal.arr(
+                s.ownConfigs.map { c ->
+                    JsonVal.obj(
+                        "id" to JsonVal.str(c.id),
+                        "name" to JsonVal.str(c.name),
+                        "conf" to JsonVal.str(c.conf),
+                        "addedAtMs" to JsonVal.num(c.addedAtMs),
+                        "lastUsedAtMs" to JsonVal.num(c.lastUsedAtMs)
+                    )
+                }
+            ),
             "secondExitListIds" to JsonVal.arr(s.secondExitListIds.map { JsonVal.str(it) }),
             "secondExitViaWarp" to JsonVal.bool(s.secondExitViaWarp),
             "secondExitDomains" to JsonVal.str(s.secondExitDomains),
@@ -227,6 +255,7 @@ class DesktopStore(val paths: DesktopPaths) {
             "lastTuneDurationSec" to JsonVal.num(s.lastTuneDurationSec),
             "lastTuneEndpoint" to JsonVal.str(s.lastTuneEndpoint),
             "lastTuneJunk" to JsonVal.str(s.lastTuneJunk),
+            "lastTuneNetwork" to JsonVal.str(s.lastTuneNetwork),
             "lastTuneSummary" to JsonVal.str(s.lastTuneSummary),
             "lastAccountSource" to JsonVal.str(s.lastAccountSource),
             "deadJunkProfiles" to JsonVal.arr(s.deadJunkProfiles.map { JsonVal.str(it) }),
@@ -239,6 +268,7 @@ class DesktopStore(val paths: DesktopPaths) {
             fun strList(key: String, fallback: List<String>): List<String> =
                 o.arr(key)?.items?.mapNotNull { (it as? JsonVal.Str)?.v } ?: fallback
             return DesktopSettings(
+                interfaceLanguage = o.str("interfaceLanguage")?.let { runCatching { InterfaceLanguage.valueOf(it) }.getOrNull() } ?: d.interfaceLanguage,
                 theme = o.str("theme")?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.theme,
                 designStyle = o.str("designStyle")?.let { runCatching { DesignStyle.valueOf(it) }.getOrNull() } ?: d.designStyle,
                 softTone = o.str("softTone")?.let { runCatching { SoftTone.valueOf(it) }.getOrNull() } ?: d.softTone,
@@ -252,6 +282,7 @@ class DesktopStore(val paths: DesktopPaths) {
                 disconnectOnExit = o.bool("disconnectOnExit") ?: d.disconnectOnExit,
                 autoCheckUpdates = o.bool("autoCheckUpdates") ?: d.autoCheckUpdates,
                 includePrereleaseUpdates = o.bool("includePrereleaseUpdates") ?: d.includePrereleaseUpdates,
+                reduceMotion = o.bool("reduceMotion") ?: d.reduceMotion,
                 backendMode = o.str("backendMode")?.let { runCatching { TunnelBackendMode.valueOf(it) }.getOrNull() } ?: d.backendMode,
                 customEnginePath = o.str("customEnginePath") ?: d.customEnginePath,
                 autoElevateUac = o.bool("autoElevateUac") ?: d.autoElevateUac,
@@ -285,6 +316,35 @@ class DesktopStore(val paths: DesktopPaths) {
                 manualAllowedIps = o.str("manualAllowedIps") ?: d.manualAllowedIps,
                 secondExitEnabled = o.bool("secondExitEnabled") ?: d.secondExitEnabled,
                 secondExitConf = o.str("secondExitConf") ?: d.secondExitConf,
+                secondExitConfName = o.str("secondExitConfName") ?: d.secondExitConfName,
+                exits = o.arr("exits")?.items?.mapNotNull { item ->
+                    val e = item as? JsonVal.Obj ?: return@mapNotNull null
+                    val index = (e.num("index") ?: 0.0).toInt()
+                    if (index < 1) return@mapNotNull null
+                    dev.warpscout.desktop.tunnel.ExitSlot(
+                        index = index,
+                        name = e.str("name").orEmpty(),
+                        confText = e.str("conf").orEmpty(),
+                        cidrsCsv = e.str("cidrs").orEmpty(),
+                        listIds = e.arr("lists")?.items?.mapNotNull { (it as? JsonVal.Str)?.v } ?: emptyList(),
+                        customSites = e.str("custom").orEmpty(),
+                        enabled = e.bool("enabled") ?: true,
+                        builtAtMs = (e.num("builtAtMs") ?: 0.0).toLong()
+                    )
+                } ?: d.exits,
+                ownConfigs = o.arr("ownConfigs")?.items?.mapNotNull { item ->
+                    val c = item as? JsonVal.Obj ?: return@mapNotNull null
+                    val conf = c.str("conf").orEmpty()
+                    val id = c.str("id").orEmpty()
+                    if (conf.isBlank() || id.isBlank()) return@mapNotNull null
+                    OwnConfig(
+                        id = id,
+                        name = c.str("name").orEmpty().ifBlank { "Свой конфиг" },
+                        conf = conf,
+                        addedAtMs = (c.num("addedAtMs") ?: 0.0).toLong(),
+                        lastUsedAtMs = (c.num("lastUsedAtMs") ?: 0.0).toLong()
+                    )
+                } ?: d.ownConfigs,
                 secondExitListIds = strList("secondExitListIds", d.secondExitListIds),
                 secondExitViaWarp = o.bool("secondExitViaWarp") ?: d.secondExitViaWarp,
                 secondExitDomains = o.str("secondExitDomains") ?: d.secondExitDomains,
@@ -322,6 +382,7 @@ class DesktopStore(val paths: DesktopPaths) {
                 lastTuneDurationSec = o.num("lastTuneDurationSec")?.toInt() ?: d.lastTuneDurationSec,
                 lastTuneEndpoint = o.str("lastTuneEndpoint") ?: d.lastTuneEndpoint,
                 lastTuneJunk = o.str("lastTuneJunk") ?: d.lastTuneJunk,
+                lastTuneNetwork = o.str("lastTuneNetwork") ?: d.lastTuneNetwork,
                 lastTuneSummary = o.str("lastTuneSummary") ?: d.lastTuneSummary,
                 lastAccountSource = o.str("lastAccountSource") ?: d.lastAccountSource,
                 deadJunkProfiles = strList("deadJunkProfiles", d.deadJunkProfiles),

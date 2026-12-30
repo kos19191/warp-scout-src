@@ -33,15 +33,16 @@ import dev.warpscout.core.net.WgProber
 import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.report.Report
 import dev.warpscout.core.tune.AutoTuner
-import dev.warpscout.core.tune.CachedStart
 import dev.warpscout.core.tune.ProgressSink
 import dev.warpscout.core.tune.Shortlist
 import dev.warpscout.core.tune.TuningSpec
 import dev.warpscout.desktop.storage.DesktopPoolMode
 import dev.warpscout.desktop.storage.DesktopSettings
 import dev.warpscout.desktop.storage.DesktopStore
+import dev.warpscout.desktop.storage.OwnConfig
 import dev.warpscout.desktop.storage.NetworkDpiProfile
 import dev.warpscout.desktop.storage.ShortlistEntry
+import dev.warpscout.desktop.storage.TuneCache
 import dev.warpscout.desktop.storage.TunnelBackendMode
 import dev.warpscout.desktop.tunnel.ByeDpiManager
 import dev.warpscout.desktop.tunnel.ByeDpiPac
@@ -51,6 +52,8 @@ import dev.warpscout.desktop.tunnel.CommandRunner
 import dev.warpscout.desktop.tunnel.EngineInfo
 import dev.warpscout.desktop.tunnel.EngineKind
 import dev.warpscout.desktop.tunnel.EngineLocator
+import dev.warpscout.desktop.tunnel.ExitSlot
+import dev.warpscout.desktop.tunnel.MultiExitRoutes
 import dev.warpscout.desktop.tunnel.NativeWintunTunnelManager
 import dev.warpscout.desktop.tunnel.NetworkIdentity
 import dev.warpscout.desktop.tunnel.NetworkIdentityDetector
@@ -89,6 +92,16 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class LogLevel { INFO, OK, WARN, ERROR }
+
+/** Сколько строк журнала держим в памяти (как в 1.10.76 — 1500). */
+private const val MAX_LOG_ENTRIES = 1500
+
+/** Файл журнала не растёт бесконечно (1.10.78): при превышении остаётся хвост на [LOG_KEEP_BYTES]. */
+private const val LOG_MAX_BYTES = 2L * 1024L * 1024L
+private const val LOG_KEEP_BYTES = 512 * 1024
+
+/** Через сколько минут повторять плановый подбор, отложенный из-за включённого туннеля (1.10.78). */
+private const val RETRY_DELAY_MIN = 30L
 
 data class LogEntry(
     val timestampMs: Long,
@@ -144,6 +157,12 @@ data class DesktopUiState(
     val listsStatus: String = "",
     val cachedListStamps: Map<String, Long> = emptyMap(),
     val secondExitBusy: Boolean = false,
+    /** Номер выхода, для которого сейчас собираются адреса (1.10.81); null — ничего не собирается. */
+    val exitBuildBusy: Int? = null,
+    /** Текст хода сборки адресов выхода. */
+    val exitBuildText: String = "",
+    /** Итог последней сборки адресов выхода. */
+    val exitsStatus: String = "",
     val secondExitStatus: String = "",
     /** Окно «Свои сайты»: идёт сборка адресов. */
     val ownSitesBusy: Boolean = false,
@@ -181,7 +200,12 @@ data class DesktopUiState(
     val update: UpdateUiState = UpdateUiState(),
 
     // Журнал
-    val logs: List<LogEntry> = emptyList()
+    /**
+     * Журнал (1.10.77): кольцевой буфер вместо копирования всего списка на каждую строку.
+     * Раньше `(logs + entry).takeLast(1500)` аллоцировал новый список под 1500 элементов
+     * на каждое сообщение — во время подбора это десятки копий в секунду и лишние паузы GC.
+     */
+    val logs: ArrayDeque<LogEntry> = ArrayDeque()
 ) {
     val hasConfig: Boolean get() = !activeConfText.isNullOrBlank() || shortlist.isNotEmpty()
     val effectivePhase: TunnelPhase get() = if (scanning) TunnelPhase.SCANNING else tunnel.phase
@@ -229,6 +253,12 @@ class DesktopController(
     private val connectInFlight = AtomicBoolean(false)
     private val shutdownDone = AtomicBoolean(false)
     private var scheduledTune: ScheduledFuture<*>? = null
+    /**
+     * Отложенный плановый подбор (1.10.78): туннель был включён, поэтому подбор перенесён на
+     * [RETRY_DELAY_MS]. Без этого «каждые 6 часов» при постоянно включённом туннеле не срабатывало
+     * бы никогда — подбор откладывался бы и на следующем круге тоже.
+     */
+    private var retryTune: ScheduledFuture<*>? = null
     private var networkWatchTask: ScheduledFuture<*>? = null
     @Volatile
     private var lastNetworkKey: String? = null
@@ -286,7 +316,10 @@ class DesktopController(
 
     init {
         val loaded = store.loadSettings()
-        val shortlist = store.loadShortlist()
+        // 1.10.78: топ-3, как в Android-бете, живёт неделю. Записи старше — не замены, а история:
+        // сеть режет адреса выборочно, и «переключиться» на точку недельной давности только создаёт
+        // видимость выбора. Показываем и используем только свежие.
+        val shortlist = store.loadShortlist().filter { TuneCache.shortlistEntryAlive(it.checkedAtMs) }
         val activeConf = store.loadActiveConfigText() ?: shortlist.getOrNull(loaded.activeShortlistIndex)?.confText
         val stamps = AllowLists.cachedIds(listStore)
 
@@ -752,8 +785,11 @@ class DesktopController(
         }
         val account = dev.warpscout.core.keys.KeySource.parseManual(trimmed)
         if (account == null) {
-            appendLog("Ключ WARP не разобран: нужны приватный ключ и публичный ключ сервера (по 32 байта base64), JSON генератора или wg-конфиг", LogLevel.ERROR)
-            showBanner("Не удалось разобрать ключ: проверьте, что вставлены приватный ключ и PublicKey сервера", isError = true)
+            // 1.10.77: говорим конкретную причину (обрезанная строка, один ключ вместо двух, сборка JSON),
+            // а не общее «не разобрать» — раньше опечатка всплывала уже как «ошибка подбора».
+            val why = dev.warpscout.core.keys.KeySource.explainManualKey(trimmed)
+            appendLog("Ключ WARP не принят: $why", LogLevel.ERROR)
+            showBanner("Ключ WARP не принят: $why".take(300), isError = true)
             return
         }
         updateSettings { it.copy(manualWarpKey = trimmed) }
@@ -1015,7 +1051,24 @@ class DesktopController(
             val wasUp = currentTunnelUp
             val wasActiveOrBusy = wasUp || currentTunnelBusy
             try {
-                if (wasActiveOrBusy && !silentBackground) {
+                // 1.10.78 (перенесено из Android-беты 1.10.52.9): плановый подбор раньше **не**
+                // приостанавливал поднятый туннель, а проверку «изнутри туннеля» в этом режиме как раз
+                // отключал (`verifyThroughTunnel && (!wasUp || !silentBackground)`). Итог: точки
+                // мерились через собственный туннель, вердикты были искажены, а результат ещё и
+                // записывался как «лучший». Теперь при поднятом туннеле плановый подбор, как в
+                // Android, просто не мешает: соединение не трогаем и сообщаем, что перенесли.
+                if (silentBackground && wasActiveOrBusy) {
+                    appendLog(
+                        "Плановый подбор отложен: туннель сейчас работает, а мерить точки через него " +
+                            "нельзя — результат был бы неверным. Проверю позже.",
+                        LogLevel.WARN
+                    )
+                    _state.update { it.copy(scanning = false, scanStep = "Отложено: туннель включён") }
+                    onTrayNotify("Плановый подбор отложен", "Туннель включён — подберу точку, когда он будет выключен.")
+                    scheduleTuneRetry()
+                    return@execute
+                }
+                if (wasActiveOrBusy) {
                     appendLog("Приостанавливаю текущий туннель на время чистого сканирования…")
                     nativeTunnel.requestCancel()
                     externalAwgTunnel.requestCancel()
@@ -1025,7 +1078,16 @@ class DesktopController(
 
                 val settings = _state.value.settings
                 val engine = resolveFreshEngine()
+                // 1.10.78: быстрый старт привязан к сети, поэтому сеть нужна до сборки задания.
+                // Наблюдатель мог ещё не сработать (первый запуск, только что включили ПК).
+                if (_state.value.currentNetwork == null) {
+                    runCatching { refreshCurrentNetwork(triggerAutoOnChange = false) }
+                }
                 val spec = buildTuningSpec(settings, skipCache = skipCache)
+                if (!skipCache && spec.cachedStart == null) {
+                    val why = TuneCache.skipReason(settings, _state.value.currentNetwork?.key)
+                    if (why.isNotBlank()) appendLog("Быстрый старт пропущен: $why")
+                }
                 if (skipCache && !silentBackground) {
                     val reason = when {
                         forceFullScan -> "запрошен полный переподбор"
@@ -1136,6 +1198,9 @@ class DesktopController(
                         lastTuneDurationSec = durSec,
                         lastTuneEndpoint = bestEndpoint,
                         lastTuneJunk = bestJunk,
+                        // 1.10.78: метка сети, на которой точка действительно проверялась. Без неё
+                        // быстрый старт подсовывал точку с другой сети (Wi-Fi → мобильная).
+                        lastTuneNetwork = _state.value.currentNetwork?.key.orEmpty(),
                         lastTuneSummary = summary,
                         lastAccountSource = result.accountSource,
                         // Только добавляем: то, что перестало работать раньше, не забываем.
@@ -1169,6 +1234,20 @@ class DesktopController(
                 val shouldConnect = autoConnectAfter || (wasUp && !silentBackground) || (silentBackground && settings.autoApplyScheduled)
                 if (shouldConnect && bestConfText != null) {
                     connectActive()
+                }
+            } catch (e: KeySource.NetworkUnavailable) {
+                // 1.10.77: «нет сети/мешает прокси» — это не «нет ключа». Раньше оба случая выглядели
+                // одинаково и человек (у которого интернет есть) не понимал, что делать.
+                appendLog("Подбор остановлен: ${e.message}", LogLevel.ERROR)
+                appendLog(
+                    "Ключ WARP получить не удалось, но кеш пуст — поднимать нечего. " +
+                        "Проверьте: 1) интернет в браузере, 2) прокси (Настройки Windows → Сеть), " +
+                        "3) при необходимости вставьте ключ вручную в Настройках → «Ключ WARP».",
+                    LogLevel.WARN
+                )
+                _state.update { it.copy(scanning = false, scanStep = "Нет сети или прокси") }
+                if (!silentBackground) {
+                    showBanner("Нет доступа к зеркалам ключей — проверьте интернет и прокси", isError = true)
                 }
             } catch (e: KeySource.KeyUnavailable) {
                 // Без ключа WARP подбор невозможен в принципе: раньше это выглядело как
@@ -1620,6 +1699,229 @@ class DesktopController(
         updateSettings { it.copy(ownSitesTrackers = !it.ownSitesTrackers, ownSitesBuiltAt = 0L) }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Свои конфиги (1.10.80) — как «Мои конфиги» в Android-черновике, но для Второго выхода десктопа.
+    // ---------------------------------------------------------------------------------------------
+
+    /** Название профиля по конфигу: имя сервера ProtonVPN, иначе Endpoint, иначе «Свой конфиг». */
+    fun suggestOwnConfigName(confText: String): String {
+        val (normalized, _) = ProtonVpnHelper.normalizeConfInput(confText)
+        val info = ProtonVpnHelper.inspectConf(normalized)
+        if (info != null && info.isProton) return "ProtonVPN · ${info.serverLabel}"
+        val endpoint = info?.endpoint?.takeIf { it.isNotBlank() }
+        if (endpoint != null) return endpoint
+        return "Свой конфиг"
+    }
+
+    /**
+     * Сохранить конфиг в список «своих». Возвращает id сохранённого профиля (существующего, если такой
+     * конфиг уже был — дубли не плодим, как в Android). Ошибка разбора конфига — баннер и null.
+     */
+    fun saveOwnConfig(confText: String, name: String? = null): String? {
+        val (normalized, decodeErr) = ProtonVpnHelper.normalizeConfInput(confText)
+        if (decodeErr != null) {
+            showBanner("Ключ Amnezia: $decodeErr", isError = true)
+            return null
+        }
+        val clean = normalized.trim()
+        if (ProtonVpnHelper.inspectConf(clean) == null) {
+            showBanner("Не удалось прочитать конфиг: нужны [Interface] PrivateKey и [Peer] PublicKey + Endpoint", isError = true)
+            return null
+        }
+        val cur = _state.value.settings
+        val existing = cur.ownConfigs.firstOrNull { it.conf.trim() == clean }
+        if (existing != null) {
+            showBanner("Этот конфиг уже сохранён: ${existing.name}")
+            return existing.id
+        }
+        val entry = OwnConfig(
+            id = java.util.UUID.randomUUID().toString(),
+            name = (name?.trim()?.take(60)).orEmpty().ifBlank { suggestOwnConfigName(clean) },
+            conf = clean,
+            addedAtMs = System.currentTimeMillis(),
+            lastUsedAtMs = 0L
+        )
+        updateSettings { it.copy(ownConfigs = it.ownConfigs + entry) }
+        appendLog("Сохранён свой конфиг: ${entry.name}", LogLevel.OK)
+        showBanner("Конфиг сохранён: ${entry.name}")
+        return entry.id
+    }
+
+    /** Сохранить текущий конфиг Второго выхода (если он ещё не в списке). */
+    fun saveCurrentSecondExitConf(name: String? = null): String? {
+        val conf = _state.value.settings.secondExitConf
+        if (conf.isBlank()) {
+            showBanner("Во Втором выходе пока нет конфига", isError = true)
+            return null
+        }
+        return saveOwnConfig(conf, name)
+    }
+
+    /**
+     * Переключиться на сохранённый профиль: он становится конфигом Второго выхода и сразу применяется
+     * (маршруты при этом не меняются — только сам сервер).
+     */
+    fun activateOwnConfig(id: String, applyNow: Boolean = true) {
+        val s = _state.value.settings
+        val entry = s.ownConfigs.firstOrNull { it.id == id } ?: run {
+            showBanner("Профиль не найден — возможно, он удалён", isError = true)
+            return
+        }
+        updateSettings {
+            it.copy(
+                secondExitConf = entry.conf,
+                secondExitConfName = entry.name,
+                secondExitEnabled = true,
+                ownConfigs = it.ownConfigs.map { c ->
+                    if (c.id == id) c.copy(lastUsedAtMs = System.currentTimeMillis()) else c
+                }
+            )
+        }
+        val info = ProtonVpnHelper.inspectConf(entry.conf)
+        val tag = when {
+            info == null -> entry.name
+            info.isProton -> "ProtonVPN (${info.serverLabel})"
+            else -> info.endpoint
+        }
+        appendLog("Второй выход переключён на «${entry.name}» · $tag", LogLevel.OK)
+        showBanner("Второй выход: ${entry.name}")
+        if (applyNow && currentTunnelUp) applySettingsAndReconnect()
+    }
+
+    fun renameOwnConfig(id: String, name: String) {
+        val clean = name.trim().take(60).ifBlank { "Свой конфиг" }
+        updateSettings { s ->
+            val changed = s.ownConfigs.map { if (it.id == id) it.copy(name = clean) else it }
+            s.copy(
+                ownConfigs = changed,
+                secondExitConfName = if (s.secondExitConfName.isNotBlank() &&
+                    s.ownConfigs.firstOrNull { it.id == id }?.name == s.secondExitConfName
+                ) clean else s.secondExitConfName
+            )
+        }
+    }
+
+    /** Удалить профиль из списка. Активный конфиг при этом остаётся во Втором выходе. */
+    fun removeOwnConfig(id: String) {
+        val s = _state.value.settings
+        val entry = s.ownConfigs.firstOrNull { it.id == id } ?: return
+        if (s.secondExitConf.trim() == entry.conf.trim()) {
+            showBanner("Этот профиль сейчас во Втором выходе — сначала выберите другой", isError = true)
+            return
+        }
+        updateSettings { cur -> cur.copy(ownConfigs = cur.ownConfigs.filterNot { it.id == id }) }
+        appendLog("Удалён свой конфиг: ${entry.name}")
+        showBanner("Профиль удалён: ${entry.name}")
+    }
+
+    /** Признак того, что текущий конфиг Второго выхода совпадает с сохранённым профилем. */
+    fun ownConfigIdForCurrentSecondExit(s: DesktopSettings): String? =
+        s.ownConfigs.firstOrNull { it.conf.trim() == s.secondExitConf.trim() }?.id
+
+    // ---------------------------------------------------------------------------------------------
+    // Несколько своих выходов (1.10.81): «эти списки — в эту страну».
+    // ---------------------------------------------------------------------------------------------
+
+    /** Добавить новый выход: первый свободный номер и имя по умолчанию. */
+    fun addExit(name: String = "", confText: String = ""): Int? {
+        val s = _state.value.settings
+        val index = MultiExitRoutes.nextIndex(s.exits.map { it.index }) ?: run {
+            showBanner("Больше ${MultiExitRoutes.MAX_EXITS} выходов добавить нельзя", isError = true)
+            return null
+        }
+        val entry = ExitSlot(
+            index = index,
+            name = name.ifBlank { confText.takeIf { it.isNotBlank() }?.let { suggestOwnConfigName(it) } ?: "Свой выход $index" },
+            confText = confText,
+            listIds = emptyList()
+        )
+        updateSettings { it.copy(exits = (it.exits + entry).sortedBy { e -> e.index }) }
+        appendLog("Добавлен свой выход №$index: ${entry.name}", LogLevel.OK)
+        return index
+    }
+
+    fun updateExit(index: Int, transform: (ExitSlot) -> ExitSlot) {
+        updateSettings { s -> s.copy(exits = s.exits.map { if (it.index == index) transform(it) else it }) }
+    }
+
+    fun removeExit(index: Int) {
+        val entry = _state.value.settings.exits.firstOrNull { it.index == index } ?: return
+        updateSettings { s -> s.copy(exits = s.exits.filterNot { it.index == index }) }
+        appendLog("Удалён свой выход №$index (${entry.name})")
+    }
+
+    /** Назначить выходу свой конфиг из «своих конфигов» (профиль выбирается по id). */
+    fun assignOwnConfigToExit(index: Int, ownConfigId: String) {
+        val cfg = _state.value.settings.ownConfigs.firstOrNull { it.id == ownConfigId } ?: return
+        updateExit(index) { it.copy(confText = cfg.conf, name = it.name.ifBlank { cfg.name }) }
+        showBanner("Выход №$index → ${cfg.name}")
+    }
+
+    /**
+     * Собрать адреса для одного выхода: готовые подсети категорий + домены (DoH) + свои сайты.
+     *
+     * Делаем в фоне: резолвинг десятков доменов идёт секундами, а интерфейс не должен замирать.
+     * Результат — в `cidrsCsv` выхода; при пересечении списков побеждает выход с меньшим номером
+     * (это видно в интерфейсе: списки идут сверху вниз).
+     */
+    fun buildExitRoutes(index: Int) {
+        val s0 = _state.value.settings
+        val entry = s0.exits.firstOrNull { it.index == index } ?: return
+        val ids = entry.listIds
+        val custom = SecondExitCatalog.parseCustomSites(entry.customSites)
+        val categories = ids.mapNotNull { SecondExitCatalog.byId[it] }
+        val listStore = this.listStore
+        _state.update { it.copy(exitBuildBusy = index, exitBuildText = "Собираю адреса для «${entry.name}»…") }
+        Thread({
+            val result = runCatching {
+                val cached = AllowLists.loadAll(listStore)
+                val prefixes = LinkedHashSet<String>()
+                val hosts = LinkedHashSet<String>()
+                custom.prefixes.forEach { prefixes += it }
+                hosts.addAll(custom.hosts)
+                for (cat in categories) {
+                    cat.builtInPrefixes.forEach { prefixes += it }
+                    hosts.addAll(cat.extraHosts)
+                    val parsedList = cat.allowListId?.let { cached[it]?.parsed }
+                    if (parsedList != null) {
+                        parsedList.prefixes.forEach { p -> prefixes += SecondExitCatalog.normalizeCidr(p) ?: p }
+                        hosts.addAll(parsedList.domains)
+                    }
+                }
+                hosts.removeAll(custom.hosts)
+                val resolved = SecondExitCatalog.resolveBatch(hosts.take(220).toList(), threads = 16) { host ->
+                    SecondExitCatalog.resolveFastDoh(host, includeIpv6 = false)
+                }
+                for (host in hosts) {
+                    for (ip in resolved[host].orEmpty()) {
+                        val cidr = SecondExitCatalog.normalizeCidr(ip) ?: continue
+                        if (':' !in cidr) prefixes += cidr
+                    }
+                }
+                prefixes.take(MultiExitRoutes.MAX_CIDRS).toList()
+            }
+            val cidrs = result.getOrElse { e ->
+                _state.update { it.copy(exitBuildBusy = null, exitBuildText = "") }
+                showBanner("Не удалось собрать адреса: ${e.message}", isError = true)
+                return@Thread
+            }
+            updateSettings { st ->
+                st.copy(exits = st.exits.map {
+                    if (it.index == index) it.copy(cidrsCsv = cidrs.joinToString(", "), builtAtMs = System.currentTimeMillis()) else it
+                })
+            }
+            _state.update {
+                it.copy(
+                    exitBuildBusy = null,
+                    exitBuildText = "",
+                    exitsStatus = "«${entry.name}»: ${cidrs.size} подсетей"
+                )
+            }
+            appendLog("Свои выходы: «${entry.name}» — собрано ${cidrs.size} подсетей", LogLevel.OK)
+            showBanner("«${entry.name}»: ${cidrs.size} подсетей. Нажмите «Применить», чтобы включить")
+        }, "ws-exit-build-$index").apply { isDaemon = true; start() }
+    }
+
     /**
      * Собирает маршруты Второго выхода из выбранных кнопок-списков + своих сайтов (с докачкой `allow-domains`
      * и встроенными подсетями Telegram/YouTube + критичными поддоменами OpenAI/Claude/Grok) и применяет.
@@ -1888,6 +2190,9 @@ class DesktopController(
             s.copy(
                 secondExitEnabled = true,
                 secondExitConf = normalizedConf.trim(),
+                // Если этот конфиг уже сохранён в «своих», показываем его имя; иначе — имя сервера.
+                secondExitConfName = s.ownConfigs.firstOrNull { it.conf.trim() == normalizedConf.trim() }?.name
+                    ?: if (info.isProton) "ProtonVPN · ${info.serverLabel}" else info.endpoint,
                 secondExitListIds = nextListIds,
                 secondExitCidrs = nextCidrs
             )
@@ -2089,8 +2394,33 @@ class DesktopController(
         false
     }
 
+    /**
+     * Подробная строка о памяти (1.10.77): «приложение ест ~300 МБ» — это не одна цифра.
+     *
+     * heap — объекты Java (журнал, кеши, списки); metaspace — классы (Compose/Skiko/JNA);
+     * direct/mapped — нативные буферы Skia/сетевых буферов, их JVM-профилировщики не показывают,
+     * а в диспетчере задач они видны как «память процесса». Поэтому считаем всё вместе.
+     */
+    fun logMemoryBreakdown() {
+        appendLog(memoryLine())
+        appendLog(
+            "Расшифровка: heap — данные приложения (журнал, кеши списков и ключей), " +
+                "metaspace — загруженные классы и иконки, direct/mapped — нативные буферы отрисовки и сети. " +
+                "Потолок heap задан в сборке (-Xmx448m), поэтому рост не бесконечен."
+        )
+    }
+
+    /**
+     * Записать в журнал строку извне контроллера (1.10.78) — например, падение при построении
+     * интерфейса из `main()`. Публичный вход нужен потому, что `appendLog` приватный, а падение
+     * случается выше уровня контроллера.
+     */
+    fun appendExternal(message: String, level: LogLevel = LogLevel.ERROR) {
+        appendLog(message, level)
+    }
+
     fun clearLogs() {
-        _state.update { it.copy(logs = emptyList()) }
+        _state.update { it.copy(logs = ArrayDeque()) }
         runCatching { store.paths.logFile.writeText("") }
     }
 
@@ -2425,6 +2755,9 @@ class DesktopController(
 
     private fun buildSecondExitSpec(s: DesktopSettings): SecondExitSpec = SecondExitSpec(
         enabled = s.secondExitEnabled,
+        // Дополнительные выходы (1.10.81): включённые и с собранными адресами. Первый выход остаётся
+        // в полях secondExit*, поэтому старые настройки работают без миграции.
+        extraExits = s.exits.filter { it.enabled && it.confText.isNotBlank() && it.cidrsCsv.isNotBlank() },
         confText = s.secondExitConf,
         cidrsCsv = s.secondExitCidrs,
         preferViaWarp = s.secondExitViaWarp,
@@ -2504,9 +2837,13 @@ class DesktopController(
             profile.withJunkSet(AwgJunk.of(s.awgJc, s.awgJmin, s.awgJmax))
         }
 
-        val cachedStart = if (skipCache) null else s.lastTuneEndpoint.takeIf { it.isNotBlank() }?.let { epStr ->
-            runCatching { CachedStart(WgConf.parseEndpoint(epStr), s.lastTuneJunk) }.getOrNull()
-        }
+        // 1.10.78: кеш быстрого старта — только сутки и только на той же сети (правила в TuneCache,
+        // как в Android-бете 1.10.52.9). Раньше точка бралась из настроек безусловно.
+        val cachedStart = if (skipCache) null else TuneCache.cachedStart(
+            settings = s,
+            networkKey = _state.value.currentNetwork?.key,
+            profiles = profiles
+        )
 
         // В shortlist/отчётах храним компактный AllowedIPs, а при подключении и экспорте всегда
         // применяется актуальный режим маршрутизации пользователя (включая пресет обхода РФ).
@@ -2557,9 +2894,32 @@ class DesktopController(
         return out.toList()
     }
 
+    /**
+     * Повтор отложенного планового подбора (1.10.78): через полчаса, один раз.
+     *
+     * Почему не «просто подождать конца основного периода»: при включённом весь день туннеле подбор
+     * откладывался бы на каждом круге и не случился бы никогда. Полчаса — тот же порядок, что
+     * `Result.retry()` у WorkManager в Android; повтор не копятся: новый отменяет предыдущий.
+     */
+    private fun scheduleTuneRetry() {
+        retryTune?.cancel(false)
+        retryTune = scheduler.schedule(
+            {
+                if (!_state.value.scanning && _state.value.settings.autoScheduleHours > 0) {
+                    appendLog("Повторяю отложенный плановый подбор…")
+                    runScan(autoConnectAfter = false, silentBackground = true)
+                }
+            },
+            RETRY_DELAY_MIN,
+            TimeUnit.MINUTES
+        )
+    }
+
     private fun rescheduleBackgroundTune(s: DesktopSettings) {
         scheduledTune?.cancel(false)
         scheduledTune = null
+        retryTune?.cancel(false)
+        retryTune = null
         if (s.autoScheduleHours <= 0) return
         val hours = s.autoScheduleHours.toLong()
         scheduledTune = scheduler.scheduleAtFixedRate(
@@ -2605,18 +2965,61 @@ class DesktopController(
         val meta = runCatching {
             mb(java.lang.management.ManagementFactory.getMemoryMXBean().nonHeapMemoryUsage.used)
         }.getOrDefault(0L)
-        return "Память: heap $used/$committed МБ (потолок $max), metaspace $meta МБ, потоков ${Thread.activeCount()}"
+        // BufferPoolMXBean живёт в java.management (com.sun.management), но в урезанном JRE его может
+        // не быть — поэтому читаем по имени и через рефлексию: диагностика не должна ронять приложение.
+        fun poolUsedMb(name: String): Long = runCatching {
+            val beanClass = Class.forName("com.sun.management.BufferPoolMXBean")
+            val pool = java.lang.management.ManagementFactory::class.java
+                .getMethod("getPlatformMXBean", Class::class.java, String::class.java)
+                .invoke(null, beanClass, name)
+            val used = beanClass.getMethod("getMemoryUsed").invoke(pool) as Long
+            mb(used)
+        }.getOrDefault(0L)
+        val direct = poolUsedMb("direct")
+        val mapped = poolUsedMb("mapped")
+        return "Память: heap $used/$committed МБ (потолок $max), metaspace $meta МБ, " +
+            "direct $direct МБ, mapped $mapped МБ, потоков ${Thread.activeCount()}"
     }
 
     private fun appendLog(message: String, level: LogLevel = LogLevel.INFO) {
         val entry = LogEntry(System.currentTimeMillis(), level, message)
         _state.update { cur ->
-            val next = (cur.logs + entry).takeLast(1500)
+            val next = ArrayDeque<LogEntry>(cur.logs.size + 1)
+            next.addAll(cur.logs)
+            next.addLast(entry)
+            while (next.size > MAX_LOG_ENTRIES) next.removeFirst()
             cur.copy(logs = next)
         }
         runCatching {
             store.paths.logsDir.mkdirs()
-            store.paths.logFile.appendText("[${Formatters.timeOf(entry.timestampMs)}] [${level.name}] $message\n", Charsets.UTF_8)
+            val file = store.paths.logFile
+            file.appendText("[${Formatters.timeOf(entry.timestampMs)}] [${level.name}] $message\n", Charsets.UTF_8)
+            // 1.10.78: раньше файл рос безлимитно — за месяцы работы это десятки мегабайт, а толку от
+            // старых строк нет. Держим последние [LOG_KEEP_BYTES]: этого хватает на разбор вчерашнего дня.
+            if (file.length() > LOG_MAX_BYTES) trimLogFile(file)
+        }
+    }
+
+    /**
+     * Обрезает файл журнала до хвоста на [LOG_KEEP_BYTES], начиная с целой строки: половина строки в
+     * начале выглядела бы как «журнал повреждён». Пишем через временный файл, чтобы при убийстве
+     * процесса посреди обрезки на месте журнала не остался ноль байт.
+     */
+    private fun trimLogFile(file: File) {
+        runCatching {
+            val bytes = file.readBytes()
+            if (bytes.size <= LOG_KEEP_BYTES) return
+            val start = (bytes.size - LOG_KEEP_BYTES.toInt()).coerceAtLeast(0)
+            var lineStart = start
+            while (lineStart < bytes.size && bytes[lineStart] != '\n'.code.toByte()) lineStart++
+            if (lineStart < bytes.size) lineStart++
+            val tail = bytes.copyOfRange(lineStart, bytes.size)
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeBytes(tail)
+            if (!tmp.renameTo(file)) {
+                file.writeBytes(tail)
+                tmp.delete()
+            }
         }
     }
 }

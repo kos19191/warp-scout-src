@@ -63,11 +63,9 @@ class DynamicTunDispatcher(
                 continue
             }
             val wanted = routerRef.get().route(dst)
-            val lane = when {
-                wanted !in lanes.indices -> 0
-                lanes[wanted].isClosed() -> 0
-                else -> wanted
-            }
+            // 1.10.81: выходов может быть больше двух — раскладываем по номеру, а упавший/закрытый
+            // выход отдаёт трафик основному (сайт работает, регион будет не тот — это лучше обрыва).
+            val lane = if (wanted in lanes.indices && !lanes[wanted].isClosed()) wanted else 0
             if (lane in lanes.indices) {
                 lanes[lane].offer(packet)
                 if (lane == 0) sentPrimary++ else sentSecondary++
@@ -143,11 +141,9 @@ class PresetTunDispatcher(
                 // ICMP/прочее форвардер не обслуживает — отдаём в WARP, чтобы не терять пакеты.
             }
             val wanted = routerRef.get().route(dst)
-            val lane = when {
-                wanted !in lanes.indices -> 0
-                lanes[wanted].isClosed() -> 0
-                else -> wanted
-            }
+            // 1.10.81: выходов может быть больше двух — раскладываем по номеру, а упавший/закрытый
+            // выход отдаёт трафик основному (сайт работает, регион будет не тот — это лучше обрыва).
+            val lane = if (wanted in lanes.indices && !lanes[wanted].isClosed()) wanted else 0
             if (lane in lanes.indices) {
                 lanes[lane].offer(packet)
                 if (lane == 0) sentPrimary++ else sentSecondary++

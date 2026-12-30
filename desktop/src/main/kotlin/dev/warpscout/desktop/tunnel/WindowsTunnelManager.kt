@@ -32,7 +32,13 @@ data class SecondExitSpec(
     val cidrsCsv: String = "",
     val preferViaWarp: Boolean = true,
     /** Ключевые домены для автосинхронизации DNS на лету внутри поднятого туннеля. */
-    val syncHosts: List<String> = emptyList()
+    val syncHosts: List<String> = emptyList(),
+    /**
+     * Дополнительные свои выходы (1.10.81): каждый — свой сервер со своим списком адресов.
+     * Владелец просил «разные списки — в разные страны»; [cidrsCsv] выше остаётся для первого
+     * выхода, чтобы старые настройки и тесты работали без изменений.
+     */
+    val extraExits: List<ExitSlot> = emptyList()
 ) {
     val activeCandidate: Boolean get() = enabled && confText.isNotBlank() && cidrsCsv.isNotBlank()
 }

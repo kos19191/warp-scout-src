@@ -278,4 +278,110 @@ class DirectRuForwarderTest {
             f.stop()
         }
     }
+
+    /**
+     * Окно, объявляемое клиенту, должно реально доходить до нуля (1.10.79).
+     *
+     * До правки окно считалось как «остаток очереди × 1240» при очереди в 256 сегментов: это до
+     * 317 КБ, поэтому поле window всегда упиралось в 65535 и отправитель никогда не останавливался.
+     * Теперь окно — это 64 КБ минус неподтверждённые байты, и клиент, который не подтверждает
+     * приём, обязан упереться в ноль.
+     */
+    @Test
+    fun `window shrinks to zero when the client keeps silent`() {
+        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val serverPort = server.localPort
+        val blob = ByteArray(512 * 1024) { 7 }
+        val serverThread = Thread({
+            runCatching {
+                val c = server.accept()
+                c.getOutputStream().write(blob)
+                c.getOutputStream().flush()
+                Thread.sleep(2000)
+                c.close()
+            }
+        }, "blob-server")
+
+        val tunOut = QueueOutputStream()
+        val forwarder = DirectRuForwarder(
+            tunOutput = tunOut,
+            physicalGateway = null,
+            netConfig = null,
+            udpIdleTimeoutMs = 1000,
+            skipBypass = true
+        )
+        val tunIp = "172.16.0.2"
+        val dstIp = "127.0.0.1"
+        val clientPort = 12346
+        try {
+            serverThread.start()
+            forwarder.handlePacket(buildClientTcp(tunIp, dstIp, clientPort, serverPort, seq = 5000, ack = 0, flags = 0x02))
+            val synAck = tunOut.poll() ?: error("SYN-ACK не пришёл")
+            val serverIsn = DirectRuForwarder.u32(synAck, 24)
+            forwarder.handlePacket(
+                buildClientTcp(tunIp, dstIp, clientPort, serverPort, seq = 5001, ack = serverIsn + 1, flags = 0x10)
+            )
+
+            // Клиент молчит: не подтверждает ни байта. Ждём, пока в объявленном окне появится 0.
+            var sawZeroWindow = false
+            var minWindow = 65_535
+            val deadline = System.currentTimeMillis() + 8000
+            while (System.currentTimeMillis() < deadline && !sawZeroWindow) {
+                val p = tunOut.poll(200) ?: continue
+                if (p.size >= 40 && ((p[33].toInt() and 0xFF) and 0x10) != 0) {
+                    val w = DirectRuForwarder.u16(p, 34)
+                    minWindow = minOf(minWindow, w)
+                    if (w == 0) sawZeroWindow = true
+                }
+            }
+            assertTrue(sawZeroWindow, "окно не закрылось, минимум был $minWindow: подтверждение без остановки отправителя")
+        } finally {
+            forwarder.stop()
+            runCatching { server.close() }
+            runCatching { serverThread.interrupt() }
+            runCatching { serverThread.join(1000) }
+        }
+    }
+
+    /** Пакет с TCP-опцией собирается с корректным data offset и контрольной суммой (1.10.79). */
+    @Test
+    fun `packet with SACK option has valid header length and checksum`() {
+        val opt = byteArrayOf(5, 10, 0, 0, 0, 1, 18, 0, 0, 0, 0, 1) // SACK, 1 блок, NOP
+        val pkt = DirectRuForwarder.buildIpv4TcpPacket(
+            srcIp = ipBytes("77.88.55.242"), dstIp = ipBytes("172.16.0.2"),
+            srcPort = 443, dstPort = 12345, seq = 1, ack = 2,
+            flags = 0x10, window = 0, payload = ByteArray(0),
+            identification = 3, options = opt
+        )
+        assertTrue(DirectRuForwarder.verifyIpv4Checksum(pkt), "IPv4 checksum")
+        assertTrue(DirectRuForwarder.verifyTcpChecksum(pkt), "TCP checksum")
+        val dataOffset = ((pkt[32].toInt() ushr 4) and 0x0F) * 4
+        assertEquals(32, dataOffset, "data offset должен учитывать 12 байт опций")
+        assertEquals(20 + 32, pkt.size)
+    }
+
+    /** Разбор клиентских опций: SACK находится, отсутствие — нет (1.10.79). */
+    @Test
+    fun `tcp option parser finds SACK only when present`() {
+        // Как в настоящем SYN от Windows: MSS (2), NOP, NOP, SACK-permitted (4), NOP, WS (3).
+        val syn = byteArrayOf(2, 4, 5, 180.toByte(), 1, 1, 4, 2, 1, 3, 3, 8)
+        val withSack = DirectRuForwarder.buildIpv4TcpPacket(
+            srcIp = ipBytes("172.16.0.2"), dstIp = ipBytes("127.0.0.1"),
+            srcPort = 1000, dstPort = 2000, seq = 1, ack = 0, flags = 0x02, window = 65535,
+            payload = ByteArray(0), identification = 1, options = syn
+        )
+        val ihl = (withSack[0].toInt() and 0x0F) * 4
+        val dataOffset = ((withSack[ihl + 12].toInt() ushr 4) and 0x0F) * 4
+        assertTrue(DirectRuForwarder.hasTcpOption(withSack, ihl, dataOffset, kind = 4), "SACK-permitted")
+        assertTrue(DirectRuForwarder.hasTcpOption(withSack, ihl, dataOffset, kind = 2), "MSS")
+        assertFalse(DirectRuForwarder.hasTcpOption(withSack, ihl, dataOffset, kind = 5), "блок SACK")
+
+        val plain = DirectRuForwarder.buildIpv4TcpPacket(
+            srcIp = ipBytes("172.16.0.2"), dstIp = ipBytes("127.0.0.1"),
+            srcPort = 1000, dstPort = 2000, seq = 1, ack = 1, flags = 0x10, window = 65535,
+            payload = ByteArray(0), identification = 1
+        )
+        assertFalse(DirectRuForwarder.hasTcpOption(plain, 20, 20, kind = 4))
+        assertFalse(DirectRuForwarder.hasTcpOption(plain, 20, 20, kind = 5))
+    }
 }

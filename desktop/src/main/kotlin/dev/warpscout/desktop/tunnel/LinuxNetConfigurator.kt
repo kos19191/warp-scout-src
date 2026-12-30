@@ -31,6 +31,20 @@ interface PlatformNetConfigurator {
     ): CommandResult
     fun flushDns()
     fun cleanupAdapter(adapterName: String) {}
+
+    /**
+     * Маршруты «напрямую через физический шлюз» (1.10.79, пресет «Обход РФ» через стек Windows).
+     *
+     * Пакеты в этих подсетях не попадают в Wintun вообще: их ведёт обычный TCP-стек ОС, со своим
+     * окном, SACK и повторами. Возвращает число реально добавленных маршрутов.
+     */
+    fun addDirectRoutes(cidrs: List<String>, gateway: PhysicalGateway?): Int = 0
+
+    /** Снять маршруты, добавленные [addDirectRoutes]. */
+    fun removeDirectRoutes(cidrs: List<String>, gateway: PhysicalGateway?) {}
+
+    /** Поддерживает ли платформа такой режим (на Linux уже работают обычные маршруты ОС). */
+    fun supportsDirectRoutes(): Boolean = false
 }
 
 /**

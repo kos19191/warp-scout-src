@@ -14,10 +14,18 @@ import java.util.concurrent.TimeUnit
  * это правило: подсети (полученные из доменов через DoH) → номер выхода.
  *
  * 0 — основной выход (WARP), 1 — второй.
+ *
+ * 1.10.81: выходов может быть больше двух. Владельцу нужно «разные списки — в разные страны»:
+ * Telegram через один сервер, ChatGPT через другой, остальное через WARP. Поэтому таблица хранит
+ * не флаг «второй/не второй», а **номер выхода** (1..[MAX_EXITS]), и маршрут выбирается по самому
+ * длинному совпавшему префиксу. Выход 0 по-прежнему означает «основной», и старое поведение
+ * (`.of(cidrs)` → всё в 1) сохранено: старые вызовы и настройки работают как раньше.
  */
 class ExitRouter private constructor(
-    private val v4ByLen: Map<Int, Set<Int>>,
-    private val v6Exact: Set<String>,
+    /** Длина префикса → (старшие биты → номер выхода). */
+    private val v4ByLen: Map<Int, Map<Int, Int>>,
+    /** Точный IPv6-адрес → номер выхода. */
+    private val v6Exact: Map<String, Int>,
     /** Исходные CIDR'ы — нужны сервису, чтобы добавить маршруты в tun (в split-режиме). */
     val cidrs: List<String>
 ) {
@@ -25,27 +33,38 @@ class ExitRouter private constructor(
     val size: Int get() = v4ByLen.values.sumOf { it.size } + v6Exact.size
     val isEmpty: Boolean get() = size == 0
 
-    /** Куда отправить пакет с таким адресом назначения (сырые байты: 4 или 16). */
+    /** Номера выходов, которые реально встречаются в таблице (без 0 — основного). */
+    val exits: Set<Int> get() = (v4ByLen.values.flatMap { it.values } + v6Exact.values).toSet()
+
+    /**
+     * Куда отправить пакет с таким адресом назначения (сырые байты: 4 или 16).
+     *
+     * Правило — самое длинное совпадение: /32 конкретного сервера сильнее /16 списка. Порядок
+     * добавления роли не играет, поэтому списки можно пересобирать в любом порядке.
+     */
     fun route(dst: ByteArray): Int {
         if (dst.size == 4) {
             val ip = u32(dst, 0)
             for (len in 32 downTo 1) {
-                val set = v4ByLen[len] ?: continue
-                if (set.contains(ip ushr (32 - len))) return 1
+                val byPrefix = v4ByLen[len] ?: continue
+                byPrefix[ip ushr (32 - len)]?.let { return it }
             }
             // /0 отдельно: сдвиг на 32 в Java не сдвигает, поэтому проверяем самим фактом наличия.
-            if (v4ByLen[0]?.isNotEmpty() == true) return 1
+            v4ByLen[0]?.values?.firstOrNull()?.let { return it }
             return 0
         }
         if (dst.size == 16) {
-            return if (v6Exact.contains(hex16(dst, 0))) 1 else 0
+            return v6Exact[hex16(dst, 0)] ?: 0
         }
         return 0
     }
 
     companion object {
 
-        val EMPTY: ExitRouter = ExitRouter(emptyMap(), emptySet(), emptyList())
+        /** Максимальный номер выхода: основной 0 + до 15 своих серверов. */
+        const val MAX_EXITS = 16
+
+        val EMPTY: ExitRouter = ExitRouter(emptyMap(), emptyMap(), emptyList())
 
         /** Разбор строки «1.2.3.0/24, 5.6.7.8/32» или списка строк. */
         fun parse(text: String): List<String> = text
@@ -53,34 +72,59 @@ class ExitRouter private constructor(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
-        fun of(cidrs: List<String>): ExitRouter {
-            val v4 = HashMap<Int, MutableSet<Int>>()
-            val v6 = HashSet<String>()
-            val kept = ArrayList<String>()
-            cidrs.forEach { raw ->
-                val item = raw.trim()
-                if (item.isEmpty() || '/' !in item) return@forEach
-                val host = item.substringBefore('/')
-                val len = item.substringAfter('/').toIntOrNull() ?: return@forEach
-                val bytes = ipBytes(host) ?: return@forEach
-                when (bytes.size) {
-                    4 -> {
-                        if (len !in 0..32) return@forEach
-                        val ip = u32(bytes, 0)
-                        // Храним ровно старшие len бит — по ним и сравниваем при маршрутизации.
-                        v4.getOrPut(len) { HashSet() }.add(if (len == 0) 0 else ip ushr (32 - len))
-                        kept += item
-                    }
+        /** Прежний вид: все префиксы — во второй выход (1). */
+        fun of(cidrs: List<String>): ExitRouter = of(mapOf(1 to cidrs))
 
-                    16 -> {
-                        // Для доменных адресов хватает точного совпадения: DoH отдаёт /128.
-                        if (len != 128) return@forEach
-                        v6.add(hex16(bytes, 0))
-                        kept += item
+        /**
+         * Таблица «номер выхода → его префиксы» (1.10.81).
+         *
+         * Если один и тот же префикс попал в два списка (например, домен сервиса есть в двух
+         * категориях), побеждает выход с **меньшим номером** — порядок списков в интерфейсе
+         * фиксирован, и владелец видит, какой из них выше.
+         */
+        fun of(byExit: Map<Int, List<String>>): ExitRouter {
+            val v4 = HashMap<Int, MutableMap<Int, Int>>()
+            val v6 = HashMap<String, Int>()
+            val kept = ArrayList<String>()
+            for ((exit, cidrs) in byExit.entries.sortedBy { it.key }) {
+                if (exit !in 1 until MAX_EXITS) continue
+                cidrs.forEach { raw ->
+                    val item = raw.trim()
+                    if (item.isEmpty() || '/' !in item) return@forEach
+                    val host = item.substringBefore('/')
+                    val len = item.substringAfter('/').toIntOrNull() ?: return@forEach
+                    val bytes = ipBytes(host) ?: return@forEach
+                    when (bytes.size) {
+                        4 -> {
+                            if (len !in 0..32) return@forEach
+                            val ip = u32(bytes, 0)
+                            // Храним ровно старшие len бит — по ним и сравниваем при маршрутизации.
+                            v4.getOrPut(len) { HashMap() }
+                                .putIfAbsent(if (len == 0) 0 else ip ushr (32 - len), exit)
+                            kept += item
+                        }
+
+                        16 -> {
+                            // Для доменных адресов хватает точного совпадения: DoH отдаёт /128.
+                            if (len != 128) return@forEach
+                            v6.putIfAbsent(hex16(bytes, 0), exit)
+                            kept += item
+                        }
                     }
                 }
             }
             return ExitRouter(v4, v6, kept)
+        }
+
+        /**
+         * Слить несколько таблиц: сначала первые по порядку. Нужно, чтобы добавить новый выход в
+         * уже работающий туннель, не пересобирая остальные списки.
+         */
+        fun merge(byExit: Map<Int, List<String>>, extra: Map<Int, List<String>>): Map<Int, List<String>> {
+            val out = LinkedHashMap<Int, MutableList<String>>()
+            byExit.forEach { (k, v) -> out.getOrPut(k) { ArrayList() }.addAll(v) }
+            extra.forEach { (k, v) -> out.getOrPut(k) { ArrayList() }.addAll(v) }
+            return out.mapValues { it.value.distinct() }
         }
 
         private fun u32(b: ByteArray, off: Int): Int =
@@ -484,6 +528,7 @@ class TunDispatcher(
             val pin = if (anyPinned) pinnedLane(buf, n) else -1
             val table = appExits
             val wanted = if (pin >= 0) pin else table?.decide(buf, n, byAddress) ?: byAddress
+            // Выходов может быть больше двух (1.10.81): номер за пределами списка — в основной.
             // «Только второй выход» (TikTok, с 1.10.44-beta1): второй выход лёг — пакет не уходит в
             // WARP, а придерживается (приложение повторит само). Иначе TikTok увидел бы российский адрес
             // московской площадки WARP и снова запомнил бы регион.
@@ -503,11 +548,8 @@ class TunDispatcher(
             // Если второй выход отказал (сессию не поднял или умер), его подсети не теряются:
             // трафик возвращается в основной туннель — регион будет не тот, зато сайт работает.
             // Так же и приложения с «Второй выход» (решил человек 23.11): идут через WARP.
-            val lane = when {
-                wanted !in lanes.indices -> 0
-                !lanes[wanted].usable() -> 0
-                else -> wanted
-            }
+            // Выход, которого нет в списке или который сейчас не работает, отдаёт трафик основному.
+            val lane = if (wanted in lanes.indices && lanes[wanted].usable()) wanted else 0
             if (lane in lanes.indices) {
                 lanes[lane].offer(buf, n)
                 if (lane == 0) sentPrimary++ else sentSecondary++

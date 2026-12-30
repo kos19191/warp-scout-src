@@ -40,7 +40,9 @@ enum class DesktopTab(val title: String, val icon: ImageVector) {
 fun DesktopApp(
     controller: DesktopController,
     trayAvailable: Boolean,
-    onMinimizeToTray: () -> Unit
+    onMinimizeToTray: () -> Unit,
+    /** Видно ли окно на экране: когда оно спрятано в трей, кадровые циклы анимаций спят. */
+    windowVisible: Boolean = true
 ) {
     val state by controller.state.collectAsState()
     var activeTab by remember { mutableStateOf(DesktopTab.HOME) }
@@ -54,6 +56,15 @@ fun DesktopApp(
     ) {
         val warp = LocalWarpColors.current
         val shield = rememberFoxShieldBitmap()
+        // 1.10.77: один объект на всё окно — растр фона, растр карты и режим «меньше движения».
+        // Провайдер ниже раздаёт его всем экранам, поэтому фон и карта рисуются один раз,
+        // а не заново на каждую строку журнала и каждое обновление статистики туннеля.
+        val motion = remember(state.settings.reduceMotion) {
+            VisualMotionSettings(
+                reduceAnimations = state.settings.reduceMotion ||
+                    VisualMotionSettings.fromEnvironment().reduceAnimations
+            )
+        }
         val phase = state.effectivePhase
         val dotColor = when (phase) {
             TunnelPhase.CONNECTED -> warp.ok
@@ -77,184 +88,193 @@ fun DesktopApp(
         }
 
         if (!state.settings.welcomeShown) {
-            WelcomeDialog(controller = controller, onDismiss = { controller.updateSettings { it.copy(welcomeShown = true) } })
+            CompositionLocalProvider(LocalUiLanguage provides state.settings.interfaceLanguage) {
+                WelcomeDialog(controller = controller, onDismiss = { controller.updateSettings { it.copy(welcomeShown = true) } })
+            }
         }
 
-        DesignBackdrop(phase = phase) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val isWide = maxWidth >= 820.dp
+        // Кадры и растр-кэши — внутрь провайдера: экраны берут их из CompositionLocal.
+        CompositionLocalProvider(
+            LocalUiLanguage provides state.settings.interfaceLanguage,
+            LocalVisualMotion provides motion,
+            LocalWindowFocused provides windowVisible
+        ) {
+            DesignBackdrop(phase = phase) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val isWide = maxWidth >= 820.dp
 
-                if (isWide) {
-                    // --- Широкий десктопный режим: боковая навигация слева + просторная рабочая область ---
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        DesktopSideRail(
-                            state = state,
-                            activeTab = activeTab,
-                            onSelectTab = { activeTab = it },
-                            shield = shield,
-                            dotColor = dotColor,
-                            statusSubtitle = statusSubtitle,
-                            trayAvailable = trayAvailable,
-                            onScaleChange = { controller.setUiScale(it) },
-                            onToggleTheme = toggleDarkLight,
-                            onMinimizeToTray = onMinimizeToTray
-                        )
-                        VerticalDivider(color = warp.cardStroke)
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        ) {
-                            BannerStrip(state = state, onDismiss = { controller.clearBanner() })
-                            Box(
+                    if (isWide) {
+                        // --- Широкий десктопный режим: боковая навигация слева + просторная рабочая область ---
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            DesktopSideRail(
+                                state = state,
+                                activeTab = activeTab,
+                                onSelectTab = { activeTab = it },
+                                shield = shield,
+                                dotColor = dotColor,
+                                statusSubtitle = statusSubtitle,
+                                trayAvailable = trayAvailable,
+                                onScaleChange = { controller.setUiScale(it) },
+                                onToggleTheme = toggleDarkLight,
+                                onMinimizeToTray = onMinimizeToTray
+                            )
+                            VerticalDivider(color = warp.cardStroke)
+                            Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
                                     .weight(1f)
+                                    .fillMaxHeight()
                             ) {
-                                ActiveTabContent(
-                                    activeTab = activeTab,
-                                    isWide = true,
-                                    state = state,
-                                    controller = controller,
-                                    onSelectTab = { activeTab = it }
-                                )
+                                BannerStrip(state = state, onDismiss = { controller.clearBanner() })
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                ) {
+                                    ActiveTabContent(
+                                        activeTab = activeTab,
+                                        isWide = true,
+                                        state = state,
+                                        controller = controller,
+                                        onSelectTab = { activeTab = it }
+                                    )
+                                }
                             }
                         }
-                    }
-                } else {
-                    // --- Компактный режим (540×750 по умолчанию): аккуратный топ-бар + нижняя навигация ---
-                    Scaffold(
-                        containerColor = Color.Transparent,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        topBar = {
-                            Surface(
-                                color = warp.navBg,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                tonalElevation = 0.dp
-                            ) {
-                                Column {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
+                    } else {
+                        // --- Компактный режим (540×750 по умолчанию): аккуратный топ-бар + нижняя навигация ---
+                        Scaffold(
+                            containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            topBar = {
+                                Surface(
+                                    color = warp.navBg,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Column {
                                         Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            if (shield != null) {
-                                                Image(
-                                                    bitmap = shield,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(32.dp)
-                                                )
-                                            }
-                                            Column {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                if (shield != null) {
+                                                    Image(
+                                                        bitmap = shield,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(32.dp)
+                                                    )
+                                                }
+                                                Column {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            "WilyScout",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(8.dp)
+                                                                .clip(CircleShape)
+                                                                .background(dotColor)
+                                                        )
+                                                    }
                                                     Text(
-                                                        "WilyScout",
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(8.dp)
-                                                            .clip(CircleShape)
-                                                            .background(dotColor)
+                                                        text = statusSubtitle,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
-                                                Text(
-                                                    text = statusSubtitle,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
                                             }
-                                        }
 
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(onClick = toggleDarkLight) {
-                                                Icon(
-                                                    imageVector = if (warp.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                                                    contentDescription = "Сменить тему",
-                                                    modifier = Modifier.size(19.dp)
-                                                )
-                                            }
-                                            if (trayAvailable) {
-                                                IconButton(onClick = onMinimizeToTray) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                IconButton(onClick = toggleDarkLight) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                        contentDescription = "Свернуть в трей",
-                                                        modifier = Modifier.size(22.dp)
+                                                        imageVector = if (warp.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                                        contentDescription = "Сменить тему",
+                                                        modifier = Modifier.size(19.dp)
                                                     )
+                                                }
+                                                if (trayAvailable) {
+                                                    IconButton(onClick = onMinimizeToTray) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                            contentDescription = "Свернуть в трей",
+                                                            modifier = Modifier.size(22.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
+                                        HorizontalDivider(color = warp.cardStroke)
                                     }
-                                    HorizontalDivider(color = warp.cardStroke)
                                 }
-                            }
-                        },
-                        bottomBar = {
-                            Surface(
-                                color = warp.navBg,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                tonalElevation = 0.dp
-                            ) {
-                                Column {
-                                    HorizontalDivider(color = warp.cardStroke)
-                                    NavigationBar(
-                                        containerColor = Color.Transparent,
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        DesktopTab.entries.forEach { tab ->
-                                            NavigationBarItem(
-                                                selected = activeTab == tab,
-                                                onClick = { activeTab = tab },
-                                                icon = {
-                                                    Icon(
-                                                        tab.icon,
-                                                        contentDescription = tab.title,
-                                                        modifier = Modifier.size(20.dp)
+                            },
+                            bottomBar = {
+                                Surface(
+                                    color = warp.navBg,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Column {
+                                        HorizontalDivider(color = warp.cardStroke)
+                                        NavigationBar(
+                                            containerColor = Color.Transparent,
+                                            tonalElevation = 0.dp
+                                        ) {
+                                            DesktopTab.entries.forEach { tab ->
+                                                NavigationBarItem(
+                                                    selected = activeTab == tab,
+                                                    onClick = { activeTab = tab },
+                                                    icon = {
+                                                        Icon(
+                                                            tab.icon,
+                                                            contentDescription = tab.title,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    },
+                                                    label = { Text(tab.title, fontSize = 11.sp, maxLines = 1) },
+                                                    colors = NavigationBarItemDefaults.colors(
+                                                        selectedIconColor = warp.accentOrange,
+                                                        selectedTextColor = warp.accentOrange,
+                                                        indicatorColor = warp.accentOrange.copy(alpha = 0.16f)
                                                     )
-                                                },
-                                                label = { Text(tab.title, fontSize = 11.sp, maxLines = 1) },
-                                                colors = NavigationBarItemDefaults.colors(
-                                                    selectedIconColor = warp.accentOrange,
-                                                    selectedTextColor = warp.accentOrange,
-                                                    indicatorColor = warp.accentOrange.copy(alpha = 0.16f)
                                                 )
-                                            )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    ) { innerPadding ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding)
-                        ) {
-                            BannerStrip(state = state, onDismiss = { controller.clearBanner() })
-                            Box(
+                        ) { innerPadding ->
+                            Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .padding(innerPadding)
                             ) {
-                                ActiveTabContent(
-                                    activeTab = activeTab,
-                                    isWide = false,
-                                    state = state,
-                                    controller = controller,
-                                    onSelectTab = { activeTab = it }
-                                )
+                                BannerStrip(state = state, onDismiss = { controller.clearBanner() })
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                ) {
+                                    ActiveTabContent(
+                                        activeTab = activeTab,
+                                        isWide = false,
+                                        state = state,
+                                        controller = controller,
+                                        onSelectTab = { activeTab = it }
+                                    )
+                                }
                             }
                         }
                     }

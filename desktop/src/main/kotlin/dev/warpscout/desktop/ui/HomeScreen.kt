@@ -50,13 +50,6 @@ fun HomeScreen(
     val warp = LocalWarpColors.current
     val phase = state.effectivePhase
 
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(state.tunnel.isUp) {
-        while (state.tunnel.isUp) {
-            nowMs = System.currentTimeMillis()
-            delay(1000L)
-        }
-    }
 
     val ringColor by animateColorAsState(
         targetValue = when (phase) {
@@ -106,7 +99,6 @@ fun HomeScreen(
                 if (state.tunnel.isUp) {
                     LiveTunnelMetricsCard(
                         state = state,
-                        nowMs = nowMs,
                         controller = controller,
                         onNavigateToScan = onNavigateToScan
                     )
@@ -149,7 +141,6 @@ fun HomeScreen(
             if (state.tunnel.isUp) {
                 LiveTunnelMetricsCard(
                     state = state,
-                    nowMs = nowMs,
                     controller = controller,
                     onNavigateToScan = onNavigateToScan
                 )
@@ -582,11 +573,19 @@ private fun DesktopQuickStatusCard(
 @Composable
 private fun LiveTunnelMetricsCard(
     state: DesktopUiState,
-    nowMs: Long,
     controller: DesktopController,
     onNavigateToScan: () -> Unit
 ) {
     val warp = LocalWarpColors.current
+    // Время работы тикает здесь и только здесь: раньше секундный стейт в HomeScreen
+    // перерисовывал всю вкладку (кольцо, карту, фоны) каждую секунду.
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.tunnel.isUp) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
     WarpCard {
         Row(
             modifier = Modifier.fillMaxWidth(),

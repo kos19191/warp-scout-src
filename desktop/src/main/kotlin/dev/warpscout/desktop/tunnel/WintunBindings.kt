@@ -76,12 +76,33 @@ object WintunLoader {
             val target = File(nativeCacheDir, "wintun.dll")
             val bytes = stream.use { it.readBytes() }
             if (bytes.size < 10_000) return@runCatching null
-            if (!target.exists() || target.length() != bytes.size.toLong()) {
-                target.writeBytes(bytes)
+            val expected = sha256(bytes)
+            // 1.10.77: сверяем не размер, а хеш. Раньше проверялось только `length()` — файл того же
+            // размера в кеше (или подменённый в каталоге рядом с exe) подхватывался молча, а процесс
+            // работает с правами администратора: подмена DLL = выполнение чужого кода от админа.
+            if (!target.isFile || target.length() != bytes.size.toLong() || sha256(target.readBytes()) != expected) {
+                // Пишем через временный файл и права «только текущий пользователь»:
+                // в общем каталоге меньше шансов, что кто-то подменит файл между записью и загрузкой.
+                val tmp = File(nativeCacheDir, "wintun.dll.tmp")
+                tmp.writeBytes(bytes)
+                runCatching { tmp.setReadable(false, false); tmp.setWritable(false, false) }
+                runCatching { tmp.setReadable(true, true); tmp.setWritable(true, true) }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    target.writeBytes(bytes)
+                    tmp.delete()
+                }
             }
+            // Проверяем ещё раз на диске: между записью и загрузкой файл мог быть заменён.
+            if (sha256(target.readBytes()) != expected) return@runCatching null
             target
         }.getOrNull()
     }
+
+    /** SHA-256 файла или массива — для сверки встроенного драйвера с тем, что лежит на диске. */
+    private fun sha256(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
 
     fun isAvailable(nativeCacheDir: File): Boolean =
         findOrExtractDll(nativeCacheDir) != null

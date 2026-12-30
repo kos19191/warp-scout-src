@@ -246,12 +246,128 @@ jobs:
           path: out-win/*
           if-no-files-found: error
 
+  linux-package:
+    name: "Linux: .deb + portable tar.gz"
+    needs: desktop-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      # jpackage собирает .deb через fakeroot/dpkg; на ubuntu-latest их может не быть.
+      - name: "Зависимости jpackage для .deb"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fakeroot dpkg-dev file
+
+      - name: "Сборка .deb и распространяемого каталога"
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          ./gradlew --no-daemon :desktop:createDistributable :desktop:packageDeb --stacktrace 2>&1 | tee build-linux.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^e: |FAILURE:|What went wrong|Caused by|error|Error|Execution failed' build-linux.log | head -n 25 | while IFS= read -r line; do
+              echo "::error title=linux-build::${line:0:190}"
+            done
+            tail -n 30 build-linux.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=linux-tail::${line:0:190}"
+            done
+            exit "$rc"
+          fi
+
+      - name: "Упаковка артефактов и SHA-256"
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -oP 'val appVersion = "\K[^"]+' desktop/build.gradle.kts)
+          echo "Версия: $VERSION"
+          mkdir -p out-linux
+          APP_DIR="desktop/build/compose/binaries/main/app/WilyScout"
+          [ -d "$APP_DIR" ] || { echo "::error title=linux-app::Нет каталога сборки $APP_DIR"; exit 1; }
+          tar -C "$APP_DIR" -czf "out-linux/WilyScout-$VERSION-linux-x64-portable.tar.gz" .
+          DEB=$(find desktop/build/compose/binaries/main/deb -name '*.deb' | head -n 1)
+          [ -n "$DEB" ] || { echo "::error title=linux-deb::.deb не собрался"; exit 1; }
+          cp "$DEB" "out-linux/WilyScout-$VERSION-linux-x64.deb"
+          cd out-linux
+          sha256sum * > SHA256SUMS.txt
+          ls -l
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wilyscout-linux-x64
+          path: out-linux/*
+          if-no-files-found: error
+
+  release-linux:
+    name: "Linux → GitHub Release"
+    needs: linux-package
+    # Как и для Windows: в приватный черновик на каждую ветку arena/*, публично — только по кнопке.
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: wilyscout-linux-x64
+          path: out-linux
+
+      - name: "Публикация релиза Linux"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -oP 'val appVersion = "\K[^"]+' desktop/build.gradle.kts)
+          CHANNEL=$(grep -oP 'val releaseChannel = "\K[^"]+' desktop/build.gradle.kts || echo "preview")
+          if [ -n "${INPUT_TAG:-}" ]; then
+            TAG="$INPUT_TAG"
+          else
+            # Linux живёт в том же публичном канале, что и раньше (desktop-linux-preview):
+            # отдельного черновика для Linux не держим.
+            TAG="desktop-linux-preview"
+          fi
+          TITLE="WilyScout Desktop $VERSION (Linux x64)"
+          IS_PRIVATE_DRAFT="false"
+          {
+            echo "WilyScout Desktop $VERSION для Linux (x64): .deb для Debian/Ubuntu и переносимый каталог."
+            if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
+              echo
+              echo "> **Приватный черновик** — GitHub Draft, недоступен другим для скачивания. Отдельно от релиза \`desktop-linux-preview\`."
+            fi
+            if [ -f docs/release-notes-desktop.md ]; then
+              echo
+              cat docs/release-notes-desktop.md
+            fi
+            echo
+            echo "| Файл | Описание |"
+            echo "|---|---|"
+            echo "| \`WilyScout-$VERSION-linux-x64.deb\` | Пакет для Debian/Ubuntu (встроенные JRE и зависимости, ярлык в меню) |"
+            echo "| \`WilyScout-$VERSION-linux-x64-portable.tar.gz\` | Портативная версия — распакуй и запусти \`bin/WilyScout\` |"
+            echo
+            echo "**Что нужно:** Linux x64 с TUN-устройством (\`/dev/net/tun\`) и правами на его открытие. Java ставить не нужно — она внутри."
+          } > notes-linux.md
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release delete "$TAG" --cleanup-tag --yes || true
+          fi
+          if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
+            gh release create "$TAG" out-linux/* --title "$TITLE" --notes-file notes-linux.md --target "$GITHUB_SHA" --draft
+          else
+            gh release create "$TAG" out-linux/* --title "$TITLE" --notes-file notes-linux.md --target "$GITHUB_SHA"
+          fi
+
   release-windows:
     name: "Windows → GitHub Release"
     needs: windows-package
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true') ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/arena/'))
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -287,20 +403,15 @@ jobs:
           fi
           {
             echo "WilyScout Desktop $VERSION (ранее WarpScout) для Windows 10/11 (x64)."
-            if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
+            if [ "$CHANNEL" = "draft" ]; then
               echo
-              echo "> **Приватный черновик (вариант C)** — GitHub Draft, недоступен другим для скачивания (виден только соавторам репозитория, апдейтер его пропускает). Отдельно от стабильного \`desktop-windows-preview\` и публичного \`desktop-windows-draft\` (1.10.54)."
-              echo "> Пресет «Обход РФ» переписан: в ОС всего 2 маршрута (\`0.0.0.0/1\`), российские адреса (полный RIPE-список 8690 IPv4) форвардятся напрямую через физическую карту TCP/UDP-прокси внутри приложения с per-flow \`/32\` bypass-маршрутами. Зарубежные — через WARP/второй выход. IPv6 в этой версии идёт напрямую через ОС (форвардер v1 — только IPv4)."
+              echo "> **Приватный черновик (вариант C)** — GitHub Draft, недоступен другим для скачивания (виден только соавторам репозитория). Отдельно от релиза \`desktop-windows-preview\`."
+            fi
+            if [ -f docs/release-notes-desktop.md ]; then
               echo
-              echo "**Новое в 1.10.56 (из beta3-21):**"
-              echo
-              echo "- **MASQUE (Cloudflare CONNECT-IP)** — полноценный туннель поверх обычного HTTPS/443: собственный HTTP/2-клиент, самоподписанный клиентский сертификат ECDSA (собирается в DER без BouncyCastle), проверка сервера по пину ключа. Спасает там, где провайдер пропускает только «белый список» и режет UDP до WireGuard. Настройки → MASQUE → «Зарегистрировать»."
-              echo "- **Диагностика сети** — отдельно проверяется обычный интернет (DNS/TCP/TLS/HTTPS по стадиям) и доступность серверов WARP, поэтому видно, виноват провайдер или настройки. Настройки → «Диагностика сети»."
-              echo "- **Статус маршрутов на главном экране** — сразу видно, какой режим действует и что уходит в туннель."
-              echo "- **Пустой выбор списков больше не отключает туннель** — используется набор по умолчанию («Россия · всё»), как в Android-бете 3-20."
-              echo "- **Окно быстрого старта** при первом запуске (можно вернуть из настроек)."
-              echo "- **Напоминание об окончании бесплатного ProtonVPN** — сразу в журнале и баннером, а не молчанием второго выхода."
-            elif [ "$TAG" = "desktop-windows-draft" ]; then
+              cat docs/release-notes-desktop.md
+            fi
+            if [ "$TAG" = "desktop-windows-draft" ]; then
               echo
               echo "> **Черновая Windows-сборка** (отдельно от стабильного \`desktop-windows-preview\`): все анимации из Android v1.10.51-beta3 (Премиум-микросхема/щит/волна, Нежный-лепестки/орбиты, Стекло-двойные кометы/блик, живая карта маршрута, плавная гармошка настроек) + ручной ввод масштаба шрифта/интерфейса 70–200% в реальном времени."
             fi
@@ -328,5 +439,24 @@ jobs:
           if [ "$IS_PRIVATE_DRAFT" = "true" ]; then
             gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --draft
           else
-            gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA" --prerelease
+            gh release create "$TAG" out-win/* --title "$TITLE" --notes-file notes.md --target "$GITHUB_SHA"
           fi
+
+  restore-app-latest:
+    name: "GitHub Latest остаётся за Android-приложением"
+    needs: [release-linux, release-windows]
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: "Не смешивать Latest приложения и rolling-каналы десктопа"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APP_ID=$(gh api repos/kos19191/warp-scout-src/releases/tags/v1.10.51.2 --jq .id)
+          DESKTOP_ID=$(gh api repos/kos19191/warp-scout-src/releases/tags/desktop-windows-preview --jq .id)
+          gh api repos/kos19191/warp-scout-src/releases/$DESKTOP_ID --method PATCH -F make_latest=false >/dev/null
+          gh api repos/kos19191/warp-scout-src/releases/$APP_ID --method PATCH -F make_latest=true >/dev/null
+          echo "Общий Latest восстановлен: v1.10.51.2 (Android); desktop остаётся в отдельных тегах desktop-*-preview."

@@ -103,6 +103,15 @@ class NativeWintunTunnelManager(
     @Volatile
     private var activeForwarder: DirectRuForwarder? = null
 
+    /** Маршруты «Обхода РФ» через физический шлюз, которые надо снять при закрытии (1.10.79). */
+    private var activeDirectRouteCidrs: List<String> = emptyList()
+
+    /** Сколько TCP-пакетов пришло в TUN, хотя в режиме маршрутов ОС их быть не должно (1.10.79). */
+    private val directTcpFallbacks = java.util.concurrent.atomic.AtomicLong(0)
+
+    /** Локальный DNS-разделитель зон для пресета «Обход РФ» (1.10.79). */
+    private var activeDnsSplitter: LocalDnsSplitter? = null
+
     @Volatile
     private var activeUseDirectRu: Boolean = false
 
@@ -125,6 +134,15 @@ class NativeWintunTunnelManager(
 
     @Volatile
     private var secondaryPlane: DataPlane? = null
+
+    /**
+     * Дополнительные выходы (1.10.81): номер выхода в [ExitRouter] → его сессия и очередь.
+     * Номер 1 — прежний «Второй выход» (он же первый в списке), дальше — свои серверы.
+     */
+    private val extraPlanes = java.util.concurrent.ConcurrentHashMap<Int, DataPlane>()
+
+    /** Почему выход не поднялся — по номеру, для интерфейса. */
+    private val extraPlaneErrors = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
 
     @Volatile
@@ -452,8 +470,27 @@ class NativeWintunTunnelManager(
         } else {
             emptyList()
         }
-        val exitRouter = if (secondParsed != null && sanitizedSecondCidrs.isNotEmpty()) {
-            ExitRouter.of(sanitizedSecondCidrs)
+        // 1.10.81: несколько своих выходов. Одиночный «Второй выход» из настроек — это выход №1;
+        // дополнительные (свои серверы с разными списками) идут со своими номерами. Если их нет,
+        // всё работает ровно как раньше: одна таблица, одна плоскость.
+        val extraExits = secondExit.extraExits
+            .filter { it.enabled && it.index != 1 && it.confText.isNotBlank() && it.cidrsCsv.isNotBlank() }
+            .filter { slot -> WgConf.toWarpConfig("exit-${slot.index}", slot.confText) != null }
+            .distinctBy { it.index }
+            .sortedBy { it.index }
+        val extraParsed = extraExits.map { it.index to WgConf.toWarpConfig("exit-${it.index}", it.confText)!! }
+        val multiExitCidrs = LinkedHashMap<Int, List<String>>()
+        if (sanitizedSecondCidrs.isNotEmpty()) multiExitCidrs[1] = sanitizedSecondCidrs
+        extraExits.forEach { slot ->
+            // Адрес сервера этого выхода вырезаем из его же таблицы: иначе UDP к серверу уходил бы
+            // в него самого (петля) — та же ловушка, что и у одиночного Второго выхода.
+            val host = WgConf.toWarpConfig("exit-${slot.index}", slot.confText)?.endpoint?.host.orEmpty()
+            val serverIps = if (host.isBlank()) emptyList() else resolveIpv4s(host)
+            val clean = MultiExitRoutes.sanitize(slot.cidrsCsv, ipv6 = false, serverIps = serverIps)
+            if (clean.isNotEmpty()) multiExitCidrs[slot.index] = clean
+        }
+        val exitRouter = if (multiExitCidrs.isNotEmpty()) {
+            ExitRouter.of(multiExitCidrs)
         } else {
             ExitRouter.EMPTY
         }
@@ -532,6 +569,11 @@ class NativeWintunTunnelManager(
             // В этом случае откатываемся на обычные маршруты ОС (пресет как раньше, без форвардера).
             val gatewayUsable = skipNetConfig || physicalGateway != null
             val useDirectRuHere = activeUseDirectRu && gatewayUsable
+            // 1.10.79: если платформа умеет ставить маршруты напрямую через физический шлюз, российский
+            // трафик ведёт обычный стек ОС, а форвардер остаётся только для UDP (там своё окно и
+            // повторы не нужны). Это и есть «надёжный вариант»: никакого userspace-TCP на пути.
+            val directRoutesMode = useDirectRuHere && netConfig?.supportsDirectRoutes() == true &&
+                physicalGateway != null
             val effectiveCfg = if (useDirectRuHere) {
                 cfg.copy(allowedIps = "0.0.0.0/0", enableIpv6Address = false)
             } else if (activeUseDirectRu) {
@@ -551,8 +593,25 @@ class NativeWintunTunnelManager(
             if (disableIpv6ForSecond) {
                 onLog("[Второй выход] Сервер только IPv4 — отключаю IPv6 на адаптере, чтобы исключить утечку в WARP")
             }
-            if (useDirectRuHere) {
+            if (directRoutesMode) {
+                onLog("[Обход РФ] Российские подсети идут обычным стеком Windows по маршрутам через физическую карту (без userspace-прокси); форвардер обслуживает только UDP и особые случаи")
+            } else if (useDirectRuHere) {
                 onLog("[прямой RU] Пресет «Обход РФ» через форвардер внутри приложения: в ОС 2 маршрута (0.0.0.0/1), российские адреса — напрямую через физическую карту, IPv6 — напрямую через ОС")
+            }
+            // 1.10.79: в пресете «Обход РФ» первым DNS ставим локальный разделитель зон: российские
+            // домены он спрашивает у 77.88.8.8 (адрес вашего региона), остальные — у обычных серверов
+            // из настроек. Не поднялся — работаем как раньше, без него.
+            var dnsForAdapter = cfg.dns
+            if (directRoutesMode) {
+                runCatching { activeDnsSplitter?.stop() }
+                val splitter = LocalDnsSplitter(settings = cfg.dns, log = onLog)
+                if (splitter.start()) {
+                    activeDnsSplitter = splitter
+                    dnsForAdapter = listOf("127.0.0.1") + cfg.dns
+                    onLog("[DNS] Российские зоны (Яндекс, VK, банки, Госуслуги…) разрешаются через 77.88.8.8 — регион будет ваш; остальное — как в настройках")
+                } else {
+                    activeDnsSplitter = null
+                }
             }
             if (!skipNetConfig) {
                 val cfgRes = netConfig.configureAdapter(
@@ -560,7 +619,7 @@ class NativeWintunTunnelManager(
                     ipv4 = cfg.account.ipv4,
                     ipv6 = if (useIpv6) cfg.account.ipv6 else null,
                     mtu = cfg.mtu,
-                    dnsServers = cfg.dns,
+                    dnsServers = dnsForAdapter,
                     adapterLuid = tun.adapterLuid
                 )
                 if (!cfgRes.ok) {
@@ -579,15 +638,18 @@ class NativeWintunTunnelManager(
             val lane1: PacketQueueIn?
             val tunInForPrimary: InputStream
             val tunOutShared: java.io.OutputStream
-            if (useDirectRuHere) {
-                // Форвардер: диспетчер нужен всегда (RU → напрямую, остальное → WARP/второй выход).
+            // 1.10.81: очередь на каждый выход. Индекс в списке = номер выхода в ExitRouter, поэтому
+            // раскладка «номер → очередь» — просто индекс. Номер 1 — прежний «Второй выход».
+            val extraLanes = sortedMapOf<Int, PacketQueueIn>()
+            // Диспетчер нужен и когда выход один, но трафик делит форвардер «Обхода РФ» (раньше это
+            // условие было «if (useDirectRuHere)», и с несколькими выходами его нельзя терять).
+            val needsDispatcher = useSecondExit || extraExits.isNotEmpty() || useDirectRuHere
+            if (needsDispatcher) {
                 lane0 = PacketQueueIn("warp")
                 lane1 = if (useSecondExit) PacketQueueIn("second-exit") else null
-                tunInForPrimary = lane0
-                tunOutShared = SharedPacketOut(tun.output)
-            } else if (useSecondExit) {
-                lane0 = PacketQueueIn("warp")
-                lane1 = PacketQueueIn("second-exit")
+                extraExits.forEach { slot ->
+                    if (slot.index != 1) extraLanes[slot.index] = PacketQueueIn("exit-${slot.index}")
+                }
                 tunInForPrimary = lane0
                 tunOutShared = SharedPacketOut(tun.output)
             } else {
@@ -595,6 +657,20 @@ class NativeWintunTunnelManager(
                 lane1 = null
                 tunInForPrimary = tun.input
                 tunOutShared = tun.output
+            }
+            val laneForIndex = { idx: Int ->
+                when (idx) {
+                    0 -> lane0
+                    1 -> lane1
+                    else -> extraLanes[idx]
+                }
+            }
+            // Список очередей для диспетчера: позиция = номер выхода, дырки заполняет очередь WARP
+            // (пакеты, попавшие в «дырку», и так идут основным выходом).
+            val dispatcherLanes = if (lane0 == null) emptyList() else buildList {
+                add(lane0)
+                val maxIdx = maxOf(1, extraLanes.keys.maxOrNull() ?: 0)
+                for (i in 1..maxIdx) add(laneForIndex(i) ?: lane0)
             }
 
             val udpPrimary = try {
@@ -670,12 +746,24 @@ class NativeWintunTunnelManager(
                     skipBypass = skipNetConfig
                 )
                 activeForwarder = forwarder
-                val lanes = if (lane1 != null) listOf(lane0, lane1) else listOf(lane0)
+                val lanes = dispatcherLanes
                 val dispatcher = PresetTunDispatcher(
                     tun = tun.input,
                     routerRef = activeExitRouterRef,
                     lanes = lanes,
-                    directHandler = { pkt -> forwarder.handlePacket(pkt) },
+                    // В режиме маршрутов ОС TCP российских адресов сюда не приходит (его ведёт стек
+                    // Windows), остаётся UDP. Но если TCP всё же пришёл — значит, маршрут через
+                    // физическую карту не встал: отправляем его напрямую через форвардер всё равно,
+                    // потому что утечка российского трафика в WARP (Нидерланды) хуже, чем наш прокси.
+                    directHandler = { pkt ->
+                        if (directRoutesMode) {
+                            val isTcp = pkt.size >= 20 && (pkt[9].toInt() and 0xFF) == 6
+                            if (isTcp) directTcpFallbacks.incrementAndGet()
+                            forwarder.handlePacket(pkt)
+                        } else {
+                            forwarder.handlePacket(pkt)
+                        }
+                    },
                     isDirectDst = { dst ->
                         dst.size == 4 && !activeTunnelOnly.contains(dst) && RuBypassRoutes.isRussianOrLanIpv4(dst)
                     },
@@ -695,7 +783,9 @@ class NativeWintunTunnelManager(
             var secondServer = ""
             var secondError = ""
             var routesApplied = false
-            if (useSecondExit && secondParsed != null && lane0 != null && lane1 != null) {
+            // 1.10.81: выходы, которые поднялись (номер → имя сервера) — для журнала и состояния.
+            val extraUp = LinkedHashMap<Int, String>()
+            if (needsDispatcher && lane0 != null) {
                 activeExitRouterRef.set(exitRouter)
                 activeSecondBypassIps = secondBypassIps
                 activeSecondHasIpv6 = secondHasIpv6
@@ -705,13 +795,38 @@ class NativeWintunTunnelManager(
                     val dispatcher = DynamicTunDispatcher(
                         tun = tun.input,
                         routerRef = activeExitRouterRef,
-                        lanes = listOf(lane0, lane1),
+                        lanes = dispatcherLanes,
                         log = { msg -> onLog("[маршрутизатор] $msg") }
                     )
                     activeDispatcher = dispatcher
                     Thread(dispatcher, "ws-desktop-dispatch").apply { isDaemon = true; start() }
                     dispatcherStarted = true
                 }
+
+                // Сначала дополнительные выходы: они не зависят от «Второго» и не ждут его.
+                extraParsed.forEach { (idx, parsedCfg) ->
+                    val slot = extraExits.first { it.index == idx }
+                    val okExit = startExtraExit(
+                        index = idx,
+                        slot = slot,
+                        parsed = parsedCfg,
+                        lane = extraLanes[idx] ?: return@forEach,
+                        primaryCfg = cfg,
+                        preferViaWarp = secondExit.preferViaWarp,
+                        waitMs = handshakeWaitMs
+                    )
+                    if (okExit) extraUp[idx] = parsedCfg.endpoint.render()
+                }
+                if (extraUp.isNotEmpty()) {
+                    onLog(
+                        "[Свои выходы] Поднято: " + extraUp.entries.joinToString(", ") { (i, server) ->
+                            (extraExits.firstOrNull { it.index == i }?.name?.ifBlank { null } ?: "Выход $i") + " → $server"
+                        }
+                    )
+                }
+
+                // 1.10.81: «Второй выход» необязателен — можно настроить только дополнительные выходы.
+                if (secondParsed != null && lane1 != null) {
 
                 val primaryIpBytes = Ipv4Nat.ipv4Bytes(cfg.account.ipv4)
                 val secondaryIpBytes = Ipv4Nat.ipv4Bytes(secondParsed.account.ipv4)
@@ -805,7 +920,7 @@ class NativeWintunTunnelManager(
                     secondUp = true
                     secondViaWarp = false
                     secondServer = secondParsed.endpoint.render()
-                    onLog("Второй выход активен напрямую: $secondServer (${exitRouter.size} подсетей)")
+                    onLog("Второй выход активен напрямую: $secondServer (${exitRouter.size} адресов в таблице)")
                 } else if (!cancelRequested.get()) {
                     // Double-Hop поверх уже работающего AmneziaWG/WARP (обход блокировки ТСПУ на UDP 51820!).
                     if (secondExit.preferViaWarp) {
@@ -853,6 +968,7 @@ class NativeWintunTunnelManager(
                 } else {
                     runCatching { lane1.close() }
                 }
+                } // «Второй выход» настроен
             }
 
             // 5. Handshake подтверждён — накатываем маршруты туннеля на Wintun-адаптер (если ещё не накатили для Double-Hop)!
@@ -874,6 +990,43 @@ class NativeWintunTunnelManager(
                     onLog("Предупреждение при установке маршрутов: ${routeRes.combined.take(160)}")
                 }
             }
+            if (directRoutesMode) {
+                val gw = physicalGateway
+                if (gw != null) {
+                    val ruCidrs = RuBypassRoutes.russianIpv4Cidrs
+                    val t0 = System.currentTimeMillis()
+                    val added = runCatching { netConfig.addDirectRoutes(ruCidrs, gw) }.getOrDefault(0)
+                    if (added > 0) {
+                        activeDirectRouteCidrs = ruCidrs
+                        // «Свои сайты» должны идти через туннель даже если они российские. Правило
+                        // самое длинное совпадение префикса: их /32 короче российского /16, поэтому
+                        // их маршруты ставим на Wintun (через applyRoutes), а не через шлюз.
+                        val ownCidrs = activeTunnelOnlyCidrs.filter { '/' in it }
+                        if (ownCidrs.isNotEmpty()) {
+                            val ownRes = runCatching {
+                                netConfig.applyRoutes(
+                                    adapterName = ADAPTER_NAME,
+                                    allowedIpsCsv = "",
+                                    extraCidrs = ownCidrs,
+                                    enableIpv6 = false,
+                                    adapterLuid = tun.adapterLuid,
+                                    excludeIpv4s = emptyList()
+                                )
+                            }.getOrNull()
+                            if (ownRes == null || !ownRes.ok) {
+                                onLog("[свои сайты] Не удалось вернуть ${ownCidrs.size} адресов в туннель — они пойдут напрямую")
+                            }
+                        }
+                        onLog(
+                            "[Обход РФ] Российские подсети — напрямую, обычным стеком Windows: " +
+                                "$added маршрутов за ${System.currentTimeMillis() - t0} мс"
+                        )
+                    } else {
+                        onLog("[Обход РФ] Не удалось поставить RU-маршруты через шлюз — работаю через форвардер")
+                    }
+                }
+            }
+
             if (!skipNetConfig) {
                 runCatching { netConfig.flushDns() }
             }
@@ -985,12 +1138,29 @@ class NativeWintunTunnelManager(
 
     private fun teardownActiveSession() {
         activeConfig = null
+        // 1.10.79: снимаем маршруты «Обхода РФ» через физический шлюз. Раньше они либо оставались
+        // висеть (и трафик после закрытия шёл мимо провайдера через несуществующий адаптер), либо
+        // удалялись только вместе с Wintun-адаптером, к которому не относятся.
+        runCatching { activeDnsSplitter?.stop() }
+        activeDnsSplitter = null
+        val tcpFallbacks = directTcpFallbacks.getAndSet(0)
+        if (tcpFallbacks > 0) {
+            onLog("[Обход РФ] $tcpFallbacks TCP-пакетов пришло через форвардер, хотя российские маршруты должны были уйти мимо туннеля — проверьте журнал маршрутов")
+        }
+        if (activeDirectRouteCidrs.isNotEmpty()) {
+            val cidrs = activeDirectRouteCidrs
+            activeDirectRouteCidrs = emptyList()
+            if (!skipNetConfig) runCatching { netConfig.removeDirectRoutes(cidrs, physicalGateway) }
+        }
         runCatching { activeDispatcher?.stop() }
         activeDispatcher = null
         runCatching { activeForwarder?.stop() }
         activeForwarder = null
         runCatching { secondaryPlane?.stop() }
         secondaryPlane = null
+        extraPlanes.values.forEach { runCatching { it.stop() } }
+        extraPlanes.clear()
+        extraPlaneErrors.clear()
         runCatching { primaryPlane?.stop() }
         primaryPlane = null
         val tun = activeTun
@@ -1025,18 +1195,117 @@ class NativeWintunTunnelManager(
         statsTask = null
     }
 
+    /**
+     * Поднять дополнительный выход номер [index] (1.10.81).
+     *
+     * Логика та же, что у одиночного Второго выхода, и это намеренно: сначала пробуем прямой
+     * WireGuard (быстрее и без двойного шифрования), а если ТСПУ режет UDP — тот же сервер поверх
+     * уже работающего WARP (Double-Hop). Отличие только в номере очереди и в том, что выходов может
+     * быть несколько: у каждого своя [PacketQueueIn] и своя плоскость.
+     *
+     * Возвращает true, если рукопожатие подтверждено. Ошибка не роняет туннель: адреса этого выхода
+     * пойдут через WARP (сайт работает, регион будет не тот).
+     */
+    private fun startExtraExit(
+        index: Int,
+        slot: ExitSlot,
+        parsed: WarpConfig,
+        lane: PacketQueueIn,
+        primaryCfg: WarpConfig,
+        preferViaWarp: Boolean,
+        waitMs: Long
+    ): Boolean {
+        val name = slot.name.ifBlank { "Выход $index" }
+        val primaryIp = Ipv4Nat.ipv4Bytes(primaryCfg.account.ipv4)
+        val exitIp = Ipv4Nat.ipv4Bytes(parsed.account.ipv4)
+        val needNat = primaryIp != null && exitIp != null && !primaryIp.contentEquals(exitIp)
+
+        fun attempt(viaWarp: Boolean, timeoutMs: Long): Boolean {
+            val latch = CountDownLatch(1)
+            val udp = runCatching { udpFactory(parsed.endpoint) }.getOrNull() ?: return false
+            val maxMss = if (viaWarp) Ipv4Nat.DOUBLE_HOP_MAX_TCP_MSS else 0
+            val pmtu = if (viaWarp) Ipv4Nat.DOUBLE_HOP_PMTU else 0
+            val input = if (needNat || viaWarp) {
+                NatRewriteInputStream(
+                    delegate = lane,
+                    primaryIpv4 = primaryIp,
+                    secondaryIpv4 = exitIp,
+                    maxTcpMss = maxMss,
+                    pmtuLimit = pmtu,
+                    pmtuFeedbackOut = if (viaWarp) activeTun?.output else null
+                )
+            } else lane
+            val output = if (needNat || viaWarp) {
+                NatRewriteOutputStream(
+                    delegate = activeTun?.output ?: return false,
+                    primaryIpv4 = primaryIp,
+                    secondaryIpv4 = exitIp,
+                    maxTcpMss = maxMss
+                )
+            } else activeTun?.output ?: return false
+
+            val plane = DataPlane(
+                udp = udp,
+                tunInput = input,
+                tunOutput = output,
+                config = parsed,
+                settings = NetSettings(attempts = 4, timeoutMs = 1500),
+                onTunnelUp = { latch.countDown() },
+                screenOn = { true },
+                freshStall = true,
+                stallWindowMs = 20_000L,
+                stallMinPackets = 30,
+                log = { msg -> onLog("[$name] $msg") },
+                onFatal = { reason ->
+                    onLog("[$name] отключился ($reason) — адреса этого выхода идут через WARP")
+                    extraPlaneErrors[index] = "Сессия прервалась ($reason)"
+                    runCatching { lane.close() }
+                    extraPlanes.remove(index)?.let { runCatching { it.stop() } }
+                }
+            )
+            extraPlanes[index] = plane
+            val thread = Thread({ plane.run(); latch.countDown() }, "ws-exit-$index${if (viaWarp) "-warp" else ""}")
+                .apply { isDaemon = true; start() }
+            val ok = runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (ok && plane.handshakeOk) return true
+            runCatching { plane.stop() }
+            runCatching { thread.join(400) }
+            extraPlanes.remove(index)
+            return false
+        }
+
+        val direct = if (preferViaWarp) false else attempt(viaWarp = false, timeoutMs = minOf(waitMs, 3500L))
+        if (direct) {
+            onLog("[$name] поднят напрямую: ${parsed.endpoint.render()} (${slot.cidrsCsv.count { it == ',' } + 1} подсетей)")
+            return true
+        }
+        if (cancelRequested.get()) return false
+        val hop = attempt(viaWarp = true, timeoutMs = minOf(waitMs, 8000L))
+        if (hop) {
+            onLog("[$name] поднят поверх WARP (Double-Hop): ${parsed.endpoint.render()}")
+            return true
+        }
+        extraPlaneErrors[index] = "Сервер ${parsed.endpoint.render()} не ответил ни напрямую, ни через WARP"
+        onLog("[$name] не ответил — адреса этого выхода идут через WARP")
+        return false
+    }
+
     private fun resetCounters() {
         prevRxBytes = 0L
         prevTxBytes = 0L
         prevSampleMs = 0L
     }
 
+    /** Диагностика для тестов: сколько пакетов форвардера не доехало до TUN. */
+    internal fun debugDirectForwarderDroppedByTun(): Long = activeForwarder?.droppedByTun ?: -1L
+
     internal fun pollStats() {
         if (!snapshot.isUp) return
         val p1 = primaryPlane ?: return
         val p2 = secondaryPlane
-        val rx = p1.bytesDown + (p2?.bytesDown ?: 0L)
-        val tx = p1.bytesUp + (p2?.bytesUp ?: 0L)
+        val extras = extraPlanes.values.toList()
+        val rx = p1.bytesDown + (p2?.bytesDown ?: 0L) + extras.sumOf { it.bytesDown }
+        val tx = p1.bytesUp + (p2?.bytesUp ?: 0L) + extras.sumOf { it.bytesUp }
         val nowMs = System.currentTimeMillis()
         val dtMs = if (prevSampleMs > 0L) (nowMs - prevSampleMs).coerceAtLeast(1L) else statsPollMs
         val rxSpeed = if (prevSampleMs > 0L) (rx - prevRxBytes).coerceAtLeast(0L) * 1000L / dtMs else 0L

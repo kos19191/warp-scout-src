@@ -99,9 +99,18 @@ fun StatusPill(text: String, dotColor: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun rememberFoxShieldBitmap(): ImageBitmap? = remember {
+fun rememberFoxShieldBitmap(): ImageBitmap? = cachedFoxShield
+
+/**
+ * Иконка-щит из ресурсов (1.10.77) или null, если PNG нет.
+ *
+ * Внутри читается один раз на процесс: в 1.10.76 файл декодировался дважды — в шапке окна
+ * и в главном кольце — и держал в памяти две отдельные копии битмапа.
+ */
+private val cachedFoxShield: ImageBitmap? by lazy {
     runCatching {
-        val stream = WarpSemanticColors::class.java.getResourceAsStream("/icons/warpscout-icon.png") ?: return@runCatching null
+        val stream = WarpSemanticColors::class.java.getResourceAsStream("/icons/warpscout-icon.png")
+            ?: return@lazy null
         stream.use { ImageIO.read(it)?.toComposeImageBitmap() }
     }.getOrNull()
 }

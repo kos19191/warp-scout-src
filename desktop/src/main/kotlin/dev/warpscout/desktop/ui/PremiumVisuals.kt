@@ -31,6 +31,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -46,6 +49,9 @@ import dev.warpscout.desktop.tunnel.TunnelPhase
 import kotlin.math.*
 
 private const val FLASH_MS = 1500L
+
+/** Минимальный шаг кадра для вращающихся элементов: ~30 fps вместо 60. */
+private const val FRAME_THROTTLE_MS = 33L
 private const val ROUTE_DRAW_MS = 1100L
 private const val ROUTE_BRANCH_MS = 450L
 private const val TAU_F = (PI * 2.0).toFloat()
@@ -72,284 +78,435 @@ fun DesignBackdrop(
     content: @Composable BoxScope.() -> Unit
 ) {
     val warp = LocalWarpColors.current
+    val motion = LocalVisualMotion.current
     val acc = when (phase) {
         TunnelPhase.ERROR -> warp.error
         else -> warp.neonA
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        // 1.10.77: фон статичен — рисуем его один раз на битмап и перерисовываем только при смене
+        // размера окна, темы или дизайна, а не на каждую рекомпозицию и не на каждую строку журнала.
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            if (w <= 0f || h <= 0f) return@Canvas
-            val d = density
+            if (size.width <= 0f || size.height <= 0f) return@Canvas
+            drawBackdropCached(
+                holder = motion.backdropCache,
+                key = backdropCacheKey(warp, acc),
+                content = { drawBackdropBody(warp, acc) }
+            )
+        }
+        content()
+    }
+}
 
-            when (warp.designStyle) {
-                DesignStyle.CLASSIC -> {
-                    drawRect(brush = Brush.verticalGradient(listOf(warp.bg0, warp.bg1)))
+/** Сколько пикселей готовы отдать под полноэкранный кэш фона (≈24 МБ). */
+private const val BACKDROP_CACHE_BUDGET_PX = 6_000_000
+
+/**
+ * Рисует статичный фон через растр-кэш.
+ *
+ * Экономия: при любой рекомпозиции (новая строка журнала, шаг подбора, статистика раз в 1,5 с)
+ * фон больше не пересчитывает сотни примитивов и градиентов — вместо этого один `drawImage`.
+ * На очень больших окнах (2K/4K) кэш отключается, чтобы не держать десятки мегабайт.
+ */
+private fun DrawScope.drawBackdropCached(
+    holder: BitmapCacheHolder,
+    key: Any,
+    content: DrawScope.() -> Unit
+) {
+    if (size.width <= 0f || size.height <= 0f) return
+    if (size.width.toLong() * size.height.toLong() > BACKDROP_CACHE_BUDGET_PX) {
+        content()
+        return
+    }
+    drawCachedBitmap(holder, key, scale = 1f, content = content)
+}
+
+/** Ключ кэша фона: меняется только при смене палитры, стиля или фазы ошибки. */
+private fun backdropCacheKey(warp: WarpSemanticColors, acc: Color): Any {
+    var key = warp.designStyle.hashCode()
+    key = 31 * key + warp.isDark.hashCode()
+    key = 31 * key + warp.bg0.hashCode()
+    key = 31 * key + warp.bg1.hashCode()
+    key = 31 * key + warp.neonA.hashCode()
+    key = 31 * key + warp.neonB.hashCode()
+    key = 31 * key + warp.partner.hashCode()
+    key = 31 * key + acc.hashCode()
+    return key
+}
+
+/** Сам рисунок фона (перенесён без изменений геометрии и цветов). */
+private fun DrawScope.drawBackdropBody(warp: WarpSemanticColors, acc: Color) {
+    val w = size.width
+    val h = size.height
+    if (w <= 0f || h <= 0f) return
+    val d = density
+
+    when (warp.designStyle) {
+        DesignStyle.CLASSIC -> {
+            drawRect(brush = Brush.verticalGradient(listOf(warp.bg0, warp.bg1)))
+        }
+
+        DesignStyle.PREMIUM -> {
+            // 1-в-1 с PremiumBackdrop.kt
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to warp.bg1,
+                    0.55f to warp.bg0,
+                    1f to warp.bg1
+                )
+            )
+            val dark = warp.isDark
+            val cy = h * 0.36f
+            val a = if (dark) 0.50f else 0.28f
+            val pa = if (dark) 0.05f else 0.035f
+
+            // Боковые и верхние полупрозрачные плоскости
+            fun drawPlane(pts: List<Offset>, alpha: Float, g0: Offset, g1: Offset) {
+                val path = Path().apply {
+                    moveTo(pts[0].x, pts[0].y)
+                    for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+                    close()
                 }
-
-                DesignStyle.PREMIUM -> {
-                    // 1-в-1 с PremiumBackdrop.kt
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to warp.bg1,
-                            0.55f to warp.bg0,
-                            1f to warp.bg1
-                        )
+                drawPath(
+                    path = path,
+                    brush = Brush.linearGradient(
+                        colors = listOf(acc.copy(alpha = alpha), Color.Transparent),
+                        start = g0,
+                        end = g1
                     )
-                    val dark = warp.isDark
-                    val cy = h * 0.36f
-                    val a = if (dark) 0.50f else 0.28f
-                    val pa = if (dark) 0.05f else 0.035f
+                )
+            }
+            val topH = h * 0.20f
+            drawPlane(listOf(Offset(0f, 0f), Offset(w * 0.45f, 0f), Offset(0f, topH)), pa * 0.8f, Offset.Zero, Offset(w * 0.2f, topH * 0.55f))
+            drawPlane(listOf(Offset(w, 0f), Offset(w * 0.55f, 0f), Offset(w, topH)), pa * 0.8f, Offset(w, 0f), Offset(w * 0.8f, topH * 0.55f))
+            drawPlane(listOf(Offset(0f, cy - w * 0.18f), Offset(w * 0.28f, cy + w * 0.10f), Offset(0f, cy + w * 0.38f)), pa, Offset(0f, cy), Offset(w * 0.28f, cy))
+            drawPlane(listOf(Offset(w, cy - w * 0.18f), Offset(w * 0.72f, cy + w * 0.10f), Offset(w, cy + w * 0.38f)), pa, Offset(w, cy), Offset(w * 0.72f, cy))
 
-                    // Боковые и верхние полупрозрачные плоскости
-                    fun drawPlane(pts: List<Offset>, alpha: Float, g0: Offset, g1: Offset) {
-                        val path = Path().apply {
-                            moveTo(pts[0].x, pts[0].y)
-                            for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
-                            close()
-                        }
-                        drawPath(
-                            path = path,
-                            brush = Brush.linearGradient(
-                                colors = listOf(acc.copy(alpha = alpha), Color.Transparent),
-                                start = g0,
-                                end = g1
-                            )
-                        )
-                    }
-                    val topH = h * 0.20f
-                    drawPlane(listOf(Offset(0f, 0f), Offset(w * 0.45f, 0f), Offset(0f, topH)), pa * 0.8f, Offset.Zero, Offset(w * 0.2f, topH * 0.55f))
-                    drawPlane(listOf(Offset(w, 0f), Offset(w * 0.55f, 0f), Offset(w, topH)), pa * 0.8f, Offset(w, 0f), Offset(w * 0.8f, topH * 0.55f))
-                    drawPlane(listOf(Offset(0f, cy - w * 0.18f), Offset(w * 0.28f, cy + w * 0.10f), Offset(0f, cy + w * 0.38f)), pa, Offset(0f, cy), Offset(w * 0.28f, cy))
-                    drawPlane(listOf(Offset(w, cy - w * 0.18f), Offset(w * 0.72f, cy + w * 0.10f), Offset(w, cy + w * 0.38f)), pa, Offset(w, cy), Offset(w * 0.72f, cy))
+            // Свечение за главной кнопкой
+            val glowR = min(w, h) * 0.85f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to acc.copy(alpha = if (dark) 0.14f else 0.08f),
+                    0.5f to acc.copy(alpha = if (dark) 0.05f else 0.03f),
+                    1f to Color.Transparent,
+                    center = Offset(w * 0.5f, cy),
+                    radius = glowR
+                ),
+                center = Offset(w * 0.5f, cy),
+                radius = glowR
+            )
 
-                    // Свечение за главной кнопкой
-                    val glowR = min(w, h) * 0.85f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0f to acc.copy(alpha = if (dark) 0.14f else 0.08f),
-                            0.5f to acc.copy(alpha = if (dark) 0.05f else 0.03f),
-                            1f to Color.Transparent,
-                            center = Offset(w * 0.5f, cy),
-                            radius = glowR
-                        ),
-                        center = Offset(w * 0.5f, cy),
-                        radius = glowR
-                    )
-
-                    // Диагональные линии с мягким свечением
-                    fun diagLine(x0: Float, y0: Float, x1: Float, y1: Float, alpha: Float, withGlow: Boolean) {
-                        val s = Offset(x0, y0)
-                        val e = Offset(x1, y1)
-                        if (withGlow) {
-                            drawLine(
-                                brush = Brush.linearGradient(
-                                    0f to Color.Transparent,
-                                    0.45f to acc.copy(alpha = alpha * 0.16f),
-                                    0.6f to acc.copy(alpha = alpha * 0.13f),
-                                    1f to Color.Transparent,
-                                    start = s, end = e
-                                ),
-                                start = s, end = e, strokeWidth = 8f * d, cap = StrokeCap.Round
-                            )
-                        }
-                        drawLine(
-                            brush = Brush.linearGradient(
-                                0f to Color.Transparent,
-                                0.45f to acc.copy(alpha = alpha),
-                                0.6f to acc.copy(alpha = alpha * 0.8f),
-                                1f to Color.Transparent,
-                                start = s, end = e
-                            ),
-                            start = s, end = e, strokeWidth = 1.2f * d, cap = StrokeCap.Round
-                        )
-                    }
-                    diagLine(-w * 0.05f, cy - w * 0.45f, w * 0.60f, cy + w * 0.04f, a, dark)
-                    diagLine(w * 1.05f, cy - w * 0.45f, w * 0.40f, cy + w * 0.04f, a, dark)
-                    diagLine(-w * 0.02f, cy + w * 0.04f, w * 0.42f, cy + w * 0.44f, a * 0.72f, dark)
-                    diagLine(w * 1.02f, cy + w * 0.04f, w * 0.58f, cy + w * 0.44f, a * 0.72f, dark)
-                    diagLine(-w * 0.05f, h * 0.88f, w * 0.38f, h * 0.72f, a * 0.42f, false)
-                    diagLine(w * 1.05f, h * 0.88f, w * 0.62f, h * 0.72f, a * 0.42f, false)
-
-                    // Мягкая виньетка
-                    val far = max(w, h) * 0.80f
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            0f to Color.Transparent,
-                            (min(w, h) * 0.35f / far).coerceIn(0.1f, 0.7f) to Color.Transparent,
-                            1f to if (dark) Color.Black.copy(alpha = 0.45f) else Color(0x0F78461E),
-                            center = Offset(w * 0.5f, h * 0.45f),
-                            radius = far
-                        )
-                    )
-                }
-
-                DesignStyle.SOFT -> {
-                    // 1-в-1 с DesignBackdrop.kt (buildSoft)
-                    val dark = warp.isDark
-                    val c1 = warp.neonA
-                    val c2 = warp.partner
-                    val k = if (dark) 0.32f else 1f
-                    drawRect(
+            // Диагональные линии с мягким свечением
+            fun diagLine(x0: Float, y0: Float, x1: Float, y1: Float, alpha: Float, withGlow: Boolean) {
+                val s = Offset(x0, y0)
+                val e = Offset(x1, y1)
+                if (withGlow) {
+                    drawLine(
                         brush = Brush.linearGradient(
-                            0f to warp.bg1,
-                            0.5f to warp.bg0,
-                            1f to warp.bg1,
-                            start = Offset.Zero,
-                            end = Offset(w * 0.3f, h)
-                        )
-                    )
-                    fun softBlob(cx: Float, cy: Float, r: Float, col: Color, alpha: Float) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                0f to col.copy(alpha = alpha),
-                                0.55f to col.copy(alpha = alpha * 0.45f),
-                                1f to Color.Transparent,
-                                center = Offset(cx, cy),
-                                radius = r
-                            ),
-                            center = Offset(cx, cy),
-                            radius = r
-                        )
-                    }
-                    softBlob(w * 0.12f, h * 0.12f, max(w, h) * 0.55f, c1, 0.48f * k)
-                    softBlob(w * 0.94f, h * 0.24f, max(w, h) * 0.48f, c2, 0.42f * k)
-                    softBlob(w * 0.50f, h * 0.36f, max(w, h) * 0.42f, c1, 0.24f * k)
-                    softBlob(w * 0.08f, h * 0.84f, max(w, h) * 0.48f, c2, 0.30f * k)
-
-                    // Две плавные синусоидальные волны у низа экрана
-                    fun drawWave(y0: Float, amp: Float, col: Color, alpha: Float, ph: Float) {
-                        val p = Path().apply {
-                            moveTo(0f, h)
-                            var x = 0f
-                            val step = 8f * d
-                            while (x <= w + step) {
-                                val xx = min(x, w)
-                                val y = y0 +
-                                    sin((xx / w) * PI.toFloat() * 2f + ph) * amp +
-                                    sin((xx / w) * PI.toFloat() * 5f + ph * 2f) * amp * 0.25f
-                                lineTo(xx, y)
-                                x += step
-                            }
-                            lineTo(w, h)
-                            close()
-                        }
-                        drawPath(
-                            path = p,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(col.copy(alpha = alpha), col.copy(alpha = alpha * 0.2f)),
-                                startY = y0 - amp,
-                                endY = h
-                            )
-                        )
-                    }
-                    drawWave(h * 0.86f, 14f * d, c1, 0.30f * k, 0.6f)
-                    drawWave(h * 0.90f, 12f * d, c2, 0.26f * k, 2.4f)
-
-                    // 9 тихих кружков и колец с постоянным зерном
-                    val rnd = java.util.Random(7L)
-                    repeat(9) {
-                        val x = rnd.nextFloat() * w
-                        val y = rnd.nextFloat() * h * 0.80f
-                        val r = (3f + rnd.nextFloat() * 9f) * d
-                        val col = if (rnd.nextFloat() < 0.5f) c1 else c2
-                        val alpha = (if (dark) 0.16f else 0.45f) * (0.5f + rnd.nextFloat() * 0.5f)
-                        drawCircle(color = col.copy(alpha = alpha), radius = r, center = Offset(x, y))
-                        if (rnd.nextFloat() < 0.4f) {
-                            drawCircle(
-                                color = col.copy(alpha = if (dark) 0.22f else 0.55f),
-                                radius = r + (5f + rnd.nextFloat() * 6f) * d,
-                                center = Offset(x, y),
-                                style = Stroke(width = 1.1f * d)
-                            )
-                        }
-                    }
-                }
-
-                DesignStyle.GLASS -> {
-                    // 1-в-1 с DesignBackdrop.kt (buildGlass)
-                    val dark = warp.isDark
-                    val c1 = warp.neonA
-                    val c2 = warp.neonB
-                    val k = if (dark) 1f else 0.62f
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to warp.bg1,
-                            0.5f to warp.bg0,
-                            1f to warp.bg1
-                        )
-                    )
-                    fun neonBlob(cx: Float, cy: Float, r: Float, col: Color, alpha: Float) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                0f to col.copy(alpha = alpha),
-                                0.55f to col.copy(alpha = alpha * 0.45f),
-                                1f to Color.Transparent,
-                                center = Offset(cx, cy),
-                                radius = r
-                            ),
-                            center = Offset(cx, cy),
-                            radius = r
-                        )
-                    }
-                    neonBlob(w * 0.08f, h * 0.18f, max(w, h) * 0.56f, c1, 0.36f * k)
-                    neonBlob(w * 0.96f, h * 0.42f, max(w, h) * 0.54f, c2, 0.34f * k)
-                    neonBlob(w * 0.20f, h * 0.92f, max(w, h) * 0.46f, c2, 0.20f * k)
-                    neonBlob(w * 0.92f, h * 0.78f, max(w, h) * 0.36f, c1, 0.15f * k)
-
-                    // Тонкая сетка точек
-                    val step = 24f * d
-                    val dotColor = if (dark) Color.White.copy(alpha = 0.055f) else Color(0xFF1E285A).copy(alpha = 0.06f)
-                    val dotSize = max(1f, 1.3f * d)
-                    var gy = step * 0.5f
-                    while (gy < h) {
-                        var gx = step * 0.5f
-                        while (gx < w) {
-                            drawRect(color = dotColor, topLeft = Offset(gx, gy), size = Size(dotSize, dotSize))
-                            gx += step
-                        }
-                        gy += step
-                    }
-
-                    // Перспективная неоновая сетка у низа (тёмная тема)
-                    if (dark) {
-                        val top = h * 0.80f
-                        val vx = w / 2f
-                        val gridBrush = Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, c2.copy(alpha = 0.22f)),
-                            startY = top,
-                            endY = h
-                        )
-                        val p = Path()
-                        for (i in -10..10) {
-                            p.moveTo(vx + i * 16f * d, top)
-                            p.lineTo(vx + i * 82f * d, h)
-                        }
-                        for (j in 1 until 8) {
-                            val y = top + (h - top) * (j / 8f).pow(1.8f)
-                            p.moveTo(0f, y)
-                            p.lineTo(w, y)
-                        }
-                        drawPath(path = p, brush = gridBrush, style = Stroke(width = 1f * d))
-                    }
-
-                    // Виньетка
-                    val far = max(w, h) * 0.80f
-                    drawRect(
-                        brush = Brush.radialGradient(
                             0f to Color.Transparent,
-                            (min(w, h) * 0.35f / far).coerceIn(0.1f, 0.7f) to Color.Transparent,
-                            1f to if (dark) Color.Black.copy(alpha = 0.50f) else Color(0x0F28326E),
-                            center = Offset(w * 0.5f, h * 0.45f),
-                            radius = far
-                        )
+                            0.45f to acc.copy(alpha = alpha * 0.16f),
+                            0.6f to acc.copy(alpha = alpha * 0.13f),
+                            1f to Color.Transparent,
+                            start = s, end = e
+                        ),
+                        start = s, end = e, strokeWidth = 8f * d, cap = StrokeCap.Round
+                    )
+                }
+                drawLine(
+                    brush = Brush.linearGradient(
+                        0f to Color.Transparent,
+                        0.45f to acc.copy(alpha = alpha),
+                        0.6f to acc.copy(alpha = alpha * 0.8f),
+                        1f to Color.Transparent,
+                        start = s, end = e
+                    ),
+                    start = s, end = e, strokeWidth = 1.2f * d, cap = StrokeCap.Round
+                )
+            }
+            diagLine(-w * 0.05f, cy - w * 0.45f, w * 0.60f, cy + w * 0.04f, a, dark)
+            diagLine(w * 1.05f, cy - w * 0.45f, w * 0.40f, cy + w * 0.04f, a, dark)
+            diagLine(-w * 0.02f, cy + w * 0.04f, w * 0.42f, cy + w * 0.44f, a * 0.72f, dark)
+            diagLine(w * 1.02f, cy + w * 0.04f, w * 0.58f, cy + w * 0.44f, a * 0.72f, dark)
+            diagLine(-w * 0.05f, h * 0.88f, w * 0.38f, h * 0.72f, a * 0.42f, false)
+            diagLine(w * 1.05f, h * 0.88f, w * 0.62f, h * 0.72f, a * 0.42f, false)
+
+            // Мягкая виньетка
+            val far = max(w, h) * 0.80f
+            drawRect(
+                brush = Brush.radialGradient(
+                    0f to Color.Transparent,
+                    (min(w, h) * 0.35f / far).coerceIn(0.1f, 0.7f) to Color.Transparent,
+                    1f to if (dark) Color.Black.copy(alpha = 0.45f) else Color(0x0F78461E),
+                    center = Offset(w * 0.5f, h * 0.45f),
+                    radius = far
+                )
+            )
+        }
+
+        DesignStyle.SOFT -> {
+            // 1-в-1 с DesignBackdrop.kt (buildSoft)
+            val dark = warp.isDark
+            val c1 = warp.neonA
+            val c2 = warp.partner
+            val k = if (dark) 0.32f else 1f
+            drawRect(
+                brush = Brush.linearGradient(
+                    0f to warp.bg1,
+                    0.5f to warp.bg0,
+                    1f to warp.bg1,
+                    start = Offset.Zero,
+                    end = Offset(w * 0.3f, h)
+                )
+            )
+            fun softBlob(cx: Float, cy: Float, r: Float, col: Color, alpha: Float) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0f to col.copy(alpha = alpha),
+                        0.55f to col.copy(alpha = alpha * 0.45f),
+                        1f to Color.Transparent,
+                        center = Offset(cx, cy),
+                        radius = r
+                    ),
+                    center = Offset(cx, cy),
+                    radius = r
+                )
+            }
+            softBlob(w * 0.12f, h * 0.12f, max(w, h) * 0.55f, c1, 0.48f * k)
+            softBlob(w * 0.94f, h * 0.24f, max(w, h) * 0.48f, c2, 0.42f * k)
+            softBlob(w * 0.50f, h * 0.36f, max(w, h) * 0.42f, c1, 0.24f * k)
+            softBlob(w * 0.08f, h * 0.84f, max(w, h) * 0.48f, c2, 0.30f * k)
+
+            // Две плавные синусоидальные волны у низа экрана
+            fun drawWave(y0: Float, amp: Float, col: Color, alpha: Float, ph: Float) {
+                val p = Path().apply {
+                    moveTo(0f, h)
+                    var x = 0f
+                    val step = 8f * d
+                    while (x <= w + step) {
+                        val xx = min(x, w)
+                        val y = y0 +
+                            sin((xx / w) * PI.toFloat() * 2f + ph) * amp +
+                            sin((xx / w) * PI.toFloat() * 5f + ph * 2f) * amp * 0.25f
+                        lineTo(xx, y)
+                        x += step
+                    }
+                    lineTo(w, h)
+                    close()
+                }
+                drawPath(
+                    path = p,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(col.copy(alpha = alpha), col.copy(alpha = alpha * 0.2f)),
+                        startY = y0 - amp,
+                        endY = h
+                    )
+                )
+            }
+            drawWave(h * 0.86f, 14f * d, c1, 0.30f * k, 0.6f)
+            drawWave(h * 0.90f, 12f * d, c2, 0.26f * k, 2.4f)
+
+            // 9 тихих кружков и колец с постоянным зерном
+            val rnd = java.util.Random(7L)
+            repeat(9) {
+                val x = rnd.nextFloat() * w
+                val y = rnd.nextFloat() * h * 0.80f
+                val r = (3f + rnd.nextFloat() * 9f) * d
+                val col = if (rnd.nextFloat() < 0.5f) c1 else c2
+                val alpha = (if (dark) 0.16f else 0.45f) * (0.5f + rnd.nextFloat() * 0.5f)
+                drawCircle(color = col.copy(alpha = alpha), radius = r, center = Offset(x, y))
+                if (rnd.nextFloat() < 0.4f) {
+                    drawCircle(
+                        color = col.copy(alpha = if (dark) 0.22f else 0.55f),
+                        radius = r + (5f + rnd.nextFloat() * 6f) * d,
+                        center = Offset(x, y),
+                        style = Stroke(width = 1.1f * d)
                     )
                 }
             }
         }
-        content()
+
+        DesignStyle.GLASS -> {
+            // 1-в-1 с DesignBackdrop.kt (buildGlass)
+            val dark = warp.isDark
+            val c1 = warp.neonA
+            val c2 = warp.neonB
+            val k = if (dark) 1f else 0.62f
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to warp.bg1,
+                    0.5f to warp.bg0,
+                    1f to warp.bg1
+                )
+            )
+            fun neonBlob(cx: Float, cy: Float, r: Float, col: Color, alpha: Float) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0f to col.copy(alpha = alpha),
+                        0.55f to col.copy(alpha = alpha * 0.45f),
+                        1f to Color.Transparent,
+                        center = Offset(cx, cy),
+                        radius = r
+                    ),
+                    center = Offset(cx, cy),
+                    radius = r
+                )
+            }
+            neonBlob(w * 0.08f, h * 0.18f, max(w, h) * 0.56f, c1, 0.36f * k)
+            neonBlob(w * 0.96f, h * 0.42f, max(w, h) * 0.54f, c2, 0.34f * k)
+            neonBlob(w * 0.20f, h * 0.92f, max(w, h) * 0.46f, c2, 0.20f * k)
+            neonBlob(w * 0.92f, h * 0.78f, max(w, h) * 0.36f, c1, 0.15f * k)
+
+            // Тонкая сетка точек
+            val step = 24f * d
+            val dotColor = if (dark) Color.White.copy(alpha = 0.055f) else Color(0xFF1E285A).copy(alpha = 0.06f)
+            val dotSize = max(1f, 1.3f * d)
+            var gy = step * 0.5f
+            while (gy < h) {
+                var gx = step * 0.5f
+                while (gx < w) {
+                    drawRect(color = dotColor, topLeft = Offset(gx, gy), size = Size(dotSize, dotSize))
+                    gx += step
+                }
+                gy += step
+            }
+
+            // Перспективная неоновая сетка у низа (тёмная тема)
+            if (dark) {
+                val top = h * 0.80f
+                val vx = w / 2f
+                val gridBrush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, c2.copy(alpha = 0.22f)),
+                    startY = top,
+                    endY = h
+                )
+                val p = Path()
+                for (i in -10..10) {
+                    p.moveTo(vx + i * 16f * d, top)
+                    p.lineTo(vx + i * 82f * d, h)
+                }
+                for (j in 1 until 8) {
+                    val y = top + (h - top) * (j / 8f).pow(1.8f)
+                    p.moveTo(0f, y)
+                    p.lineTo(w, y)
+                }
+                drawPath(path = p, brush = gridBrush, style = Stroke(width = 1f * d))
+            }
+
+            // Виньетка
+            val far = max(w, h) * 0.80f
+            drawRect(
+                brush = Brush.radialGradient(
+                    0f to Color.Transparent,
+                    (min(w, h) * 0.35f / far).coerceIn(0.1f, 0.7f) to Color.Transparent,
+                    1f to if (dark) Color.Black.copy(alpha = 0.50f) else Color(0x0F28326E),
+                    center = Offset(w * 0.5f, h * 0.45f),
+                    radius = far
+                )
+            )
+        }
+    }
+}
+
+
+/** Ключ кэша карты: кварталы зависят только от палитры, темы и наличия второго выхода. */
+private fun mapCacheKey(warp: WarpSemanticColors): Any {
+    var key = warp.designStyle.hashCode()
+    key = 31 * key + warp.isDark.hashCode()
+    key = 31 * key + warp.mapBg.hashCode()
+    key = 31 * key + warp.mapBlock.hashCode()
+    key = 31 * key + warp.mapRoad.hashCode()
+    key = 31 * key + warp.neonA.hashCode()
+    return key
+}
+
+private fun mapHousePalette(warp: WarpSemanticColors): List<Color> {
+    val custom = warp.designStyle == DesignStyle.SOFT || warp.designStyle == DesignStyle.GLASS
+    return when {
+        custom -> listOf(
+            warp.mapBlock,
+            blendColor(warp.mapBlock, Color.White, 0.12f),
+            blendColor(warp.mapBlock, Color.Black, 0.10f),
+            blendColor(warp.mapBlock, Color.White, 0.20f)
+        )
+        warp.isDark -> listOf(Color(0xFF2B1D13), Color(0xFF33220F), Color(0xFF3D2914), Color(0xFF241912), Color(0xFF4A2F15))
+        else -> listOf(Color(0xFFE3CBB2), Color(0xFFDCC1A6), Color(0xFFEAD6C1), Color(0xFFD6B796), Color(0xFFF0DFCC))
+    }
+}
+
+private fun mapRoadColor(warp: WarpSemanticColors): Color {
+    val custom = warp.designStyle == DesignStyle.SOFT || warp.designStyle == DesignStyle.GLASS
+    return if (custom) warp.mapRoad
+    else if (warp.isDark) Color(0xFF786455).copy(alpha = 0.24f)
+    else Color.White.copy(alpha = 0.90f)
+}
+
+/** Статичная часть карты маршрута: повёрнутые кварталы-дома, сетка улиц и диагональный проспект. */
+private fun DrawScope.drawMapBase(warp: WarpSemanticColors) {
+    val w = size.width
+    val h = size.height
+    if (w <= 0f || h <= 0f) return
+    val d = density
+    val dark = warp.isDark
+    val angleDeg = Math.toDegrees(-0.14f.toDouble()).toFloat()
+    // 1. Повёрнутые кварталы-дома и сетка улиц (зерно 1126L, 1-в-1 с RouteMapView)
+    val rnd = java.util.Random(1126L)
+    val cell = 44f * d
+    val housePalette = mapHousePalette(warp)
+    rotate(degrees = angleDeg, pivot = Offset(w / 2f, h / 2f)) {
+        val pad = 64f * d
+        var gx = -pad
+        val xs = mutableListOf<Float>()
+        while (gx < w + pad) { xs += gx; gx += cell }
+        var gy = -pad
+        val ys = mutableListOf<Float>()
+        while (gy < h + pad) { ys += gy; gy += cell }
+
+        val inset = 4f * d
+        for (i in 0 until xs.size - 1) {
+            for (j in 0 until ys.size - 1) {
+                val bx = xs[i] + inset
+                val by = ys[j] + inset
+                val bw = cell - 2f * inset
+                val bh = cell - 2f * inset
+                var hy = by
+                while (hy < by + bh - 3f * d) {
+                    var hx = bx
+                    while (hx < bx + bw - 3f * d) {
+                        if (rnd.nextFloat() >= 0.24f) {
+                            val hw = (4f + rnd.nextFloat() * 7f) * d
+                            val hh = (3.5f + rnd.nextFloat() * 5.5f) * d
+                            val col = housePalette[rnd.nextInt(housePalette.size)]
+                            drawRect(
+                                color = col.copy(alpha = if (dark) 0.65f else 0.72f),
+                                topLeft = Offset(hx, hy),
+                                size = Size(min(hw, bx + bw - hx), min(hh, by + bh - hy))
+                            )
+                        }
+                        hx += (7f + rnd.nextFloat() * 6f) * d
+                    }
+                    hy += (6.5f + rnd.nextFloat() * 5f) * d
+                }
+            }
+        }
+
+        val roadMain = mapRoadColor(warp)
+        val roadSub = roadMain.copy(alpha = roadMain.alpha * 0.55f)
+        for (x in xs) {
+            drawLine(color = roadMain, start = Offset(x, -pad), end = Offset(x, h + pad), strokeWidth = 2.2f * d)
+            drawLine(color = roadSub, start = Offset(x + cell / 2f, -pad), end = Offset(x + cell / 2f, h + pad), strokeWidth = 1f * d)
+        }
+        for (y in ys) {
+            drawLine(color = roadMain, start = Offset(-pad, y), end = Offset(w + pad, y), strokeWidth = 2.2f * d)
+            drawLine(color = roadSub, start = Offset(-pad, y + cell / 2f), end = Offset(w + pad, y + cell / 2f), strokeWidth = 1f * d)
+        }
+        // Диагональный проспект
+        drawLine(
+            color = roadMain.copy(alpha = (roadMain.alpha * 1.15f).coerceAtMost(1f)),
+            start = Offset(-pad, h + pad * 0.2f),
+            end = Offset(w + pad, -pad * 0.2f),
+            strokeWidth = 3f * d
+        )
     }
 }
 
@@ -495,7 +652,10 @@ fun HeroPowerRing(
     onClick: () -> Unit
 ) {
     val warp = LocalWarpColors.current
-    val shieldBitmap = rememberFoxShieldBitmap()
+    val motion = LocalVisualMotion.current
+    // «Меньше движения»: вращение и пульсация выключаются, остаётся статичный кадр кольца.
+    val animate = !motion.reduceAnimations
+    val windowFocused = LocalWindowFocused.current
 
     // Плавный переход прогресса подбора (300 мс, 1-в-1 с PowerOrbView)
     val smoothProgress by animateFloatAsState(
@@ -516,27 +676,44 @@ fun HeroPowerRing(
         prevPhase = phase
     }
 
-    // Единый кадровый цикл: работает ТОЛЬКО во время SCANNING / CONNECTING / RECONNECTING и 1500 мс вспышки CONNECTED.
+    // Кадровый цикл: только во время SCANNING / CONNECTING / RECONNECTING и 1500 мс вспышки CONNECTED,
+    // только при видимом окне (в трее кадры не нужны) и только если не включён «Лёгкий режим».
     var frameNowMs by remember { mutableStateOf(System.nanoTime() / 1_000_000L) }
-    val needsLoop = phase == TunnelPhase.SCANNING ||
-        phase == TunnelPhase.CONNECTING ||
-        phase == TunnelPhase.RECONNECTING ||
-        (phase == TunnelPhase.CONNECTED && flashStartMs > 0L)
+    val needsLoop = animate && windowFocused && (
+        phase == TunnelPhase.SCANNING ||
+            phase == TunnelPhase.CONNECTING ||
+            phase == TunnelPhase.RECONNECTING ||
+            (phase == TunnelPhase.CONNECTED && flashStartMs > 0L)
+        )
 
-    LaunchedEffect(phase, flashStartMs) {
+    LaunchedEffect(needsLoop, phase, flashStartMs) {
         if (!needsLoop) return@LaunchedEffect
+        // Ограничиваем частоту вращения до ~30 кадров/с: на встроенной графике это вдвое меньше работы
+        // для Skia и ровнее кадры, а по внешнему виду вращение неотличимо. Вспышку ведём 60 fps.
+        val flash = phase == TunnelPhase.CONNECTED && flashStartMs > 0L
+        val frameStepMs = if (flash) 8L else FRAME_THROTTLE_MS
+        // Только монотонные часы: если сдвинуть frameNowMs назад (System.nanoTime), вспышка
+        // «уходила» в минус и считалась завершённой.
+        val startedAtMs = System.nanoTime() / 1_000_000L
+        var lastFrame = 0L
         while (true) {
-            withFrameMillis {
-                frameNowMs = System.nanoTime() / 1_000_000L
+            var elapsedMs = 0L
+            withFrameMillis { frameTimeMs ->
+                if (lastFrame == 0L || frameTimeMs - lastFrame >= frameStepMs) {
+                    lastFrame = frameTimeMs
+                    elapsedMs = frameTimeMs - startedAtMs
+                    frameNowMs = frameTimeMs
+                }
             }
-            if (phase == TunnelPhase.CONNECTED && flashStartMs > 0L && (frameNowMs - flashStartMs) >= FLASH_MS + 40L) {
+            if (phase == TunnelPhase.CONNECTED && flashStartMs > 0L && elapsedMs >= FLASH_MS + 40L) {
                 flashStartMs = 0L
                 break
             }
         }
     }
 
-    val tSec = (frameNowMs % 3_600_000L) / 1000f
+    // В «лёгком режиме» фиксируем фазу вращения: кадр статичный, рекомпозиций нет вообще.
+    val tSec = if (animate) (frameNowMs % 3_600_000L) / 1000f else 0f
     val flashK = if (phase == TunnelPhase.CONNECTED && flashStartMs > 0L) {
         ((frameNowMs - flashStartMs) / FLASH_MS.toFloat()).coerceIn(0f, 1f)
     } else 1f
@@ -546,8 +723,14 @@ fun HeroPowerRing(
     val isOn = phase == TunnelPhase.CONNECTED
     val isError = phase == TunnelPhase.ERROR
 
-    var cachedSize by remember { mutableStateOf(Size.Zero) }
-    var premGeo by remember { mutableStateOf<PremiumCircuitGeometry?>(null) }
+    // Геометрия «микросхемы» строится при изменении размера в remember, а не внутри draw-скопа:
+    // запись в состояние из отрисовки вызывала лишнюю рекомпозицию прямо посреди кадра.
+    val density = LocalDensity.current
+    val ringPx = with(density) { ringSize.toPx() }
+    val premGeo = remember(ringPx, warp.designStyle) {
+        if (ringPx > 0f && warp.designStyle == DesignStyle.PREMIUM) PremiumCircuitGeometry.build(ringPx, ringPx) else null
+    }
+    val shieldBitmap = rememberFoxShieldBitmap()
 
     Box(
         modifier = Modifier
@@ -569,11 +752,7 @@ fun HeroPowerRing(
 
             when (warp.designStyle) {
                 DesignStyle.PREMIUM -> {
-                    if (cachedSize != size || premGeo == null) {
-                        cachedSize = size
-                        premGeo = PremiumCircuitGeometry.build(w, h)
-                    }
-                    val geo = premGeo!!
+                    val geo = premGeo ?: return@Canvas
                     val r0 = outer * 0.79f
                     val r1 = outer * 0.725f
                     val acc = warp.neonA
@@ -1368,6 +1547,7 @@ fun RouteMiniMapCard(
     modifier: Modifier = Modifier
 ) {
     val warp = LocalWarpColors.current
+    val motion = LocalVisualMotion.current
     val phase = state.effectivePhase
     val isUp = state.tunnel.isUp
     val isConnecting = phase == TunnelPhase.CONNECTING || phase == TunnelPhase.RECONNECTING
@@ -1396,9 +1576,11 @@ fun RouteMiniMapCard(
         prevPhase = phase
     }
 
+    // «Лёгкий режим»: линия маршрута статична (полностью прорисована), кадров нет вообще.
+    val animateRoute = !motion.reduceAnimations && LocalWindowFocused.current
     var nowMs by remember { mutableStateOf(System.nanoTime() / 1_000_000L) }
-    LaunchedEffect(phase, animStartMs) {
-        if (!isConnecting && !(phase == TunnelPhase.CONNECTED && animStartMs > 0L)) return@LaunchedEffect
+    LaunchedEffect(phase, animStartMs, animateRoute) {
+        if (!animateRoute) return@LaunchedEffect
         while (true) {
             withFrameMillis {
                 nowMs = System.nanoTime() / 1_000_000L
@@ -1430,78 +1612,16 @@ fun RouteMiniMapCard(
                 val h = size.height
                 if (w <= 0f || h <= 0f) return@Canvas
                 val d = density
-                val angleRad = -0.14f
-                val angleDeg = Math.toDegrees(angleRad.toDouble()).toFloat()
-
-                // 1. Повёрнутые кварталы-дома и сетка улиц (зерно 1126L, 1-в-1 с RouteMapView)
-                val rnd = java.util.Random(1126L)
-                val cell = 44f * d
-                val housePalette = when {
-                    custom -> listOf(
-                        warp.mapBlock,
-                        blendColor(warp.mapBlock, Color.White, 0.12f),
-                        blendColor(warp.mapBlock, Color.Black, 0.10f),
-                        blendColor(warp.mapBlock, Color.White, 0.20f)
-                    )
-                    dark -> listOf(Color(0xFF2B1D13), Color(0xFF33220F), Color(0xFF3D2914), Color(0xFF241912), Color(0xFF4A2F15))
-                    else -> listOf(Color(0xFFE3CBB2), Color(0xFFDCC1A6), Color(0xFFEAD6C1), Color(0xFFD6B796), Color(0xFFF0DFCC))
+                // 1.10.77: кварталы, улицы и проспект статичны — рисуем их один раз в растр и только
+                // линию маршрута анимируем поверх. Раньше сетку домов пересчитывали каждый кадр
+                // (сотни drawRect + Random(1126L)), из-за чего карта и «дёргала» интерфейс.
+                drawCachedBitmap(
+                    holder = motion.mapCache,
+                    key = mapCacheKey(warp),
+                    scale = 1f
+                ) {
+                    drawMapBase(warp)
                 }
-                rotate(degrees = angleDeg, pivot = Offset(w / 2f, h / 2f)) {
-                    val pad = 64f * d
-                    var gx = -pad
-                    val xs = mutableListOf<Float>()
-                    while (gx < w + pad) { xs += gx; gx += cell }
-                    var gy = -pad
-                    val ys = mutableListOf<Float>()
-                    while (gy < h + pad) { ys += gy; gy += cell }
-
-                    val inset = 4f * d
-                    for (i in 0 until xs.size - 1) {
-                        for (j in 0 until ys.size - 1) {
-                            val bx = xs[i] + inset
-                            val by = ys[j] + inset
-                            val bw = cell - 2f * inset
-                            val bh = cell - 2f * inset
-                            var hy = by
-                            while (hy < by + bh - 3f * d) {
-                                var hx = bx
-                                while (hx < bx + bw - 3f * d) {
-                                    if (rnd.nextFloat() >= 0.24f) {
-                                        val hw = (4f + rnd.nextFloat() * 7f) * d
-                                        val hh = (3.5f + rnd.nextFloat() * 5.5f) * d
-                                        val col = housePalette[rnd.nextInt(housePalette.size)]
-                                        drawRect(
-                                            color = col.copy(alpha = if (dark) 0.65f else 0.72f),
-                                            topLeft = Offset(hx, hy),
-                                            size = Size(min(hw, bx + bw - hx), min(hh, by + bh - hy))
-                                        )
-                                    }
-                                    hx += (7f + rnd.nextFloat() * 6f) * d
-                                }
-                                hy += (6.5f + rnd.nextFloat() * 5f) * d
-                            }
-                        }
-                    }
-
-                    val roadMain = if (custom) warp.mapRoad else if (dark) Color(0xFF786455).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.90f)
-                    val roadSub = roadMain.copy(alpha = roadMain.alpha * 0.55f)
-                    for (x in xs) {
-                        drawLine(color = roadMain, start = Offset(x, -pad), end = Offset(x, h + pad), strokeWidth = 2.2f * d)
-                        drawLine(color = roadSub, start = Offset(x + cell / 2f, -pad), end = Offset(x + cell / 2f, h + pad), strokeWidth = 1f * d)
-                    }
-                    for (y in ys) {
-                        drawLine(color = roadMain, start = Offset(-pad, y), end = Offset(w + pad, y), strokeWidth = 2.2f * d)
-                        drawLine(color = roadSub, start = Offset(-pad, y + cell / 2f), end = Offset(w + pad, y + cell / 2f), strokeWidth = 1f * d)
-                    }
-                    // Диагональный проспект
-                    drawLine(
-                        color = roadMain.copy(alpha = (roadMain.alpha * 1.15f).coerceAtMost(1f)),
-                        start = Offset(-pad, h + pad * 0.2f),
-                        end = Offset(w + pad, -pad * 0.2f),
-                        strokeWidth = 3f * d
-                    )
-                }
-
                 // 2. Анимированная линия маршрута (Вы → Вход → Выход WARP [→ Второй выход])
                 val pts = buildList {
                     add(Offset(w * 0.10f, h * 0.78f))
@@ -1522,6 +1642,7 @@ fun RouteMiniMapCard(
                 val totalLen = cum.last().coerceAtLeast(1f)
                 val entryLen = cum[2]
                 val reach = when {
+                    !animateRoute -> if (isUp || isConnecting) totalLen else 0f
                     isConnecting -> {
                         val q = ((nowMs - animStartMs).coerceAtLeast(0L) % 1500L) / 1500f
                         entryLen * easeOutCubic(q)
@@ -1784,6 +1905,10 @@ fun InlinePercentScaleControl(
         mutableStateOf(TextFieldValue(currentPct.toString(), selection = TextRange(currentPct.toString().length)))
     }
     var focused by remember { mutableStateOf(false) }
+    // 1.10.77: масштаб применяется не на каждую цифру, а когда ввод остановился (350 мс) —
+    // иначе каждая клавиша перестраивала всё дерево интерфейса и курсор «плыл».
+    val scope = rememberCoroutineScope()
+    var pendingScale by remember { mutableStateOf<Float?>(null) }
 
     // Синхронизируем текст при внешнем изменении масштаба (кнопки +/-, Ctrl +/-, пресеты), когда поле не редактируется
     LaunchedEffect(currentPct, focused) {
@@ -1848,8 +1973,12 @@ fun InlinePercentScaleControl(
                     textValue = incoming.copy(text = digits)
                     // Меняем масштаб мгновенно в реальном времени, как только введено число 70..200!
                     val num = digits.toIntOrNull()
-                    if (num != null && num in 70..200) {
-                        onScaleChange(num / 100f)
+                    pendingScale = if (num != null && num in 70..200) num / 100f else null
+                    scope.launch {
+                        delay(350L)
+                        val target = pendingScale ?: return@launch
+                        pendingScale = null
+                        onScaleChange(target)
                     }
                 },
                 singleLine = true,

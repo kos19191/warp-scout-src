@@ -36,6 +36,7 @@ import dev.warpscout.desktop.engine.DesktopController
 import dev.warpscout.desktop.engine.DesktopUiState
 import dev.warpscout.desktop.storage.DesignStyle
 import dev.warpscout.desktop.storage.GlassTone
+import dev.warpscout.desktop.storage.InterfaceLanguage
 import dev.warpscout.desktop.storage.SoftTone
 import dev.warpscout.desktop.storage.ThemeMode
 import dev.warpscout.desktop.tunnel.EngineLocator
@@ -61,6 +62,22 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        WarpCard {
+            SectionHeader(
+                title = "Язык интерфейса",
+                subtitle = "Выбор сохраняется и применяется сразу ко всем экранам."
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                InterfaceLanguage.entries.forEach { language ->
+                    FilterChip(
+                        selected = s.interfaceLanguage == language,
+                        onClick = { controller.updateSettings { it.copy(interfaceLanguage = language) } },
+                        label = { Text(language.title) }
+                    )
+                }
+            }
+        }
+
         // --- 0. Обновления из GitHub Releases ---
         val upd = state.update
         WarpCard(
@@ -446,6 +463,12 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
                     modifier = Modifier.weight(1f)
                 ) { Text("Проверить фильтрацию") }
             }
+            // 1.10.77: «приложение ест ~300 МБ» нужно разложить на heap / metaspace / нативные буферы,
+            // а не гадать. Строка уходит в журнал вместе с потолком heap из сборки.
+            OutlinedButton(
+                onClick = { controller.logMemoryBreakdown(); controller.showBanner("Разбивка памяти добавлена в журнал") },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Показать расход памяти в журнале") }
             if (state.diagBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
@@ -657,6 +680,12 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
                 subtitle = "Туннель остаётся работать в фоне, управление через иконку в трее",
                 checked = s.minimizeToTrayOnClose,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(minimizeToTrayOnClose = v) } }
+            )
+            SettingSwitchRow(
+                title = "Меньше движения (лёгкий режим)",
+                subtitle = "Без вращения кольца и бегущей линии маршрута — ровные кадры на слабых ПК и встроенной графике",
+                checked = s.reduceMotion,
+                onCheckedChange = { v -> controller.updateSettings { it.copy(reduceMotion = v) } }
             )
             SettingSwitchRow(
                 title = "Отключать туннель при выходе",

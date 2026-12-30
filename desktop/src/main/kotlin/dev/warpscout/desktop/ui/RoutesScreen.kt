@@ -760,13 +760,20 @@ fun RoutesScreen(state: DesktopUiState, controller: DesktopController) {
                     ) {
                         Text(
                             text = (if (parsedSecond.isProton) "✓ ProtonVPN · ${parsedSecond.serverLabel}" else "✓ WireGuard / AWG") +
-                                " · ${parsedSecond.endpoint} · IP ${parsedSecond.clientIpv4}",
+                                " · ${parsedSecond.endpoint} · IP ${parsedSecond.clientIpv4}" +
+                                s.secondExitConfName.takeIf { it.isNotBlank() }?.let { " · «$it»" }.orEmpty(),
                             style = MaterialTheme.typography.labelSmall,
                             color = warp.ok,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
                 }
+
+                // Свои конфиги (1.10.80): список сохранённых профилей с переключением одним нажатием.
+                OwnConfigsList(state = state, controller = controller)
+
+                // Свои выходы (1.10.81): разным спискам — разные серверы.
+                OwnExitsSection(state = state, controller = controller)
 
                 OutlinedTextField(
                     value = s.secondExitConf,
@@ -798,5 +805,355 @@ private fun RouteSummaryLine(dotColor: Color, label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f)
         )
+    }
+}
+
+/**
+ * «Свои конфиги» (1.10.80) — как список профилей в Android-черновике, только для Второго выхода.
+ *
+ * Зачем: раньше на один Второй выход был ровно один конфиг, и чтобы вернуться к прошлому серверу,
+ * нужно было снова найти файл. Здесь профили сохраняются, переключаются одним нажатием (сразу
+ * применяются, если туннель поднят), переименовываются и удаляются. Активный профиль помечен.
+ */
+@Composable
+private fun OwnConfigsList(state: DesktopUiState, controller: DesktopController) {
+    val warp = LocalWarpColors.current
+    val s = state.settings
+    val clipboard = LocalClipboardManager.current
+    var renameId by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    val activeId = remember(s.ownConfigs, s.secondExitConf) { controller.ownConfigIdForCurrentSecondExit(s) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "Свои конфиги",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            if (s.secondExitConf.isNotBlank() && activeId == null) {
+                TextButton(onClick = { controller.saveCurrentSecondExitConf() }) {
+                    Text("Сохранить текущий", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        if (s.ownConfigs.isEmpty()) {
+            Text(
+                "Пока пусто. Загрузите .conf или ключ Amnezia выше — профиль сохранится здесь, и между " +
+                    "серверами можно будет переключаться одним нажатием.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            s.ownConfigs.sortedByDescending { it.lastUsedAtMs }.forEach { entry ->
+                val isActive = entry.id == activeId
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isActive) warp.blue.copy(alpha = 0.14f) else warp.surfaceHigh.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = (if (isActive) "✓ " else "") + entry.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = endpointOf(entry.conf) ?: "конфиг сохранён",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!isActive) {
+                            TextButton(onClick = { controller.activateOwnConfig(entry.id) }) {
+                                Text("Включить", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        TextButton(onClick = {
+                            renameId = entry.id
+                            renameText = entry.name
+                        }) {
+                            Text("…", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val txt = clipboard.getText()?.text.orEmpty()
+                        if (txt.isBlank()) {
+                            controller.showBanner("Буфер обмена пуст", isError = true)
+                        } else {
+                            controller.saveOwnConfig(txt)
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Сохранить из буфера", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+
+    val editing = renameId?.let { id -> s.ownConfigs.firstOrNull { it.id == id } }
+    if (editing != null) {
+        AlertDialog(
+            onDismissRequest = { renameId = null },
+            title = { Text("Профиль «${editing.name}»") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        label = { Text("Название") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "Удаление убирает профиль только из списка: если он сейчас во Втором выходе, " +
+                            "конфиг продолжит работать, пока вы не выберете другой.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    controller.renameOwnConfig(editing.id, renameText)
+                    renameId = null
+                }) { Text("Сохранить название") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        controller.removeOwnConfig(editing.id)
+                        renameId = null
+                    }) { Text("Удалить", color = warp.error) }
+                    TextButton(onClick = { renameId = null }) { Text("Закрыть") }
+                }
+            }
+        )
+    }
+}
+
+/** Endpoint из текста конфига — для подписи профиля. */
+private fun endpointOf(conf: String): String? = runCatching {
+    ProtonVpnHelper.inspectConf(conf)?.let { info ->
+        if (info.isProton) "ProtonVPN · ${info.serverLabel}" else info.endpoint
+    }
+}.getOrNull()
+
+/**
+ * «Свои выходы» (1.10.81): разным спискам — разные страны.
+ *
+ * Раньше на все списки был один Второй выход, и сервисы видели одну страну. Здесь у каждого
+ * выхода свой сервер и свой набор списков: Telegram — в одну страну, ChatGPT — в другую,
+ * остальное — через WARP. Номер 1 — это прежний Второй выход, чтобы старые настройки не пропали.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OwnExitsSection(state: DesktopUiState, controller: DesktopController) {
+    val warp = LocalWarpColors.current
+    val s = state.settings
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "Свои выходы · разным спискам разные страны",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            if (s.exits.isNotEmpty()) {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "Свернуть" else "Показать (${s.exits.size})", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        if (s.exits.isEmpty()) {
+            Text(
+                "Пока один выход (Второй). Добавьте ещё — и у каждого будет свой сервер и свой список " +
+                    "сайтов: например, Telegram в одну страну, ChatGPT в другую.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (expanded) {
+            s.exits.sortedBy { it.index }.forEach { slot -> ExitCard(slot, state, controller, warp) }
+        } else {
+            Text(
+                s.exits.sortedBy { it.index }.joinToString(" · ") { e ->
+                    "№${e.index} ${e.name}" + if (e.cidrsCsv.isBlank()) " (нет адресов)" else ""
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        TextButton(onClick = { controller.addExit(); expanded = true }) {
+            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("Добавить свой выход", style = MaterialTheme.typography.labelSmall)
+        }
+
+        if (state.exitBuildText.isNotBlank()) {
+            Text(state.exitBuildText, style = MaterialTheme.typography.labelSmall, color = warp.blue)
+        }
+        if (state.exitsStatus.isNotBlank()) {
+            Text(state.exitsStatus, style = MaterialTheme.typography.labelSmall, color = warp.ok)
+        }
+        Text(
+            "При пересечении списков побеждает верхний выход. Адрес самого сервера всегда идёт мимо " +
+                "него — чтобы не было петли.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExitCard(
+    slot: dev.warpscout.desktop.tunnel.ExitSlot,
+    state: DesktopUiState,
+    controller: DesktopController,
+    warp: WarpSemanticColors
+) {
+    var showConfig by remember(slot.index) { mutableStateOf(false) }
+    var showLists by remember(slot.index) { mutableStateOf(false) }
+    val building = state.exitBuildBusy == slot.index
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = warp.surfaceHigh.copy(alpha = 0.6f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "№${slot.index} · ${slot.name.ifBlank { "свой выход" }}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = slot.enabled,
+                    onCheckedChange = { on -> controller.updateExit(slot.index) { it.copy(enabled = on) } }
+                )
+            }
+            Text(
+                buildString {
+                    append(
+                        when {
+                            slot.confText.isBlank() -> "сервер не выбран"
+                            else -> endpointOf(slot.confText) ?: "сервер выбран"
+                        }
+                    )
+                    append(" · ")
+                    append(if (slot.cidrsCsv.isBlank()) "адреса не собраны" else "${slot.cidrsCsv.count { it == ',' } + 1} подсетей")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // Списки этого выхода: те же категории, что у Второго выхода.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SecondExitCatalog.CATEGORIES.forEach { cat ->
+                    val on = cat.id in slot.listIds
+                    FilterChip(
+                        selected = on,
+                        onClick = {
+                            controller.updateExit(slot.index) {
+                                it.copy(listIds = if (on) it.listIds - cat.id else it.listIds + cat.id)
+                            }
+                        },
+                        label = { Text(cat.title, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            if (showConfig) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = slot.confText,
+                        onValueChange = { v -> controller.updateExit(slot.index) { it.copy(confText = v) } },
+                        label = { Text("Конфиг сервера (.conf или vpn://…)", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        maxLines = 6,
+                        textStyle = MaterialTheme.typography.bodySmall
+                    )
+                    if (state.settings.ownConfigs.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.settings.ownConfigs.forEach { cfg ->
+                                AssistChip(
+                                    onClick = { controller.assignOwnConfigToExit(slot.index, cfg.id) },
+                                    label = { Text(cfg.name, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showLists) {
+                OutlinedTextField(
+                    value = slot.customSites,
+                    onValueChange = { v -> controller.updateExit(slot.index) { it.copy(customSites = v) } },
+                    label = { Text("Свои домены и подсети для этого выхода", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 4,
+                    textStyle = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { showConfig = !showConfig }) {
+                    Text(if (showConfig) "Скрыть сервер" else "Сервер", style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(onClick = { showLists = !showLists }) {
+                    Text(if (showLists) "Скрыть свои сайты" else "Свои сайты", style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(onClick = { controller.buildExitRoutes(slot.index) }, enabled = !building) {
+                    if (building) {
+                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text("Собрать адреса", style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(onClick = { controller.removeExit(slot.index) }) {
+                    Text("Удалить", style = MaterialTheme.typography.labelSmall, color = warp.error)
+                }
+            }
+        }
     }
 }

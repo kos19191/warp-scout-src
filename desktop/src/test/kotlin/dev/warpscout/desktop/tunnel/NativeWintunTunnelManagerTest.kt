@@ -501,7 +501,11 @@ class NativeWintunTunnelManagerTest {
                 val p = tun.outboundFromPlane.poll(300, TimeUnit.MILLISECONDS) ?: return@repeat
                 if (isTcpSynAck(p)) synAck = p
             }
-            assertTrue(synAck != null, "forwarder must answer SYN directly (no WARP); logs=$logs")
+            assertTrue(
+                synAck != null,
+                "forwarder must answer SYN directly (no WARP); droppedByTun=${manager.debugDirectForwarderDroppedByTun()}; " +
+                    "logs=$logs"
+            )
 
             // 2) Зарубежный адрес (1.1.1.1): уходит в WARP и возвращается эхом от WG-сервера.
             val foreignSyn = buildTcpPacket(
