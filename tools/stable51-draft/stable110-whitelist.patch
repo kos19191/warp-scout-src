@@ -47,15 +47,15 @@ index 1954862..5e3f42a 100644
          m["Удалить профиль шума?"] = "Remove the noise profile?"
          m["Удалить"] = "Remove"
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Engine.kt b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
-index 1192986..e763571 100644
+index 1192986..b32053d 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Engine.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
 @@ -132,6 +132,8 @@ class Engine(private val context: Context) {
              override fun isCancelled(): Boolean = cancelled.get() || sink.isCancelled()
          }
          executor.execute {
++          var outcome0: Result<TuningResult?>? = null
 +          try {
-+            var outcome0: Result<TuningResult?>? = null
              // Туннель, который подбор погасил сам (см. runOnce, шаг 1), обязан вернуться к концу
              // подбора — чем бы тот ни кончился. Раньше runOnce поднимал его только при найденной
              // лучшей точке, поэтому при ошибке (нет сети, все зеркала недоступны), отмене или
