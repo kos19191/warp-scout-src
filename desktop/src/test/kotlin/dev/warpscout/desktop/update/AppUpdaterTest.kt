@@ -26,7 +26,7 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun `compareVersions and rolling preview timestamp comparison work accurately`() {
+    fun `compareVersions and equal-version releases are never an update`() {
         assertTrue(AppUpdater.compareVersions("1.10.26", "1.10.25") > 0)
         assertTrue(AppUpdater.compareVersions("v1.11.0", "1.10.99") > 0)
         assertEquals(0, AppUpdater.compareVersions("v1.10.25", "1.10.25"))
@@ -44,12 +44,17 @@ class AppUpdaterTest {
             portableAsset = null,
             checksumsAsset = null
         )
-        assertFalse(AppUpdater.isNewer(sameBuildPreview, current), "Freshly published own build within 5 min must not trigger self-update")
+        assertFalse(AppUpdater.isNewer(sameBuildPreview, current), "Same version must not trigger self-update")
 
-        val newerPreview = sameBuildPreview.copy(
-            msiAsset = sameBuildPreview.msiAsset!!.copy(updatedAtUtc = "2026-11-25T13:15:00Z")
+        // Регрессия 1.10.82: файлы релиза перезалили (восстановление удалённого релиза) — время
+        // загрузки ассета стало новее установленной сборки. Это не обновление: номер версии тот же.
+        val republished = sameBuildPreview.copy(
+            msiAsset = sameBuildPreview.msiAsset!!.copy(updatedAtUtc = "2026-12-30T05:43:00Z")
         )
-        assertTrue(AppUpdater.isNewer(newerPreview, current), "Later rolling preview rebuild must be detected as update")
+        assertFalse(
+            AppUpdater.isNewer(republished, current),
+            "Re-uploaded assets of the same version must not be offered as an update"
+        )
 
         val newerStable = sameBuildPreview.copy(tagName = "v1.10.26", prerelease = false, version = "1.10.26")
         assertTrue(AppUpdater.isNewer(newerStable, current), "Higher SemVer release must be detected as update")

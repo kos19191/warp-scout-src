@@ -108,16 +108,11 @@ data class UpdateDownloadResult(
  * Проверка, скачивание с проверкой SHA-256 и самообновление WarpScout Desktop из GitHub Releases.
  *
  * Поддерживает и обычные тегированные релизы (`v1.10.26`), и скользящий пререлиз
- * `desktop-windows-preview` (сравнение по времени сборки ассета, если номер версии совпадает).
+ * `desktop-windows-preview`: обновление предлагается только когда номер версии в релизе больше
+ * установленного (см. [isNewer]).
  */
 object AppUpdater {
 
-    /**
-     * Запас по времени (5 минут) при сравнении `updated_at` ассета с временем сборки JAR:
-     * GitHub Actions собирает MSI и загружает его в релиз примерно на 2–4 минуты позже `generateBuildInfo`,
-     * поэтому собственная свежеустановленная сборка не должна предлагать обновиться на саму себя.
-     */
-    internal const val ROLLING_BUILD_MARGIN_MS = 5 * 60_000L
     private const val USER_AGENT = "WarpScout-Desktop-Updater"
 
     /** Хост Windows? Нужно вызывающему коду, чтобы не трогать реестр на других ОС. */
@@ -328,16 +323,20 @@ object AppUpdater {
         )
     }
 
-    /** Проверяет, новее ли удалённый релиз текущей сборки (по SemVer, а при равной версии — по дате ассета). */
-    fun isNewer(remote: ReleaseInfo, current: BuildInfo): Boolean {
-        val vc = compareVersions(remote.version, current.version)
-        if (vc > 0) return true
-        if (vc < 0) return false
-        val localMs = current.buildTimeEpochMs
-        val remoteMs = remote.primaryAssetEpochMs
-        if (localMs <= 0L || remoteMs <= 0L) return false
-        return remoteMs > localMs + ROLLING_BUILD_MARGIN_MS
-    }
+    /**
+     * Проверяет, новее ли удалённый релиз текущей сборки — только по номеру версии.
+     *
+     * Раньше при равном номере сравнивалось время загрузки файла в релиз (`updated_at` ассета)
+     * со временем сборки локального JAR — чтобы ловить «скользящее превью, пересобранное без
+     * смены версии». На практике это давало ложные «доступно обновление» на самого себя: любая
+     * перезаливка файлов (восстановление удалённого релиза, ручная загрузка, повторная
+     * публикация того же билда) делает `updated_at` новее времени сборки установленного JAR,
+     * хотя содержимое совпадает. Переустановка в таком случае ничего не меняет — баннер
+     * возвращается. Поэтому пересборка без смены номера обновлением больше не считается:
+     * CI поднимает `appVersion` на каждый выпуск (1.10.82 → 1.10.83 → …).
+     */
+    fun isNewer(remote: ReleaseInfo, current: BuildInfo): Boolean =
+        compareVersions(remote.version, current.version) > 0
 
     /** Сравнение версий вида `1.10.25`, `v1.10.24`, `1.11.0-preview`. */
     fun compareVersions(a: String, b: String): Int {
