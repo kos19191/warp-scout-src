@@ -56,6 +56,8 @@
     <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
     <string name="btn_perimeter_probe">Зонд периметра (RU)</string>
     <string name="btn_masque_tun">MASQUE-туннель: включить/выключить</string>
+    <string name="label_masque_fallback">AWG недоступен — автоматически запасной выход MASQUE (Cloudflare)</string>
+    <string name="btn_masque_fallback_test">Тест фолбэка: имитировать отказ AWG, поднять MASQUE</string>
     <string name="banner_masque_fallback_ok">AWG недоступен — поднят запасной MASQUE-туннель (Cloudflare)</string>
     <string name="masque_tun_status_not_checked">MASQUE-туннель: выключен. Нажмите кнопку выше — трафик пойдёт через живой туннель Cloudflare (CONNECT-IP по QUIC).</string>
     <string name="masque_tun_status_running">MASQUE-туннель: запуск… подробности и статистика — в журнале (строки MASQUE-TUN).</string>

@@ -957,6 +957,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // beta62: тумблер автофолбэка MASQUE + тестовая кнопка проводки (rung 6)
+        val swFallback = binding.root.findViewWithTag<android.widget.Switch>("swMasqueFallback")
+        swFallback?.isChecked = runCatching { prefs.masqueFallback }.getOrDefault(true)
+        swFallback?.setOnCheckedChangeListener { _, on ->
+            runCatching { prefs.masqueFallback = on }
+            sink().log("MASQUE-TUN: автофолбэк при недоступности AWG " + if (on) "ВКЛ" else "ВЫКЛ")
+        }
+        binding.root.findViewWithTag<android.widget.Button>("btnMasqueFallbackTest")?.setOnClickListener {
+            dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
+            Thread({
+                sink().log("MASQUE-TUN: ТЕСТ ФОЛБЭКА: гашу AWG и поднимаю MASQUE через контроллер (проводка rung 6)…")
+                runCatching { tunnel.stop() }
+                runCatching { tunnel.waitStopped(3000) }
+                val ok = runCatching { tunnel.forceMasqueFallbackForTest() }.getOrDefault(false)
+                sink().log("MASQUE-TUN: ТЕСТ ФОЛБЭКА итог: " + if (ok) "MASQUE поднят контроллером — проводка работает" else "MASQUE не поднялся (см. строки MASQUE-TUN выше)")
+            }, "ws-masque-fallback-test").apply { isDaemon = true; start() }
+        }
+
         // Раскрытие раздела «Экспериментальное»: в этой разметке гармошки нет — крутим вручную
         // (в стабильной ветке тот же раздел подключён к общему SettingsAccordion).
         binding.root.findViewWithTag<View>("experimentalHead")?.setOnClickListener {

@@ -1552,6 +1552,8 @@ object QuicHandshakeProbe {
         var appTrafficOk = false
 
         val socket = DatagramSocket()
+        // beta62: большие буферы сокета — режем потери на всплесках трафика (спидтест beta61: 9% потерь)
+        runCatching { socket.receiveBufferSize = 4_194_304; socket.sendBufferSize = 4_194_304 }
         // beta56: Android защищает сокет от собственного TUN (VpnService.protect) до любых отправок
         runCatching { onSocketReady?.invoke(socket) }
         try {
@@ -2195,11 +2197,11 @@ object QuicHandshakeProbe {
         }
 
         /** Сбор датаграмм до дедлайна; [stopWhen] — ранний выход, когда цель достигнута. */
-        fun collectUntil(deadlineMs: Long, stopWhen: () -> Boolean) {
+        fun collectUntil(deadlineMs: Long, stopWhen: () -> Boolean, recvTimeoutMs: Int = 400) {
             val buf = ByteArray(16384)
             while (System.currentTimeMillis() < deadlineMs && !isCancelled()) {
                 if (stopWhen()) return
-                socket.soTimeout = 400
+                socket.soTimeout = recvTimeoutMs
                 try {
                     val dp = DatagramPacket(buf, buf.size)
                     socket.receive(dp)
@@ -2488,13 +2490,16 @@ object QuicHandshakeProbe {
                             var probeAnsweredL = false // beta61: вердикт пробы в каждом heartbeat (экспорт срезает голову лога)
                             val pumpStartL = System.currentTimeMillis()
                             pumpLoop@ while (!isCancelled() && appCloseInfo.isEmpty() && !socket.isClosed) {
-                                while (true) {
+                                // beta62: пачка TX за итерацию ограничена (не морим голодом приём), сбор адаптивный
+                                var sentL = 0
+                                while (sentL < 300) {
                                     val ipPkt = tunIn() ?: break
                                     if (ipPkt.isEmpty()) continue
                                     if (ipPkt.size > 1400) { dropL++; continue }
                                     try {
                                         sendIpLiveL(ipPkt)
                                         txL++
+                                        sentL++
                                         lastSendMsL = System.currentTimeMillis()
                                     } catch (e: Exception) {
                                         log("→ [$tag] MASQUE-TUN: отправка оборвалась (${e.javaClass.simpleName}: ${e.message}) — выхожу из насоса для переподключения")
@@ -2513,7 +2518,8 @@ object QuicHandshakeProbe {
                                         log("→ [$tag] MASQUE-TUN: синтетическая проба не ушла (${e.javaClass.simpleName}: ${e.message})")
                                     }
                                 }
-                                collectUntil(System.currentTimeMillis() + 150) { false }
+                                // beta62: адаптивное окно сбора (было фиксированные 150 мс — добавляло задержку и очереди; спидтест beta61: latency 479 мс под нагрузкой)
+                                collectUntil(System.currentTimeMillis() + if (sentL > 0) 5 else 30, { false }, 30)
                                 while (receivedIpPackets.isNotEmpty()) {
                                     val pL = receivedIpPackets.removeAt(0)
                                     // beta60: первые RX-пакеты крупно; ICMP echo reply = ответ на синтетическую пробу

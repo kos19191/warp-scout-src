@@ -105,6 +105,8 @@ class MasqueVpnService : VpnService() {
                 .addAddress("172.16.0.2", 32)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")
+                .addAddress("fd00::2", 128) // beta62: адрес нужен, чтобы маршрут ::/0 встал
+                .addRoute("::", 0) // beta62: IPv6 туннелируется в никуда (читатель дропает не-IPv4) — нет утечки мимо туннеля
                 .setBlocking(true) // beta61: fd обязан быть блокирующим, иначе read() может хоронить читателя
                 .establish()
         }.getOrNull()

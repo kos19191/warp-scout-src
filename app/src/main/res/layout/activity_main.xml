@@ -561,6 +561,22 @@
                         android:layout_marginTop="6dp"
                         android:text="@string/masque_tun_status_not_checked"
                         android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <Switch
+                        android:tag="swMasqueFallback"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/label_masque_fallback"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:tag="btnMasqueFallbackTest"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/btn_masque_fallback_test" />
                 </LinearLayout>
 
                 <TextView

@@ -116,6 +116,9 @@ class VpnTunnelController(private val context: Context) : TunnelController {
         return ok
     }
 
+    /** beta62: тестовая точка входа — кнопка «имитация отказа AWG» доказывает проводку фолбэка без настоящих мёртвых эндпоинтов. */
+    fun forceMasqueFallbackForTest(): Boolean = tryMasqueFallback()
+
     /** Служебные отметки «мы остановились», в которых нет причины. */
     private fun String.isServiceNoise(): Boolean =
         startsWith("туннель остановлен") || startsWith("туннель закрыт") ||
