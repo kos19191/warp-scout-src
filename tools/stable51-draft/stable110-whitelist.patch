@@ -6820,16 +6820,15 @@ index 0000000..b4c186c
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt b/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt
 new file mode 100644
-index 0000000..146523f
+index 0000000..e7d0368
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,182 @@
 +package dev.warpscout.core.net
 +
 +import java.net.InetAddress
 +import java.security.PublicKey
 +import java.security.Signature
-+import java.security.cert.CertPath
 +import java.security.cert.CertPathValidator
 +import java.security.cert.PKIXParameters
 +import java.security.cert.TrustAnchor
@@ -6889,7 +6888,8 @@ index 0000000..146523f
 +        val params = PKIXParameters(anchors)
 +        params.isRevocationEnabled = false // OCSP/CRL в поле недоступны и не требуются для отказа по цепочке
 +        params.date = Date(atMillis)
-+        CertPathValidator.getInstance("PKIX").validate(CertPath(path), params)
++        val certPath = java.security.cert.CertificateFactory.getInstance("X.509").generateCertPath(path)
++        CertPathValidator.getInstance("PKIX").validate(certPath, params)
 +        true
 +    }.getOrDefault(false)
 +
@@ -6993,7 +6993,8 @@ index 0000000..146523f
 +     *  вызывающий сначала пробует подпись как есть (DER от BoringSSL), эта функция — вторая попытка. */
 +    private fun ecdsaToDer(publicKey: PublicKey, sig: ByteArray): ByteArray? {
 +        val ec = publicKey as? ECPublicKey ?: return null
-+        val coord = (ec.params.curve.fieldSize + 7) / 8
++        val fieldSize = (ec.params.curve.field as? java.security.spec.ECFieldFp)?.fieldSize ?: return null
++        val coord = (fieldSize + 7) / 8
 +        if (coord <= 0 || sig.size != coord * 2) return null
 +        fun integer(raw: ByteArray): ByteArray {
 +            var v = raw.dropWhile { it == 0.toByte() }.toByteArray()
