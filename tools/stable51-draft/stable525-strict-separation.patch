@@ -524,7 +524,7 @@ index c35f90a..4c93b86 100644
  
          // Соединение из пакета.
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
-index 5579f62..ac63647 100644
+index 5579f62..eaa2925 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
 @@ -256,6 +256,13 @@ class AppExitTable(
@@ -561,7 +561,7 @@ index 5579f62..ac63647 100644
      @Volatile
      var lookupNanos: Long = 0L
          private set
-@@ -434,9 +454,167 @@ class AppExitTable(
+@@ -434,9 +454,170 @@ class AppExitTable(
       * сохраняют основной выход по адресу. DNS (порт 53) — как решил адрес: запросов много, каждый —
       * новое соединение, а ответы DNS от страны выхода почти не зависят.
       */
@@ -581,7 +581,10 @@ index 5579f62..ac63647 100644
 +            val cached = cachedCode(fk)
 +            if (cached != null) {
 +                val uid = (cached ushr RULE_BITS) - 1
-+                if (uid >= 0) return uid in allowed
++                if (uid >= 0) {
++                    if (uid !in allowed) noteStrictExcluded(uid)
++                    return uid in allowed
++                }
 +            }
 +            if (disabled) {
 +                noteStrictUnknown()
@@ -729,7 +732,7 @@ index 5579f62..ac63647 100644
          // Владелец не определяется совсем (Android не отвечает): ни во второй выход по адресу,
          // ни напрямую — безопасный запасной путь всегда основной WARP.
          if (disabled) return 0
-@@ -686,12 +864,20 @@ class AppExitTable(
+@@ -686,12 +867,20 @@ class AppExitTable(
              (if (movedToCustom > 0) ", в свои выходы по правилу $movedToCustom" else "") +
              (if (auto.isNotEmpty()) "; автовыбор: правил ${auto.size}" else "") +
              secondUsageText(false).let { if (it.isEmpty()) "" else "; в выходы по правилам (вверх): $it" } +
