@@ -768,6 +768,81 @@ class DesktopController(
         }
     }
 
+    /**
+     * 1.10.84: разведка периметра (перенос из линии 1.11.0). Отвечает на вопрос «что именно
+     * выжило в этой сети» — DNS/TCP/TLS/SNI/UDP отдельными пробами и коротким вердиктом о том,
+     * какая стратегия подключения из этого следует. Ничего не меняет: только читает сеть.
+     */
+    fun runPerimeterDiagnostics() {
+        if (_state.value.diagBusy) return
+        _state.update { it.copy(diagBusy = true, diagLines = emptyList(), diagStatus = "Разведка периметра сети…") }
+        Thread({
+            val collected = mutableListOf<String>()
+            try {
+                var verdict = ""
+                dev.warpscout.core.net.PerimeterProbe.run(
+                    log = { message ->
+                        collected += message
+                        appendLog("периметр: $message")
+                        _state.update { it.copy(diagLines = collected.toList()) }
+                    },
+                    onResult = { result -> verdict = result }
+                )
+                _state.update {
+                    it.copy(
+                        diagBusy = false,
+                        diagLines = collected.toList(),
+                        diagStatus = verdict.ifBlank { "Разведка периметра завершена" }
+                    )
+                }
+                if (verdict.isNotBlank()) appendLog("периметр — вердикт: $verdict", LogLevel.OK)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(diagBusy = false, diagLines = collected.toList(), diagStatus = "Ошибка разведки: ${e.message}")
+                }
+            }
+        }, "ws-perimeter-probe").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * 1.10.84: живая проверка MASQUE-подключения по QUIC/443 (перенос из линии 1.11.0).
+     * Одноразовое устройство регистрируется один раз и переиспользуется (файл в каталоге данных);
+     * ключи и аккаунт пользователя не используются. Маршруты и туннель не трогаются.
+     */
+    fun runMasqueDiagnostics() {
+        if (_state.value.diagBusy) return
+        _state.update { it.copy(diagBusy = true, diagLines = emptyList(), diagStatus = "Проверяю MASQUE-подключение (QUIC/443)…") }
+        Thread({
+            val collected = mutableListOf<String>()
+            try {
+                var verdict = ""
+                dev.warpscout.core.net.MasqueProbe.run(
+                    log = { message ->
+                        collected += message
+                        appendLog("masque: $message")
+                        _state.update { it.copy(diagLines = collected.toList()) }
+                    },
+                    isCancelled = { false },
+                    tunnelUp = _state.value.effectivePhase == TunnelPhase.CONNECTED,
+                    savedDeviceFile = File(store.paths.root, "masque-device.txt"),
+                    onResult = { result -> verdict = result }
+                )
+                _state.update {
+                    it.copy(
+                        diagBusy = false,
+                        diagLines = collected.toList(),
+                        diagStatus = verdict.ifBlank { "Проверка MASQUE завершена" }
+                    )
+                }
+                if (verdict.isNotBlank()) appendLog("masque — вердикт: $verdict", LogLevel.OK)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(diagBusy = false, diagLines = collected.toList(), diagStatus = "Ошибка MASQUE: ${e.message}")
+                }
+            }
+        }, "ws-masque-probe").apply { isDaemon = true }.start()
+    }
+
     /** Сбрасывает флаг приветствия, чтобы показать окно быстрого старта снова. */
     fun reopenWelcome() {
         updateSettings { it.copy(welcomeShown = false) }

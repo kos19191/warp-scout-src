@@ -100,10 +100,15 @@ Android API), заменить `onSocketReady { protect(sock) }` на дескт
 уходить мимо Wintun (биндинг к физическому адресу, как у `DirectRuForwarder`/`directTcpSocketFactory`),
 а `tunIn`/`tunOut` — на существующие `PacketQueueIn`/`SharedPacketOut`. Оценка: 3–5 дней.
 
-### P0-2. `core/net/ServerAuth.kt`
+### P0-2. `core/net/ServerAuth.kt` — **сделано в 1.10.84**
 Зачем: сейчас `MasqueTls` проверяет только пин ключа; при переходе на QUIC-путь проверка сервера
 обязана быть настоящей (PKIX к системному якорю + SAN=SNI + `CertificateVerify`), иначе
 MITM-посредник с любым сертификатом проходит. 182 строки, чистый JVM. Оценка: 0,5 дня.
+
+Как сделано: файл перенесён из линии 1.11.0 (в дереве `beta110` его нет — он приходит накопительным
+патчем `tools/stable51-draft/stable110-whitelist.patch`), вместе с ним перенесены
+`PerimeterProbe`, `MasqueProbe`, `QuicHandshakeProbe` версий, которые `ServerAuth` уже вызывают.
+Точка входа на экране — «Диагностика сети»: кнопки «Разведка периметра» и «Проверить MASQUE».
 
 ### P0-3. `core/net/PerimeterProbe.kt` → экран «Диагностика сети»
 Зачем: десктопный `WhitelistDetector` умеет только «похоже на белый список», а не «что именно

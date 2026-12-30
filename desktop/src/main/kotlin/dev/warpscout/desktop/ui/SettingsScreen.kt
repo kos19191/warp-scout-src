@@ -442,7 +442,7 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
         // --- 2c. Диагностика сети (1.10.56) ---
         AccordionWarpCard(
             title = "Диагностика сети",
-            subtitle = "Отличает «нет интернета вообще» от «провайдер режет WARP» — с понятными стадиями проверки.",
+            subtitle = "Отличает «нет интернета вообще» от «провайдер режет WARP», плюс разведка периметра и живая проверка MASQUE/QUIC.",
             initiallyExpanded = false
         ) {
             Text(
@@ -462,6 +462,20 @@ fun SettingsScreen(state: DesktopUiState, controller: DesktopController) {
                     enabled = !state.diagBusy,
                     modifier = Modifier.weight(1f)
                 ) { Text("Проверить фильтрацию") }
+            }
+            // 1.10.84: разведка периметра и живая проверка MASQUE — перенос из линии 1.11.0.
+            // Оба пункта только читают сеть: маршруты, DNS и туннель не меняются.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { controller.runPerimeterDiagnostics() },
+                    enabled = !state.diagBusy,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Разведка периметра") }
+                OutlinedButton(
+                    onClick = { controller.runMasqueDiagnostics() },
+                    enabled = !state.diagBusy,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Проверить MASQUE") }
             }
             // 1.10.77: «приложение ест ~300 МБ» нужно разложить на heap / metaspace / нативные буферы,
             // а не гадать. Строка уходит в журнал вместе с потолком heap из сборки.
