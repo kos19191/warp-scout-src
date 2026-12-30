@@ -1,0 +1,29 @@
+name: restore-build
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: "Android SDK 35"
+        run: |
+          set -x
+          yes | sdkmanager --licenses >/tmp/sdk-licenses.log 2>&1 || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/tmp/sdk-install.log 2>&1 || echo "install rc=$?"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: "Сборка отладочного APK (tunnel)"
+        run: ./gradlew --no-daemon :app:assembleTunnelDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: warpscout-debug-apk
+          path: app/build/outputs/apk/tunnel/debug/*.apk
+          if-no-files-found: error
