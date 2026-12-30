@@ -318,10 +318,10 @@ index 5b55a78..4ace615 100644
          get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..c0c65c2
+index 0000000..1748409
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,308 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -450,8 +450,10 @@ index 0000000..c0c65c2
 +                while (!cancelled.get()) {
 +                    val n = try {
 +                        input.read(buf)
-+                    } catch (e: java.nio.channels.BlockingIOException) {
-+                        Thread.sleep(10); continue // beta61: неблокирующий остаток — не хороним читателя
++                    } catch (e: Exception) {
++                        // beta61: BlockingIOException (нет в Android classpath — по имени класса) не хоронит читателя
++                        if (e.javaClass.simpleName == "BlockingIOException") { Thread.sleep(10); continue }
++                        throw e
 +                    }
 +                    if (n < 0) {
 +                        if (cancelled.get() || tunFd == null) break
