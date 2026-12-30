@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..055b40e 100644
+index c3c7e7a..4e020a0 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,13 +17,13 @@ index c3c7e7a..055b40e 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 341
-+        versionName = "1.11.0-beta61"
++        versionCode = 342
++        versionName = "1.11.0-beta62"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..da55b68 100644
+index fe14d48..922b1d7 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -69,7 +69,7 @@ index fe14d48..da55b68 100644
              ).forEach { it.visibility = View.VISIBLE }
              TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
          }
-@@ -4398,6 +4405,156 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4398,6 +4405,173 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
@@ -223,10 +223,27 @@ index fe14d48..da55b68 100644
 +                }
 +            }
 +        }
++        // beta62: тумблер автофолбэка MASQUE + тестовая кнопка проводки (rung 6)
++        val swFallback = binding.root.findViewWithTag<android.widget.Switch>("swMasqueFallback")
++        swFallback?.isChecked = runCatching { prefs.masqueFallback }.getOrDefault(true)
++        swFallback?.setOnCheckedChangeListener { _, on ->
++            runCatching { prefs.masqueFallback = on }
++            sink().log("MASQUE-TUN: автофолбэк при недоступности AWG " + if (on) "ВКЛ" else "ВЫКЛ")
++        }
++        binding.root.findViewWithTag<android.widget.Button>("btnMasqueFallbackTest")?.setOnClickListener {
++            dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
++            Thread({
++                sink().log("MASQUE-TUN: ТЕСТ ФОЛБЭКА: гашу AWG и поднимаю MASQUE через контроллер (проводка rung 6)…")
++                runCatching { tunnel.stopByUser() }
++                runCatching { tunnel.waitStopped(3000) }
++                val ok = runCatching { tunnel.forceMasqueFallbackForTest() }.getOrDefault(false)
++                sink().log("MASQUE-TUN: ТЕСТ ФОЛБЭКА итог: " + if (ok) "MASQUE поднят контроллером — проводка работает" else "MASQUE не поднялся (см. строки MASQUE-TUN выше)")
++            }, "ws-masque-fallback-test").apply { isDaemon = true; start() }
++        }
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
              prefs.scanIpv6Endpoints = isChecked
-@@ -4939,6 +5096,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4939,6 +5113,24 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      appendLine("── последний подбор ──")
                      appendLine(scanText)
                  }
@@ -251,7 +268,7 @@ index fe14d48..da55b68 100644
                  appendLine()
                  appendLine(CrashLog.describe(app))
              }
-@@ -7408,6 +7583,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7408,6 +7600,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      TunnelDebug.stage("туннель выключен вручную во время перебора — следующие точки не пробую")
                  }
              }
@@ -268,7 +285,7 @@ index fe14d48..da55b68 100644
              val used = if (cancelled) null else winner
              runOnUiThread {
                  connecting = false
-@@ -7458,6 +7643,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7458,6 +7660,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      // Второй выход: страна выхода — когда он поднимется; адреса — если устарели.
                      scheduleSecondCheck()
                      refreshSecondIfStale()
@@ -282,7 +299,7 @@ index fe14d48..da55b68 100644
                  } else {
                      TunnelDebug.error(
                          getString(R.string.no_candidates_up, candidates.size),
-@@ -12594,6 +12786,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12594,6 +12803,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -318,10 +335,10 @@ index 5b55a78..4ace615 100644
          get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..1748409
+index 0000000..4f32211
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,310 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -429,6 +446,8 @@ index 0000000..1748409
 +                .addAddress("172.16.0.2", 32)
 +                .addRoute("0.0.0.0", 0)
 +                .addDnsServer("1.1.1.1")
++                .addAddress("fd00::2", 128) // beta62: адрес нужен, чтобы маршрут ::/0 встал
++                .addRoute("::", 0) // beta62: IPv6 туннелируется в никуда (читатель дропает не-IPv4) — нет утечки мимо туннеля
 +                .setBlocking(true) // beta61: fd обязан быть блокирующим, иначе read() может хоронить читателя
 +                .establish()
 +        }.getOrNull()
@@ -652,10 +671,10 @@ index 0000000..8dcae67
 +        android:strokeLineJoin="round" />
 +</vector>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..ccad8b8 100644
+index 9d06567..9bd182b 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
-@@ -371,6 +371,103 @@
+@@ -371,6 +371,120 @@
                  android:paddingEnd="16dp"
                  android:paddingBottom="24dp">
  
@@ -754,16 +773,33 @@ index 9d06567..ccad8b8 100644
 +                        android:layout_height="wrap_content"
 +                        android:layout_marginTop="6dp"
 +                        android:text="@string/masque_tun_status_not_checked"
-+                        android:textAppearance="?attr/textAppearanceBodyMedium" />                </LinearLayout>
++                        android:textAppearance="?attr/textAppearanceBodyMedium" />
++
++                    <Switch
++                        android:tag="swMasqueFallback"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="8dp"
++                        android:text="@string/label_masque_fallback"
++                        android:textAppearance="?attr/textAppearanceBodyMedium" />
++
++                    <com.google.android.material.button.MaterialButton
++                        android:tag="btnMasqueFallbackTest"
++                        style="@style/Widget.Material3.Button.TonalButton"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="6dp"
++                        android:text="@string/btn_masque_fallback_test" />
++                </LinearLayout>
 +
                  <!-- Эндпоинты сворачиваются так же, как остальные разделы меню. -->
                  <View style="@style/SettingsGroupDivider" />
                  <LinearLayout
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..d0edd49 100644
+index ba3ef70..45b07b6 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -57,6 +57,21 @@
+@@ -57,6 +57,23 @@
      <string name="junk_preset_light">6 / 10 / 50</string>
      <string name="dirty_junk_params">параметры мусора AWG</string>
      <string name="junk_note">Профиль считается годным, только если handshake проходит с этим шумом. Так приложение замечает, что провайдер начал резать конкретный паттерн.</string>
@@ -773,6 +809,8 @@ index ba3ef70..d0edd49 100644
 +    <string name="btn_masque_probe">Проверить MASQUE-подключение</string>
 +    <string name="btn_perimeter_probe">Зонд периметра (RU)</string>
 +    <string name="btn_masque_tun">MASQUE-туннель: включить/выключить</string>
++    <string name="label_masque_fallback">AWG недоступен — автоматически запасной выход MASQUE (Cloudflare)</string>
++    <string name="btn_masque_fallback_test">Тест фолбэка: имитировать отказ AWG, поднять MASQUE</string>
 +    <string name="banner_masque_fallback_ok">AWG недоступен — поднят запасной MASQUE-туннель (Cloudflare)</string>
 +    <string name="masque_tun_status_not_checked">MASQUE-туннель: выключен. Нажмите кнопку выше — трафик пойдёт через живой туннель Cloudflare (CONNECT-IP по QUIC).</string>
 +    <string name="masque_tun_status_running">MASQUE-туннель: запуск… подробности и статистика — в журнале (строки MASQUE-TUN).</string>
@@ -812,7 +850,7 @@ index cca8ab6..fe37504 100644
               открыть приложение (через QS_TILE_PREFERENCES ниже). С 1.10.31 — лиса в щите и то же
               название, что у приложения. С 1.10.27 туннель есть в обеих
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt b/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
-index 6f3d2c2..0ea9bdd 100644
+index 6f3d2c2..97ef42c 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
 @@ -4,6 +4,7 @@ import android.app.Activity
@@ -854,7 +892,7 @@ index 6f3d2c2..0ea9bdd 100644
              }
              Thread.sleep(150)
          }
-@@ -189,7 +194,20 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -189,9 +194,25 @@ class VpnTunnelController(private val context: Context) : TunnelController {
              "за ${waitMs} мс handshake не завершился (этап: ${stage.take(160)})",
              "обычно это endpoint, который не отвечает на инициацию: смени профиль шума или порт"
          )
@@ -875,8 +913,13 @@ index 6f3d2c2..0ea9bdd 100644
 +        return ok
      }
  
++    /** beta62: тестовая точка входа — кнопка «имитация отказа AWG» доказывает проводку фолбэка без настоящих мёртвых эндпоинтов. */
++    fun forceMasqueFallbackForTest(): Boolean = tryMasqueFallback()
++
      /** Служебные отметки «мы остановились», в которых нет причины. */
-@@ -217,9 +235,15 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+     private fun String.isServiceNoise(): Boolean =
+         startsWith("туннель остановлен") || startsWith("туннель закрыт") ||
+@@ -217,9 +238,15 @@ class VpnTunnelController(private val context: Context) : TunnelController {
          else -> "нажми «Включить туннель» ещё раз — перебор точек начнётся с другой пары адрес:порт"
      }
  
@@ -2108,10 +2151,10 @@ index 0000000..3ccf2d7
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..44986a0
+index 0000000..a8dbe38
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2722 @@
+@@ -0,0 +1,2728 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -3666,6 +3709,8 @@ index 0000000..44986a0
 +        var appTrafficOk = false
 +
 +        val socket = DatagramSocket()
++        // beta62: большие буферы сокета — режем потери на всплесках трафика (спидтест beta61: 9% потерь)
++        runCatching { socket.receiveBufferSize = 4_194_304; socket.sendBufferSize = 4_194_304 }
 +        // beta56: Android защищает сокет от собственного TUN (VpnService.protect) до любых отправок
 +        runCatching { onSocketReady?.invoke(socket) }
 +        try {
@@ -4309,11 +4354,11 @@ index 0000000..44986a0
 +        }
 +
 +        /** Сбор датаграмм до дедлайна; [stopWhen] — ранний выход, когда цель достигнута. */
-+        fun collectUntil(deadlineMs: Long, stopWhen: () -> Boolean) {
++        fun collectUntil(deadlineMs: Long, stopWhen: () -> Boolean, recvTimeoutMs: Int = 400) {
 +            val buf = ByteArray(16384)
 +            while (System.currentTimeMillis() < deadlineMs && !isCancelled()) {
 +                if (stopWhen()) return
-+                socket.soTimeout = 400
++                socket.soTimeout = recvTimeoutMs
 +                try {
 +                    val dp = DatagramPacket(buf, buf.size)
 +                    socket.receive(dp)
@@ -4602,13 +4647,16 @@ index 0000000..44986a0
 +                            var probeAnsweredL = false // beta61: вердикт пробы в каждом heartbeat (экспорт срезает голову лога)
 +                            val pumpStartL = System.currentTimeMillis()
 +                            pumpLoop@ while (!isCancelled() && appCloseInfo.isEmpty() && !socket.isClosed) {
-+                                while (true) {
++                                // beta62: пачка TX за итерацию ограничена (не морим голодом приём), сбор адаптивный
++                                var sentL = 0
++                                while (sentL < 300) {
 +                                    val ipPkt = tunIn() ?: break
 +                                    if (ipPkt.isEmpty()) continue
 +                                    if (ipPkt.size > 1400) { dropL++; continue }
 +                                    try {
 +                                        sendIpLiveL(ipPkt)
 +                                        txL++
++                                        sentL++
 +                                        lastSendMsL = System.currentTimeMillis()
 +                                    } catch (e: Exception) {
 +                                        log("→ [$tag] MASQUE-TUN: отправка оборвалась (${e.javaClass.simpleName}: ${e.message}) — выхожу из насоса для переподключения")
@@ -4627,7 +4675,8 @@ index 0000000..44986a0
 +                                        log("→ [$tag] MASQUE-TUN: синтетическая проба не ушла (${e.javaClass.simpleName}: ${e.message})")
 +                                    }
 +                                }
-+                                collectUntil(System.currentTimeMillis() + 150) { false }
++                                // beta62: адаптивное окно сбора (было фиксированные 150 мс — добавляло задержку и очереди; спидтест beta61: latency 479 мс под нагрузкой)
++                                collectUntil(System.currentTimeMillis() + if (sentL > 0) 5 else 30, { false }, 30)
 +                                while (receivedIpPackets.isNotEmpty()) {
 +                                    val pL = receivedIpPackets.removeAt(0)
 +                                    // beta60: первые RX-пакеты крупно; ICMP echo reply = ответ на синтетическую пробу
