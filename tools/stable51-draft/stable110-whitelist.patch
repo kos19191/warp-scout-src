@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..110760d 100644
+index c3c7e7a..5cdd2ea 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,11 +17,25 @@ index c3c7e7a..110760d 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 345
-+        versionName = "1.11.0-beta65"
++        versionCode = 346
++        versionName = "1.11.0-beta66"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
+diff --git a/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt b/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
+index 1954862..5aa568c 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
+@@ -245,6 +245,9 @@ object EnStrings {
+         m["обновление экрана: "] = "screen refresh: "
+         m["Свой выход"] = "Own exit"
+         m["разрешение «без ограничений»: прошу"] = "permission \"unrestricted\": asking"
++        m["Строгий режим туннелирования"] = "Strict tunneling mode"
++        m["Прямая регистрация WARP"] = "Direct WARP registration"
++        m["MASQUE: автопереключение AWG ↔ MASQUE при отказе выхода"] = "MASQUE: AWG ↔ MASQUE auto-failover"
+         m["разрешение «без ограничений»: открываю настройки"] = "permission \"unrestricted\": opening settings"
+         m["Удалить профиль шума?"] = "Remove the noise profile?"
+         m["Удалить"] = "Remove"
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Engine.kt b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
 index 1192986..b70921b 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Engine.kt
@@ -45,7 +59,7 @@ index 1192986..b70921b 100644
                  )
                  val tuner = AutoTuner(
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..14fe8dc 100644
+index fe14d48..d08df6c 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -245,18 +259,18 @@ index fe14d48..14fe8dc 100644
 +                }
 +            }
 +        }
-+        // beta65: переключатели секции «Подбор туннеля и автоматика»
++        // beta66: переключатели секции «Подбор туннеля и автоматика» — внизу, в общем блоке свитчей, только названия
 +        val swAuto = binding.root.findViewWithTag<android.widget.Switch>("swMasqueAutoFailover")
 +        swAuto?.isChecked = runCatching { prefs.masqueAutoFailover }.getOrDefault(true)
 +        swAuto?.setOnCheckedChangeListener { _, on ->
 +            runCatching { prefs.masqueAutoFailover = on }
 +            sink().log("MASQUE-TUN: автопереключение AWG<->MASQUE при отказе " + if (on) "ВКЛ" else "ВЫКЛ")
 +        }
-+        val swStrict = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchStrictExcluded")
-+        swStrict?.isChecked = runCatching { prefs.strictExcludedSites }.getOrDefault(true)
++        val swStrict = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchStrictTun")
++        swStrict?.isChecked = runCatching { prefs.lanProxyStrictTun }.getOrDefault(false)
 +        swStrict?.setOnCheckedChangeListener { _, on ->
-+            runCatching { prefs.strictExcludedSites = on }
-+            sink().log("СТРОГИЙ ПОДБОР: " + if (on) "не подключаться к точкам с неизвестной площадкой" else "неизвестные площадки допускаются с предупреждением")
++            runCatching { prefs.lanProxyStrictTun = on }
++            sink().log("СТРОГИЙ ТУННЕЛИНГ: " + if (on) "трафик строго через маршруты tun" else "строгий туннелинг выключен")
 +        }
 +        val swDirect = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWarpDirect")
 +        swDirect?.isChecked = runCatching { prefs.warpDirectRegistration }.getOrDefault(true)
@@ -1120,7 +1134,7 @@ index 0000000..8dcae67
 +        android:strokeLineJoin="round" />
 +</vector>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..153ef76 100644
+index 9d06567..ecc0a39 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
 @@ -371,8 +371,6 @@
@@ -1225,38 +1239,41 @@ index 9d06567..153ef76 100644
  
                      <com.google.android.material.textfield.TextInputLayout
                          style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-@@ -1965,6 +1898,29 @@
-                 <LinearLayout
+@@ -1966,7 +1899,6 @@
                      android:id="@+id/groupAutoBody"
                      style="@style/SettingsGroupBody">
-+                        <com.google.android.material.materialswitch.MaterialSwitch
-+                            android:tag="swMasqueAutoFailover"
-+                            android:layout_width="match_parent"
-+                            android:layout_height="wrap_content"
-+                            android:text="@string/label_masque_auto_failover" />
-+
-+                        <TextView
-+                            android:layout_width="match_parent"
-+                            android:layout_height="wrap_content"
-+                            android:text="@string/label_masque_auto_failover_hint"
-+                            android:textAppearance="?attr/textAppearanceBodySmall" />
-+
-+                        <com.google.android.material.materialswitch.MaterialSwitch
-+                            android:tag="switchStrictExcluded"
-+                            android:layout_width="match_parent"
-+                            android:layout_height="wrap_content"
-+                            android:text="@string/switch_strict_sites" />
-+
-+                        <com.google.android.material.materialswitch.MaterialSwitch
-+                            android:tag="switchWarpDirect"
-+                            android:layout_width="match_parent"
-+                            android:layout_height="wrap_content"
-+                            android:text="@string/switch_warp_direct" />
  
- 
+-
                      <RadioGroup
+                         android:tag="tunnelPriorityGroup"
+                         android:layout_width="match_parent"
+@@ -2057,6 +1989,24 @@
+                         android:layout_height="wrap_content"
+                         android:text="@string/feat_freeze" />
+ 
++                    <com.google.android.material.materialswitch.MaterialSwitch
++                        android:tag="swMasqueAutoFailover"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/label_masque_auto_failover" />
++
++                    <com.google.android.material.materialswitch.MaterialSwitch
++                        android:tag="switchStrictTun"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/switch_strict_tun" />
++
++                    <com.google.android.material.materialswitch.MaterialSwitch
++                        android:tag="switchWarpDirect"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/switch_warp_direct" />
++
+ 
+ 
+                     <com.google.android.material.button.MaterialButton
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..cdcf37a 100644
+index ba3ef70..574a1a8 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,23 @@
@@ -1283,7 +1300,7 @@ index ba3ef70..cdcf37a 100644
      <string name="junk_none">Без шума (чистый WireGuard)</string>
  
      <string name="section_network">Сеть и DNS</string>
-@@ -1037,6 +1054,26 @@
+@@ -1037,6 +1054,25 @@
      <string name="app_exit_auto">Само</string>
      <string name="app_exit_warp">WARP</string>
      <string name="app_exit_second">Второй выход</string>
@@ -1291,9 +1308,8 @@ index ba3ef70..cdcf37a 100644
 +    <string name="app_exit_menu_masque">MASQUE</string>
 +    <string name="profile_masque">MASQUE</string>
 +    <string name="label_masque_auto_failover">MASQUE: автопереключение AWG ↔ MASQUE при отказе выхода</string>
-+    <string name="label_masque_auto_failover_hint">Одно направление: основной выход ↔ запасной. При отказе активного выхода автоматически поднимается другой.</string>
-+    <string name="switch_strict_sites">Строгий подбор: не подключаться к точкам с неизвестной площадкой</string>
-+    <string name="switch_warp_direct">Прямая регистрация WARP (без туннеля)</string>
++    <string name="switch_strict_tun">Строгий режим туннелирования</string>
++    <string name="switch_warp_direct">Прямая регистрация WARP</string>
 +    <string name="second_profile_off">Выключен</string>
 +    <string-array name="primary_exit_items">
 +        <item>@string/primary_exit_warp</item>
