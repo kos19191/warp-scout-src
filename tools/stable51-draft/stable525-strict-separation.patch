@@ -100,7 +100,7 @@ index 9d06567..d01d469 100644
                          android:id="@+id/textAppsState"
                          android:layout_width="match_parent"
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index 75cb12f..eeba518 100644
+index 75cb12f..e48edf5 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
 @@ -438,6 +438,7 @@
@@ -115,8 +115,8 @@ index 75cb12f..eeba518 100644
      <string name="apps_other_profile">⚠ A copy of %1$s exists in another Android profile (Dual profile or work profile): the WilyScout tunnel runs in the main profile, and that copy most likely goes past it.</string>
      <string name="browser_sites_switch">Browsers: apply site and list rules</string>
      <string name="browser_sites_note">The browser goes through the tunnel only to selected sites.</string>
-+    <string name="strict_separation_switch">Strict split tunneling: apps outside the tunnel can't go through the VPN</string>
-+    <string name="strict_separation_note">On — packets from apps not admitted to the tunnel by the rules above are blocked inside the tunnel: they won't go to WARP or the second exit, even if the app deliberately selects the VPN network, and won't learn the exit's external IP. If Android doesn't name the packet owner, it's blocked too. DNS works as before. Applied after Save and apply (tunnel restarts).</string>
++    <string name="strict_separation_switch">Strict split tunneling: apps outside the tunnel can\'t go through the VPN</string>
++    <string name="strict_separation_note">On — packets from apps not admitted to the tunnel by the rules above are blocked inside the tunnel: they won\'t go to WARP or the second exit, even if the app deliberately selects the VPN network, and won\'t learn the exit\'s external IP. If Android doesn\'t name the packet owner, it\'s blocked too. DNS works as before. Applied after Save and apply (tunnel restarts).</string>
      <string name="browser_rules_lists">By lists</string>
      <string name="browser_rules_sites">By my sites</string>
      <string name="browser_rules_both">By lists and sites</string>
