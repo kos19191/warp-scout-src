@@ -85,6 +85,11 @@ class Prefs(private val context: Context) {
         get() = sp.getBoolean("masqueFallbackOn", true)
         set(v) = sp.edit().putBoolean("masqueFallbackOn", v).apply()
 
+    /** beta63: режим MASQUE: 0=выкл, 1=запасной (AWG -> MASQUE), 2=основной (MASQUE -> AWG). Миграция со старого boolean. */
+    var masqueMode: Int
+        get() = if (sp.contains("masqueModePref")) sp.getInt("masqueModePref", 1) else if (masqueFallback) 1 else 0
+        set(v) = sp.edit().putInt("masqueModePref", v.coerceIn(0, 2)).apply()
+
     /** Включённые профили шума (по именам из [JunkLibrary]). */
     var enabledJunk: Set<String>
         get() = sp.getStringSet("junk", junkNames.toSet()) ?: junkNames.toSet()

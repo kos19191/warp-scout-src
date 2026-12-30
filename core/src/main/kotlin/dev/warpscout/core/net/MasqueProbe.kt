@@ -75,7 +75,9 @@ object MasqueProbe {
         onSocketReady: (java.net.DatagramSocket) -> Unit,
         onTunnelReady: () -> Unit,
         tunIn: () -> ByteArray?,
-        tunOut: (ByteArray) -> Unit
+        tunOut: (ByteArray) -> Unit,
+        edgeIp: String = DEFAULT_IP,
+        edgeSni: String = "www.cloudflare.com"
     ): String {
         log("=== MASQUE-TUN: живой туннель (beta56) ===")
         var device: EnrolledDevice? = savedDeviceFile?.let { f ->
@@ -96,7 +98,7 @@ object MasqueProbe {
             log("→ Использую сохранённое устройство (id=${device?.deviceId})")
         }
         val outcome = QuicHandshakeProbe.run(
-            DEFAULT_IP, DEFAULT_PORT, "www.cloudflare.com", device, { line -> log(line) }, isCancelled,
+            edgeIp, DEFAULT_PORT, edgeSni, device, { line -> log(line) }, isCancelled,
             variant = 0, h3 = true, plainGet = false,
             liveTunnel = true, onSocketReady = onSocketReady, onTunnelReady = onTunnelReady,
             tunIn = tunIn, tunOut = tunOut

@@ -957,12 +957,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // beta62: тумблер автофолбэка MASQUE + тестовая кнопка проводки (rung 6)
-        val swFallback = binding.root.findViewWithTag<android.widget.Switch>("swMasqueFallback")
-        swFallback?.isChecked = runCatching { prefs.masqueFallback }.getOrDefault(true)
-        swFallback?.setOnCheckedChangeListener { _, on ->
-            runCatching { prefs.masqueFallback = on }
-            sink().log("MASQUE-TUN: автофолбэк при недоступности AWG " + if (on) "ВКЛ" else "ВЫКЛ")
+        // beta63: режим MASQUE спинером (выкл/запасной/основной) + тестовая кнопка проводки (rung 6)
+        val modeLabels = arrayOf("MASQUE: выкл", "MASQUE: запасной выход (AWG → MASQUE)", "MASQUE: основной выход (MASQUE → AWG)")
+        val modeSpinner = binding.root.findViewWithTag<android.widget.Spinner>("masqueModeSpinner")
+        modeSpinner?.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_item, modeLabels).also {
+            it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        modeSpinner?.setSelection(runCatching { prefs.masqueMode }.getOrDefault(1))
+        modeSpinner?.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val cur = runCatching { prefs.masqueMode }.getOrDefault(1)
+                if (position != cur) {
+                    runCatching { prefs.masqueMode = position }
+                    sink().log("MASQUE-TUN: режим MASQUE = ${modeLabels[position]}")
+                }
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
         binding.root.findViewWithTag<android.widget.Button>("btnMasqueFallbackTest")?.setOnClickListener {
             dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
@@ -1920,7 +1930,7 @@ class MainActivity : AppCompatActivity() {
             }
             // beta57: все AWG-точки молчат — запасной MASQUE-выход (Cloudflare CONNECT-IP).
             var masqueUsed = false
-            if (winner == null && runCatching { prefs.masqueFallback }.getOrDefault(false)) {
+            if (winner == null && runCatching { prefs.masqueMode }.getOrDefault(1) == 1) { // beta63: фолбэк только в режиме FALLBACK
                 sink().log("MASQUE-TUN: все точки AWG недоступны — пробую запасной MASQUE-выход…")
                 dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
                 masqueUsed = runCatching {

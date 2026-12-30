@@ -14,6 +14,26 @@ import dev.warpscout.core.tune.TunnelVerifier
 
 class VpnTunnelController(private val context: Context) : TunnelController {
 
+    private var masquePrimaryTried = false // beta63: основной MASQUE пробуется один раз за жизненный цикл
+
+    /** beta63: режим PRIMARY — MASQUE первым; true = поднят MASQUE (AWG не трогаем). */
+    private fun tryMasquePrimaryOnce(): Boolean {
+        if (masquePrimaryTried || MasqueVpnService.tunUp) return false
+        if (runCatching { Prefs(context).masqueMode }.getOrDefault(1) != 2) return false
+        masquePrimaryTried = true
+        TunnelDebug.stage("основной выход MASQUE: пробую первым (Cloudflare CONNECT-IP)")
+        if (MasqueVpnService.logSink == null) {
+            MasqueVpnService.logSink = { line -> TunnelDebug.stage(line) }
+        }
+        val ok = runCatching { MasqueVpnService.startAndAwaitUp(context, 20_000) }.getOrDefault(false)
+        if (ok) {
+            TunnelDebug.ok("туннель поднят через основной MASQUE-выход")
+            return true
+        }
+        TunnelDebug.error("основной MASQUE-выход не поднялся — обычный WARP", "подробности — строки MASQUE-TUN в журнале")
+        return false
+    }
+
     init {
         // Туннель живёт в отдельном процессе: подключаемся к его снимку состояния и держим
         // TunnelState зеркалом (один раз на процесс).
@@ -53,6 +73,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
      * ничего не происходит»: теперь либо up, либо конкретная причина с подсказкой.
      */
     override fun startAndAwait(config: WarpConfig, waitMs: Int): Boolean {
+        if (tryMasquePrimaryOnce()) return true // beta63
         if (!start(config)) return false
         val startMark = System.currentTimeMillis()
         val deadline = startMark + waitMs.coerceAtLeast(3000)
@@ -105,7 +126,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
 
     /** beta57: AWG не поднялся — пробуем запасной MASQUE-выход (Cloudflare CONNECT-IP). */
     private fun tryMasqueFallback(): Boolean {
-        if (!runCatching { Prefs(context).masqueFallback }.getOrDefault(false)) return false
+        if (runCatching { Prefs(context).masqueMode }.getOrDefault(1) == 0) return false // beta63: режим, не boolean
         TunnelDebug.stage("AWG недоступен — поднимаю запасной MASQUE-выход (Cloudflare CONNECT-IP)")
         if (MasqueVpnService.logSink == null) {
             MasqueVpnService.logSink = { line -> TunnelDebug.stage(line) }
@@ -139,6 +160,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     }
 
     override fun stop() {
+        masquePrimaryTried = false // beta63
         WarpVpnService.stop(context)
         if (MasqueVpnService.running) MasqueVpnService.stop(context)
     }

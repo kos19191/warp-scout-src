@@ -562,13 +562,11 @@
                         android:text="@string/masque_tun_status_not_checked"
                         android:textAppearance="?attr/textAppearanceBodyMedium" />
 
-                    <Switch
-                        android:tag="swMasqueFallback"
+                    <Spinner
+                        android:tag="masqueModeSpinner"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/label_masque_fallback"
-                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+                        android:layout_marginTop="8dp" />
 
                     <com.google.android.material.button.MaterialButton
                         android:tag="btnMasqueFallbackTest"
