@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index f08b783..3bfb0af 100644
+index f08b783..45b4d90 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -16,7 +16,7 @@ android {
@@ -7,7 +7,7 @@ index f08b783..3bfb0af 100644
          // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 286
-+        versionCode = 288
++        versionCode = 289
          versionName = "1.10.52.5"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
@@ -155,7 +155,7 @@ index 67f9a51..d564302 100644
      <string name="browser_rules_sites">По моим сайтам</string>
      <string name="browser_rules_both">По спискам и сайтам</string>
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
-index 0c6ba1c..d740a74 100644
+index 0c6ba1c..1304285 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 @@ -1404,6 +1404,9 @@ class WarpVpnService : VpnService() {
@@ -271,7 +271,7 @@ index 0c6ba1c..d740a74 100644
 +        if (effectiveStrict != null) {
 +            TunnelDebug.stage(
 +                "строгое раздельное туннелирование: пакеты приложений вне туннеля блокируются в туннеле — " +
-+                    "ни во WARP, ни во второй выход не уйдут (кроме DNS системного резолвера; подробности — в подписи на экране)"
++                    "ни во WARP, ни во второй выход не уйдут (кроме DNS системного резолвера и DNS с неизвестным владельцем; подробности — в подписи на экране)"
 +            )
 +        }
          return AppExitTable(
@@ -361,17 +361,21 @@ index 0c6ba1c..d740a74 100644
              tunnelDst = { dst -> listedRouter.route(dst) == 1 },
              udpDirect = if (browserUids.isEmpty()) null else object : DpiRelay.UdpDirect {
                  override fun open(uid: Int): java.net.DatagramSocket {
-@@ -6213,6 +6307,17 @@ class WarpVpnService : VpnService() {
+@@ -6213,6 +6307,21 @@ class WarpVpnService : VpnService() {
          }
          // Сколько стоил выход по приложениям в этой сессии (с 1.10.39) — строка в журнал.
          d?.appExits?.let { table -> if (table.lookups > 0) runCatching { TunnelDebug.stage(table.summary()) } }
 +        // Строгое раздельное туннелирование: сколько пакетов заблокировано за сессию — по причинам.
 +        d?.appExits?.let { table ->
-+            if (table.strictBlockedExcluded > 0 || table.strictBlockedUnknown > 0) {
++            if (table.strictBlockedExcluded > 0 || table.strictBlockedUnknown > 0 ||
++                table.strictBlockedFragment > 0 || table.strictDnsUnknownPassed > 0
++            ) {
 +                runCatching {
 +                    TunnelDebug.stage(
 +                        "строгое раздельное туннелирование за сессию: заблокировано пакетов приложений вне туннеля: " +
-+                            "${table.strictBlockedExcluded}, с неизвестным владельцем: ${table.strictBlockedUnknown}"
++                            "${table.strictBlockedExcluded}, с неизвестным владельцем: ${table.strictBlockedUnknown}, " +
++                            "фрагментов без заголовка: ${table.strictBlockedFragment}; " +
++                            "DNS с неизвестным владельцем пропущено: ${table.strictDnsUnknownPassed}"
 +                    )
 +                }
 +            }
@@ -451,10 +455,10 @@ index 78829c8..d784314 100644
          }
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index c35f90a..fb9d088 100644
+index c35f90a..7a9352b 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-@@ -1731,6 +1731,130 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -1731,6 +1731,131 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
              scopedAuto.decide(tgNewSyn, tgNewSyn.size, 1) == 1 &&
                  scopedAuto.decide(tgOldAck, tgOldAck.size, 1) == 0)
  
@@ -462,13 +466,12 @@ index c35f90a..fb9d088 100644
 +        // первым — до обхода DPI и закреплённых выходов. Приложение вне туннеля не уходит ни в один
 +        // выход; владелец неизвестен — тоже блокируется. DNS: известное исключённое приложение
 +        // блокируется и на 53-м; системный UID и неизвестный владелец на 53-м пропускаются.
-+        // Кэш владельца: TCP SYN перепроверяется сразу, UDP — раз в полминуты. Режим выключен —
++        // Кэш владельца: TCP SYN перепроверяется сразу, UDP — на каждый пакет. Режим выключен —
 +        // ровно прежнее поведение decide().
 +        run {
 +            val allowedUid = 10700
 +            val excludedUid = 10701
 +            val systemUid = 1000
-+            var nowMs = 1_000_000L
 +            val owners = HashMap<Int, Int>()
 +            owners[45000] = allowedUid
 +            owners[45001] = excludedUid
@@ -479,7 +482,6 @@ index c35f90a..fb9d088 100644
 +                owner = { proto, local, _ ->
 +                    if (proto == 1 || proto == 58) excludedUid else owners[local.port] ?: -1
 +                },
-+                clock = { nowMs },
 +                strictAllowedUids = setOf(allowedUid),
 +            )
 +            fun synStrict(sport: Int, dst: String = "157.240.1.174") =
@@ -544,7 +546,11 @@ index c35f90a..fb9d088 100644
 +            expect("строгое разделение: IPv6 с Hop-by-Hop заголовком исключённого запрещён",
 +                strictTable.strictForbidden(v6ext, v6ext.size), true)
 +            expect("строгое разделение: счётчики по причинам (исключённые/неизвестные)",
-+                strictTable.strictBlockedExcluded to strictTable.strictBlockedUnknown, 8L to 2L)
++                strictTable.strictBlockedExcluded to strictTable.strictBlockedUnknown, 8L to 1L)
++            expect("строгое разделение: фрагменты без заголовка считаются отдельно",
++                strictTable.strictBlockedFragment, 1L)
++            expect("строгое разделение: DNS с неизвестным владельцем пропускается со счётчиком",
++                strictTable.strictDnsUnknownPassed, 1L)
 +            check("строгое разделение: итоговая строка журнала называет число заблокированных",
 +                strictTable.summary().contains("заблокировано строгим разделением: 10"))
 +            val relaxed = dev.warpscout.core.tunnel.AppExitTable(
@@ -564,11 +570,10 @@ index c35f90a..fb9d088 100644
 +                strictTable.strictForbidden(udpFirst, udpFirst.size), false)
 +            owners[45010] = excludedUid
 +            val udpReuseEarly = udpStrict(45010)
-+            expect("строгое разделение: UDP-порт другого приложения внутри окна перепроверки — кэш ещё верит",
-+                strictTable.strictForbidden(udpReuseEarly, udpReuseEarly.size), false)
-+            nowMs += 31_000L
++            expect("строгое разделение: UDP-порт другого приложения — перепроверка на каждом пакете, запрещён сразу",
++                strictTable.strictForbidden(udpReuseEarly, udpReuseEarly.size), true)
 +            val udpReuseLate = udpStrict(45010)
-+            expect("строгое разделение: UDP-порт другого приложения после окна перепроверки — запрещён",
++            expect("строгое разделение: следующий пакет того же исключённого приложения — снова запрещён",
 +                strictTable.strictForbidden(udpReuseLate, udpReuseLate.size), true)
 +            owners[45011] = allowedUid
 +            val tcpFirst = synStrict(45011)
@@ -579,13 +584,13 @@ index c35f90a..fb9d088 100644
 +            expect("строгое разделение: SYN с тем же портом другого приложения — перепроверка сразу",
 +                strictTable.strictForbidden(tcpReuseSyn, tcpReuseSyn.size), true)
 +            expect("строгое разделение: счётчики после переиспользования портов",
-+                strictTable.strictBlockedExcluded to strictTable.strictBlockedUnknown, 10L to 2L)
++                strictTable.strictBlockedExcluded to strictTable.strictBlockedUnknown, 11L to 1L)
 +        }
 +
          val tc = dev.warpscout.core.net.TelegramChoice
          val tm = dev.warpscout.core.net.TelegramMedia
          check("Telegram severe SLOW: 126 Кбит/с сравнивается и переключается при OK на втором выходе",
-@@ -1887,6 +2011,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -1887,6 +2012,8 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          )
          expect("настройки сервиса: старый снимок — прямого релея нет", ServiceSettings.fromJson("{}")?.browserDirectApps, emptyList<String>())
          expect("настройки сервиса: ожидание сборки списков переживает JSON", ServiceSettings.fromJson(ServiceSettings(browserDirectPending = true).toJson())?.browserDirectPending, true)
@@ -595,7 +600,7 @@ index c35f90a..fb9d088 100644
  
          // Соединение из пакета.
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
-index 5579f62..cfe442a 100644
+index 5579f62..b1fbe13 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
 @@ -256,6 +256,13 @@ class AppExitTable(
@@ -612,7 +617,7 @@ index 5579f62..cfe442a 100644
  ) {
      private val rules: Map<Int, Int> = rules.filterValues {
          it == AppExit.WARP || it == AppExit.SECOND || AppExit.isCustom(it)
-@@ -397,6 +404,22 @@ class AppExitTable(
+@@ -397,6 +404,31 @@ class AppExitTable(
       */
      private var lastMissed = false
  
@@ -626,16 +631,25 @@ index 5579f62..cfe442a 100644
 +    var strictBlockedUnknown: Long = 0L
 +        private set
 +
++    /** Фрагментов без заголовка с портами заблокировано строгим режимом (владелец не называется по устройству пакета). */
++    @Volatile
++    var strictBlockedFragment: Long = 0L
++        private set
++
++    /** DNS-пакетов с неизвестным владельцем пропущено (системный резолвер или приложение — не различить). */
++    @Volatile
++    var strictDnsUnknownPassed: Long = 0L
++        private set
++
 +    private val strictNamedUids = HashSet<Int>()
 +    private var strictUnknownSaid = false
-+
-+    /** Когда в строгом режиме последний раз спрашивали владельца UDP-соединения (ключ — хэш FlowKey; коллизия лишь ускорит перепроверку). */
-+    private val strictCheckedAt = HashMap<Int, Long>()
++    private var strictFragmentSaid = false
++    private var strictDnsUnknownSaid = false
 +
      @Volatile
      var lookupNanos: Long = 0L
          private set
-@@ -434,6 +457,196 @@ class AppExitTable(
+@@ -434,6 +466,222 @@ class AppExitTable(
       * сохраняют основной выход по адресу. DNS (порт 53) — как решил адрес: запросов много, каждый —
       * новое соединение, а ответы DNS от страны выхода почти не зависят.
       */
@@ -651,7 +665,8 @@ index 5579f62..cfe442a 100644
 +     * ломается разрешение имён, а отличить «резолвер, которого Android не назвал» от приложения там нельзя.
 +     *
 +     * Кэшу соединений ([v4Flows]/[flows]) верим не всегда: TCP SYN открывает новое соединение (те же
-+     * порты мог занять другой владелец — перепроверяем сразу), UDP — раз в полминуты по тому же основанию.
++     * порты мог занять другой владелец — перепроверяем сразу), а владелец UDP — на каждый пакет:
++     * тот же порт в любой момент мог перейти другому приложению, и окно доверия здесь недопустимо.
 +     */
 +    private fun strictPass(p: ByteArray, len: Int): Boolean {
 +        val allowed = strictAllowedUids ?: return true
@@ -664,19 +679,24 @@ index 5579f62..cfe442a 100644
 +                if (uid >= 0 && strictCacheTrust(fk, p, len)) return strictVerdict(uid, isDns)
 +            }
 +            if (disabled) {
-+                if (isDns) return true
++                if (isDns) {
++                    noteStrictDnsUnknown()
++                    return true
++                }
 +                noteStrictUnknown()
 +                return false
 +            }
 +            val code = lookup(fk, p, len)
 +            val uid = (code ushr RULE_BITS) - 1
 +            if (uid < 0) {
-+                if (isDns) return true
++                if (isDns) {
++                    noteStrictDnsUnknown()
++                    return true
++                }
 +                noteStrictUnknown()
 +                return false
 +            }
 +            cacheCode(fk, code)
-+            strictCheckedAt[fk.hashCode()] = clock()
 +            return strictVerdict(uid, isDns)
 +        }
 +        // FlowKey нет: протокол без портов (ICMP и т.п.), фрагмент не с начала или пакет не разобран.
@@ -688,7 +708,7 @@ index 5579f62..cfe442a 100644
 +            if (ihl >= 20 && len >= ihl) {
 +                val fragOffset = ((p[6].toInt() and 0x1F) shl 8) or (p[7].toInt() and 0xFF)
 +                if (fragOffset != 0) {
-+                    noteStrictUnknown()
++                    noteStrictFragment()
 +                    return false
 +                }
 +                val proto = p[9].toInt() and 0xFF
@@ -732,16 +752,14 @@ index 5579f62..cfe442a 100644
 +        return false
 +    }
 +
-+    /** Можно ли верить кэшу соединений в строгом режиме (см. [strictPass]). */
-+    private fun strictCacheTrust(fk: FlowKey, p: ByteArray, len: Int): Boolean {
-+        if (fk.proto == FlowKey.TCP) return !FlowKey.isTcpOpen(p, len)
-+        val now = clock()
-+        val last = strictCheckedAt[fk.hashCode()]
-+        if (last != null && now - last in 0 until STRICT_UDP_REVALIDATE_MS) return true
-+        if (strictCheckedAt.size > 8192) strictCheckedAt.clear()
-+        strictCheckedAt[fk.hashCode()] = now
-+        return false
-+    }
++    /**
++     * Можно ли верить кэшу соединений в строгом режиме (см. [strictPass]). TCP: да, кроме SYN —
++     * он открывает новое соединение, и те же порты мог занять другой владелец. UDP: нет, никогда —
++     * владелец на том же порту мог смениться в любой момент, поэтому каждый UDP-пакет в строгом
++     * режиме заново спрашивает систему (дорого, но окно в прошлое разрешение недопустимо).
++     */
++    private fun strictCacheTrust(fk: FlowKey, p: ByteArray, len: Int): Boolean =
++        fk.proto == FlowKey.TCP && !FlowKey.isTcpOpen(p, len)
 +
 +    private fun strictPassRaw(proto: Int, local: InetSocketAddress, remote: InetSocketAddress): Boolean {
 +        val allowed = strictAllowedUids ?: return true
@@ -818,6 +836,28 @@ index 5579f62..cfe442a 100644
 +        }
 +    }
 +
++    private fun noteStrictFragment() {
++        strictBlockedFragment++
++        if (!strictFragmentSaid) {
++            strictFragmentSaid = true
++            log(
++                "строгое раздельное туннелирование: фрагмент пакета без заголовка с портами заблокирован " +
++                    "(владелец по такому пакету не называется; разрешённым приложениям фрагментированный трафик это может мешать)"
++            )
++        }
++    }
++
++    private fun noteStrictDnsUnknown() {
++        strictDnsUnknownPassed++
++        if (!strictDnsUnknownSaid) {
++            strictDnsUnknownSaid = true
++            log(
++                "строгое раздельное туннелирование: DNS с неизвестным владельцем пропущен — это может быть системный резолвер, " +
++                    "а может быть исключённое приложение: не знаю, поэтому такие пропуска считаю отдельно, а не обещаю полную блокировку"
++            )
++        }
++    }
++
 +    private fun noteStrictUnknown() {
 +        strictBlockedUnknown++
 +        if (!strictUnknownSaid) {
@@ -832,12 +872,22 @@ index 5579f62..cfe442a 100644
      fun decide(p: ByteArray, len: Int, base: Int): Int {
          lastStrict = false
          lastMissed = false
-@@ -686,12 +899,20 @@ class AppExitTable(
+@@ -686,12 +934,28 @@ class AppExitTable(
              (if (movedToCustom > 0) ", в свои выходы по правилу $movedToCustom" else "") +
              (if (auto.isNotEmpty()) "; автовыбор: правил ${auto.size}" else "") +
              secondUsageText(false).let { if (it.isEmpty()) "" else "; в выходы по правилам (вверх): $it" } +
-+            if (strictBlockedExcluded + strictBlockedUnknown > 0) {
-+                "; заблокировано строгим разделением: ${strictBlockedExcluded + strictBlockedUnknown}"
++            if (strictBlockedExcluded + strictBlockedUnknown + strictBlockedFragment > 0) {
++                "; заблокировано строгим разделением: ${strictBlockedExcluded + strictBlockedUnknown + strictBlockedFragment}"
++            } else {
++                ""
++            } +
++            if (strictBlockedFragment > 0) {
++                "; из них фрагментов без заголовка: $strictBlockedFragment"
++            } else {
++                ""
++            } +
++            if (strictDnsUnknownPassed > 0) {
++                "; DNS с неизвестным владельцем пропущено: $strictDnsUnknownPassed"
 +            } else {
 +                ""
 +            } +
@@ -847,8 +897,6 @@ index 5579f62..cfe442a 100644
      companion object {
          const val FAIL_LIMIT = 64L
  
-+        /** Как часто строгий режим перепроверяет владельца UDP-соединения из кэша: за это время порт мог перейти другому приложению. */
-+        const val STRICT_UDP_REVALIDATE_MS = 30_000L
 +
          /** Внутреннее правило «только второй выход» (с 1.10.44-beta1): в настройках его нет, это [AppExit.SECOND] + [strict]. */
          const val SECOND_STRICT = 3
