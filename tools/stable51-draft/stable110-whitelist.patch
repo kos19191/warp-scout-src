@@ -838,7 +838,7 @@ index 1192986..750e0de 100644
              if (previousText.isBlank()) {
                  sink.log("вернуть туннель нечем: сохранённого конфига нет")
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..13b4013 100644
+index fe14d48..f2aa625 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -2356,7 +2356,7 @@ index fe14d48..13b4013 100644
 +                        val isLive = liveIp.isNotEmpty() && ip == liveIp
 +                        val ms = times[ip]
 +                        val ageText: String? = edgeVerifiedAt[ip]?.takeIf { at -> at > 0L }?.let { at ->
-+                            android.text.format.DateUtils.getRelativeTimeSpanString(at, System.currentTimeMillis(), android.text.format.DateUtils.FORMAT_ABBREV_RELATIVE).toString()
++                            java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date(at))
 +                        }
 +                        val stateText = when {
 +                            isLive -> getString(R.string.top_masque_live)
@@ -4086,7 +4086,7 @@ index 5aa7170..3d29732 100644
          synchronized(lock) {
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..1a6c7f4
+index 0000000..497113b
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 @@ -0,0 +1,564 @@
@@ -4306,7 +4306,7 @@ index 0000000..1a6c7f4
 +            val input = FileInputStream(pfd.fileDescriptor)
 +            var readCount = 0
 +            try {
-+                while (!myCancelled.get()) {
++                while (!flag.get()) {
 +                    val n = try {
 +                        input.read(buf)
 +                    } catch (e: Exception) {
