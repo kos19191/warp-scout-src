@@ -126,8 +126,10 @@ class MasqueVpnService : VpnService() {
                 while (!cancelled.get()) {
                     val n = try {
                         input.read(buf)
-                    } catch (e: java.nio.channels.BlockingIOException) {
-                        Thread.sleep(10); continue // beta61: неблокирующий остаток — не хороним читателя
+                    } catch (e: Exception) {
+                        // beta61: BlockingIOException (нет в Android classpath — по имени класса) не хоронит читателя
+                        if (e.javaClass.simpleName == "BlockingIOException") { Thread.sleep(10); continue }
+                        throw e
                     }
                     if (n < 0) {
                         if (cancelled.get() || tunFd == null) break
