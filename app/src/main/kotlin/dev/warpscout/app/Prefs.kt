@@ -127,6 +127,26 @@ class Prefs(private val context: Context) {
         get() = sp.getString("masqueEdgeRank", "").orEmpty()
         set(v) = sp.edit().putString("masqueEdgeRank", v).apply()
 
+    /** beta67: времена живого хэндшейка эджей MASQUE («ip=мс,...») — для показа лучших точек в UI. */
+    var masqueEdgeTimes: String
+        get() = sp.getString("masqueEdgeTimes", "").orEmpty()
+        set(v) = sp.edit().putString("masqueEdgeTimes", v).apply()
+
+    /** beta68: когда очередь эджей MASQUE последний раз сканировалась (свежая не пересканируется при подключении). */
+    var masqueEdgeScannedAt: Long
+        get() = sp.getLong("masqueEdgeScannedAt", 0)
+        set(v) = sp.edit().putLong("masqueEdgeScannedAt", v).apply()
+
+    /** beta70: отмеченный резервный эдж MASQUE ("" — не выбран; тогда резерв — второй по рангу). */
+    var masqueEdgeBackup: String
+        get() = sp.getString("masqueEdgeBackup", "").orEmpty()
+        set(v) = sp.edit().putString("masqueEdgeBackup", v).apply()
+
+    /** beta70: пользователь снял отметку резерва MASQUE — второй по рангу сам не подставляем. */
+    var masqueEdgeBackupCleared: Boolean
+        get() = sp.getBoolean("masqueEdgeBackupCleared", false)
+        set(v) = sp.edit().putBoolean("masqueEdgeBackupCleared", v).apply()
+
     /** Включённые профили шума (по именам из [JunkLibrary]). */
     var enabledJunk: Set<String>
         get() = sp.getStringSet("junk", junkNames.toSet()) ?: junkNames.toSet()
