@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..0e91650 100644
+index c3c7e7a..127dd73 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..0e91650 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 353
-+        versionName = "1.11.0-beta73"
++        versionCode = 354
++        versionName = "1.11.0-beta74"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -47,7 +47,7 @@ index 1954862..5e3f42a 100644
          m["Удалить профиль шума?"] = "Remove the noise profile?"
          m["Удалить"] = "Remove"
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Engine.kt b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
-index 1192986..b70921b 100644
+index 1192986..91b0f5d 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Engine.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
 @@ -213,7 +213,7 @@ class Engine(private val context: Context) {
@@ -55,7 +55,7 @@ index 1192986..b70921b 100644
              http = HttpClient(timeoutMs = 4000),
              store = vault.accountStore(),
 -            config = KeySourceConfig(),
-+            config = KeySourceConfig(useDirect = Prefs(context).warpDirectRegistration),
++            config = KeySourceConfig(useDirect = true), // beta74: прямая первая, зеркала — при её отказе
              manual = manual?.account
          )
          val tuner = AutoTuner(
@@ -64,12 +64,12 @@ index 1192986..b70921b 100644
                      http = HttpClient(timeoutMs = 4000),
                      store = vault.accountStore(),
 -                    config = KeySourceConfig(),
-+                    config = KeySourceConfig(useDirect = Prefs(context).warpDirectRegistration),
++                    config = KeySourceConfig(useDirect = true), // beta74: прямая первая, зеркала — при её отказе
                      manual = null
                  )
                  val tuner = AutoTuner(
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..9d8d7e4 100644
+index fe14d48..4af27c4 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -81,7 +81,26 @@ index fe14d48..9d8d7e4 100644
          )
          val opened = accs.any { runCatching { it.anyOpen() }.getOrDefault(false) }
          if (!opened) return false
-@@ -728,6 +728,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -556,6 +556,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         return true
+     }
+ 
++    /** beta74: свернуть все разделы (переход в расширенный режим) — тихо, без журнал-строки про «назад». */
++    private fun collapseAllSectionsQuietly() {
++        val accs = listOfNotNull(
++            settingsGroups, bypassGroups, appsListFold, listsAccordion, sitesAccordion,
++            endpointsAccordion, checksAccordion, scanModeAccordion, tunnelPanelAccordion, strategyAccordion, experimentalAccordion
++        )
++        accs.forEach { acc -> runCatching { acc.closeAll() } }
++        runCatching { AboutGuide.collapseAll() }
++        // Ключей ещё не созданных гармошек в настройках не оставляем — иначе они развернутся при создании.
++        runCatching { prefs.settingsOpen = emptySet() }
++    }
++
+     override fun onNewIntent(intent: Intent) {
+         super.onNewIntent(intent)
+         setIntent(intent)
+@@ -728,6 +740,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.switchStatusIcon.isChecked = prefs.showStatusIcon
          binding.switchResources.isChecked = prefs.checkResources
          binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
@@ -90,7 +109,7 @@ index fe14d48..9d8d7e4 100644
          binding.switchTunnelVerify.isEnabled = tunnel.supported
          binding.editAvailCustom.setText(prefs.availCustom)
          binding.editListBaseUrl.setText(prefs.allowListsBaseUrl)
-@@ -838,11 +840,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -838,11 +852,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          prefs.exportAllowedIps = binding.root.findViewWithTag<com.google.android.material.checkbox.MaterialCheckBox>("checkExportAllowedIps")?.isChecked ?: prefs.exportAllowedIps
          prefs.routesMode = routeModeForSpinner(binding.spinnerRoutes.selectedItemPosition)
          prefs.secondExitOn = binding.switchSecondExit.isChecked
@@ -114,7 +133,7 @@ index fe14d48..9d8d7e4 100644
          }
          prefs.secondDomains = binding.editSecondDomains.text?.toString()?.trim().orEmpty()
          prefs.pinnedEndpoint = binding.editServer.text?.toString()?.trim().orEmpty()
-@@ -1745,6 +1755,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1745,6 +1767,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private var strategyAccordion: SettingsAccordion? = null
      private var endpointsAccordion: SettingsAccordion? = null
      private var scanModeAccordion: SettingsAccordion? = null
@@ -122,7 +141,7 @@ index fe14d48..9d8d7e4 100644
      private var sitesAccordion: SettingsAccordion? = null
  
      /** Раздел «Что идёт через туннель» (1.10.51-beta4-10.19) — сворачивается, как остальные. */
-@@ -1868,12 +1879,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1868,12 +1891,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              tunnelPanelAccordion = create(
                  GROUP_TUNNEL_PANEL, tagged("tunnelPanelHead"), tagged("tunnelPanelBody"), tagged("tunnelPanelArrow")
              )
@@ -139,7 +158,7 @@ index fe14d48..9d8d7e4 100644
              ).forEach { it.visibility = View.VISIBLE }
              TunnelDebug.error("сворачиваемые настройки: " + SafeMode.describe(t))
          }
-@@ -1899,6 +1914,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1899,6 +1926,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              // раньше он держался раскрытым с прошлого захода, и вкладка открывалась сразу длинной.
              fold.close(GROUP_APPS_LIST)
              appsListFold = fold
@@ -150,7 +169,7 @@ index fe14d48..9d8d7e4 100644
          }.onFailure { t ->
              runCatching { fold.showAll() }
              TunnelDebug.error("список приложений: " + SafeMode.describe(t))
-@@ -2702,6 +2721,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2702,6 +2733,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * порцию (10.44).
       */
      private var appsBuildToken = 0
@@ -170,7 +189,7 @@ index fe14d48..9d8d7e4 100644
  
      /**
       * Сколько строк списка строим за один кадр.
-@@ -2714,6 +2746,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2714,6 +2758,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private val appsRowsPerFrame = 24
  
      private fun rebuildAppsList() {
@@ -187,7 +206,7 @@ index fe14d48..9d8d7e4 100644
          binding.appsBox.removeAllViews()
          appChecks.clear()
          appExitButtons.clear()
-@@ -2824,6 +2866,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2824,6 +2878,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          var index = 0
          fun buildChunk() {
              if (token != appsBuildToken) return
@@ -199,7 +218,7 @@ index fe14d48..9d8d7e4 100644
              val end = minOf(index + appsRowsPerFrame, matched.size)
              while (index < end) addRow(matched[index++])
              if (index < matched.size) {
-@@ -2836,6 +2883,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2836,6 +2895,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      textSize = 12f
                  })
              }
@@ -208,7 +227,7 @@ index fe14d48..9d8d7e4 100644
              refreshAppExitStatusViews()
              updateAppsState()
          }
-@@ -3975,11 +4024,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3975,11 +4036,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
           * лимитом — до 60 точек и 3 минут суммарно (см. SiteSearch.Limits.CONTINUED).
           */
          continueSearch: Boolean = false,
@@ -226,7 +245,7 @@ index fe14d48..9d8d7e4 100644
          if (engine.running) {
              // Повторный запуск подбора поверх идущего: молчать нельзя, иначе выглядит как
              // «кнопка не работает».
-@@ -3997,7 +4052,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3997,7 +4064,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              )
              if (foreignVpn != null) {
                  warnForeignVpn(foreignVpn) {
@@ -235,7 +254,7 @@ index fe14d48..9d8d7e4 100644
                  }
                  return
              }
-@@ -4005,7 +4060,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4005,7 +4072,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Разрешение запрашиваем до отключения текущего туннеля и до запуска сетевых проб.
          // После ответа Android автоматически продолжаем именно тот поиск, который попросил человек.
          if (requestVpnPermission && tunnel.supported && !tunnel.ensurePermission(this)) {
@@ -244,7 +263,7 @@ index fe14d48..9d8d7e4 100644
              banner(getString(R.string.vpn_permission_requesting))
              return
          }
-@@ -4021,7 +4076,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4021,7 +4088,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Туннель, который мы сейчас погасим ради замеров, вернём в конце подбора — чем бы тот ни
          // кончился (см. restoreTunnelAfterScan). Запоминаем до остановки: после неё isUp уже false.
          // «Держит» — тоже считается: туннель, который ждёт повтора, поднялся бы посреди замеров.
@@ -254,7 +273,7 @@ index fe14d48..9d8d7e4 100644
          // Важно: при поднятом туннеле замеры идут через сам туннель (и через WARP), поэтому
          // «живых 0 из 120» — это не сеть, а самообман. Перед подбором туннель гасим.
          if (tunnelWasUp) {
-@@ -4034,17 +4090,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4034,17 +4102,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              Thread({
                  tunnel.stop()
                  runCatching { tunnel.waitStopped(3000) }
@@ -280,7 +299,7 @@ index fe14d48..9d8d7e4 100644
      }
  
      /** Запуск подбора после всех проверок и остановки туннеля. Только на главном потоке. */
-@@ -4265,7 +4327,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4265,7 +4339,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * точки нет, всё остаётся как было: подбор с проверкой обеих сетей.
       */
      private fun quickConnectKnownPoint(): Boolean {
@@ -289,7 +308,7 @@ index fe14d48..9d8d7e4 100644
          if (!tunnel.supported || tunnel.isUp || tunnel.active) return false
          val cfg = currentConfig() ?: return false
          if (!ensureVpnPermission()) return false
-@@ -4398,6 +4460,185 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4398,6 +4472,181 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
@@ -456,12 +475,8 @@ index fe14d48..9d8d7e4 100644
 +            runCatching { prefs.lanProxyStrictTun = on }
 +            sink().log("СТРОГИЙ ТУННЕЛИНГ: " + if (on) "трафик строго через маршруты tun" else "строгий туннелинг выключен")
 +        }
-+        val swDirect = binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>("switchWarpDirect")
-+        swDirect?.isChecked = runCatching { prefs.warpDirectRegistration }.getOrDefault(true)
-+        swDirect?.setOnCheckedChangeListener { _, on ->
-+            runCatching { prefs.warpDirectRegistration = on }
-+            sink().log("ПРЯМАЯ РЕГИСТРАЦИЯ WARP: " + if (on) "включена (первый метод получения аккаунта)" else "выключена — аккаунт только через туннель")
-+        }
++        // beta74: переключатель «Прямая регистрация WARP» убран — прямая всегда первая,
++        // зеркала — запасной путь (KeySource.fetchFresh сам переходит к ним при отказе прямой).
 +        binding.root.findViewWithTag<android.widget.Button>("btnMasqueFallbackTest")?.setOnClickListener {
 +            dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
 +            Thread({
@@ -475,7 +490,7 @@ index fe14d48..9d8d7e4 100644
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
              prefs.scanIpv6Endpoints = isChecked
-@@ -4492,17 +4733,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4492,17 +4741,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              updateSecondState()
              markSettingsDirty(getString(R.string.dirty_second_exit))
          }
@@ -494,7 +509,7 @@ index fe14d48..9d8d7e4 100644
          // Конфиг второго выхода вставляют копипастом: пока он не разобран, включённый
          // переключатель ничего не значит. Поэтому состояние пересчитываем сразу, а не
          // после «Сохранить и применить».
-@@ -4524,16 +4755,33 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4524,16 +4763,33 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      return@doAfterTextChanged
                  }
              }
@@ -532,7 +547,7 @@ index fe14d48..9d8d7e4 100644
          }
          runCatching { setupSecondCountry() }.onFailure { t ->
              TunnelDebug.error("второй выход: выбор страны — " + SafeMode.describe(t))
-@@ -4865,82 +5113,117 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4865,82 +5121,117 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val app = applicationContext
          Thread({
              val now = java.util.Date()
@@ -702,12 +717,12 @@ index fe14d48..9d8d7e4 100644
 +                buildString {
 +                    appendLine("WilyScout ${BuildConfig.VERSION_NAME} · сборка ${BuildConfig.BUILD_REV} (beta72: минимальная выгрузка)")
 +                    appendLine("полная сборка журнала упала: " + CrashLog.describe(e))
-+                    appendLine()
-+                    appendLine("── журнал туннеля ──")
-+                    appendLine(runCatching { TunnelDebug.fullDump() }.getOrDefault(""))
                      appendLine()
 -                    appendLine("── последний подбор ──")
 -                    appendLine(scanText)
++                    appendLine("── журнал туннеля ──")
++                    appendLine(runCatching { TunnelDebug.fullDump() }.getOrDefault(""))
++                    appendLine()
 +                    appendLine(runCatching { CrashLog.describe(app) }.getOrDefault(""))
                  }
 -                appendLine()
@@ -715,7 +730,7 @@ index fe14d48..9d8d7e4 100644
              }
              val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(now)
              val name = "WilyScout-log-$stamp.txt"
-@@ -4953,14 +5236,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4953,14 +5244,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  java.io.File(dir, name).apply { writeText(text) }
              }.getOrNull()
              val saved = runCatching { ConfigFiles.saveTextToDownloads(app, name, text) }.getOrNull()
@@ -739,7 +754,7 @@ index fe14d48..9d8d7e4 100644
                  }
              }
          }, "warpscout-log-export").apply { isDaemon = true }.start()
-@@ -5043,6 +5333,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5043,6 +5341,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          override fun isCancelled(): Boolean = cancelled.get()
  
          override fun log(message: String) = runOnUiThread {
@@ -747,7 +762,7 @@ index fe14d48..9d8d7e4 100644
              if (log.isNotEmpty()) log.append('\n')
              log.append(message)
              // Журнал подбора теперь накапливается между запусками (с 1.10.52.11) — подрезаем его
-@@ -5872,42 +6163,123 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5872,42 +6171,123 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      }
  
      /** Показать две отдельные сохранённые конфигурации и отметить активный выход. */
@@ -898,7 +913,7 @@ index fe14d48..9d8d7e4 100644
          binding.root.findViewWithTag<android.widget.TextView>("primaryExitNote")?.let { note ->
              note.visibility = if (prefs.primaryProton) View.VISIBLE else View.GONE
              if (prefs.primaryProton) {
-@@ -5916,12 +6288,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5916,12 +6296,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          }
          binding.switchSecondViaWarp.visibility = if (prefs.primaryProton) View.GONE else View.VISIBLE
          binding.switchSecondExit.isEnabled = !prefs.primaryProton
@@ -913,7 +928,7 @@ index fe14d48..9d8d7e4 100644
          if (enable && prefs.primaryProton) {
              // Уже Proton/свой: переключаем профиль, если человек нажал другую кнопку.
              if (enable && prefs.primaryOwn) {
-@@ -5960,6 +6333,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5960,6 +6341,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * напрямую: WARP в этом режиме не используется, а без своего конфига приложение трафик не пустит.
       */
      private fun setPrimaryOwn() {
@@ -921,7 +936,7 @@ index fe14d48..9d8d7e4 100644
          val own = prefs.secondOwnConf
          if (runCatching { WgConf.toWarpConfig("свой", own) }.getOrNull() == null) {
              toast(getString(R.string.primary_own_need_config))
-@@ -5984,6 +6358,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5984,6 +6366,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * Второй выход = WARP: отдельного профиля нет, выбранные приложения идут как все — через
       * основной выход. Так же, как «WARP» в меню выхода приложения.
       */
@@ -948,7 +963,7 @@ index fe14d48..9d8d7e4 100644
      private fun selectSecondWarp() {
          if (!prefs.secondExitOn) {
              refreshSecondProfileChoices()
-@@ -6038,6 +6432,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6038,6 +6440,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.textSecondState.text = buildString {
                  when {
                      !prefs.secondExitOn -> append(getString(R.string.second_off))
@@ -957,7 +972,7 @@ index fe14d48..9d8d7e4 100644
                      // Конфиг вставлен, но не разбирается — это единственная ошибка, которую человек
                      // не увидит сам: переключатель включён, а сервера фактически нет.
                      prefs.secondConf.isBlank() -> append(getString(R.string.second_need_conf))
-@@ -6435,6 +6831,88 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6435,6 +6839,88 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              setOnClickListener { onClick() }
          }
  
@@ -1046,7 +1061,7 @@ index fe14d48..9d8d7e4 100644
          for (group in listOf(currentGroup, otherGroup)) {
              val entries = all.filter { ConfigShortlist.group(it.network) == group }.take(ConfigShortlist.MAX)
              val isCurrent = group == currentGroup
-@@ -6446,6 +6924,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6446,6 +6932,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      setPadding(0, dp(14), 0, dp(2))
                  }
              )
@@ -1056,7 +1071,7 @@ index fe14d48..9d8d7e4 100644
              val hint = when {
                  entries.isEmpty() -> getString(R.string.sheet_group_empty)
                  entries.any { it.handshakeOnly } -> getString(R.string.sheet_group_handshake) +
-@@ -6554,6 +7035,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6554,6 +7043,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              } else if (group == ConfigShortlist.GROUP_WIFI) {
                  container.addView(caption(getString(R.string.points_scan_wifi_later)))
              }
@@ -1065,7 +1080,7 @@ index fe14d48..9d8d7e4 100644
          }
  
          ensureCurrentOwnExitSaved()
-@@ -6602,7 +7085,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6602,7 +7093,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              },
              wrap().apply { topMargin = dp(4) }
          )
@@ -1074,16 +1089,16 @@ index fe14d48..9d8d7e4 100644
      }
  
      /**
-@@ -7163,7 +7646,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7163,7 +7654,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  KeySource(
                      http = dev.warpscout.core.net.HttpClient(timeoutMs = 4000),
                      store = vault.accountStore(),
 -                    config = dev.warpscout.core.keys.KeySourceConfig()
-+                    config = dev.warpscout.core.keys.KeySourceConfig(useDirect = prefs.warpDirectRegistration)
++                    config = dev.warpscout.core.keys.KeySourceConfig(useDirect = true) // beta74: прямая регистрация всегда первая, зеркала — при её отказе
                  ).fetchFresh()
              }.getOrNull()
              runOnUiThread {
-@@ -7193,6 +7676,171 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7193,6 +7684,171 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * @param allowUnknownSites человек явно разрешил подключиться к точкам с неизвестной площадкой
       *   (строгий запрет, с 1.10.52.0): без такого решения их не используем.
       */
@@ -1255,7 +1270,7 @@ index fe14d48..9d8d7e4 100644
      private fun connectWithFallback(base: WarpConfig, preferred: WarpConfig? = null, allowUnknownSites: Boolean = false) {
          if (connecting) {
              // Молча игнорировать нельзя: со стороны это выглядит как «кнопка не работает».
-@@ -7202,6 +7850,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7202,6 +7858,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Пока идёт подбор, подключаться нельзя: подбор перед замерами гасит туннель, и любая
          // попытка подъёма в это время обречена — плюс перегруженный процесс не успевает вызвать
          // startForeground() за отведённые пять секунд, за что система убивает приложение.
@@ -1267,7 +1282,7 @@ index fe14d48..9d8d7e4 100644
          if (engine.running) {
              banner(getString(R.string.connect_busy_scan))
              // И в журнал (с 1.10.52.11): без этой строки «мёртвый» клик по точке во время подбора
-@@ -7302,6 +7955,49 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7302,6 +7963,49 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  }
                  return manualStop
              }
@@ -1317,7 +1332,7 @@ index fe14d48..9d8d7e4 100644
              var winner: WarpConfig? = null
              val failures = StringBuilder()
              var preferredWhy = ""
-@@ -7313,7 +8009,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7313,7 +8017,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              // Внимание: здесь НЕЛЬЗЯ проверять cancelled — это флаг отмены скана. Он остаётся true
              // после любого нажатия «Стоп» и раньше тихо обрывал подключение на первой же итерации.
              for ((i, cfg) in candidates.withIndex()) {
@@ -1326,7 +1341,7 @@ index fe14d48..9d8d7e4 100644
                  // Выключили во время перебора — следующую точку не стартуем. Раньше перебор шёл
                  // дальше, а новый старт снимал отметку «выключил сам»: туннель включался вопреки
                  // человеку, выключившему его плиткой или из уведомления.
-@@ -7354,7 +8050,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7354,7 +8058,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  runCatching { tunnel.waitStopped(2500) }
              }
              var cancelled = stopRequested(fresh = true)
@@ -1335,7 +1350,7 @@ index fe14d48..9d8d7e4 100644
                  // Ни одна точка не ответила. Если какая-то из очереди работала в последнюю минуту,
                  // это сильнее похоже на просадку сети после разбора туннеля, чем на её блокировку:
                  // ждём несколько секунд и даём ей контрольную попытку (журнал 10.12: «сетевая
-@@ -7408,6 +8104,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7408,6 +8112,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      TunnelDebug.stage("туннель выключен вручную во время перебора — следующие точки не пробую")
                  }
              }
@@ -1359,7 +1374,7 @@ index fe14d48..9d8d7e4 100644
              val used = if (cancelled) null else winner
              runOnUiThread {
                  connecting = false
-@@ -7458,6 +8171,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7458,6 +8179,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      // Второй выход: страна выхода — когда он поднимется; адреса — если устарели.
                      scheduleSecondCheck()
                      refreshSecondIfStale()
@@ -1373,7 +1388,7 @@ index fe14d48..9d8d7e4 100644
                  } else {
                      TunnelDebug.error(
                          getString(R.string.no_candidates_up, candidates.size),
-@@ -7524,6 +8244,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7524,6 +8252,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      }
  
      private var dirtyLater: Runnable? = null
@@ -1381,7 +1396,7 @@ index fe14d48..9d8d7e4 100644
  
      /**
       * То же для полей со списками сайтов: отмечаем, когда человек перестал печатать. Иначе каждая
-@@ -7555,7 +8276,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7555,7 +8284,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          updateServerNote()
          refreshRoutesState()
          setConfigPreview(runCatching { exportConfig()?.let { currentConfigText(it) } }.getOrNull().orEmpty())
@@ -1391,7 +1406,7 @@ index fe14d48..9d8d7e4 100644
              val cfg = currentConfig()
              if (cfg == null) {
                  banner(getString(R.string.banner_saved_only))
-@@ -7563,6 +8285,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7563,6 +8293,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
              banner(upText ?: getString(R.string.banner_applying))
              Thread {
@@ -1399,7 +1414,7 @@ index fe14d48..9d8d7e4 100644
                  runCatching { tunnel.stop() }
                  runCatching { tunnel.waitStopped(3000) }
                  tunnelStartedAtLocal = 0L
-@@ -7584,11 +8307,46 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7584,11 +8315,46 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       */
      private fun saveAndSend() {
          persistUi()
@@ -1418,7 +1433,7 @@ index fe14d48..9d8d7e4 100644
 +                    KeySource(
 +                        http = dev.warpscout.core.net.HttpClient(timeoutMs = 4000),
 +                        store = vault.accountStore(),
-+                        config = dev.warpscout.core.keys.KeySourceConfig(useDirect = prefs.warpDirectRegistration)
++                        config = dev.warpscout.core.keys.KeySourceConfig(useDirect = true) // beta74: прямая регистрация всегда первая, зеркала — при её отказе
 +                    ).fetchFresh()
 +                }.getOrNull()
 +                runOnUiThread {
@@ -1446,7 +1461,7 @@ index fe14d48..9d8d7e4 100644
          val text = currentConfigText(cfg)
          val name = runCatching { ConfigComposer.fileName(cfg, prefs) }.getOrDefault("warpscout.conf")
          val path = runCatching { ConfigFiles.saveToDownloads(this, cfg, text, name) }.getOrNull()
-@@ -8420,6 +9178,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8420,6 +9186,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private var probing = false
  
      /** «проверено 40 из 120» — ход подбора для упрощённого экрана (там нет журнала и полосы). */
@@ -1454,7 +1469,15 @@ index fe14d48..9d8d7e4 100644
      private var scanProgressText = ""
  
      /**
-@@ -9219,6 +9978,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8618,6 +9385,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 startSimpleTick()
+             } else {
+                 tunnelHandler.removeCallbacks(simpleTick)
++                collapseAllSectionsQuietly() // beta74: в расширенный режим входим со всеми разделами свёрнутыми
+                 runCatching { renderShortlist() }
+                 if (premium) {
+                     runCatching { updateAdvOrb() }
+@@ -9219,6 +9987,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          when (rule) {
              AppExit.WARP -> R.string.app_exit_warp
              AppExit.SECOND -> R.string.app_exit_second
@@ -1462,7 +1485,7 @@ index fe14d48..9d8d7e4 100644
              else -> R.string.app_exit_auto
          }
      )
-@@ -9305,6 +10065,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9305,6 +10074,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          menu.add(0, AppExit.WARP + 1, 1, getString(R.string.app_exit_menu_warp))
          val secondOn = secondExitAvailable()
          if (secondOn) menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
@@ -1470,7 +1493,84 @@ index fe14d48..9d8d7e4 100644
          // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
          // 100+индекс. Текущий узнаём по uuid в назначениях (prefs.appExitsCustom): номер слота в
          // правиле при переименованиях/переупорядочении съезжается, uuid — нет. Профиль, удалённый
-@@ -12594,6 +13355,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12221,21 +12991,63 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+             )
+         )
+-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+-            .setTitle(R.string.excluded_sites_dialog_title)
+-            .setView(strictBox)
+-            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+-                if (which in checked.indices) checked[which] = isChecked
+-            }
+-            .setPositiveButton(R.string.excluded_sites_apply) { _, _ ->
+-                val chosen = ArrayList<String>()
+-                for (i in options.indices) {
+-                    if (checked[i]) chosen.add(options[i].code)
++        // beta74: список скроллится внутри своей области, а «Отмена»/«Применить» — закреплённая
++        // нижняя планка поверх окна: всегда на виду, листать до кнопок не надо.
++        val listBox = android.widget.LinearLayout(this).apply {
++            orientation = android.widget.LinearLayout.VERTICAL
++        }
++        for (i in options.indices) {
++            val idx = i
++            listBox.addView(
++                android.widget.CheckBox(this).apply {
++                    text = labels[idx]
++                    isChecked = checked[idx]
++                    setOnCheckedChangeListener { _, on -> checked[idx] = on }
+                 }
+-                saveExcludedSites(chosen)
++            )
++        }
++        val scrollBox = android.widget.ScrollView(this).apply {
++            // Высота списка: не выше 45% экрана и с запасом под заголовок, тумблер и кнопки,
++            // чтобы нижняя планка гарантированно помещалась в окно целиком.
++            val listH = minOf(
++                (resources.displayMetrics.heightPixels * 0.45f).toInt(),
++                resources.displayMetrics.heightPixels - (190 * resources.displayMetrics.density).toInt()
++            ).coerceAtLeast((90 * resources.displayMetrics.density).toInt())
++            layoutParams = android.widget.LinearLayout.LayoutParams(
++                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
++                listH
++            )
++            addView(listBox)
++        }
++        val buttonsRow = android.widget.LinearLayout(this).apply {
++            orientation = android.widget.LinearLayout.HORIZONTAL
++            gravity = android.view.Gravity.END
++            setPadding(pad, pad / 2, pad, pad)
++        }
++        val cancelBtn = android.widget.Button(this).apply { setText(R.string.excluded_sites_cancel) }
++        val applyBtn = android.widget.Button(this).apply { setText(R.string.excluded_sites_apply) }
++        buttonsRow.addView(cancelBtn)
++        buttonsRow.addView(applyBtn)
++        val dialogRoot = android.widget.LinearLayout(this).apply {
++            orientation = android.widget.LinearLayout.VERTICAL
++            addView(strictBox)
++            addView(scrollBox)
++            addView(buttonsRow)
++        }
++        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.excluded_sites_dialog_title)
++            .setView(dialogRoot)
++            .create()
++        cancelBtn.setOnClickListener { dialog.dismiss() }
++        applyBtn.setOnClickListener {
++            val chosen = ArrayList<String>()
++            for (i in options.indices) {
++                if (checked[i]) chosen.add(options[i].code)
+             }
+-            .setNegativeButton(R.string.excluded_sites_cancel, null)
+-            .show()
++            saveExcludedSites(chosen)
++            dialog.dismiss()
++        }
++        dialog.show()
+     }
+ 
+     private fun openExcludedSitesManualDialog() {
+@@ -12594,6 +13406,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -2112,7 +2212,7 @@ index 0000000..8dcae67
 +        android:strokeLineJoin="round" />
 +</vector>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..637d48e 100644
+index 9d06567..df0c516 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
 @@ -371,8 +371,6 @@
@@ -2124,7 +2224,7 @@ index 9d06567..637d48e 100644
                  <LinearLayout
                      android:tag="endpointsAccordionHead"
                      style="@style/SettingsGroupHead">
-@@ -1264,41 +1262,29 @@
+@@ -1264,41 +1262,22 @@
                          android:textAppearance="?attr/textAppearanceBodyMedium" />
  
                      <LinearLayout
@@ -2142,6 +2242,16 @@ index 9d06567..637d48e 100644
 -                            android:layout_weight="1"
 -                            android:checkable="true"
 -                            android:text="@string/primary_exit_warp" />
+-
+-                        <com.google.android.material.button.MaterialButton
+-                            android:tag="btnPrimaryProton"
+-                            style="@style/Widget.Material3.Button.OutlinedButton"
+-                            android:layout_width="0dp"
+-                            android:layout_height="wrap_content"
+-                            android:layout_marginStart="6dp"
+-                            android:layout_weight="1"
+-                            android:checkable="true"
+-                            android:text="@string/primary_exit_proton" />
 +                        android:background="@drawable/bg_exit_spinner"
 +                        android:gravity="center_vertical"
 +                        android:orientation="horizontal"
@@ -2150,8 +2260,9 @@ index 9d06567..637d48e 100644
 +                        android:paddingEnd="8dp"
 +                        android:paddingBottom="4dp">
  
+-                        <!-- 1.10.51-beta4-10.18: свой конфиг тоже может быть основным выходом -->
 -                        <com.google.android.material.button.MaterialButton
--                            android:tag="btnPrimaryProton"
+-                            android:tag="btnPrimaryOwn"
 -                            style="@style/Widget.Material3.Button.OutlinedButton"
 +                        <Spinner
 +                            android:tag="spinnerPrimaryExit"
@@ -2160,29 +2271,12 @@ index 9d06567..637d48e 100644
 -                            android:layout_marginStart="6dp"
 -                            android:layout_weight="1"
 -                            android:checkable="true"
--                            android:text="@string/primary_exit_proton" />
-+                            android:layout_weight="1" />
- 
--                        <!-- 1.10.51-beta4-10.18: свой конфиг тоже может быть основным выходом -->
--                        <com.google.android.material.button.MaterialButton
--                            android:tag="btnPrimaryOwn"
--                            style="@style/Widget.Material3.Button.OutlinedButton"
--                            android:layout_width="0dp"
--                            android:layout_height="wrap_content"
--                            android:layout_marginStart="6dp"
--                            android:layout_weight="1"
--                            android:checkable="true"
 -                            android:text="@string/primary_exit_own" />
-+                        <ImageView
-+                            android:layout_width="24dp"
-+                            android:layout_height="24dp"
-+                            android:importantForAccessibility="no"
-+                            android:src="@drawable/ic_chevron_down"
-+                            android:tint="?attr/colorOnSurfaceVariant" />
++                            android:layout_weight="1" />
                      </LinearLayout>
  
                      <TextView
-@@ -1318,40 +1304,29 @@
+@@ -1318,40 +1297,22 @@
                          android:textAppearance="?attr/textAppearanceBodyMedium" />
  
                      <LinearLayout
@@ -2200,6 +2294,16 @@ index 9d06567..637d48e 100644
 -                            android:layout_weight="1"
 -                            android:checkable="true"
 -                            android:text="@string/second_profile_warp" />
+-
+-                        <com.google.android.material.button.MaterialButton
+-                            android:tag="btnSecondProtonProfile"
+-                            style="@style/Widget.Material3.Button.OutlinedButton"
+-                            android:layout_width="0dp"
+-                            android:layout_height="wrap_content"
+-                            android:layout_marginStart="6dp"
+-                            android:layout_weight="1"
+-                            android:checkable="true"
+-                            android:text="@string/second_profile_proton" />
 +                        android:background="@drawable/bg_exit_spinner"
 +                        android:gravity="center_vertical"
 +                        android:orientation="horizontal"
@@ -2209,7 +2313,7 @@ index 9d06567..637d48e 100644
 +                        android:paddingBottom="4dp">
  
 -                        <com.google.android.material.button.MaterialButton
--                            android:tag="btnSecondProtonProfile"
+-                            android:tag="btnSecondOwnProfile"
 -                            style="@style/Widget.Material3.Button.OutlinedButton"
 +                        <Spinner
 +                            android:tag="spinnerSecondProfile"
@@ -2218,28 +2322,12 @@ index 9d06567..637d48e 100644
 -                            android:layout_marginStart="6dp"
 -                            android:layout_weight="1"
 -                            android:checkable="true"
--                            android:text="@string/second_profile_proton" />
-+                            android:layout_weight="1" />
- 
--                        <com.google.android.material.button.MaterialButton
--                            android:tag="btnSecondOwnProfile"
--                            style="@style/Widget.Material3.Button.OutlinedButton"
--                            android:layout_width="0dp"
--                            android:layout_height="wrap_content"
--                            android:layout_marginStart="6dp"
--                            android:layout_weight="1"
--                            android:checkable="true"
 -                            android:text="@string/second_profile_own" />
-+                        <ImageView
-+                            android:layout_width="24dp"
-+                            android:layout_height="24dp"
-+                            android:importantForAccessibility="no"
-+                            android:src="@drawable/ic_chevron_down"
-+                            android:tint="?attr/colorOnSurfaceVariant" />
++                            android:layout_weight="1" />
                      </LinearLayout>
  
                      <com.google.android.material.textfield.TextInputLayout
-@@ -1966,7 +1941,6 @@
+@@ -1966,7 +1927,6 @@
                      android:id="@+id/groupAutoBody"
                      style="@style/SettingsGroupBody">
  
@@ -2247,7 +2335,7 @@ index 9d06567..637d48e 100644
                      <RadioGroup
                          android:tag="tunnelPriorityGroup"
                          android:layout_width="match_parent"
-@@ -2057,6 +2031,24 @@
+@@ -2057,6 +2017,18 @@
                          android:layout_height="wrap_content"
                          android:text="@string/feat_freeze" />
  
@@ -2263,16 +2351,10 @@ index 9d06567..637d48e 100644
 +                        android:layout_height="wrap_content"
 +                        android:text="@string/switch_strict_tun" />
 +
-+                    <com.google.android.material.materialswitch.MaterialSwitch
-+                        android:tag="switchWarpDirect"
-+                        android:layout_width="match_parent"
-+                        android:layout_height="wrap_content"
-+                        android:text="@string/switch_warp_direct" />
-+
  
  
                      <com.google.android.material.button.MaterialButton
-@@ -2545,6 +2537,39 @@
+@@ -2545,6 +2517,39 @@
                              android:text="@string/btn_share" />
                      </LinearLayout>
  
@@ -2325,7 +2407,7 @@ index bc169bf..1770183 100644
      <string name="second_on_summary">Server %1$s · %2$s\\n%3$s · refreshed %4$s</string>
      <string name="second_resolving">Building site addresses for the second exit…</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..ed0aaad 100644
+index ba3ef70..7df1e21 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,34 @@
@@ -2386,7 +2468,7 @@ index ba3ef70..ed0aaad 100644
 +    <string name="app_exit_masque">MASQUE</string>
 +    <string name="app_exit_menu_masque">MASQUE</string>
 +    <string name="profile_masque">MASQUE</string>
-+    <string name="label_masque_auto_failover">MASQUE: автопереключение AWG ↔ MASQUE при отказе выхода</string>
++    <string name="label_masque_auto_failover">Автопереключение awg-masque</string>
 +    <string name="switch_strict_tun">Строгий режим туннелирования</string>
 +    <string name="switch_warp_direct">Прямая регистрация WARP</string>
 +    <string name="second_profile_off">Выключен</string>
