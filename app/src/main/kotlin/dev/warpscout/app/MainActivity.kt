@@ -1894,9 +1894,9 @@ class MainActivity : AppCompatActivity() {
                 val devFile = java.io.File(filesDir, "masque-device3.txt")
                 val scored = mutableListOf<Pair<String, Long>>()
                 for (edge in dev.warpscout.app.tunnel.MasqueVpnService.EDGES) {
-                    if (cancelled) break
+                    if (cancelled.get()) break
                     val ms = runCatching {
-                        dev.warpscout.core.net.MasqueProbe.probeEdgeLive(edge.first, edge.second, devFile, { line -> sink().log(line) }) { cancelled }
+                        dev.warpscout.core.net.MasqueProbe.probeEdgeLive(edge.first, edge.second, devFile, { line -> sink().log(line) }) { cancelled.get() }
                     }.getOrDefault(-1L)
                     if (ms >= 0) scored += edge.first to ms
                 }
