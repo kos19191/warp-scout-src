@@ -55,6 +55,9 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.head_commit.message, '[restore-desktop-releases]')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v5
 
@@ -94,18 +97,18 @@ jobs:
           echo "--- out-win ---"; ls -lh out-win || true
           echo "--- out-linux ---"; ls -lh out-linux || true
 
-      - name: "Проверка прав токена"
+      - name: "Права токена"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
-          perms=$(gh api --include "repos/$GITHUB_REPOSITORY/releases" -X POST \
-            -f tag_name=tok-probe -f name=tok-probe -draft=true 2>&1 | tr '\n' ' ' | tail -c 700)
-          echo "::warning::POST /releases → $perms"
-          defperms=$(gh api "repos/$GITHUB_REPOSITORY/actions/permissions/workflow" 2>&1 | tr '\n' ' ' | tail -c 300)
-          echo "::warning::workflow-permissions → $defperms"
-          ins=$(gh api -i user 2>&1 | grep -i "x-oauth-scopes" | tail -2)
-          echo "::warning::scopes → $ins"
+          curl -s -D /tmp/h.txt -o /tmp/b.txt -X POST \
+            -H "Authorization: token $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases" \
+            -d '{"tag_name":"tokprobe-'$RANDOM'","name":"tokprobe","draft":true}'
+          echo "::warning::headers: $(grep -i 'x-accepted-github-permissions\|x-oauth-scopes\|x-ratelimit-remaining' /tmp/h.txt | tr '\n' ' ')"
+          echo "::warning::body: $(tr '\n' ' ' < /tmp/b.txt | tail -c 300)"
 
       - name: "Публикация desktop-windows-preview"
         if: ${{ github.event.inputs.publish_windows != 'false' }}
