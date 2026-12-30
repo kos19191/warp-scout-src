@@ -303,7 +303,6 @@ class MasqueVpnService : VpnService() {
             .setSmallIcon(R.drawable.ic_stat_blank)
             .setOngoing(true)
             .setSilent(true)
-            .setShowBadge(false) // beta69: без индикатора на иконке
             .setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)

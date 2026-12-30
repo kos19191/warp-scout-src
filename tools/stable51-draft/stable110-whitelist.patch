@@ -1129,10 +1129,10 @@ index 5aa7170..ef01828 100644
          synchronized(lock) {
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..ec41fbb
+index 0000000..bced4b6
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,381 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -1438,7 +1438,6 @@ index 0000000..ec41fbb
 +            .setSmallIcon(R.drawable.ic_stat_blank)
 +            .setOngoing(true)
 +            .setSilent(true)
-+            .setShowBadge(false) // beta69: без индикатора на иконке
 +            .setShowWhen(false)
 +            .setPriority(NotificationCompat.PRIORITY_MIN)
 +            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
