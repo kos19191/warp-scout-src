@@ -19,13 +19,13 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     /** beta63: режим PRIMARY — MASQUE первым; true = поднят MASQUE (AWG не трогаем). */
     private fun tryMasquePrimaryOnce(): Boolean {
         if (masquePrimaryTried || MasqueVpnService.tunUp) return false
-        if (runCatching { Prefs(context).masqueMode }.getOrDefault(1) != 2) return false
+        if (runCatching { Prefs(context).effectiveMasqueMode() }.getOrDefault(0) != 2) return false // beta64
         masquePrimaryTried = true
         TunnelDebug.stage("основной выход MASQUE: пробую первым (Cloudflare CONNECT-IP)")
         if (MasqueVpnService.logSink == null) {
             MasqueVpnService.logSink = { line -> TunnelDebug.stage(line) }
         }
-        val ok = runCatching { MasqueVpnService.startAndAwaitUp(context, 20_000) }.getOrDefault(false)
+        val ok = runCatching { MasqueVpnService.startAndAwaitUp(context, 20_000, reason = 1) }.getOrDefault(false) // beta64
         if (ok) {
             TunnelDebug.ok("туннель поднят через основной MASQUE-выход")
             return true
@@ -125,20 +125,22 @@ class VpnTunnelController(private val context: Context) : TunnelController {
     }
 
     /** beta57: AWG не поднялся — пробуем запасной MASQUE-выход (Cloudflare CONNECT-IP). */
-    private fun tryMasqueFallback(): Boolean {
-        if (runCatching { Prefs(context).masqueMode }.getOrDefault(1) == 0) return false // beta63: режим, не boolean
+    private fun tryMasqueFallback(): Boolean = tryMasqueFallbackInner(false)
+
+    private fun tryMasqueFallbackInner(bypassGate: Boolean): Boolean {
+        if (!bypassGate && runCatching { Prefs(context).effectiveMasqueMode() }.getOrDefault(0) == 0) return false // beta64
         TunnelDebug.stage("AWG недоступен — поднимаю запасной MASQUE-выход (Cloudflare CONNECT-IP)")
         if (MasqueVpnService.logSink == null) {
             MasqueVpnService.logSink = { line -> TunnelDebug.stage(line) }
         }
-        val ok = runCatching { MasqueVpnService.startAndAwaitUp(context, 20_000) }.getOrDefault(false)
+        val ok = runCatching { MasqueVpnService.startAndAwaitUp(context, 20_000, reason = 2) }.getOrDefault(false) // beta64
         if (ok) TunnelDebug.ok("туннель поднят через запасной MASQUE-выход")
         else TunnelDebug.error("запасной MASQUE-выход не поднялся", "подробности — строки MASQUE-TUN в журнале")
         return ok
     }
 
     /** beta62: тестовая точка входа — кнопка «имитация отказа AWG» доказывает проводку фолбэка без настоящих мёртвых эндпоинтов. */
-    override fun forceMasqueFallbackForTest(): Boolean = tryMasqueFallback()
+    override fun forceMasqueFallbackForTest(): Boolean = tryMasqueFallbackInner(true) // beta64: тест в обход гейта
 
     /** Служебные отметки «мы остановились», в которых нет причины. */
     private fun String.isServiceNoise(): Boolean =

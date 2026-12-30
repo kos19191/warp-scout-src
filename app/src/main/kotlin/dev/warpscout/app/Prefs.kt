@@ -90,6 +90,38 @@ class Prefs(private val context: Context) {
         get() = if (sp.contains("masqueModePref")) sp.getInt("masqueModePref", 1) else if (masqueFallback) 1 else 0
         set(v) = sp.edit().putInt("masqueModePref", v.coerceIn(0, 2)).apply()
 
+    /** beta64: автоматическое переключение между выходами при отказе (один переключатель — оба направления MASQUE<->WARP). */
+    var masqueAutoFailover: Boolean
+        get() = sp.getBoolean("masqueAutoFailoverOn", true)
+        set(v) = sp.edit().putBoolean("masqueAutoFailoverOn", v).apply()
+
+    /** beta64: MASQUE выбран основным выходом. */
+    var primaryMasque: Boolean
+        get() = sp.getBoolean("primaryMasqueOn", false)
+        set(v) = sp.edit().putBoolean("primaryMasqueOn", v).apply()
+
+    /** beta64: MASQUE выбран вторым выходом (в stage — secondProfile==2). */
+    var secondMasque: Boolean
+        get() = sp.getBoolean("secondMasqueOn", false)
+        set(v) = sp.edit().putBoolean("secondMasqueOn", v).apply()
+
+    /** beta64: эффективный режим MASQUE: 0=выкл, 1=запасной, 2=основной. */
+    fun effectiveMasqueMode(): Int = when {
+        primaryMasque -> 2
+        secondMasque && masqueAutoFailover -> 1
+        masqueMode == 2 -> 2 // миграция beta63
+        else -> 0
+    }
+
+    /** beta64: приложения, назначенные MASQUE (в ветке — выбранные при APPS_ONLY; в stage — AppExit.MASQUE). */
+    val masqueApps: Set<String>
+        get() = if (appsMode == APPS_ONLY) appsSelected else emptySet()
+
+    /** beta64: ранжированные эджи MASQUE после сканирования («ip1,ip2,...», лучший первый). */
+    var masqueEdgeRank: String
+        get() = sp.getString("masqueEdgeRank", "").orEmpty()
+        set(v) = sp.edit().putString("masqueEdgeRank", v).apply()
+
     /** Включённые профили шума (по именам из [JunkLibrary]). */
     var enabledJunk: Set<String>
         get() = sp.getStringSet("junk", junkNames.toSet()) ?: junkNames.toSet()

@@ -36,6 +36,7 @@ class MasqueVpnService : VpnService() {
     @Volatile private var tunFd: ParcelFileDescriptor? = null
     @Volatile private var tunReadCount = 0 // beta60: всего пакетов прочитано из TUN (для heartbeat)
     @Volatile private var edgeIndex = 0 // beta63: начальный эдж очереди (из intent)
+    @Volatile private var startReason = 0 // beta64: 0=ручной, 1=основной выход, 2=запасной (второй)
     @Volatile private var tunOutStream: FileOutputStream? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -47,6 +48,7 @@ class MasqueVpnService : VpnService() {
             return START_NOT_STICKY
         }
         edgeIndex = intent?.getIntExtra(EXTRA_EDGE, 0) ?: 0 // beta63
+        startReason = intent?.getIntExtra(EXTRA_REASON, 0) ?: 0 // beta64
         if (running) return START_NOT_STICKY
         running = true
         val deviceFile = File(filesDir, "masque-device3.txt")
@@ -59,12 +61,17 @@ class MasqueVpnService : VpnService() {
                     logLine("MASQUE-TUN: TUN-read всего = $tunReadCount пакетов")
                 }
             }, "ws-masque-tun-hb").apply { isDaemon = true; start() }
+            // beta64: очередь эджей по рангу последнего скана (лучший первый), неранжированные — следом в исходном порядке.
+            val rankedEdges: List<Pair<String, String>> = try {
+                val rank = dev.warpscout.app.Prefs(applicationContext).masqueEdgeRank.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                if (rank.isEmpty()) EDGES else EDGES.sortedBy { val ix = rank.indexOf(it.first); if (ix < 0) Int.MAX_VALUE else ix }
+            } catch (e: Exception) { EDGES }
             // beta57: переподключение; beta63: очередь MASQUE-эджей с ротацией (2 круга по 4 эджа), пауза 3 с.
             var attempt = 0
             var level = ""
             while (!cancelled.get() && attempt < 8) {
                 attempt++
-                val edge = EDGES[(edgeIndex + attempt - 1) % EDGES.size]
+                val edge = rankedEdges[(edgeIndex + attempt - 1) % rankedEdges.size]
                 try {
                     logLine("MASQUE-TUN: попытка $attempt/8: эдж ${edge.first} (SNI ${edge.second})")
                     level = MasqueProbe.runLiveTunnel(
@@ -113,7 +120,7 @@ class MasqueVpnService : VpnService() {
             .addAddress("fd00::2", 128) // beta62: адрес нужен, чтобы маршрут ::/0 встал
             .addRoute("::", 0) // beta62: IPv6 туннелируется в никуда (читатель дропает не-IPv4) — нет утечки мимо туннеля
             .setBlocking(true) // beta61: fd обязан быть блокирующим, иначе read() может хоронить читателя
-        applyPerApp(builder) // beta63: per-app как у AWG
+        applyPerApp(builder, startReason) // beta63/beta64: per-app как у AWG
         val pfd = runCatching { builder.establish() }.getOrNull()
         if (pfd == null) {
             logLine("MASQUE-TUN: TUN не поднялся (establish() == null: нет разрешения VPN или другой туннель активен) — останавливаю сессию")
@@ -193,10 +200,24 @@ class MasqueVpnService : VpnService() {
         return out
     }
 
-    /** beta63: per-app маршрутизация как у AWG (Prefs.appsMode/appsSelected); свой пакет — всегда в туннеле (самопроверка). */
-    private fun applyPerApp(builder: VpnService.Builder) {
+    /** beta63/beta64: per-app маршрутизация. Основной выход MASQUE (reason=1) — весь трафик;
+     *  запасной (reason=2) — приложения, назначенные MASQUE; ручной — правила appsMode как у AWG. */
+    private fun applyPerApp(builder: VpnService.Builder, reason: Int) {
         try {
             val prefs = dev.warpscout.app.Prefs(applicationContext)
+            if (reason == 1) {
+                logLine("MASQUE-TUN: приложения: основной выход MASQUE — весь трафик через MASQUE")
+                return
+            }
+            if (reason == 2) {
+                val mApps = prefs.masqueApps.filter { it != packageName }
+                if (mApps.isNotEmpty()) {
+                    runCatching { builder.addAllowedApplication(packageName) }
+                    mApps.forEach { runCatching { builder.addAllowedApplication(it) } }
+                    logLine("MASQUE-TUN: приложения: назначенные MASQUE (${mApps.size} + своё)")
+                    return
+                }
+            }
             val selected = prefs.appsSelected.filter { it != packageName }
             when (prefs.appsMode) {
                 dev.warpscout.app.Prefs.APPS_ONLY -> {
@@ -310,9 +331,9 @@ class MasqueVpnService : VpnService() {
         @Volatile var logSink: ((String) -> Unit)? = null
 
         /** beta57: старт + ожидание живого TUN (для автофолбэка и скана точек). */
-        fun startAndAwaitUp(context: Context, timeoutMs: Long): Boolean {
+        fun startAndAwaitUp(context: Context, timeoutMs: Long, reason: Int = 0): Boolean {
             if (tunUp) return true
-            val started = runCatching { start(context) }.isSuccess
+            val started = runCatching { start(context, 0, reason) }.isSuccess
             if (!started) return false
             val deadline = System.currentTimeMillis() + timeoutMs
             // beta63: grace-период старта сервиса — иначе poll видит running=false до onStartCommand
@@ -334,9 +355,10 @@ class MasqueVpnService : VpnService() {
             "162.159.199.1" to "www.cloudflare.com"
         )
         private const val EXTRA_EDGE = "extra_edge"
+        private const val EXTRA_REASON = "extra_reason" // beta64
 
-        fun start(context: Context, edgeIndex: Int = 0) {
-            val i = Intent(context, MasqueVpnService::class.java).putExtra(EXTRA_EDGE, edgeIndex)
+        fun start(context: Context, edgeIndex: Int = 0, reason: Int = 0) {
+            val i = Intent(context, MasqueVpnService::class.java).putExtra(EXTRA_EDGE, edgeIndex).putExtra(EXTRA_REASON, reason)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
         }
 

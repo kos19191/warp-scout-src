@@ -957,22 +957,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // beta63: режим MASQUE спинером (выкл/запасной/основной) + тестовая кнопка проводки (rung 6)
-        val modeLabels = arrayOf("MASQUE: выкл", "MASQUE: запасной выход (AWG → MASQUE)", "MASQUE: основной выход (MASQUE → AWG)")
-        val modeSpinner = binding.root.findViewWithTag<android.widget.Spinner>("masqueModeSpinner")
-        modeSpinner?.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_item, modeLabels).also {
-            it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        modeSpinner?.setSelection(runCatching { prefs.masqueMode }.getOrDefault(1))
-        modeSpinner?.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val cur = runCatching { prefs.masqueMode }.getOrDefault(1)
-                if (position != cur) {
-                    runCatching { prefs.masqueMode = position }
-                    sink().log("MASQUE-TUN: режим MASQUE = ${modeLabels[position]}")
-                }
-            }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        // beta64: один переключатель автоматики MASQUE<->WARP (оба направления, по умолчанию вкл)
+        val swAuto = binding.root.findViewWithTag<android.widget.Switch>("swMasqueAutoFailover")
+        swAuto?.isChecked = runCatching { prefs.masqueAutoFailover }.getOrDefault(true)
+        swAuto?.setOnCheckedChangeListener { _, on ->
+            runCatching { prefs.masqueAutoFailover = on }
+            sink().log("MASQUE-TUN: автопереключение MASQUE<->WARP при отказе " + if (on) "ВКЛ" else "ВЫКЛ")
         }
         binding.root.findViewWithTag<android.widget.Button>("btnMasqueFallbackTest")?.setOnClickListener {
             dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
@@ -1898,6 +1888,25 @@ class MainActivity : AppCompatActivity() {
             if (tunnel.isUp) {
                 runCatching { tunnel.stop() }
                 runCatching { tunnel.waitStopped(3000) }
+            }
+            // beta64: скан MASQUE-эджей в очередь — как точки WARP: проба, ранжирование, запоминание.
+            if (runCatching { prefs.effectiveMasqueMode() }.getOrDefault(0) != 0) {
+                val devFile = java.io.File(filesDir, "masque-device3.txt")
+                val scored = mutableListOf<Pair<String, Long>>()
+                for (edge in dev.warpscout.app.tunnel.MasqueVpnService.EDGES) {
+                    if (cancelled) break
+                    val ms = runCatching {
+                        dev.warpscout.core.net.MasqueProbe.probeEdgeLive(edge.first, edge.second, devFile, { line -> sink().log(line) }) { cancelled }
+                    }.getOrDefault(-1L)
+                    if (ms >= 0) scored += edge.first to ms
+                }
+                if (scored.isNotEmpty()) {
+                    val ranked = scored.sortedBy { it.second }.map { it.first }
+                    runCatching { prefs.masqueEdgeRank = ranked.joinToString(",") }
+                    sink().log("MASQUE-TUN: скан эджей: " + scored.joinToString(", ") { "${it.first}=${it.second}мс" } + " → очередь: " + ranked.joinToString(" > "))
+                } else {
+                    sink().log("MASQUE-TUN: скан эджей MASQUE: ни один не ответил (очередь прежняя)")
+                }
             }
             var winner: WarpConfig? = null
             val failures = StringBuilder()

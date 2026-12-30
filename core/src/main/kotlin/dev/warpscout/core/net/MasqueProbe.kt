@@ -107,6 +107,41 @@ object MasqueProbe {
         return outcome.level
     }
 
+    /** beta64: проба одного MASQUE-эджа для сканирования: полный CONNECT-IP хэндшейк, мс или -1. */
+    fun probeEdgeLive(
+        edgeIp: String,
+        edgeSni: String = "www.cloudflare.com",
+        savedDeviceFile: java.io.File?,
+        log: (String) -> Unit,
+        isCancelled: () -> Boolean = { false }
+    ): Long {
+        var device: EnrolledDevice? = savedDeviceFile?.let { f ->
+            runCatching { if (f.exists()) deserializeDevice(f.readText()) else null }.getOrNull()
+        }
+        if (device == null) {
+            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = false) }
+            device = enrolled.getOrNull()
+            if (device != null && savedDeviceFile != null) {
+                runCatching { savedDeviceFile.writeText(serializeDevice(device!!)) }
+            }
+        }
+        if (device == null) {
+            log("→ MASQUE-SCAN $edgeIp: нет устройства — пропуск")
+            return -1
+        }
+        val t0 = System.currentTimeMillis()
+        val outcome = runCatching {
+            QuicHandshakeProbe.run(
+                edgeIp, DEFAULT_PORT, edgeSni, device, { line -> log(line) }, isCancelled,
+                variant = 0, h3 = true, plainGet = false
+            )
+        }.getOrNull()
+        val ms = System.currentTimeMillis() - t0
+        val ok = outcome?.level == "CONNECT_200"
+        log("→ MASQUE-SCAN $edgeIp: " + if (ok) "$ms мс (CONNECT 200)" else "нет (${outcome?.level ?: "ошибка"})")
+        return if (ok) ms else -1
+    }
+
     fun run(
         log: (String) -> Unit = {},
         isCancelled: () -> Boolean = { false },
