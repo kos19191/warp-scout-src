@@ -131,7 +131,7 @@ android {
         getByName("main") { java.srcDirs("src/main/kotlin") }
         // Туннель (сервис, плитка, автоподъём) — общий для обеих сборок: код и манифест берутся
         // из src/tunnel. Отдельной заглушки «туннеля нет» у scout больше нет.
-        getByName("scout") {
+        findByName("scout")?.apply {
             java.srcDirs("src/tunnel/kotlin")
             manifest.srcFile("src/tunnel/AndroidManifest.xml")
         }
