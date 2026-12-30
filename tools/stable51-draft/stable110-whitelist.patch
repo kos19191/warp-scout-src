@@ -11326,7 +11326,7 @@ index 0e9b010..622c428 100644
          val tlsDpi = Srv { tlsEcho(it, dpi = true) }
          val tlsPlain = Srv { tlsEcho(it, dpi = false) }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..35cd43f 100644
+index e2d0ab1..c9acbfa 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -11,6 +11,7 @@ import dev.warpscout.core.lists.AllowLists
@@ -11345,7 +11345,7 @@ index e2d0ab1..35cd43f 100644
  import dev.warpscout.core.model.ProbeSample
  import dev.warpscout.core.model.Verdict
  import dev.warpscout.core.model.WarpConfig
-@@ -34,6 +36,10 @@ import dev.warpscout.core.model.WarpAccount
+@@ -34,6 +36,12 @@ import dev.warpscout.core.model.WarpAccount
  import dev.warpscout.core.dpi.DpiComparator
  import dev.warpscout.core.model.ResourceCheck
  import dev.warpscout.core.net.CfTrace
@@ -11353,10 +11353,12 @@ index e2d0ab1..35cd43f 100644
 +import dev.warpscout.core.net.MasqueQueueMerge
 +import dev.warpscout.core.net.ScanLeaseBook
 +import dev.warpscout.core.tune.AttemptFence
++import dev.warpscout.core.tune.AutoTuner
++import dev.warpscout.core.tune.ProgressSink
  import dev.warpscout.core.net.TelegramChoice
  import dev.warpscout.core.net.TelegramMedia
  import dev.warpscout.core.net.EndpointPool
-@@ -55,6 +61,13 @@ import dev.warpscout.core.model.Candidate
+@@ -55,6 +63,13 @@ import dev.warpscout.core.model.Candidate
  import dev.warpscout.core.tune.Scoring
  import dev.warpscout.core.tune.Shortlist
  import dev.warpscout.core.tune.TuningPriority
@@ -11370,7 +11372,7 @@ index e2d0ab1..35cd43f 100644
  import dev.warpscout.core.tune.Weights
  import dev.warpscout.core.wg.Wg
  import dev.warpscout.core.tune.NoiseBook
-@@ -111,6 +124,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -111,6 +126,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
              quicMaskRoundTrip()
              templateRendering()
          }
@@ -11382,7 +11384,7 @@ index e2d0ab1..35cd43f 100644
          section("конфиги") {
              confRoundTrip()
              sampleFiles()
-@@ -243,6 +261,26 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -243,6 +263,26 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
              )
              check("whitelist: один TLS-ответ не делает WG-конфигурацию рабочей", !tlsOnlyCandidate.usable)
  
@@ -11409,7 +11411,7 @@ index e2d0ab1..35cd43f 100644
              // MASQUE TCP выключен в beta4-10.44: проверки транспорта убраны вместе с ним.
              // Сами проверки остаются здесь закомментированными — вернуть их надо будет вместе с кодом.
  //            val masqueEndpoints = listOf(
-@@ -1602,6 +1640,42 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -1602,6 +1642,42 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          expect("браузер: ручной WARP важнее второго выхода списка", browserWarp.decide(browserFlow, browserFlow.size, 1), 0)
          expect("браузер: другой UID сохраняет второй выход списка", browserWarp.decide(linkedFlow, linkedFlow.size, 1), 1)
  
@@ -11452,7 +11454,7 @@ index e2d0ab1..35cd43f 100644
          val manual = dev.warpscout.core.tunnel.AppExitTable(mapOf(insta to e.WARP), owner = { _, local, _ -> whose[local.port] ?: -1 })
          manual.setAuto(mapOf(insta to e.SECOND))
          check("автоправила: при ручном «Всегда WARP» не действуют", manual.autoRules().isEmpty())
-@@ -1695,6 +1769,131 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -1695,6 +1771,131 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
              scopedAuto.decide(tgNewSyn, tgNewSyn.size, 1) == 1 &&
                  scopedAuto.decide(tgOldAck, tgOldAck.size, 1) == 0)
  
@@ -11584,7 +11586,7 @@ index e2d0ab1..35cd43f 100644
          val tc = dev.warpscout.core.net.TelegramChoice
          val tm = dev.warpscout.core.net.TelegramMedia
          check("Telegram severe SLOW: 126 Кбит/с сравнивается и переключается при OK на втором выходе",
-@@ -1841,6 +2040,440 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -1841,6 +2042,440 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          val settings = ServiceSettings(appExits = listOf("com.aurora.store|2"))
          expect("настройки сервиса: выход приложений переживает JSON", ServiceSettings.fromJson(settings.toJson())?.appExits, listOf("com.aurora.store|2"))
          expect("настройки сервиса: старый снимок — у всех «Само»", ServiceSettings.fromJson("{}")?.appExits, emptyList<String>())
@@ -12025,7 +12027,7 @@ index e2d0ab1..35cd43f 100644
  
          // Соединение из пакета.
          val syn = tcpSyn4("172.16.0.2", "142.250.1.1", 1360)
-@@ -2915,6 +3548,533 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +3550,533 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -12559,7 +12561,7 @@ index e2d0ab1..35cd43f 100644
      // ------------------------------------------------------------------ конфиг
  
      private fun confRoundTrip() {
-@@ -6021,6 +7181,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -6021,6 +7183,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          expect("router: IPv6 другой", route("2a00:1450:4001:801::"), 0)
          expect("router: битый CIDR не ломает таблицу", router.size, 3)
  
