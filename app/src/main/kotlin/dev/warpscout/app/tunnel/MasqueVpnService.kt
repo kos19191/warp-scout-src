@@ -36,6 +36,7 @@ class MasqueVpnService : VpnService() {
     @Volatile private var tunFd: ParcelFileDescriptor? = null
     @Volatile private var tunReadCount = 0 // beta60: всего пакетов прочитано из TUN (для heartbeat)
     @Volatile private var edgeIndex = 0 // beta63: начальный эдж очереди (из intent)
+    @Volatile private var currentEdgeIp: String = "" // beta68: эдж текущей сессии (для UI)
     @Volatile private var startReason = 0 // beta64: 0=ручной, 1=основной выход, 2=запасной (второй)
     @Volatile private var tunOutStream: FileOutputStream? = null
 
@@ -72,6 +73,7 @@ class MasqueVpnService : VpnService() {
             while (!cancelled.get() && attempt < 8) {
                 attempt++
                 val edge = rankedEdges[(edgeIndex + attempt - 1) % rankedEdges.size]
+                currentEdgeIp = edge.first // beta68
                 try {
                     logLine("MASQUE-TUN: попытка $attempt/8: эдж ${edge.first} (SNI ${edge.second})")
                     level = MasqueProbe.runLiveTunnel(
@@ -93,7 +95,7 @@ class MasqueVpnService : VpnService() {
                     level = "CRASH"
                 }
                 closeTun()
-                if (cancelled.get() || attempt >= 5) break
+                if (cancelled.get()) break // beta68: попыток — до 8 (2 круга по очереди), как в логе
                 logLine("MASQUE-TUN: сессия завершена ($level) — перезапуск ${attempt + 1}/8 через 3 с")
                 var waited = 0
                 while (waited < 3000 && !cancelled.get()) {
@@ -103,6 +105,7 @@ class MasqueVpnService : VpnService() {
             }
             logLine("MASQUE-TUN: сессия завершена ($level)")
             closeTun()
+            liveEdge = "" // beta68
             running = false
             runCatching { stopSelf() }
         }, "ws-masque-tun").apply { isDaemon = true; start() }
@@ -130,6 +133,7 @@ class MasqueVpnService : VpnService() {
         tunFd = pfd
         tunOutStream = FileOutputStream(pfd.fileDescriptor)
         tunUp = true
+        liveEdge = currentEdgeIp // beta68: живой эдж виден UI (карточка точек)
         startForegroundCompat("MASQUE: туннель работает")
         logLine("MASQUE-TUN: TUN поднят (172.16.0.2/32, MTU 1280, маршрут 0.0.0.0/0, DNS 1.1.1.1, fd=${pfd.fd})")
         Thread({
@@ -254,6 +258,7 @@ class MasqueVpnService : VpnService() {
 
     private fun shutdown() {
         cancelled.set(true)
+        liveEdge = "" // beta68
         closeTun()
     }
 
@@ -328,12 +333,13 @@ class MasqueVpnService : VpnService() {
 
         @Volatile var running = false
         @Volatile var tunUp = false
+        @Volatile var liveEdge: String = "" // beta68: эдж живого туннеля ("" — не работает)
         @Volatile var logSink: ((String) -> Unit)? = null
 
         /** beta57: старт + ожидание живого TUN (для автофолбэка и скана точек). */
-        fun startAndAwaitUp(context: Context, timeoutMs: Long, reason: Int = 0): Boolean {
+        fun startAndAwaitUp(context: Context, timeoutMs: Long, reason: Int = 0, edgeIndex: Int = 0): Boolean {
             if (tunUp) return true
-            val started = runCatching { start(context, 0, reason) }.isSuccess
+            val started = runCatching { start(context, edgeIndex, reason) }.isSuccess
             if (!started) return false
             val deadline = System.currentTimeMillis() + timeoutMs
             // beta63: grace-период старта сервиса — иначе poll видит running=false до onStartCommand
