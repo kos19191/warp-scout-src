@@ -100,8 +100,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mkdir -p before out
-          gh release download v1.10.52.5 --pattern WilyScout-1.10.52.5.apk --dir before
+          mkdir -p out
           APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' | head -1)
           [ -n "$APK" ]
           TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
@@ -109,12 +108,13 @@ jobs:
           pkg() { info "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
           ver() { info "$1" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p"; }
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
-          old=before/WilyScout-1.10.52.5.apk
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
           [ "$(ver "$APK")" = '346' ]
           signature=$(cert "$APK")
-          [ -n "$signature" ] && [ "$signature" = "$(cert "$old")" ]
+          # Пин сертификата (тот же, что в android.yml): сверка с релизом-черновиком хрупкая —
+          # черновики GitHub может показывать как untagged-*, и download по тегу их не видит.
+          [ -n "$signature" ] && [ "$signature" = '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' ]
           info "$APK" | grep -F "versionName='1.11.0-beta66'"
           cp "$APK" out/WilyScout-1.11.0-beta66.apk
           (cd out && sha256sum WilyScout-1.11.0-beta66.apk > SHA256SUMS.txt)
