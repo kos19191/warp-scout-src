@@ -333,6 +333,20 @@ index 5b55a78..4ace615 100644
      /** Какие сервисы проверять (коды из Presets.SERVICE_CHECKS, с 1.10.30). По умолчанию — все. */
      var availServices: Set<String>
          get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
+diff --git a/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt b/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
+index 2dcc395..6bbfa46 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
+@@ -24,6 +24,9 @@ interface TunnelController {
+     fun start(config: WarpConfig): Boolean
+     fun stop()
+ 
++    /** beta62: тестовая точка входа фолбэка (кнопка «имитация отказа AWG»); scout и заглушки — false. */
++    fun forceMasqueFallbackForTest(): Boolean = false
++
+     /**
+      * Сервис держит туннель: он поднят, поднимается, переподключается или ждёт повтора. Пока это
+      * так, кнопка предлагает «Выключить» — иначе туннель, который ждёт повтора, выключить было
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
 index 0000000..4f32211
@@ -850,7 +864,7 @@ index cca8ab6..fe37504 100644
               открыть приложение (через QS_TILE_PREFERENCES ниже). С 1.10.31 — лиса в щите и то же
               название, что у приложения. С 1.10.27 туннель есть в обеих
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt b/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
-index 6f3d2c2..97ef42c 100644
+index 6f3d2c2..346646d 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
 @@ -4,6 +4,7 @@ import android.app.Activity
@@ -914,7 +928,7 @@ index 6f3d2c2..97ef42c 100644
      }
  
 +    /** beta62: тестовая точка входа — кнопка «имитация отказа AWG» доказывает проводку фолбэка без настоящих мёртвых эндпоинтов. */
-+    fun forceMasqueFallbackForTest(): Boolean = tryMasqueFallback()
++    override fun forceMasqueFallbackForTest(): Boolean = tryMasqueFallback()
 +
      /** Служебные отметки «мы остановились», в которых нет причины. */
      private fun String.isServiceNoise(): Boolean =
