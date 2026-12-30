@@ -8,6 +8,11 @@ name: desktop-restore
 # 30–90 дней, а файлы релиза восстановить из «корзины» нельзя — только перезалить.
 
 on:
+  # Пуш в ветку запускает восстановление только при явной метке в сообщении коммита,
+  # чтобы обычные коммиты никогда не трогали релизы.
+  push:
+    branches:
+      - 'arena/**'
   workflow_dispatch:
     inputs:
       run_id:
@@ -42,6 +47,10 @@ concurrency:
 jobs:
   restore:
     name: "Перезалить сборки в релизы desktop-*-preview"
+    # На push — только по метке в сообщении коммита (защита от случайного запуска).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.head_commit.message, '[restore-desktop-releases]')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -49,11 +58,11 @@ jobs:
       - name: "Скачать сборки из прогона"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RUN_ID: ${{ github.event.inputs.run_id }}
-          WIN_ART: ${{ github.event.inputs.windows_artifact }}
-          LINUX_ART: ${{ github.event.inputs.linux_artifact }}
-          WANT_WIN: ${{ github.event.inputs.publish_windows }}
-          WANT_LINUX: ${{ github.event.inputs.publish_linux }}
+          RUN_ID: ${{ github.event.inputs.run_id || '49582642709' }}
+          WIN_ART: ${{ github.event.inputs.windows_artifact || 'wilyscout-windows-x64' }}
+          LINUX_ART: ${{ github.event.inputs.linux_artifact || 'wilyscout-linux-x64' }}
+          WANT_WIN: ${{ github.event.inputs.publish_windows || 'true' }}
+          WANT_LINUX: ${{ github.event.inputs.publish_linux || 'true' }}
         run: |
           set -euo pipefail
           SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .head_sha)
@@ -78,7 +87,7 @@ jobs:
           echo "--- out-linux ---"; ls -lh out-linux || true
 
       - name: "Публикация desktop-windows-preview"
-        if: ${{ github.event.inputs.publish_windows == 'true' }}
+        if: ${{ github.event.inputs.publish_windows != 'false' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -113,7 +122,7 @@ jobs:
             --prerelease
 
       - name: "Публикация desktop-linux-preview"
-        if: ${{ github.event.inputs.publish_linux == 'true' }}
+        if: ${{ github.event.inputs.publish_linux != 'false' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
