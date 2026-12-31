@@ -4266,7 +4266,7 @@ index 5aa7170..3d29732 100644
          synchronized(lock) {
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueSecondHost.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueSecondHost.kt
 new file mode 100644
-index 0000000..9edddb8
+index 0000000..fa00ed9
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueSecondHost.kt
 @@ -0,0 +1,701 @@
@@ -4950,7 +4950,7 @@ index 0000000..9edddb8
 +        private const val TUN_IPV4 = "172.16.0.2"
 +        private const val TUN_IPV6 = "fd00::2"
 +        private const val MTU = 1280
-+        private val TUN4_BYTES = byteArrayOf(172, 16, 0, 2)
++        private val TUN4_BYTES: ByteArray = PacketMath.addrOf(TUN_IPV4) ?: byteArrayOf(0, 0, 0, 0)
 +
 +        private val appInfoCache = ConcurrentHashMap<String, AppInfo>()
 +        private const val APP_INFO_TTL_MS = 10 * 60_000L
