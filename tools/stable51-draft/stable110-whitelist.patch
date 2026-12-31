@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..0a00996 100644
+index c3c7e7a..8282e33 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..0a00996 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 380
-+        versionName = "1.11.0-beta100"
++        versionCode = 381
++        versionName = "1.11.0-beta101"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -5300,10 +5300,10 @@ index 0000000..fa00ed9
 +}
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..65dad3e
+index 0000000..5fb2191
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,798 @@
+@@ -0,0 +1,854 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -5591,6 +5591,15 @@ index 0000000..65dad3e
 +        tunOutStream = FileOutputStream(pfd.fileDescriptor)
 +        tunUp = true
 +        liveEdge = currentEdgeIp // beta68: живой эдж виден UI (карточка точек)
++        // beta101: MASQUE реально подключился — обновляем запомненный итог (строка под кнопкой
++        // «Проверить MASQUE-подключение»). Раньше он менялся только ручной пробой, и после
++        // успешного подключения строка продолжала читать «ещё не проверялось», хотя MASQUE
++        // только что работал.
++        runCatching {
++            val t = java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
++            dev.warpscout.app.Prefs(applicationContext).masqueProbeStatus =
++                "MASQUE: подключается (последний удачный туннель $t, эдж $currentEdgeIp)"
++        }
 +        startForegroundCompat("MASQUE: туннель работает")
 +        logLine("MASQUE-TUN: TUN поднят (172.16.0.2/32, MTU 1280, маршрут 0.0.0.0/0, DNS 1.1.1.1, fd=${pfd.fd})")
 +        // beta93: второй выход поверх ГЛАВНОГО MASQUE (reason=1 и настроен второй/свой выход):
@@ -5843,6 +5852,20 @@ index 0000000..65dad3e
 +                ch.setShowBadge(false) // beta69: индикатор-точку на иконке приложения не показываем
 +                nm.createNotificationChannel(ch)
 +            }
++            // beta101: значок у часов для MASQUE-туннеля. У WARP-туннеля по выбору человека
++            // (showStatusIcon) у часов стоит лиса — LOW-канал warpscout.tunnel.status_icon;
++            // MASQUE-сервис показывал только пустой значок, и при работающем MASQUE лиса у
++            // часов исчезала (журнал 23:18 31.12: MASQUE наконец работает — а значка нет).
++            // Канал тот же, что у WARP-сервиса (создание идемпотентно, важность LOW — значок
++            // в строке состояния виден, уведомление беззвучное).
++            if (nm.getNotificationChannel(STATUS_ICON_CHANNEL) == null) {
++                val ch = NotificationChannel(STATUS_ICON_CHANNEL, getString(R.string.notif_channel_icon), NotificationManager.IMPORTANCE_LOW)
++                ch.setShowBadge(false)
++                ch.enableVibration(false)
++                ch.setSound(null, null)
++                ch.lockscreenVisibility = android.app.Notification.VISIBILITY_SECRET
++                nm.createNotificationChannel(ch)
++            }
 +        }
 +    }
 +
@@ -5859,14 +5882,19 @@ index 0000000..65dad3e
 +            Intent(this, MasqueVpnService::class.java).apply { action = ACTION_STOP },
 +            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 +        )
-+        val n = NotificationCompat.Builder(this, CHANNEL)
++        // beta101: по выбору человека (переключатель «статусный значок», как у WARP-туннеля) —
++        // лиса у часов; иначе прежнее тихое поведение (пустой значок, MIN-приоритет).
++        val showStatusIcon = runCatching {
++            dev.warpscout.app.status.ServiceSettingsStore.read(this)?.showStatusIcon == true
++        }.getOrDefault(false)
++        val n = NotificationCompat.Builder(this, if (showStatusIcon) STATUS_ICON_CHANNEL else CHANNEL)
 +            .setContentTitle(getString(R.string.app_name))
 +            .setContentText(text)
-+            .setSmallIcon(R.drawable.ic_stat_blank)
++            .setSmallIcon(if (showStatusIcon) R.drawable.ic_stat_wilyscout else R.drawable.ic_stat_blank)
 +            .setOngoing(true)
 +            .setSilent(true)
 +            .setShowWhen(false)
-+            .setPriority(NotificationCompat.PRIORITY_MIN)
++            .setPriority(if (showStatusIcon) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MIN)
 +            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
 +            .setContentIntent(open)
 +            .addAction(0, getString(R.string.notif_stop), stopPi)
@@ -5986,6 +6014,32 @@ index 0000000..65dad3e
 +                if (dev.warpscout.app.Prefs(appContext).effectiveMasqueMode() != 2) return
 +                if (running || tunUp) return
 +                if (!dev.warpscout.app.tunnel.TunnelState.up) return
++                // beta101: сначала ждём СВЕЖУЮ очередь эджей — TUN пока не отнимаем. Журнал
++                // 23:17 31.12: довод стартовал MASQUE по устаревшей очереди (верх — 162.159.198.2,
++                // этот эдж на той сети не доводил CONNECT до 200 — итог H3_SETTINGS_OK), а
++                // фоновый скан, поставивший 162.159.199.2 наверх, завершился только через минуту —
++                // когда человек уже нажал «Подключить» сам. Ждём до 2,5 минут, пока скан допишет
++                // очередь (scannedAt обновится после старта сторожа); пока ждём, WARP продолжает
++                // работать и человек не остаётся без сети.
++                val mprefs = dev.warpscout.app.Prefs(appContext)
++                val watcherStartedAt = System.currentTimeMillis()
++                var waitMsgShown = false
++                var waitMs = 0
++                while (waitMs < 150_000) {
++                    if (running || tunUp) return // человек нажал «Подключить» — его путь сам всё сделает
++                    if (!dev.warpscout.app.tunnel.TunnelState.up) return // туннель пал — доводить нечем
++                    val scannedAt = runCatching { mprefs.masqueEdgeScannedAtFor(mprefs.currentNetGroup()) }.getOrDefault(0L)
++                    val fresh = scannedAt > watcherStartedAt || System.currentTimeMillis() - scannedAt < 5 * 60_000L
++                    if (fresh) break
++                    if (!waitMsgShown) {
++                        runCatching { dev.warpscout.app.TunnelDebug.note("MASQUE-TUN: устройство готово — жду свежую очередь MASQUE-эджей (фон ещё сканирует), WARP не трогаю") }
++                        waitMsgShown = true
++                    }
++                    Thread.sleep(3000)
++                    waitMs += 3000
++                }
++                if (running || tunUp) return
++                if (!dev.warpscout.app.tunnel.TunnelState.up) return
 +                runCatching { dev.warpscout.app.TunnelDebug.note("MASQUE-TUN: устройство готово — переключаю основной выход на MASQUE (гашу WARP/AWG)") }
 +                dev.warpscout.app.tunnel.WarpVpnService.stop(appContext)
 +                var waited = 0
@@ -6004,6 +6058,8 @@ index 0000000..65dad3e
 +        }
 +        private const val ACTION_STOP = "dev.warpscout.app.tunnel.MASQUE_STOP"
 +        private const val CHANNEL = "masque_vpn_q" // beta69: новый id — старый канал мог остаться от старых бета с бейджем
++        /** beta101: тот же LOW-канал «значка у часов», что у WARP-сервиса (см. WarpVpnService.STATUS_ICON_CHANNEL). */
++        private const val STATUS_ICON_CHANNEL = "warpscout.tunnel.status_icon"
 +        private const val NOTIF_ID = 4242
 +
 +        @Volatile var running = false
