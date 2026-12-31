@@ -118,14 +118,14 @@ jobs:
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '378' ]
+          [ "$(ver "$APK")" = '379' ]
           signature=$(cert "$APK")
           # Пин сертификата (тот же, что в android.yml): сверка с релизом-черновиком хрупкая —
           # черновики GitHub может показывать как untagged-*, и download по тегу их не видит.
           [ -n "$signature" ] && [ "$signature" = '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' ]
-          info "$APK" | grep -F "versionName='1.11.0-beta98'"
-          cp "$APK" out/WilyScout-1.11.0-beta98.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta98.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta99'"
+          cp "$APK" out/WilyScout-1.11.0-beta99.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta99.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -141,22 +141,22 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta98
+      - name: Create draft release v1.11.0-beta99
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta98.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta99.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta98.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 378). Ставится поверх beta97.
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta99.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 379). Ставится поверх beta98.
 
-          ## beta98: один точный фикс — ключ сервера
+          ## beta99: регистрация MASQUE-устройства — теперь без пропусков
 
-          По журналу 31.12, 19:49: устройство MASQUE регистрируется, рукопожатие доходит до проверки сервера, но «пин-ключ=НЕ совпал». Причина найдена точно: Cloudflare отдаёт ключ эндпоинта в PEM-обёртке («-----BEGIN PUBLIC KEY----- … -----END PUBLIC KEY-----»), причём переводы строк в ответе остаются в экранированном виде. Мой разбор пытался читать это как «голый» base64 — падал, ключ считался не совпавшим, устройство помечалось старым и стиралось в цикл (в журнале видно три регистрации подряд). Теперь PEM разбирается как надо: броня снимается, экранирование разворачивается, сравнение — по ключу. Добавлена самопроверка на ровно этом формате.
+          По журналу 31.12, 20:43: ручной переход на «основной выход MASQUE» не поднялся, хотя фоновый скан перед этим успешно подключался на эджах 162.159.199.1/2. Разобраны обе причины. Первая: в момент перехода устройство ещё не было зарегистрировано (скан сохранял его позже), а MASQUE-сессия, умерев «устаревшей», сторожа фоновой регистрации не ставила — круг «нет устройства → MASQUE не поднимется» повторялся бы дальше. Теперь сторож регистрации общий и ставится из любого конца неудавшейся MASQUE-сессии: как только WARP/AWG поднимется, устройство зарегистрируется через него, и следующее включение MASQUE будет полноценным. Вторая: через 20 секунд после первой попытки стартовал второй контроллер и запускал вторую MASQUE-сессию поверх ещё работавшей первой — теперь MASQUE-попытки чаще раза в минуту друг друга не настигают.
 
-          После установки: включить MASQUE — в журнале должно появиться «пин-ключ=совпал» и «туннель поднят через основной MASQUE-выход». Если устройство ещё не регистрировалось через туннель — сначала поднимется обычный WARP, в журнале будет «регистрация устройства через туннель — готово», потом MASQUE ещё раз.
+          После установки: включить MASQUE. Если устройство уже зарегистрировано (в журнале «пин-ключ=совпал») — подключение сразу, на выученных эджах 162.159.199.x. Если ещё нет — сначала поднимется обычный WARP, в журнале «регистрация устройства через туннель — готово», затем MASQUE ещё раз; вторая попытка — рабочая.
 
           ## Где MASQUE работал раньше (вопрос из переписки)
 
@@ -170,9 +170,9 @@ jobs:
           - После исчерпания попыток MASQUE — пауза авто-попыток 10 минут; при поднятом WARP MASQUE-сессия не отнимает TUN; честный лог «очередь исчерпана (8/8)».
           - Второй выход по приложениям (TikTok, ChatGPT, Claude, Gemini, Grok) восстанавливается сам после переустановки/очистки настроек.
 
-          SHA256 WilyScout-1.11.0-beta98.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta99.apk: PLACEHOLDER_SHA
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta98 >/dev/null 2>&1 && gh release delete v1.11.0-beta98 --yes || true
-          gh release create v1.11.0-beta98 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta98.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta98 SHA256 $SHA"
+          gh release view v1.11.0-beta99 >/dev/null 2>&1 && gh release delete v1.11.0-beta99 --yes || true
+          gh release create v1.11.0-beta99 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta99.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta99 SHA256 $SHA"
