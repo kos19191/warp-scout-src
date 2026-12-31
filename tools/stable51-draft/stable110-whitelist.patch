@@ -13115,7 +13115,7 @@ index 0e9b010..622c428 100644
          val tlsDpi = Srv { tlsEcho(it, dpi = true) }
          val tlsPlain = Srv { tlsEcho(it, dpi = false) }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..624c2d1 100644
+index e2d0ab1..3d04409 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -11,6 +11,7 @@ import dev.warpscout.core.lists.AllowLists
@@ -13977,7 +13977,7 @@ index e2d0ab1..624c2d1 100644
      /** Маршруты из частей: сайты для браузера, сети выбранных приложений, прежние режимы. */
      private fun tunnelRoutesChecks() {
          val panel = dev.warpscout.core.config.TunnelPanelRoutes
-@@ -2915,6 +3697,555 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +3697,556 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -14082,10 +14082,11 @@ index e2d0ab1..624c2d1 100644
 +            val pinCert = MasqueProbe.selfSignedEcCertificate(pinKp)
 +            val strangerKp = QuicHandshakeProbe.newEcKeyPair()
 +            val pem = pemOf(pinKp.public.encoded)
++            val rawB64 = java.util.Base64.getEncoder().encodeToString(pinKp.public.encoded)
 +            check(
 +                "beta98: пин-ключ эндпоинта разбирается из PEM (в т.ч. с литеральными \\n) и сверяется с сертом",
 +                ServerAuth.decodePinnedKey(pem)?.contentEquals(pinKp.public.encoded) == true &&
-+                    ServerAuth.decodePinnedKey(pinKp.public.encoded)?.contentEquals(pinKp.public.encoded) == true &&
++                    ServerAuth.decodePinnedKey(rawB64)?.contentEquals(pinKp.public.encoded) == true &&
 +                    ServerAuth.decodePinnedKey(jsonEscaped(pem))?.contentEquals(pinKp.public.encoded) == true &&
 +                    ServerAuth.publicKeyMatchesPinned(pinCert, pem) &&
 +                    ServerAuth.publicKeyMatchesPinned(pinCert, jsonEscaped(pem)) &&
@@ -14533,7 +14534,7 @@ index e2d0ab1..624c2d1 100644
      // ------------------------------------------------------------------ конфиг
  
      private fun confRoundTrip() {
-@@ -6021,6 +7352,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -6021,6 +7353,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          expect("router: IPv6 другой", route("2a00:1450:4001:801::"), 0)
          expect("router: битый CIDR не ломает таблицу", router.size, 3)
  
