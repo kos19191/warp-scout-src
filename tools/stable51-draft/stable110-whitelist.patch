@@ -5256,7 +5256,7 @@ index 0000000..fa00ed9
 +}
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..83dfeb3
+index 0000000..46981d6
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 @@ -0,0 +1,708 @@
@@ -5500,7 +5500,7 @@ index 0000000..83dfeb3
 +                // стартует до WARP → регистрация падает → WARP поднялся → попытки уже остановлены»).
 +                // Процесс живёт (WARP-сервис в нём же), поток-демон дождётся.
 +                val deviceReadyNow = runCatching {
-+                    dev.warpscout.core.net.MasqueProbe.loadSavedDevice(deviceFile)?.peerPubKeyB64 != null
++                    dev.warpscout.core.net.MasqueProbe.hasUsableDevice(deviceFile)
 +                }.getOrDefault(false)
 +                if (!deviceReadyNow && startReason == 1 && !myCancelled.get()) {
 +                    Thread({
@@ -8059,10 +8059,10 @@ index 0000000..03d6e28
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..840236c
+index 0000000..a569a11
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1093 @@
+@@ -0,0 +1,1097 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -8194,6 +8194,10 @@ index 0000000..840236c
 +            return true
 +        }
 +    }
++
++    /** beta97: есть ли боевое устройство (с ключом эндпоинта) — без него живой туннель не поднимется. */
++    fun hasUsableDevice(savedDeviceFile: java.io.File?): Boolean =
++        savedDeviceFile != null && loadSavedDevice(savedDeviceFile)?.peerPubKeyB64 != null
 +
 +    /**
 +     * beta56: живой MASQUE-туннель для MasqueVpnService. Грузит/регистрирует устройство
