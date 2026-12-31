@@ -2,6 +2,7 @@ package dev.warpscout.core.tune
 
 import dev.warpscout.core.crypto.Crypto
 import dev.warpscout.core.junk.JunkLibrary
+import dev.warpscout.core.model.JunkKind
 import dev.warpscout.core.model.JunkProfile
 import dev.warpscout.core.keys.KeySource
 import dev.warpscout.core.model.Candidate
@@ -20,6 +21,7 @@ import dev.warpscout.core.net.PoolMode
 import dev.warpscout.core.net.ResourceProber
 import dev.warpscout.core.net.TlsProber
 import dev.warpscout.core.net.WgProber
+import dev.warpscout.core.net.WarpDefaults
 import dev.warpscout.core.presets.Presets
 import dev.warpscout.core.config.WgConf
 import java.time.LocalDateTime
@@ -75,7 +77,7 @@ data class TuningSpec(
      * Прошлая удачная конфигурация (сеть та же, свежая). Если задана, подбор сначала проверяет
      * только её: одна точка вместо пула — секунды вместо минут и без разогрева радио на весь скан.
      */
-    val cachedStart: CachedStart? = null
+    val cachedStart: CachedStart? = null,
 )
 
 /** Сохранённая удачная точка: её проверяют первой, но по тем же правилам, что и свежую. */

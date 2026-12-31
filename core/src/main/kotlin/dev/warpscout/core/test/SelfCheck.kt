@@ -22,6 +22,7 @@ import dev.warpscout.core.model.AwgParams
 import dev.warpscout.core.model.Endpoint
 import dev.warpscout.core.model.EndpointStats
 import dev.warpscout.core.model.JunkChunk
+import dev.warpscout.core.model.JunkKind
 import dev.warpscout.core.model.ProbeSample
 import dev.warpscout.core.model.Verdict
 import dev.warpscout.core.model.WarpConfig
@@ -35,6 +36,9 @@ import dev.warpscout.core.net.NetSettings
 import dev.warpscout.core.net.Socks5
 import dev.warpscout.core.net.Socks5Endpoint
 import dev.warpscout.core.net.PoolMode
+import dev.warpscout.core.net.MasqueProbe
+import dev.warpscout.core.net.QuicHandshakeProbe
+import dev.warpscout.core.net.PerimeterProbe
 import dev.warpscout.core.net.TlsProber
 import dev.warpscout.core.net.WgProber
 import dev.warpscout.core.presets.RoutePresets
@@ -42,8 +46,10 @@ import dev.warpscout.core.report.Report
 import dev.warpscout.core.state.ServiceSettings
 import dev.warpscout.core.state.TunnelStatus
 import dev.warpscout.core.model.Candidate
+import dev.warpscout.core.net.WarpDefaults
 import dev.warpscout.core.tune.Scoring
 import dev.warpscout.core.tune.Shortlist
+import dev.warpscout.core.tune.TuningSpec
 import dev.warpscout.core.tune.Weights
 import dev.warpscout.core.wg.Wg
 
@@ -76,6 +82,11 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         section("junk-профили") {
             quicMaskRoundTrip()
             templateRendering()
+        }
+        section("режим «белый список»") {
+        }
+        section("MASQUE-пробник (фрейминг)") {
+            masqueProbeFraming()
         }
         section("конфиги") {
             confRoundTrip()
@@ -408,6 +419,399 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
         check("парсинг чанков", back.size == 2 && (back[1] as JunkChunk.RandomBytes).size == 16)
         val mat = chunks[1].materialize(Crypto.random)
         check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
+    }
+
+    /**
+     * Режим «белый список» (Пост. Прав. РФ №1667): только QUIC-SNI/TLS-маскировка, порт 443
+     * и MASQUE-подсети. И главное — выключенный режим ничего не меняет: обычный подбор
+     * обязан остаться прежним.
+     */
+    /**
+     * MASQUE-пробник (beta27: остался только этап E): сеть не трогаем, проверяем чистые
+     * помощники устройства и QUIC — EC-сертификат пробы, round-trip сохранённого устройства,
+     * QUIC varint/Initial-пробу и разбор VersionNegotiation. Если здесь что-то сломается,
+     * пробник в поле соврёт молча.
+     */
+    private fun masqueProbeFraming() {
+        check(
+            "masque-probe: hex с обрезкой",
+            MasqueProbe.hex(byteArrayOf(0x0A, 0xFF.toByte())) == "0aff" &&
+                MasqueProbe.hex(byteArrayOf(1, 2, 3), 2) == "0102…(+1 байт)"
+        )
+        // Клиентский серт пробы: самоподписанный EC по шаблону настоящего клиента —
+        // subject=issuer (CN), свой публичный ключ внутри, подпись верна, срок действует.
+        val ecKp = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val probeCert = MasqueProbe.selfSignedEcCertificate(ecKp)
+        check(
+            "masque-probe: EC серт пробы — subject CN на месте",
+            probeCert.subjectX500Principal.name.contains("wily-probe")
+        )
+        check(
+            "masque-probe: EC серт пробы несёт ключ устройства",
+            probeCert.publicKey.encoded.contentEquals(ecKp.public.encoded)
+        )
+        check(
+            "masque-probe: подпись EC серта пробы верна",
+            runCatching { probeCert.verify(probeCert.publicKey) }.isSuccess
+        )
+        check(
+            "masque-probe: EC серт пробы ещё действителен",
+            probeCert.notAfter.after(java.util.Date())
+        )
+        val savedDevice = MasqueProbe.EnrolledDevice(
+            MasqueProbe.ClientCert(arrayOf(probeCert), ecKp.private), "device-42", null, "162.159.198.2"
+        )
+        val restoredDevice = MasqueProbe.deserializeDevice(MasqueProbe.serializeDevice(savedDevice))
+        check(
+            "masque-probe: сохранённое устройство — round-trip (id/сертификат/ключ)",
+            restoredDevice?.deviceId == "device-42" &&
+                restoredDevice.cert.chain.first().publicKey.encoded.contentEquals(ecKp.public.encoded) &&
+                restoredDevice.cert.key.encoded.contentEquals(ecKp.private.encoded) &&
+                restoredDevice.endpointIp == "162.159.198.2"
+        )
+        check(
+            "masque-probe: jsonBoolField читает warp_enabled",
+            MasqueProbe.jsonBoolField("{\"warp_enabled\":true}", "warp_enabled") == true &&
+                MasqueProbe.jsonBoolField("{\"warp_enabled\": false}", "warp_enabled") == false &&
+                MasqueProbe.jsonBoolField("{}", "warp_enabled") == null
+        )
+        check(
+            "masque-probe: битое сохранённое устройство — null, не падение",
+            MasqueProbe.deserializeDevice("не устройство") == null &&
+                MasqueProbe.deserializeDevice("") == null
+        )
+        fun perimeterFlags(ruOk: Int, tcp: Boolean, udp: Boolean, dohRu: Boolean = true, neutral: Boolean = true) =
+            PerimeterProbe.Flags(ruOk, 5, tcp, udp, dohRu, dohRu, tcp, foreignNeutralSni = neutral)
+        check(
+            "perimeter: классификация сети (открыта/режется TCP/только RU/блэкаут)",
+            "ОТКРЫТ" in PerimeterProbe.classify(perimeterFlags(5, tcp = true, udp = true)) &&
+                "TCP ЗА ГРАНИЦУ РЕЖЕТСЯ" in PerimeterProbe.classify(perimeterFlags(5, tcp = false, udp = true)) &&
+                "UDP/443 НЕТ" in PerimeterProbe.classify(perimeterFlags(5, tcp = true, udp = false)) &&
+                "ТОЛЬКО RU" in PerimeterProbe.classify(perimeterFlags(5, tcp = false, udp = false)) &&
+                "ДАЖЕ RU" in PerimeterProbe.classify(perimeterFlags(0, tcp = false, udp = false, dohRu = false))
+        )
+        check(
+            "perimeter: сценарии A/B/C (белый SNI-only / изоляция RU AS)",
+            "СЦЕНАРИЙ A" in PerimeterProbe.classify(perimeterFlags(5, tcp = true, udp = true, neutral = false)) &&
+                "СЦЕНАРИЙ B" in PerimeterProbe.classify(perimeterFlags(5, tcp = true, udp = false, neutral = false)) &&
+                "СЦЕНАРИЙ C" in PerimeterProbe.classify(perimeterFlags(5, tcp = false, udp = false, neutral = false))
+        )
+
+        check(
+            "masque-probe: QUIC varint границы",
+            MasqueProbe.quicVarint(0).contentEquals(byteArrayOf(0)) &&
+                MasqueProbe.quicVarint(63).contentEquals(byteArrayOf(63)) &&
+                MasqueProbe.quicVarint(64).contentEquals(byteArrayOf(0x40, 64)) &&
+                MasqueProbe.quicVarint(300).size == 2 &&
+                MasqueProbe.quicVarint(16384).size == 4
+        )
+        val probePacket = MasqueProbe.quicInitialProbePacket(
+            0x00000001, ByteArray(8) { it.toByte() }, ByteArray(8) { (it + 1).toByte() }, 10
+        )
+        check(
+            "masque-probe: QUIC Initial-проба (заголовок и размер)",
+            probePacket[0] == 0xC0.toByte() && probePacket[4] == 1.toByte() &&
+                probePacket[5] == 8.toByte() && probePacket.size == 36
+        )
+        val vnReply = byteArrayOf(0xC0.toByte(), 0, 0, 0, 0, 4, 9, 9, 9, 9, 2, 7, 7,
+            0, 0, 0, 1, 0x6b, 0x33, 0x43, 0xcf.toByte())
+        val vnDesc = MasqueProbe.describeQuicResponse(vnReply)
+        check(
+            "masque-probe: разбор VersionNegotiation",
+            "VersionNegotiation" in vnDesc && "0x00000001" in vnDesc && "0x6b3343cf" in vnDesc,
+            vnDesc
+        )
+        // ---- beta21: QUIC-хэндшейк (чистые помощники, без сети) ----
+        val qhsDcid = ByteArray(8) { (it + 3).toByte() }
+        val qhsScid = ByteArray(8) { (it + 9).toByte() }
+        val qhsKeys = QuicHandshakeProbe.initialKeys(qhsDcid, true)
+        val qhsKp = QuicHandshakeProbe.newEcKeyPair()
+        val qhsPoint = QuicHandshakeProbe.ecPointBytes(qhsKp.public)
+        val qhsCh = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint)
+        check(
+            "quic-hs: ClientHello настоящий (type=1, SNI, одна точка P-256)",
+            qhsCh[0] == 1.toByte() && qhsPoint.size == 65 &&
+                String(qhsCh, Charsets.ISO_8859_1).contains("ivi.ru") &&
+                QuicHandshakeProbe.parseTlsMessages(qhsCh).size == 1
+        )
+        check(
+            "quic-hs: legacy_session_id пуст (RFC 9001 §8.4, compat-mode в QUIC запрещён)",
+            qhsCh[38] == 0.toByte()
+        )
+        // SNI ext внутри: list_len=9, name_type — ОДИН байт 0x00, затем u16 длина и имя.
+        // До beta28 name_type писался writeU16: лишний ноль давал длину имени 0 и хвост мусора —
+        // BoringSSL отвечал на каждый Initial CONNECTION_CLOSE 0x132 decode_error (beta21–beta27).
+        val sniExtOk = run {
+            val want = byteArrayOf(0x00, 0x0b, 0x00, 0x09, 0x00, 0x00, 0x06) +
+                "ivi.ru".toByteArray(Charsets.US_ASCII)
+            var found = false
+            for (i in 0..qhsCh.size - want.size) {
+                if (qhsCh.copyOfRange(i, i + want.size).contentEquals(want)) { found = true; break }
+            }
+            found
+        }
+        check("quic-hs: SNI ext точен (name_type — 1 байт, длина имени на месте)", sniExtOk)
+        // beta29-бисекция ClientHello: каждый вариант меняет один элемент — векторы фиксируют состав,
+        // чтобы полевой прогон отличал «вариант не применился» от «сервер ответил так же».
+        fun extMapOf(ch: ByteArray): Map<Int, ByteArray> {
+            fun u16q(b: ByteArray, off: Int): Int =
+                ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+            var off = 4 + 2 + 32 // индекс длины legacy_session_id (пуста в QUIC)
+            off += 1 + (ch[off].toInt() and 0xFF) // session_id
+            val csLen = u16q(ch, off); off += 2 + csLen
+            off += 1 + (ch[off].toInt() and 0xFF) // compression_methods
+            val extLen = u16q(ch, off); off += 2
+            val end = off + extLen
+            val m = linkedMapOf<Int, ByteArray>()
+            while (off + 4 <= end) {
+                val t = u16q(ch, off); val l = u16q(ch, off + 2); off += 4
+                m[t] = ch.copyOfRange(off, off + l); off += l
+            }
+            return m
+        }
+        fun chVar(v: Int): ByteArray = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint, v)
+        check("quic-hs var1 NO_TP: ext 57 отсутствует, CH целый",
+            57 !in extMapOf(chVar(1)) && QuicHandshakeProbe.parseTlsMessages(chVar(1)).size == 1)
+        check("quic-hs var2 NO_ALPN: ext 16 отсутствует", 16 !in extMapOf(chVar(2)))
+        check("quic-hs var3 NO_PSKMODES: ext 45 отсутствует", 45 !in extMapOf(chVar(3)))
+        check("quic-hs var4 GROUPS_X25519: группы 29/23/24",
+            extMapOf(chVar(4))[10]?.contentEquals(byteArrayOf(0, 6, 0, 0x1d, 0, 0x17, 0, 0x18)) == true)
+        check("quic-hs var5 NO_SIGALGS: ext 13 отсутствует", 13 !in extMapOf(chVar(5)))
+        check("quic-hs var6 NO_SNI: ext 0 отсутствует", 0 !in extMapOf(chVar(6)))
+        check("quic-hs var7 CIPHER_1301: список шифров — один 0x1301",
+            ((chVar(7)[39].toInt() and 0xFF) shl 8 or (chVar(7)[40].toInt() and 0xFF)) == 2)
+        check("quic-hs var8 TP_MINIMAL: TP ext — только id 0x0f (10 байт)",
+            extMapOf(chVar(8))[57]?.size == 10)
+        check("quic-hs var9 GOCH: ext 27 отсутствует (compress_certificate в QUIC запрещён)",
+            27 !in extMapOf(chVar(9)))
+        // X25519-лестница (beta35): RFC 7748 §5.2 — приватный ключ Alice даёт публичный.
+        fun hexBytesQhs(v: String): ByteArray =
+            ByteArray(v.length / 2) { i -> v.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        val x25519PubQhs = QuicHandshakeProbe.x25519Curve(
+            hexBytesQhs("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"),
+            ByteArray(32).also { it[0] = 9 })
+        check("quic-hs: X25519 по RFC 7748 (вектор Alice)",
+            x25519PubQhs.contentEquals(hexBytesQhs("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")))
+        // beta36 var12 XONLY: key_share — только X25519 (группа 0x001d, 32 байта), P-256 доли нет.
+        val chVar12 = QuicHandshakeProbe.buildClientHello("ivi.ru", qhsScid, qhsDcid, qhsPoint, 12, xPoint = ByteArray(32))
+        check("quic-hs var12 XONLY: key_share — одна доля X25519",
+            extMapOf(chVar12)[51]?.contentEquals(byteArrayOf(0, 36, 0, 0x1d, 0, 32) + ByteArray(32)) == true)
+        // beta37: derived-шаг RFC 8446 §7.1 (контекст Hash("")=SHA-256 от пустого). Вектор для
+        // shared=0 посчитан независимой реализацией HKDF (Python): early→derived→Extract.
+        val hsVec37 = QuicHandshakeProbe.hkdfExtract(
+            QuicHandshakeProbe.derivedSecret(
+                QuicHandshakeProbe.hkdfExtract(ByteArray(32), ByteArray(32))),
+            ByteArray(32))
+        check("quic-hs: derived-шаг (Handshake Secret при shared=0, вектор Python)",
+            Crypto.hex(hsVec37) == "97537f609b73c6c5497119c994aed73fb17084c0d00ea6aa097bab9c6d3968f9")
+        // beta38: Хаффман QPACK (вектор HPACK www.example.com), CONNECT-IP блок, roundtrip и seal 1-RTT.
+        check("quic-hs: Huffman QPACK декод (www.example.com)",
+            QuicHandshakeProbe.huffmanDecode(hexBytesQhs("f1e3c2e5f23a6ba0ab90f4ff"))
+                ?.let { String(it, Charsets.US_ASCII) } == "www.example.com")
+        val connBlock38 = QuicHandshakeProbe.buildConnectIpHeaderBlock()
+        check("quic-hs: CONNECT-IP header block точен (cf-connect-ip/cloudflareaccess.com)",
+            Crypto.hex(connBlock38) == "0000cfd7c15014636c6f7564666c6172656163636573732e636f6d27023a70726f746f636f6c0d63662d636f6e6e6563742d6970",
+            Crypto.hex(connBlock38))
+        val (connFields38, connErr38) = QuicHandshakeProbe.qpackDecodeFieldSection(connBlock38)
+        check("quic-hs: QPACK roundtrip CONNECT-IP",
+            connErr38 == null && connFields38.toMap() == mapOf(
+                ":method" to "CONNECT", ":scheme" to "https", ":path" to "/",
+                ":authority" to "cloudflareaccess.com", ":protocol" to "cf-connect-ip"),
+            connFields38.toString())
+        // sealShortPacket ↔ ручное открытие (HP-маска + AES-GCM javax.crypto, как на проводе)
+        val shortKeys38 = QuicHandshakeProbe.trafficKeys(ByteArray(32) { (it * 7).toByte() })
+        val shortPayload38 = byteArrayOf(0x08, 0x09, 0x01, 0x02, 0x03, 0x04)
+        val shortPkt38 = QuicHandshakeProbe.sealShortPacket(shortPayload38, qhsDcid, shortKeys38, 5)
+        val shortOk38 = run {
+            val pnStartS = 1 + qhsDcid.size
+            val maskS = Crypto.aesEcbBlock(shortKeys38.hp, shortPkt38.copyOfRange(pnStartS + 4, pnStartS + 20))
+            val fbS = (shortPkt38[0].toInt() xor (maskS[0].toInt() and 0x1F)) and 0xFF
+            val pnLenS = (fbS and 0x03) + 1
+            var maskedPnS = 0L
+            for (j in 0 until pnLenS) maskedPnS = (maskedPnS shl 8) or (((shortPkt38[pnStartS + j].toInt() and 0xFF) xor (maskS[1 + j].toInt() and 0xFF)).toLong())
+            if (maskedPnS != 5L || pnLenS != 1) return@run false
+            val aadS = shortPkt38.copyOfRange(0, pnStartS + pnLenS)
+            aadS[0] = 0x40
+            byteArrayOf(5).copyInto(aadS, pnStartS)
+            val cipherS = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipherS.init(
+                javax.crypto.Cipher.DECRYPT_MODE,
+                javax.crypto.spec.SecretKeySpec(shortKeys38.key, "AES"),
+                javax.crypto.spec.GCMParameterSpec(128, QuicHandshakeProbe.packetNonce(shortKeys38.iv, 5))
+            )
+            cipherS.updateAAD(aadS)
+            runCatching { cipherS.doFinal(shortPkt38.copyOfRange(pnStartS + pnLenS, shortPkt38.size)) }
+                .getOrNull()?.contentEquals(shortPayload38) == true
+        }
+        check("quic-hs: sealShortPacket roundtrip (1-RTT HP+AEAD)", shortOk38)
+        // beta45: GET header block — roundtrip через qpackDecodeFieldSection
+        val (getFields45, getErr45) = QuicHandshakeProbe.qpackDecodeFieldSection(QuicHandshakeProbe.buildGetHeaderBlock("www.cloudflare.com"))
+        check("quic-hs: GET header block roundtrip",
+            getErr45 == null && getFields45.toMap() == mapOf(":method" to "GET", ":scheme" to "https", ":path" to "/", ":authority" to "www.cloudflare.com"),
+            getFields45.toString())
+        // ext45 — length-prefixed список: [длина=1, режим=psk_dhe_ke=1]; один байт [1] давал
+        // 0x132 на каждой попытке (beta29-бисекция), отсутствие ext45 — тишину сервера.
+        check("quic-hs: psk_key_exchange_modes точен ([len=1, psk_dhe_ke])",
+            extMapOf(qhsCh)[45]?.contentEquals(byteArrayOf(1, 1)) == true)
+        // Транспортные параметры — ID по RFC 9000 §18.2: 0x04=initial_max_data, 0x08=streams_bidi,
+        // 0x0e=conn_id_limit, 0x0f=initial_source_connection_id. 0x00 КЛИЕНТ НЕ ШЛЁТ (beta36):
+        // quiche decode при is_server режет клиентский 0x00 в InvalidTransportParam → молчаливый
+        // дроп соединения — причина RETRY_ONLY beta21–beta35; значения 0x00 у нас были верны,
+        // фатально само присутствие. До beta24 коды были драфт-нумерацией — тот же симптом молчания.
+        val qhsTp = QuicHandshakeProbe.buildTransportParameters(qhsScid)
+        val tpById = mutableMapOf<Long, ByteArray>()
+        run {
+            var tpOff = 0
+            while (tpOff < qhsTp.size) {
+                val (tpId, afterId) = QuicHandshakeProbe.readVarint(qhsTp, tpOff) ?: break
+                val (tpLen, afterLen) = QuicHandshakeProbe.readVarint(qhsTp, afterId) ?: break
+                if (afterLen + tpLen > qhsTp.size) break
+                tpById[tpId] = qhsTp.copyOfRange(afterLen, afterLen + tpLen.toInt())
+                tpOff = afterLen + tpLen.toInt()
+            }
+        }
+        check(
+            "quic-hs: TP по RFC9000 (0x00 отсутствует, 0x0f=initial_scid, 0x0e=limit, 0x04=max_data, 0x20=datagram)",
+            0x00L !in tpById &&
+                (tpById[0x0fL] ?: ByteArray(0)).contentEquals(qhsScid) &&
+                QuicHandshakeProbe.readVarint(tpById[0x0eL] ?: ByteArray(0), 0)?.first == 4L &&
+                QuicHandshakeProbe.readVarint(tpById[0x04L] ?: ByteArray(0), 0)?.first == 0x1000000L &&
+                QuicHandshakeProbe.readVarint(tpById[0x08L] ?: ByteArray(0), 0)?.first == 100L &&
+                QuicHandshakeProbe.readVarint(tpById[0x20L] ?: ByteArray(0), 0)?.first == 16384L,
+            tpById.keys.toString()
+        )
+        val qhsPacket = QuicHandshakeProbe.sealLongPacket(
+            0, qhsDcid, qhsScid, ByteArray(0), 0, 4,
+            QuicHandshakeProbe.cryptoFrame(qhsCh, 0), 1200, qhsKeys
+        )
+        val qhsOpened = QuicHandshakeProbe.openLongPacket(qhsPacket, qhsKeys, -1)
+        var qhsCryptoOk = false
+        if (qhsOpened != null) {
+            val reasm = QuicHandshakeProbe.CryptoReassembler()
+            QuicHandshakeProbe.parseFrames(qhsOpened.payload, onCrypto = { off, data ->
+                reasm.add(off.toInt(), data)
+            })
+            qhsCryptoOk = reasm.contiguous().contentEquals(qhsCh)
+        }
+        check(
+            "quic-hs: Initial seal/open round-trip (HP+AEAD, паддинг до 1200)",
+            qhsPacket.size >= 1200 && qhsOpened?.pn == 0L && qhsCryptoOk
+        )
+        check(
+            "quic-hs: splitDatagram режет склейку двух пакетов",
+            QuicHandshakeProbe.splitDatagram(qhsPacket + qhsPacket).size == 2
+        )
+        check(
+            "quic-hs: decodePacketNumber (старт и перенос окна)",
+            QuicHandshakeProbe.decodePacketNumber(-1, 5, 1) == 5L &&
+                QuicHandshakeProbe.decodePacketNumber(250, 3, 1) == 259L
+        )
+        val qhsAck = QuicHandshakeProbe.buildAckFrame(setOf(0L, 1L, 2L, 5L, 9L, 10L))
+        var qhsAckBack: Set<Long> = emptySet()
+        QuicHandshakeProbe.parseFrames(qhsAck, onAck = { qhsAckBack = it })
+        check(
+            "quic-hs: ACK frame round-trip (несколько диапазонов)",
+            qhsAckBack == setOf(0L, 1L, 2L, 5L, 9L, 10L),
+            qhsAckBack.toString()
+        )
+        // ACK с ECN: поля ECN — varint'ы (второй из них двухбайтный), после ACK идёт CRYPTO.
+        val ecnAck = byteArrayOf(0x03) + MasqueProbe.quicVarint(5) + MasqueProbe.quicVarint(0) +
+            MasqueProbe.quicVarint(0) + MasqueProbe.quicVarint(2) +
+            MasqueProbe.quicVarint(7) + MasqueProbe.quicVarint(300) + MasqueProbe.quicVarint(0)
+        val afterEcn = ecnAck + QuicHandshakeProbe.cryptoFrame(byteArrayOf(1, 2, 3), 0)
+        var ecnAckBack: Set<Long> = emptySet()
+        var ecnCrypto = ByteArray(0)
+        QuicHandshakeProbe.parseFrames(afterEcn, onCrypto = { _, d -> ecnCrypto = d }, onAck = { ecnAckBack = it })
+        check(
+            "quic-hs: ACK type 0x03 (ECN-varint'ы) не съедает следующий CRYPTO",
+            ecnAckBack == setOf(3L, 4L, 5L) && ecnCrypto.contentEquals(byteArrayOf(1, 2, 3))
+        )
+        // CONNECTION_CLOSE: серверный отказ читается в Initial (beta25: код 0x132, crypto alert 50).
+        var closeCode = -1L
+        QuicHandshakeProbe.parseFrames(
+            byteArrayOf(0x1c, 0x41, 0x32, 0x00, 0x00),
+            onConnectionClose = { code, _, _ -> closeCode = code }
+        )
+        check(
+            "quic-hs: CONNECTION_CLOSE парсится (код 0x132, пустая причина)",
+            closeCode == 0x132L,
+            closeCode.toString()
+        )
+        fun fakeSh(random: ByteArray): ByteArray {
+            val share = java.io.ByteArrayOutputStream()
+            fun w16(v: Int) { share.write((v ushr 8) and 0xFF); share.write(v and 0xFF) }
+            w16(51); w16(4 + qhsPoint.size); w16(0x17); w16(qhsPoint.size); share.write(qhsPoint)
+            val shareBytes = share.toByteArray()
+            val body = java.io.ByteArrayOutputStream()
+            body.write(0x03); body.write(0x03)
+            body.write(random)
+            body.write(0) // session id пустой
+            body.write(0x13); body.write(0x01) // cipher TLS_AES_128_GCM_SHA256
+            body.write(0) // compression null
+            body.write((shareBytes.size ushr 8) and 0xFF); body.write(shareBytes.size and 0xFF)
+            body.write(shareBytes)
+            return QuicHandshakeProbe.tlsMessage(2, body.toByteArray())
+        }
+        val qhsSh = QuicHandshakeProbe.parseServerHello(fakeSh(ByteArray(32) { it.toByte() }))
+        val qhsHrr = QuicHandshakeProbe.parseServerHello(
+            fakeSh(QuicHandshakeProbe.sha256Of(listOf("HelloRetryRequest".toByteArray(Charsets.US_ASCII))))
+        )
+        check(
+            "quic-hs: ServerHello парсится, HelloRetryRequest детектится по random",
+            qhsSh != null && qhsSh.cipher == 0x1301 && qhsSh.group == 0x17 &&
+                qhsSh.point.contentEquals(qhsPoint) && !qhsSh.helloRetry &&
+                qhsHrr?.helloRetry == true
+        )
+        val qhsKp2 = QuicHandshakeProbe.newEcKeyPair()
+        val sec12 = QuicHandshakeProbe.ecdhShared(qhsKp.private, qhsKp2.public)
+        val sec21 = QuicHandshakeProbe.ecdhShared(qhsKp2.private, qhsKp.public)
+        check(
+            "quic-hs: ECDH P-256 симметричен (32 байта с обеих сторон)",
+            sec12.size == 32 && sec12.contentEquals(sec21)
+        )
+        val sigOk = runCatching {
+            val input = "quic-hs test input".toByteArray(Charsets.US_ASCII)
+            val raw = QuicHandshakeProbe.signCertificateVerify(qhsKp.private, input)
+            val verifier = java.security.Signature.getInstance("SHA256withECDSA")
+            verifier.initVerify(qhsKp.public)
+            verifier.update(input)
+            // beta48: подпись CV — DER (0x30, длина = size-2); raw r||s BoringSSL не принимает
+            raw.isNotEmpty() && raw[0] == 0x30.toByte() &&
+                (raw[1].toInt() and 0xFF) == raw.size - 2 && verifier.verify(raw)
+        }.getOrDefault(false)
+        check("quic-hs: подпись CertificateVerify (DER, верифицируется)", sigOk)
+        val fakeCert = ByteArray(40) { (it + 1).toByte() }
+        val certMsg = QuicHandshakeProbe.buildCertificateMessage(fakeCert)
+        check(
+            "quic-hs: Certificate message (type=11, DER по смещению)",
+            certMsg[0] == 11.toByte() && certMsg.size == 53 &&
+                certMsg.copyOfRange(11, 51).contentEquals(fakeCert)
+        )
+        val probeIp = QuicHandshakeProbe.buildProbeIpPacket()
+        check(
+            "quic-hs: probe IP packet (IPv4 ICMP echo 44B, dst 1.1.1.1)",
+            probeIp.size == 44 && probeIp[9] == 1.toByte() && probeIp[20] == 8.toByte() &&
+                probeIp[16] == 1.toByte() && probeIp[19] == 1.toByte() &&
+                QuicHandshakeProbe.buildProbeIpPacket().contentEquals(probeIp)
+        )
+        val dnsPkt = QuicHandshakeProbe.buildUdpDnsPacket()
+        check(
+            "quic-hs: UDP DNS probe (IPv4/UDP dport 53, len 57)",
+            dnsPkt.size == 57 && dnsPkt[9] == 17.toByte() &&
+                (dnsPkt[22].toInt() and 0xFF) == 0 && dnsPkt[23] == 53.toByte()
+        )
+        val synPkt = QuicHandshakeProbe.buildTcpSynPacket()
+        check(
+            "quic-hs: TCP SYN probe (IPv4/TCP dport 443, flags SYN, len 40)",
+            synPkt.size == 40 && synPkt[9] == 6.toByte() && synPkt[33] == 2.toByte() &&
+                (synPkt[22].toInt() and 0xFF) == 1 && synPkt[23] == (443 and 0xFF).toByte()
+        )
+        check(
+            "quic-hs: sized ICMP probe (1400B payload, len 1428)",
+            QuicHandshakeProbe.buildSizedIcmpPacket(1400).size == 1428
+        )
     }
 
     // ------------------------------------------------------------------ конфиг

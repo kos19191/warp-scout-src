@@ -226,6 +226,8 @@ class MainActivity : AppCompatActivity() {
         binding.switchIpv6.isChecked = prefs.enableIpv6
         binding.switchResources.isChecked = prefs.checkResources
         binding.switchTunnelVerify.isChecked = prefs.verifyInTunnel
+        binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text =
+            prefs.masqueProbeStatus.ifBlank { getString(R.string.masque_status_not_checked) }
         binding.switchTunnelVerify.isEnabled = tunnel.supported
         binding.dnsSpinner.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -805,6 +807,183 @@ class MainActivity : AppCompatActivity() {
             prefs.enableIpv6 = isChecked
             markSettingsDirty("IPv6")
         }
+
+        // ── Экспериментальное: MASQUE-пробник ─────────────────────────────────────────────
+        // Только разведка подключения: три TLS/HTTP-попытки к MASQUE-эндпоинту, каждая —
+        // с подробным «ушло/пришло» в журнал. Итог одной строкой пишется ещё и в подпись
+        // статуса под кнопкой (и запоминается), чтобы было видно «подключается или нет»,
+        // не открывая журнал. Канал туннеля не трогаем, ключи не используем.
+        val masqueProbeRunning = AtomicBoolean(false)
+        fun runMasqueProbe() {
+            if (!masqueProbeRunning.compareAndSet(false, true)) {
+                sink().log("MASQUE-пробник: уже выполняется — дождитесь окончания текущего запуска")
+                return
+            }
+            binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text =
+                getString(R.string.masque_status_running)
+            sink().log("MASQUE-пробник: запуск. Туннель сейчас " +
+                if (tunnel.isUp) "ПОДНЯТ — внимание: проба может идти через него, результат искажён"
+                else "опущен — проба идёт по чистой сети, как задумано")
+            // Полный журнал проверки копится отдельно: экранный журнал обрезан (30 КБ), и длинная
+            // глобальная проверка в него не влезала — начало вытеснялось хвостом (полевой журнал
+            // beta11: в экспорт попадала только последняя треть). Транскрипт пишется в файл и
+            // прикладывается к экспорту журнала целиком (раздел «MASQUE-пробник» в файле лога).
+            val transcript = StringBuilder()
+            Thread({
+                try {
+                    dev.warpscout.core.net.MasqueProbe.run(
+                        tunnelUp = tunnel.isUp,
+                        log = { line ->
+                            synchronized(transcript) { transcript.append(line).append('\n') }
+                            sink().log(line)
+                        },
+                        onResult = { verdict ->
+                            prefs.masqueProbeStatus = verdict
+                            runOnUiThread {
+                                binding.root.findViewWithTag<android.widget.TextView>("textMasqueStatus")?.text = verdict
+                            }
+                        }
+                        ,
+                        savedDeviceFile = java.io.File(filesDir, "masque-device3.txt") // v3: API v0a4471 как у usque/Aether (v2 с v0a4616 не заработал, beta19)
+                    )
+                } catch (e: Exception) {
+                    sink().log("MASQUE-пробник: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
+                } finally {
+                    val savedChars = runCatching {
+                        val text = synchronized(transcript) { transcript.toString() }
+                        val f = java.io.File(filesDir, "masque-probe.txt")
+                        if (f.length() > 2_000_000L) f.delete() // старые запуски не копим бесконечно
+                        // Дописываем запуски друг за другом, а НЕ перезаписываем (beta20: tunnel-up
+                        // запуск с регистрацией устройства терялся, когда следом шёл tunnel-down
+                        // на сохранённом): заголовок отделяет запуски, экспорт видит всё целиком.
+                        f.appendText("\n=== MASQUE-ПРОБНИК: запуск ${java.util.Date()} ===\n" + text)
+                        text.length
+                    }.getOrNull()
+                    sink().log(
+                        "MASQUE-пробник: полный журнал проверки сохранён в masque-probe.txt" +
+                            (if (savedChars != null) " ($savedChars символов)" else " (НЕ удалось сохранить!)") +
+                            " — прикладывается к экспорту журнала целиком"
+                    )
+                    masqueProbeRunning.set(false)
+                }
+            }, "ws-masque-probe").apply { isDaemon = true; start() }
+        }
+        binding.root.findViewWithTag<android.widget.Button>("btnMasqueProbe")?.setOnClickListener {
+            runMasqueProbe()
+        }
+
+        // ── Экспериментальное: зонд периметра (RU) ──────────────────────────────────────
+        // Классификация сети при изоляционных режимах: что выживает без туннеля
+        // (заграница TCP/UDP, TLS по SNI, RU-цели, DNS/DoH). Только разведка.
+        val perimeterProbeRunning = AtomicBoolean(false)
+        fun runPerimeterProbe() {
+            if (!perimeterProbeRunning.compareAndSet(false, true)) {
+                sink().log("Зонд периметра: уже выполняется — дождитесь окончания текущего запуска")
+                return
+            }
+            binding.root.findViewWithTag<android.widget.TextView>("textPerimeterStatus")?.text =
+                getString(R.string.perimeter_status_running)
+            sink().log("Зонд периметра: запуск. Туннель сейчас " +
+                if (tunnel.isUp) "ПОДНЯТ — внимание: зонд может идти через него, результат искажён"
+                else "опущен — зонд идёт по чистой сети, как задумано")
+            val transcript = StringBuilder()
+            Thread({
+                try {
+                    dev.warpscout.core.net.PerimeterProbe.run(
+                        log = { line ->
+                            synchronized(transcript) { transcript.append(line).append('\n') }
+                            sink().log(line)
+                        },
+                        onResult = { verdict ->
+                            runOnUiThread {
+                                binding.root.findViewWithTag<android.widget.TextView>("textPerimeterStatus")?.text = verdict
+                            }
+                        }
+                    )
+                } catch (e: Exception) {
+                    sink().log("Зонд периметра: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
+                } finally {
+                    val savedChars = runCatching {
+                        val text = synchronized(transcript) { transcript.toString() }
+                        val f = java.io.File(filesDir, "perimeter-probe.txt")
+                        if (f.length() > 2_000_000L) f.delete() // старые запуски не копим бесконечно
+                        f.appendText("\n=== ЗОНД ПЕРИМЕТРА: запуск ${java.util.Date()} ===\n" + text)
+                        text.length
+                    }.getOrNull()
+                    sink().log(
+                        "Зонд периметра: полный журнал сохранён в perimeter-probe.txt" +
+                            (if (savedChars != null) " ($savedChars символов)" else " (НЕ удалось сохранить!)") +
+                            " — прикладывается к экспорту журнала целиком"
+                    )
+                    perimeterProbeRunning.set(false)
+                }
+            }, "ws-perimeter-probe").apply { isDaemon = true; start() }
+        }
+        binding.root.findViewWithTag<android.widget.Button>("btnPerimeterProbe")?.setOnClickListener {
+            runPerimeterProbe()
+        }
+
+        // beta56: живой MASQUE-туннель (MasqueVpnService; в scout-сборке сервис не объявлен в манифесте)
+        binding.root.findViewWithTag<android.widget.Button>("btnMasqueTun")?.setOnClickListener {
+            dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
+            val statusView = binding.root.findViewWithTag<android.widget.TextView>("textMasqueTunStatus")
+            if (dev.warpscout.app.tunnel.MasqueVpnService.running) {
+                sink().log("MASQUE-TUN: останавливаю живой туннель…")
+                dev.warpscout.app.tunnel.MasqueVpnService.stop(this)
+                statusView?.text = getString(R.string.masque_tun_status_not_checked)
+            } else {
+                val prep = runCatching { android.net.VpnService.prepare(this) }.getOrNull()
+                if (prep != null) {
+                    sink().log("MASQUE-TUN: нужно разрешение VPN — система сейчас спросит; после подтверждения нажмите кнопку ещё раз")
+                    runCatching { startActivityForResult(prep, 4242) }
+                } else {
+                    statusView?.text = getString(R.string.masque_tun_status_running)
+                    // beta58: сначала вручную гасим AWG и ждём его остановки. Иначе (полевой
+                    // журнал beta56) AWG-автопереподключение отбирает VPN-слот обратно через
+                    // пару секунд после нашего establish, и трафик уходит через AWG, а не MASQUE.
+                    Thread({
+                        sink().log("MASQUE-TUN: AWG сейчас " + if (tunnel.isUp) "ПОДНЯТ — гашу вручную перед MASQUE" else "опущен")
+                        runCatching { tunnel.stop() }
+                        runCatching { tunnel.waitStopped(3000) }
+                        sink().log("MASQUE-TUN: запускаю живой туннель (Cloudflare 162.159.198.2, SNI www.cloudflare.com)")
+                        runCatching {
+                            dev.warpscout.app.tunnel.MasqueVpnService.start(this)
+                        }.onFailure { e ->
+                            sink().log("MASQUE-TUN: сервис не стартовал: ${e.javaClass.simpleName}: ${e.message} (scout-сборка: сервис не объявлен в манифесте)")
+                            runOnUiThread { statusView?.text = getString(R.string.masque_tun_status_not_checked) }
+                        }
+                    }, "ws-masque-start").apply { isDaemon = true; start() }
+                }
+            }
+        }
+
+        // beta64: один переключатель автоматики MASQUE<->WARP (оба направления, по умолчанию вкл)
+        val swAuto = binding.root.findViewWithTag<android.widget.Switch>("swMasqueAutoFailover")
+        swAuto?.isChecked = runCatching { prefs.masqueAutoFailover }.getOrDefault(true)
+        swAuto?.setOnCheckedChangeListener { _, on ->
+            runCatching { prefs.masqueAutoFailover = on }
+            sink().log("MASQUE-TUN: автопереключение MASQUE<->WARP при отказе " + if (on) "ВКЛ" else "ВЫКЛ")
+        }
+        binding.root.findViewWithTag<android.widget.Button>("btnMasqueFallbackTest")?.setOnClickListener {
+            dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
+            Thread({
+                sink().log("MASQUE-TUN: ТЕСТ ФОЛБЭКА: гашу AWG и поднимаю MASQUE через контроллер (проводка rung 6)…")
+                runCatching { tunnel.stop() }
+                runCatching { tunnel.waitStopped(3000) }
+                val ok = runCatching { tunnel.forceMasqueFallbackForTest() }.getOrDefault(false)
+                sink().log("MASQUE-TUN: ТЕСТ ФОЛБЭКА итог: " + if (ok) "MASQUE поднят контроллером — проводка работает" else "MASQUE не поднялся (см. строки MASQUE-TUN выше)")
+            }, "ws-masque-fallback-test").apply { isDaemon = true; start() }
+        }
+
+        // Раскрытие раздела «Экспериментальное»: в этой разметке гармошки нет — крутим вручную
+        // (в стабильной ветке тот же раздел подключён к общему SettingsAccordion).
+        binding.root.findViewWithTag<View>("experimentalHead")?.setOnClickListener {
+            val body = binding.root.findViewWithTag<View>("experimentalBody") ?: return@setOnClickListener
+            val open = body.visibility != View.VISIBLE
+            body.visibility = if (open) View.VISIBLE else View.GONE
+            binding.root.findViewWithTag<View>("experimentalArrow")?.animate()
+                ?.rotation(if (open) 180f else 0f)?.setDuration(200)?.start()
+        }
         binding.dnsSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 prefs.dnsIndex = position
@@ -1082,6 +1261,7 @@ class MainActivity : AppCompatActivity() {
         override fun isCancelled(): Boolean = cancelled.get()
 
         override fun log(message: String) = runOnUiThread {
+            val message = TunnelDebug.scrubJournalLine(message)
             if (log.isNotEmpty()) log.append('\n')
             log.append(message)
             // После очистки подсказка другая; как только пошли строки, возвращаем обычную —
@@ -1710,6 +1890,25 @@ class MainActivity : AppCompatActivity() {
                 runCatching { tunnel.stop() }
                 runCatching { tunnel.waitStopped(3000) }
             }
+            // beta64: скан MASQUE-эджей в очередь — как точки WARP: проба, ранжирование, запоминание.
+            if (runCatching { prefs.effectiveMasqueMode() }.getOrDefault(0) != 0) {
+                val devFile = java.io.File(filesDir, "masque-device3.txt")
+                val scored = mutableListOf<Pair<String, Long>>()
+                for (edge in dev.warpscout.app.tunnel.MasqueVpnService.EDGES) {
+                    if (cancelled.get()) break
+                    val ms = runCatching {
+                        dev.warpscout.core.net.MasqueProbe.probeEdgeLive(edge.first, edge.second, devFile, { line -> sink().log(line) }) { cancelled.get() }
+                    }.getOrDefault(-1L)
+                    if (ms >= 0) scored += edge.first to ms
+                }
+                if (scored.isNotEmpty()) {
+                    val ranked = scored.sortedBy { it.second }.map { it.first }
+                    runCatching { prefs.masqueEdgeRank = ranked.joinToString(",") }
+                    sink().log("MASQUE-TUN: скан эджей: " + scored.joinToString(", ") { "${it.first}=${it.second}мс" } + " → очередь: " + ranked.joinToString(" > "))
+                } else {
+                    sink().log("MASQUE-TUN: скан эджей MASQUE: ни один не ответил (очередь прежняя)")
+                }
+            }
             var winner: WarpConfig? = null
             val failures = StringBuilder()
             // Внимание: здесь НЕЛЬЗЯ проверять cancelled — это флаг отмены скана. Он остаётся true
@@ -1739,6 +1938,16 @@ class MainActivity : AppCompatActivity() {
                 runCatching { tunnel.stop() }
                 runCatching { tunnel.waitStopped(2500) }
             }
+            // beta57: все AWG-точки молчат — запасной MASQUE-выход (Cloudflare CONNECT-IP).
+            var masqueUsed = false
+            if (winner == null && runCatching { prefs.masqueMode }.getOrDefault(1) == 1) { // beta63: фолбэк только в режиме FALLBACK
+                sink().log("MASQUE-TUN: все точки AWG недоступны — пробую запасной MASQUE-выход…")
+                dev.warpscout.app.tunnel.MasqueVpnService.logSink = { line -> sink().log(line) }
+                masqueUsed = runCatching {
+                    dev.warpscout.app.tunnel.MasqueVpnService.startAndAwaitUp(this, 20_000)
+                }.getOrDefault(false)
+                if (masqueUsed) sink().log("MASQUE-TUN: запасной туннель поднят")
+            }
             val used = winner
             runOnUiThread {
                 connecting = false
@@ -1761,6 +1970,13 @@ class MainActivity : AppCompatActivity() {
                     runCatching { Backup.save(this, getString(R.string.backup_note_connected, used.endpoint.render())) }
                     // Ручное подключение тоже наполняет кеш: следующая «Подбор» начнётся с этой точки.
                     runCatching { TuningCache.save(this, used.endpoint, used.junk.name) }
+                    probeExitRegion()
+                } else if (masqueUsed) {
+                    tunnelStartedAtLocal = System.currentTimeMillis()
+                    exitRegion = ""
+                    renderShortlist()
+                    updateEndpointNote()
+                    banner(getString(R.string.banner_masque_fallback_ok))
                     probeExitRegion()
                 } else {
                     TunnelDebug.error(

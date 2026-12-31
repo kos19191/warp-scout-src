@@ -17,7 +17,9 @@ import java.io.File
 data class KeySourceConfig(
     val mirrors: List<String> = MIRRORS,
     val timeoutMs: Int = 3500,
-    val requireIpv6: Boolean = false
+    val requireIpv6: Boolean = false,
+    /** beta65: прямая регистрация аккаунта без туннеля (в stage-ядре поле добавил stage1-патч 52.1) */
+    val useDirect: Boolean = true
 ) {
     companion object {
         /** Те же эндпоинты, что в script.js генератора. */

@@ -20,6 +20,9 @@ interface TunnelController {
     fun start(config: WarpConfig): Boolean
     fun stop()
 
+    /** beta62: тестовая точка входа фолбэка (кнопка «имитация отказа AWG»); scout и заглушки — false. */
+    fun forceMasqueFallbackForTest(): Boolean = false
+
     /**
      * Поднять и дождаться реального handshake. Возвращает true только если туннель действительно
      * работает — «сервис запущен» и «туннель поднят» это разные вещи, и врать про второе нельзя.

@@ -70,6 +70,83 @@ class Prefs(private val context: Context) {
         get() = sp.getBoolean("tunnel_verify", false)
         set(v) = sp.edit().putBoolean("tunnel_verify", v).apply()
 
+
+    /**
+     * Последний вердикт MASQUE-пробника (раздел «Экспериментальное») одной строкой для экрана:
+     * подключается или нет — видно сразу, без журнала. Пусто — ещё не проверялось. Сам пробник
+     * только разведка: на подбор и туннель не влияет, канал по-прежнему UDP-сокет.
+     */
+    var masqueProbeStatus: String
+        get() = sp.getString("masqueProbeStatus", "") ?: ""
+        set(v) = sp.edit().putString("masqueProbeStatus", v).apply()
+
+    /** beta57: запасной MASQUE-выход, когда AWG-точки недоступны (по умолчанию включён). */
+    var masqueFallback: Boolean
+        get() = sp.getBoolean("masqueFallbackOn", true)
+        set(v) = sp.edit().putBoolean("masqueFallbackOn", v).apply()
+
+    /** beta63: режим MASQUE: 0=выкл, 1=запасной (AWG -> MASQUE), 2=основной (MASQUE -> AWG). Миграция со старого boolean. */
+    var masqueMode: Int
+        get() = if (sp.contains("masqueModePref")) sp.getInt("masqueModePref", 1) else if (masqueFallback) 1 else 0
+        set(v) = sp.edit().putInt("masqueModePref", v.coerceIn(0, 2)).apply()
+
+    /** beta64: автоматическое переключение между выходами при отказе (один переключатель — оба направления MASQUE<->WARP). */
+    var masqueAutoFailover: Boolean
+        get() = sp.getBoolean("masqueAutoFailoverOn", true)
+        set(v) = sp.edit().putBoolean("masqueAutoFailoverOn", v).apply()
+
+    /** beta65: прямая регистрация WARP-аккаунта (без туннеля) — первый метод получения аккаунта; выкл — только через туннель. */
+    var warpDirectRegistration: Boolean
+        get() = sp.getBoolean("warpDirectRegistrationOn", true)
+        set(v) = sp.edit().putBoolean("warpDirectRegistrationOn", v).apply()
+
+    /** beta64: MASQUE выбран основным выходом. */
+    var primaryMasque: Boolean
+        get() = sp.getBoolean("primaryMasqueOn", false)
+        set(v) = sp.edit().putBoolean("primaryMasqueOn", v).apply()
+
+    /** beta64: MASQUE выбран вторым выходом (в stage — secondProfile==2). */
+    var secondMasque: Boolean
+        get() = sp.getBoolean("secondMasqueOn", false)
+        set(v) = sp.edit().putBoolean("secondMasqueOn", v).apply()
+
+    /** beta64: эффективный режим MASQUE: 0=выкл, 1=запасной, 2=основной. */
+    fun effectiveMasqueMode(): Int = when {
+        primaryMasque -> 2
+        secondMasque && masqueAutoFailover -> 1
+        masqueMode == 2 -> 2 // миграция beta63
+        else -> 0
+    }
+
+    /** beta64: приложения, назначенные MASQUE (в ветке — выбранные при APPS_ONLY; в stage — AppExit.MASQUE). */
+    val masqueApps: Set<String>
+        get() = if (appsMode == APPS_ONLY) appsSelected else emptySet()
+
+    /** beta64: ранжированные эджи MASQUE после сканирования («ip1,ip2,...», лучший первый). */
+    var masqueEdgeRank: String
+        get() = sp.getString("masqueEdgeRank", "").orEmpty()
+        set(v) = sp.edit().putString("masqueEdgeRank", v).apply()
+
+    /** beta67: времена живого хэндшейка эджей MASQUE («ip=мс,...») — для показа лучших точек в UI. */
+    var masqueEdgeTimes: String
+        get() = sp.getString("masqueEdgeTimes", "").orEmpty()
+        set(v) = sp.edit().putString("masqueEdgeTimes", v).apply()
+
+    /** beta68: когда очередь эджей MASQUE последний раз сканировалась (свежая не пересканируется при подключении). */
+    var masqueEdgeScannedAt: Long
+        get() = sp.getLong("masqueEdgeScannedAt", 0)
+        set(v) = sp.edit().putLong("masqueEdgeScannedAt", v).apply()
+
+    /** beta70: отмеченный резервный эдж MASQUE ("" — не выбран; тогда резерв — второй по рангу). */
+    var masqueEdgeBackup: String
+        get() = sp.getString("masqueEdgeBackup", "").orEmpty()
+        set(v) = sp.edit().putString("masqueEdgeBackup", v).apply()
+
+    /** beta70: пользователь снял отметку резерва MASQUE — второй по рангу сам не подставляем. */
+    var masqueEdgeBackupCleared: Boolean
+        get() = sp.getBoolean("masqueEdgeBackupCleared", false)
+        set(v) = sp.edit().putBoolean("masqueEdgeBackupCleared", v).apply()
+
     /** Включённые профили шума (по именам из [JunkLibrary]). */
     var enabledJunk: Set<String>
         get() = sp.getStringSet("junk", junkNames.toSet()) ?: junkNames.toSet()

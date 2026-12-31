@@ -140,7 +140,11 @@ private fun tune(opts: Map<String, String?>) {
 
     println("Подбираю конфигурацию… (endpoint'ов: ${effectiveSpec.maxEndpoints}, профилей шума: ${profiles.size})")
     val result = AutoTuner(keySource, WgProber(net)).run(
-        TuningSpec(endpointSpec = effectiveSpec, junkProfiles = profiles, net = net),
+        TuningSpec(
+            endpointSpec = effectiveSpec,
+            junkProfiles = profiles,
+            net = net,
+        ),
         ProgressSink.STDOUT
     )
 
