@@ -8010,10 +8010,10 @@ index 0000000..03d6e28
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..6a51cb6
+index 0000000..5adda44
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1072 @@
+@@ -0,0 +1,1082 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -8060,16 +8060,26 @@ index 0000000..6a51cb6
 +
 +    /** Прочитать сохранённое устройство под замком (см. [deviceFileLock]). */
 +    internal fun loadSavedDevice(file: java.io.File): EnrolledDevice? = synchronized(deviceFileLock) {
-+        val device = runCatching { if (file.exists()) deserializeDevice(file.readText()) else null }.getOrNull()
-+        // beta96: устройство прежних версий без пин-ключа эндпоинта сервер не аутентифицирует
-+        // (журнал 31.12: все попытки живого туннеля SERVER_AUTH_FAILED). Такой файл стираем:
-+        // следующий вызов зарегистрирует устройство заново — уже с ключом (миграция как beta19
-+        // с устройством v2). Регистрация требует доступного пути к API — как и раньше.
++        runCatching { if (file.exists()) deserializeDevice(file.readText()) else null }.getOrNull()
++    }
++
++    /**
++     * beta96: загрузка устройства для сетевой работы (проба эджа, пробник, живой туннель).
++     * Устройство прежних версий без пин-ключа эндпоинта сервер аутентифицировать не может
++     * (журнал 31.12: все попытки живого туннеля SERVER_AUTH_FAILED) — такой файл стирается,
++     * а вызывающий код регистрирует устройство заново, уже с ключом (миграция как beta19
++     * с устройством v2). Регистрация требует доступного пути к API — как и раньше.
++     * Сам [loadSavedDevice] остаётся чистым читателем: selftest beta82 пишет и читает
++     * устройства без пин-ключа (конкурентная запись).
++     */
++    private fun loadUsableDevice(file: java.io.File, log: (String) -> Unit): EnrolledDevice? {
++        val device = loadSavedDevice(file)
 +        if (device != null && device.peerPubKeyB64 == null) {
-+            runCatching { file.delete() }
++            log("→ beta96: устройство прежнего формата (без ключа эндпоинта) — стираю, зарегистрирую заново при следующей пробе: прежняя проверка сервера не проходила в принципе")
++            synchronized(deviceFileLock) { runCatching { file.delete() } }
 +            return null
 +        }
-+        device
++        return device
 +    }
 +
 +    /** Записать устройство целиком: временный файл + переименование (см. [deviceFileLock]). */
@@ -8136,7 +8146,7 @@ index 0000000..6a51cb6
 +        log("=== MASQUE-TUN: живой туннель (beta56) ===")
 +        var device: EnrolledDevice? = null
 +        synchronized(deviceFileLock) {
-+        device = savedDeviceFile?.let { loadSavedDevice(it) }
++        device = savedDeviceFile?.let { loadUsableDevice(it, log) }
 +        if (device == null) {
 +            log("→ Сохранённое устройство не найдено — регистрирую одноразовое (нужен прямой путь к api.cloudflareclient.com)")
 +            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = false) }
@@ -8178,7 +8188,7 @@ index 0000000..6a51cb6
 +    ): Long {
 +        var device: EnrolledDevice? = null
 +        synchronized(deviceFileLock) {
-+        device = savedDeviceFile?.let { loadSavedDevice(it) }
++        device = savedDeviceFile?.let { loadUsableDevice(it, log) }
 +        if (device == null) {
 +            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = false) }
 +            device = enrolled.getOrNull()
@@ -8260,7 +8270,7 @@ index 0000000..6a51cb6
 +        // beta82: загрузка/регистрация/запись устройства — под общим замком с пробником
 +        // эджей и живым сервисом: два потока не должны регистрировать два устройства сразу.
 +        synchronized(deviceFileLock) {
-+        val savedLoaded = savedDeviceFile?.let { loadSavedDevice(it) }
++        val savedLoaded = savedDeviceFile?.let { loadUsableDevice(it, log) }
 +        if (savedLoaded != null) {
 +            device = savedLoaded
 +            reusedSaved = true
