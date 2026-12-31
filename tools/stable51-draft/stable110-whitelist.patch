@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..12ad448 100644
+index c3c7e7a..606885b 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..12ad448 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 377
-+        versionName = "1.11.0-beta97"
++        versionCode = 378
++        versionName = "1.11.0-beta98"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -8059,7 +8059,7 @@ index 0000000..03d6e28
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..a569a11
+index 0000000..01529fc
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 @@ -0,0 +1,1097 @@
@@ -8724,13 +8724,13 @@ index 0000000..a569a11
 +        val endpointIp = parts.getOrNull(3)?.takeIf {
 +            Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(it)
 +        }
-+        // beta96: пятая строка — пин-ключ эндпоинта (base64 SPKI DER). В файлах прежних версий её
-+        // нет: peerPubKeyB64 остаётся null — устройство считается устаревшим и перерегистрируется
-+        // (см. loadSavedDevice): без пина живой туннель не может аутентифицировать сервер.
++        // beta96: пятая строка — пин-ключ эндпоинта (PEM, как отдаёт API — см. ServerAuth.decodePinnedKey).
++        // В файлах прежних версий её нет: peerPubKeyB64 остаётся null — устройство считается
++        // устаревшим и перерегистрируется (см. loadUsableDevice): без пина живой туннель не
++        // может аутентифицировать сервер. beta98: валидность — через PEM-разбор (раньше «голый»
++        // base64-декодер падал на PEM-броне, и устройство помечалось старым и стиралось в цикл).
 +        val pinnedKey = parts.getOrNull(4)?.takeIf { raw ->
-+            raw.isNotEmpty() && runCatching {
-+                java.util.Base64.getDecoder().decode(raw).isNotEmpty()
-+            }.getOrDefault(false)
++            raw.isNotEmpty() && ServerAuth.decodePinnedKey(raw) != null
 +        }
 +        return EnrolledDevice(ClientCert(arrayOf(cert), key), parts[0], pinnedKey, endpointIp)
 +    }
@@ -9553,10 +9553,10 @@ index 9afd696..66ee46a 100644
      fun probe(endpoint: Endpoint, sni: String = endpoint.host, alpn: List<String> = listOf("h3", "h2")): ProbeSample {
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 0000000..d93ea03
+index 0000000..6c0a4be
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2855 @@
+@@ -0,0 +1,2856 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -11613,8 +11613,9 @@ index 0000000..d93ea03
 +                                // проверенная выше подпись CertificateVerify (cvOk). Без устройства —
 +                                // прежняя строгая проверка (якоря + SNI + CV), поведение не меняется.
 +                                val pinnedKeyB64 = device?.peerPubKeyB64
++                                // beta98: ключ ищем по всей цепочке (обычно это лист).
 +                                val pinnedOk = pinnedKeyB64 != null && serverCertChain.isNotEmpty() &&
-+                                    ServerAuth.publicKeyMatchesPinned(serverCertChain.first(), pinnedKeyB64)
++                                    serverCertChain.any { ServerAuth.publicKeyMatchesPinned(it, pinnedKeyB64) }
 +                                serverAuthChecked = true
 +                                serverAuthOk = if (pinnedKeyB64 != null) pinnedOk && serverCvVerified
 +                                    else serverChainOk && serverHostOk && serverCvVerified
@@ -12459,10 +12460,10 @@ index 0000000..d2a00c9
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt b/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt
 new file mode 100644
-index 0000000..000dac9
+index 0000000..53ad71a
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,220 @@
 +package dev.warpscout.core.net
 +
 +import java.net.InetAddress
@@ -12533,17 +12534,33 @@ index 0000000..000dac9
 +    }.getOrDefault(false)
 +
 +    /**
-+     * beta96: публичный ключ сертификата совпадает с ключом эндпоинта из ответа регистрации
-+     * (enroll, config.peers[0].public_key, base64 от DER SubjectPublicKeyInfo). Так сервер MASQUE
-+     * аутентифицирует себя открытый клиент usque: у эджа нет публичного CA и SNI — это фронтинг
-+     * (серт подписан приватным CA Cloudflare на имя masque.cloudflareclient.com, SNI в ClientHello —
-+     * разрешённый домен), поэтому проверка по системным якорям и по SNI здесь невозможна в
-+     * принципе. Ключ эндпоинта привязывается к устройству при enroll: подменить сервер, не владея
-+     * приватным ключом, нельзя, а владение ключом в текущей сессии доказывает CertificateVerify.
++     * beta98: пин-ключ эндпоинта приходит в PEM-обёртке — API отдаёт поле public_key как
++     * "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n", причём \n в JSON-ответе
++     * остаются литеральными (грубый извлекатель полей их не разворачивает; журнал 31.12 19:49:
++     * ключ в логе именно такой). Снимаем броню, разворачиваем экранирование, декодируем base64
++     * (MIME-декодер — терпим к лишним символам).
 +     */
-+    fun publicKeyMatchesPinned(cert: X509Certificate, pinnedB64: String): Boolean = runCatching {
-+        val pinned = java.util.Base64.getDecoder().decode(pinnedB64.trim())
-+        if (pinned.isEmpty()) return false
++    fun decodePinnedKey(raw: String): ByteArray? = runCatching {
++        val cleaned = raw
++            .replace("\\n", "\n")
++            .replace(Regex("-----BEGIN [A-Z ]+-----"), "")
++            .replace(Regex("-----END [A-Z ]+-----"), "")
++            .filter { !it.isWhitespace() }
++        if (cleaned.isEmpty()) null else java.util.Base64.getMimeDecoder().decode(cleaned)
++    }.getOrDefault(null)
++
++    /**
++     * beta96 (beta98: PEM-обёртка разворачивается в [decodePinnedKey], ключ ищется по всей
++     * цепочке вызывающим кодом): публичный ключ сертификата совпадает с ключом эндпоинта из
++     * ответа регистрации (enroll, config.peers[0].public_key). Так сервер MASQUE аутентифицирует
++     * себя открытый клиент usque: у эджа нет публичного CA и SNI — это фронтинг (серт подписан
++     * приватным CA Cloudflare на имя masque.cloudflareclient.com, SNI в ClientHello — разрешённый
++     * домен), поэтому проверка по системным якорям и по SNI здесь невозможна в принципе. Ключ
++     * эндпоинта привязывается к устройству при enroll: подменить сервер, не владея приватным
++     * ключом, нельзя, а владение ключом в текущей сессии доказывает CertificateVerify.
++     */
++    fun publicKeyMatchesPinned(cert: X509Certificate, pinnedRaw: String): Boolean = runCatching {
++        val pinned = decodePinnedKey(pinnedRaw) ?: return false
 +        // Обычно пин — это SPKI того же кодирования: cert.publicKey.encoded тоже SPKI DER.
 +        if (cert.publicKey.encoded.contentEquals(pinned)) return true
 +        // Пин другого кодирования — сравниваем точки EC (RFC 5480): кривая и точка w.
@@ -13098,7 +13115,7 @@ index 0e9b010..622c428 100644
          val tlsDpi = Srv { tlsEcho(it, dpi = true) }
          val tlsPlain = Srv { tlsEcho(it, dpi = false) }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab1..33c1b98 100644
+index e2d0ab1..624c2d1 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -11,6 +11,7 @@ import dev.warpscout.core.lists.AllowLists
@@ -13960,7 +13977,7 @@ index e2d0ab1..33c1b98 100644
      /** Маршруты из частей: сайты для браузера, сети выбранных приложений, прежние режимы. */
      private fun tunnelRoutesChecks() {
          val panel = dev.warpscout.core.config.TunnelPanelRoutes
-@@ -2915,6 +3697,533 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -2915,6 +3697,555 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          check("материализация случайного чанка", mat.size == 16 && mat.any { it != 0.toByte() })
      }
  
@@ -14052,6 +14069,28 @@ index e2d0ab1..33c1b98 100644
 +                    (finalLoaded.deviceId == "device-42" || finalLoaded.deviceId == "device-43")
 +            )
 +            dir.deleteRecursively()
++        }
++        // beta98: API отдаёт public_key в PEM-обёртке, причём \n в JSON остаются литеральными
++        // (журнал 31.12 19:49: «пин-ключ=НЕ совпал» из-за этого). Пин должен разбираться и в PEM,
++        // и в «сыром» base64, и с литеральными \n, и совпадать с ключом серта устройства.
++        run {
++            fun pemOf(spki: ByteArray): String = "-----BEGIN PUBLIC KEY-----\n" +
++                java.util.Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(spki) +
++                "\n-----END PUBLIC KEY-----\n"
++            fun jsonEscaped(text: String): String = text.replace("\n", "\\n")
++            val pinKp = QuicHandshakeProbe.newEcKeyPair()
++            val pinCert = MasqueProbe.selfSignedEcCertificate(pinKp)
++            val strangerKp = QuicHandshakeProbe.newEcKeyPair()
++            val pem = pemOf(pinKp.public.encoded)
++            check(
++                "beta98: пин-ключ эндпоинта разбирается из PEM (в т.ч. с литеральными \\n) и сверяется с сертом",
++                ServerAuth.decodePinnedKey(pem)?.contentEquals(pinKp.public.encoded) == true &&
++                    ServerAuth.decodePinnedKey(pinKp.public.encoded)?.contentEquals(pinKp.public.encoded) == true &&
++                    ServerAuth.decodePinnedKey(jsonEscaped(pem))?.contentEquals(pinKp.public.encoded) == true &&
++                    ServerAuth.publicKeyMatchesPinned(pinCert, pem) &&
++                    ServerAuth.publicKeyMatchesPinned(pinCert, jsonEscaped(pem)) &&
++                    !ServerAuth.publicKeyMatchesPinned(pinCert, pemOf(strangerKp.public.encoded))
++            )
 +        }
 +        fun perimeterFlags(ruOk: Int, tcp: Boolean, udp: Boolean, dohRu: Boolean = true, neutral: Boolean = true) =
 +            PerimeterProbe.Flags(ruOk, 5, tcp, udp, dohRu, dohRu, tcp, foreignNeutralSni = neutral)
@@ -14494,7 +14533,7 @@ index e2d0ab1..33c1b98 100644
      // ------------------------------------------------------------------ конфиг
  
      private fun confRoundTrip() {
-@@ -6021,6 +7330,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
+@@ -6021,6 +7352,16 @@ class SelfCheck(private val live: Boolean = false, private val integration: Stri
          expect("router: IPv6 другой", route("2a00:1450:4001:801::"), 0)
          expect("router: битый CIDR не ломает таблицу", router.size, 3)
  
