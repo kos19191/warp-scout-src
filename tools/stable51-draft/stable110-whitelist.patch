@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..fa1055a 100644
+index c3c7e7a..0a00996 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,13 +17,13 @@ index c3c7e7a..fa1055a 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 379
-+        versionName = "1.11.0-beta99"
++        versionCode = 380
++        versionName = "1.11.0-beta100"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/CleanNetwork.kt b/app/src/main/kotlin/dev/warpscout/app/CleanNetwork.kt
-index 528cbeb..86b8797 100644
+index 528cbeb..f74ef3f 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/CleanNetwork.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/CleanNetwork.kt
 @@ -42,9 +42,78 @@ object CleanNetwork {
@@ -190,6 +190,28 @@ index 528cbeb..86b8797 100644
          }
          return udp to tcp
      }
+@@ -136,10 +235,10 @@ object CleanNetwork {
+         }.distinct().ifEmpty { listOf("неизвестный туннель") }
+         val how = when {
+             bound -> "замеры идут в обход"
+-            clean == null -> "ОБАЙТИ НЕ УДАЛОСЬ (похоже на Always-on с блокировкой других приложений)"
++            clean == null -> "ОБОЙТИ НЕ УДАЛОСЬ (похоже на Always-on с блокировкой других приложений)"
+             else -> "не привязаны"
+         }
+-        return "активен VPN: ${names.joinToString(", ")} · $how"
++        return "активен VPN (${names.joinToString(", ")}) · $how"
+     }
+ 
+     private fun linkOf(props: LinkProperties): String? =
+@@ -156,7 +255,7 @@ object CleanNetwork {
+         val d = describe(context)
+         return when {
+             d == "чужих VPN нет" -> "сеть чистая: ни одного активного туннеля"
+-            d.contains("ОБАЙТИ НЕ УДАЛОСЬ") ->
++            d.contains("ОБОЙТИ НЕ УДАЛОСЬ") ->
+                 "внимание: $d — отключи VPN в настройках, иначе базовые проверки будут кривыми"
+             else -> "базовые замеры: $d"
+         }
 diff --git a/app/src/main/kotlin/dev/warpscout/app/ConfigShortlist.kt b/app/src/main/kotlin/dev/warpscout/app/ConfigShortlist.kt
 index 1a8f968..268974f 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/ConfigShortlist.kt
@@ -240,9 +262,22 @@ index 1a8f968..268974f 100644
  
      /** Переписать список целиком (например, без испорченной записи). */
 diff --git a/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt b/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
-index 1954862..5e3f42a 100644
+index 1954862..ec81f9d 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
+@@ -124,10 +124,10 @@ object EnStrings {
+         m["чужих VPN нет"] = "no foreign VPN"
+         m["неизвестный туннель"] = "unknown tunnel"
+         m["замеры идут в обход"] = "measurements go around"
+-        m["ОБАЙТИ НЕ УДАЛОСЬ (похоже на Always-on с блокировкой других приложений)"] = "COULD NOT BYPASS (looks like Always-on with other apps blocked)"
++        m["ОБОЙТИ НЕ УДАЛОСЬ (похоже на Always-on с блокировкой других приложений)"] = "COULD NOT BYPASS (looks like Always-on with other apps blocked)"
+         m["не привязаны"] = "not bound"
+         m["сеть чистая: ни одного активного туннеля"] = "network is clean: not a single active tunnel"
+-        m["ОБАЙТИ НЕ УДАЛОСЬ"] = "COULD NOT BYPASS"
++        m["ОБОЙТИ НЕ УДАЛОСЬ"] = "COULD NOT BYPASS"
+         m["экспорт AllowedIPs: весь трафик"] = "AllowedIPs export: all traffic"
+         m["сервер из подбора"] = "server from the scan"
+         m["весь трафик (AllowedIPs не учитываются)"] = "all traffic (AllowedIPs ignored)"
 @@ -245,6 +245,19 @@ object EnStrings {
          m["обновление экрана: "] = "screen refresh: "
          m["Свой выход"] = "Own exit"
@@ -263,6 +298,15 @@ index 1954862..5e3f42a 100644
          m["разрешение «без ограничений»: открываю настройки"] = "permission \"unrestricted\": opening settings"
          m["Удалить профиль шума?"] = "Remove the noise profile?"
          m["Удалить"] = "Remove"
+@@ -2829,7 +2842,7 @@ object EnStrings {
+         ),
+         // #52
+         arrayOf(
+-            "активен VPN: ", "active VPN: ", " · ", " · ", "", "",
++            "активен VPN (", "active VPN (", " · ", " · ", "", "",
+         ),
+         // #56
+         arrayOf(
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Engine.kt b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
 index 1192986..89b9bb2 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Engine.kt
@@ -5256,10 +5300,10 @@ index 0000000..fa00ed9
 +}
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..a1ef660
+index 0000000..65dad3e
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,737 @@
+@@ -0,0 +1,798 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -5388,19 +5432,14 @@ index 0000000..a1ef660
 +            while (!myCancelled.get() && attempt < 8) {
 +                // beta97: WARP/AWG уже поднялся (контроллер ушёл в обычный WARP после таймаута,
 +                // человек нажал «Включить») — поднимать MASQUE-сессию нельзя: новая VPN-сессия
-+                // отняла бы TUN у живого туннеля. Но без устройства MASQUE не поднимется никогда,
-+                // а на фильтрующей сети регистрация проходит только через туннель (журнал 31.12:
-+                // замкнутый круг — MASQUE-first стартует всегда ДО подъёма WARP). Регистрируем
-+                // устройство через поднятый туннель прямо сейчас: следующее включение MASQUE
-+                // будет полноценным.
++                // отняла бы TUN у живого туннеля. beta100: регистрацию устройства и повторный
++                // подъём MASQUE делает общий сторож (spawnRegistrationWatcher): он дождётся,
++                // пока туннель простоит стабильно (в журнале 22:19 31.12 первая попытка
++                // регистрации умерла вместе с пересозданным TUN), зарегистрирует устройство
++                // с повторами и сам поднимет основной MASQUE-выход.
 +                if (startReason == 1 && dev.warpscout.app.tunnel.TunnelState.up) {
-+                    val ready = runCatching {
-+                        dev.warpscout.core.net.MasqueProbe.ensureRegisteredDevice(deviceFile, tunnelUp = true) { line -> logLine(line) }
-+                    }.getOrDefault(false)
-+                    logLine(
-+                        if (ready) "MASQUE-TUN: WARP/AWG уже поднят — сессию MASQUE не поднимаю (TUN не отнимаю), устройство зарегистрировано через туннель: следующее включение MASQUE будет полноценным"
-+                        else "MASQUE-TUN: WARP/AWG уже поднят — сессию MASQUE не поднимаю, регистрацию устройства через туннель сделать не вышло"
-+                    )
++                    logLine("MASQUE-TUN: WARP/AWG уже поднят — сессию MASQUE не поднимаю (TUN не отнимаю); устройство зарегистрирую через туннель и сам подниму основной MASQUE-выход")
++                    spawnRegistrationWatcher(deviceFile, applicationContext)
 +                    deferredToWarp = true
 +                    break
 +                }
@@ -5453,7 +5492,7 @@ index 0000000..a1ef660
 +                // и не прошла, следующее включение MASQUE снова было «первым»).
 +                if (level == "NO_DEVICE") {
 +                    logLine("MASQUE-TUN: попытки прекращаю — устройство не зарегистрировать без туннеля; как только WARP/AWG поднимется, зарегистрирую устройство через него")
-+                    spawnRegistrationWatcher(deviceFile)
++                    spawnRegistrationWatcher(deviceFile, applicationContext)
 +                    break
 +                }
 +                if (mySeq == sessionSeq) closeTun() // beta91: устаревшая сессия TUN новой не закрывает
@@ -5506,7 +5545,7 @@ index 0000000..a1ef660
 +                    dev.warpscout.core.net.MasqueProbe.hasUsableDevice(deviceFile)
 +                }.getOrDefault(false)
 +                if (!deviceReadyNow && startReason == 1) {
-+                    spawnRegistrationWatcher(deviceFile)
++                    spawnRegistrationWatcher(deviceFile, applicationContext)
 +                }
 +                runCatching { stopSelf() }
 +            } else {
@@ -5860,42 +5899,108 @@ index 0000000..a1ef660
 +        private val regWatcherRunning = java.util.concurrent.atomic.AtomicBoolean(false)
 +
 +        /**
-+         * beta99: сторож фонового регистрирования устройства MASQUE. Ставится из любого пути
-+         * смерти основной MASQUE-сессии, когда устройство так и не зарегистрировано: на
-+         * фильтрующей сети регистрация возможна только через поднятый WARP/AWG-туннель, а
-+         * MASQUE-first пробуется ДО него. Поток-демон живёт в процессе туннеля (его держит
-+         * WARP-сервис), ждёт подъёма туннеля до трёх минут и регистрирует устройство; когда
-+         * туннель уже поднят — регистрирует сразу. Повторный вызов при живом стороже — no-op.
++         * beta100: сторож фонового регистрирования устройства MASQUE + автодовод выхода.
++         * Ставится из любого конца неудавшейся MASQUE-сессии, когда устройство так и не
++         * зарегистрировано: на фильтрующей сети регистрация возможна только через поднятый
++         * WARP/AWG-туннель, а MASQUE-first пробуется ДО него. beta99 ставил сторожа отовсюду,
++         * но делал ровно одну попытку — и в журнале 22:19 31.12 она умерла вместе с TUN,
++         * пересозданным посреди её POST-запроса (окно перетасовки сессий при переборе точек).
++         * Теперь: туннель должен ПРОСТОЯТЬ 8 секунд подряд — только потом регистрируем; если
++         * регистрация не прошла — повторяем (до 4 раз за 4 минуты). После успешной регистрации,
++         * если основной выход — MASQUE, сами доводим выход до выбранного: гасим WARP и поднимаем
++         * MASQUE (ровно то, ради чего человек включал режим; раньше требовалось ещё одно нажатие).
 +         */
-+        fun spawnRegistrationWatcher(deviceFile: java.io.File) {
++        fun spawnRegistrationWatcher(deviceFile: java.io.File, appContext: android.content.Context) {
 +            if (runCatching { dev.warpscout.core.net.MasqueProbe.hasUsableDevice(deviceFile) }.getOrDefault(false)) return
 +            if (!regWatcherRunning.compareAndSet(false, true)) return
 +            Thread({
++                var registered = false
++                var attempts = 0
 +                try {
 +                    var waitedMs = 0
-+                    while (waitedMs < 180_000) {
++                    var stableMs = 0
++                    while (waitedMs < 240_000) {
 +                        if (dev.warpscout.app.tunnel.TunnelState.up) {
-+                            val ok = runCatching {
++                            stableMs += 2000
++                            if (stableMs < 8000) {
++                                Thread.sleep(2000)
++                                waitedMs += 2000
++                                continue
++                            }
++                            attempts++
++                            registered = runCatching {
 +                                dev.warpscout.core.net.MasqueProbe.ensureRegisteredDevice(deviceFile, tunnelUp = true) { line ->
 +                                    runCatching { dev.warpscout.app.TunnelDebug.note("MASQUE-REG: $line") }
 +                                }
 +                            }.getOrDefault(false)
-+                            runCatching {
-+                                dev.warpscout.app.TunnelDebug.note(
-+                                    "MASQUE-TUN: регистрация устройства через туннель — " +
-+                                        if (ok) "готово, следующее включение MASQUE будет полноценным"
-+                                        else "не вышло (попробуется при следующей проверке MASQUE)"
-+                                )
++                            if (registered) {
++                                runCatching { dev.warpscout.app.TunnelDebug.note("MASQUE-TUN: регистрация устройства через туннель — готово") }
++                                break
 +                            }
-+                            return@Thread
++                            if (attempts >= 4) {
++                                runCatching {
++                                    dev.warpscout.app.TunnelDebug.note("MASQUE-TUN: регистрацию устройства через туннель повторял $attempts раза — не вышло (попробуется при следующей проверке MASQUE)")
++                                }
++                                break
++                            }
++                            runCatching {
++                                dev.warpscout.app.TunnelDebug.note("MASQUE-TUN: регистрация устройства не прошла (попытка $attempts/4) — туннель, вероятно, ещё перестраивался; повторю через 10 с")
++                            }
++                            var w2 = 0
++                            while (w2 < 10_000) {
++                                Thread.sleep(500)
++                                w2 += 500
++                                if (!dev.warpscout.app.tunnel.TunnelState.up) break
++                            }
++                            waitedMs += 10_000
++                            stableMs = 0
++                            continue
 +                        }
-+                        try { Thread.sleep(2000) } catch (e: InterruptedException) { return@Thread }
++                        stableMs = 0
++                        Thread.sleep(2000)
 +                        waitedMs += 2000
 +                    }
++                    if (!registered && attempts == 0) {
++                        runCatching {
++                            dev.warpscout.app.TunnelDebug.note("MASQUE-TUN: сторож регистрации завершился без результата — туннель так и не поднялся за 4 минуты (попробуется при следующей проверке MASQUE)")
++                        }
++                    }
++                } catch (e: InterruptedException) {
++                    // гасим тихо: сторож прервали вместе с процессом
 +                } finally {
 +                    regWatcherRunning.set(false)
 +                }
++                if (registered) retryMasqueExit(appContext)
 +            }, "ws-masque-reg").apply { isDaemon = true }.start()
++        }
++
++        /**
++         * beta100: устройство зарегистрировано — доводим выход до выбранного сам. Если основной
++         * выход MASQUE, а туннель сейчас обычный WARP/AWG — гасим его и поднимаем MASQUE. Если
++         * MASQUE не поднимется, его сессия вернёт WARP собственным автопереключением (как после
++         * любого исчерпания очереди). Ничего не делаем, если MASQUE уже работает или человек
++         * сменил основной выход с MASQUE.
++         */
++        private fun retryMasqueExit(appContext: android.content.Context) {
++            runCatching {
++                if (dev.warpscout.app.Prefs(appContext).effectiveMasqueMode() != 2) return
++                if (running || tunUp) return
++                if (!dev.warpscout.app.tunnel.TunnelState.up) return
++                runCatching { dev.warpscout.app.TunnelDebug.note("MASQUE-TUN: устройство готово — переключаю основной выход на MASQUE (гашу WARP/AWG)") }
++                dev.warpscout.app.tunnel.WarpVpnService.stop(appContext)
++                var waited = 0
++                while (waited < 10_000 && dev.warpscout.app.tunnel.TunnelState.up) {
++                    Thread.sleep(300)
++                    waited += 300
++                }
++                val ok = runCatching { startAndAwaitUp(appContext, 20_000, reason = 1) }.getOrDefault(false)
++                runCatching {
++                    dev.warpscout.app.TunnelDebug.note(
++                        if (ok) "MASQUE-TUN: основной MASQUE-выход поднят автоматически"
++                        else "MASQUE-TUN: основной MASQUE-выход автоматически не поднялся — вернёт WARP своим автопереключением"
++                    )
++                }
++            }
 +        }
 +        private const val ACTION_STOP = "dev.warpscout.app.tunnel.MASQUE_STOP"
 +        private const val CHANNEL = "masque_vpn_q" // beta69: новый id — старый канал мог остаться от старых бета с бейджем
@@ -6289,7 +6394,7 @@ index 9d06567..38a4810 100644
                          android:layout_width="match_parent"
                          android:layout_height="wrap_content"
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index bc169bf..0529b99 100644
+index bc169bf..4bd0ffb 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
 @@ -250,6 +250,9 @@
@@ -6310,6 +6415,15 @@ index bc169bf..0529b99 100644
      <string name="second_need_cidrs">On, but no addresses yet: tap \"Save and apply\" — I will build them myself.</string>
      <string name="second_on_summary">Server %1$s · %2$s\\n%3$s · refreshed %4$s</string>
      <string name="second_resolving">Building site addresses for the second exit…</string>
+@@ -409,7 +413,7 @@
+     <string name="notif_active">Tunnel active: %1$s</string>
+     <string name="notif_no_traffic">Tunnel is up, but traffic does not flow</string>
+     <string name="keys_none">no keys yet — they appear after the first scan</string>
+-    <string name="keys_cached">from cache: %1$s, peer %2$s…</string>
++    <string name="keys_cached">from cache — %1$s, peer %2$s…</string>
+     <string name="app_row_system">%1$s  ·  system</string>
+     <string name="apps_more_summary">%1$s and %2$d more</string>
+     <string name="status_error">Error: %1$s</string>
 @@ -438,6 +442,7 @@
      <string name="dirty_config">config</string>
      <string name="dirty_scan">scan</string>
@@ -6392,7 +6506,7 @@ index bc169bf..0529b99 100644
 +    <string name="top_masque_hint">Backup queue: if the live edge goes silent, the tunnel switches to the next one. Note: when the tunnel drops, app traffic is not blocked by itself — full leak protection requires Android settings "Always-on VPN" and "Block connections without VPN" (Lockdown) to be enabled.</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..d0d10c7 100644
+index ba3ef70..6b63afd 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,34 @@
@@ -6456,6 +6570,15 @@ index ba3ef70..d0d10c7 100644
      <string name="second_need_cidrs">Включено, адресов ещё нет: нажмите «Сохранить и применить» — соберу сам.</string>
      <string name="second_on_summary">Сервер %1$s · %2$s\n%3$s · обновлено %4$s</string>
      <string name="second_resolving">Собираю адреса сайтов для второго выхода…</string>
+@@ -406,7 +437,7 @@
+     <string name="notif_no_traffic">Туннель поднят, но трафик не идёт</string>
+     <!-- Мелочи интерфейса, которые раньше были вписаны в код -->
+     <string name="keys_none">ключей ещё нет — появятся после первого подбора</string>
+-    <string name="keys_cached">из кеша: %1$s, peer %2$s…</string>
++    <string name="keys_cached">из кеша — %1$s, peer %2$s…</string>
+     <string name="app_row_system">%1$s  ·  системное</string>
+     <string name="apps_more_summary">%1$s и ещё %2$d</string>
+     <!-- Тексты, которые раньше были вписаны в код -->
 @@ -436,6 +467,7 @@
      <string name="dirty_config">конфиг</string>
      <string name="dirty_scan">скан</string>
@@ -6600,7 +6723,7 @@ index cca8ab6..fe37504 100644
               открыть приложение (через QS_TILE_PREFERENCES ниже). С 1.10.31 — лиса в щите и то же
               название, что у приложения. С 1.10.27 туннель есть в обеих
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt b/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
-index 6f3d2c2..3aa491d 100644
+index 6f3d2c2..168efe1 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
 @@ -4,6 +4,7 @@ import android.app.Activity
@@ -6611,7 +6734,7 @@ index 6f3d2c2..3aa491d 100644
  import dev.warpscout.app.tunnel.WarpVpnService
  import dev.warpscout.core.model.ResourceCheck
  import dev.warpscout.core.model.ResourceResult
-@@ -14,6 +15,48 @@ import dev.warpscout.core.tune.TunnelVerifier
+@@ -14,6 +15,57 @@ import dev.warpscout.core.tune.TunnelVerifier
  
  class VpnTunnelController(private val context: Context) : TunnelController {
  
@@ -6621,6 +6744,15 @@ index 6f3d2c2..3aa491d 100644
 +    private fun tryMasquePrimaryOnce(): Boolean {
 +        if (masquePrimaryTried || MasqueVpnService.tunUp) return false
 +        if (runCatching { Prefs(context).effectiveMasqueMode() }.getOrDefault(0) != 2) return false // beta64
++        // beta100: сессия MASQUE уже идёт (её мог поднять сторож регистрации после удачной
++        // регистрации устройства или человек с панели) — вторую MASQUE-сессию поверх не ставим:
++        // журнал 22:19 31.12 — вторая попытка стартовала через 20 с после первой и жила с ней
++        // внахлёст, а её смерть пересоздавала TUN и убивала регистрацию первой.
++        if (MasqueVpnService.running) {
++            TunnelDebug.stage("основной выход MASQUE: сессия MASQUE уже идёт — вторую не накладываю")
++            masquePrimaryTried = true
++            return false
++        }
 +        val mprefs = runCatching { Prefs(context) }.getOrNull()
 +        // beta96: после исчерпания очереди MASQUE авто-попытки на паузе 10 минут (ставит сервис
 +        // при финальной смерти, снимают ручные действия). Без паузы каждый следующий подъём
@@ -6660,7 +6792,7 @@ index 6f3d2c2..3aa491d 100644
      init {
          // Туннель живёт в отдельном процессе: подключаемся к его снимку состояния и держим
          // TunnelState зеркалом (один раз на процесс).
-@@ -21,7 +64,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -21,7 +73,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
      }
  
      override val supported: Boolean get() = true
@@ -6670,7 +6802,7 @@ index 6f3d2c2..3aa491d 100644
      override val active: Boolean get() = TunnelState.up || TunnelState.wanted
      override val recentlyClosing: Boolean
          get() {
-@@ -29,7 +73,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -29,7 +82,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
              val at = TunnelState.stoppedByUserAt
              return at > 0L && (System.currentTimeMillis() - at) in 0L..25_000L
          }
@@ -6680,7 +6812,7 @@ index 6f3d2c2..3aa491d 100644
  
      override fun ensurePermission(activity: Activity): Boolean {
          val request = runCatching { VpnService.prepare(activity) }.getOrNull()
-@@ -72,9 +117,10 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -72,9 +126,10 @@ class VpnTunnelController(private val context: Context) : TunnelController {
          requestedAt: Long,
          isCancelled: () -> Boolean
      ): Boolean {
@@ -6692,7 +6824,7 @@ index 6f3d2c2..3aa491d 100644
      }
  
      // MASQUE H2/TCP выключен в beta4-10.44. Здесь был подъём настоящего CONNECT-IP:
-@@ -132,7 +178,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -132,7 +187,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
  //        return awaitTunnelUp("Cloudflare MASQUE H2/TCP", waitMs.coerceAtLeast(15_000), isCancelled)
  //    }
  //
@@ -6701,7 +6833,7 @@ index 6f3d2c2..3aa491d 100644
          val startMark = System.currentTimeMillis()
          var deadline = startMark + waitMs.coerceAtLeast(3000)
          var announced = false
-@@ -146,16 +192,30 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -146,16 +201,30 @@ class VpnTunnelController(private val context: Context) : TunnelController {
                  lastRead = now
                  runCatching { dev.warpscout.app.status.TunnelStatusBus.refresh(context) }
              }
@@ -6736,7 +6868,7 @@ index 6f3d2c2..3aa491d 100644
              // С 1.10.29 «работает» объявляется после проверки данных (до 3,5 с после рукопожатия).
              // При переключении на MASQUE H2/TCP даём достаточное окно (до 15 с), чтобы startAndAwait
              // не убивал TCP-резерв посреди TLS/CONNECT-IP рукопожатия.
-@@ -172,7 +232,9 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -172,7 +241,9 @@ class VpnTunnelController(private val context: Context) : TunnelController {
                  // строкой «посмотри журнал» мы объясняли очевидное — человек и так в нём.
                  val reason = WarpVpnService.failureReason() ?: "сервис остановился без причины"
                  TunnelDebug.error(reason, hintFor(reason))
@@ -6747,7 +6879,7 @@ index 6f3d2c2..3aa491d 100644
              }
              Thread.sleep(150)
          }
-@@ -189,9 +251,26 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -189,9 +260,26 @@ class VpnTunnelController(private val context: Context) : TunnelController {
              "за ${waitMs} мс handshake не завершился (этап: ${stage.take(160)})",
              "обычно это endpoint, который не отвечает на инициацию: смени профиль шума или порт"
          )
@@ -6775,7 +6907,7 @@ index 6f3d2c2..3aa491d 100644
      /** Служебные отметки «мы остановились», в которых нет причины. */
      private fun String.isServiceNoise(): Boolean =
          startsWith("туннель остановлен") || startsWith("туннель закрыт") ||
-@@ -217,9 +296,23 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -217,9 +305,23 @@ class VpnTunnelController(private val context: Context) : TunnelController {
          else -> "нажми «Включить туннель» ещё раз — перебор точек начнётся с другой пары адрес:порт"
      }
  
@@ -6785,14 +6917,14 @@ index 6f3d2c2..3aa491d 100644
 +        WarpVpnService.stop(context)
 +        if (MasqueVpnService.running) MasqueVpnService.stop(context)
 +    }
-+
+ 
+-    override fun stopByUser() = WarpVpnService.stop(context, byUser = true)
 +    override fun stopByUser() {
 +        masquePrimaryTried = false // beta63
 +        WarpVpnService.stop(context, byUser = true)
 +        if (MasqueVpnService.running) MasqueVpnService.stop(context)
 +    }
- 
--    override fun stopByUser() = WarpVpnService.stop(context, byUser = true)
++
 +    // beta91: только WARP-сессия с этой меткой; MASQUE и чужие сессии не трогаем.
 +    override fun stopIfSession(sessionMark: Long) {
 +        if (sessionMark == 0L) return
@@ -6801,7 +6933,7 @@ index 6f3d2c2..3aa491d 100644
  
      override fun waitStopped(timeoutMs: Int): Boolean = WarpVpnService.waitDown(timeoutMs)
  
-@@ -287,6 +380,12 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -287,6 +389,12 @@ class VpnTunnelController(private val context: Context) : TunnelController {
           */
          private const val DATA_CHECK_WAIT_MS = 5_500L
  
@@ -6814,7 +6946,7 @@ index 6f3d2c2..3aa491d 100644
          /** Сколько ждать переключения и подтверждения двустороннего IP-трафика по MASQUE H2/TCP. */
          private const val MASQUE_CHECK_WAIT_MS = 15_000L
      }
-@@ -324,10 +423,17 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
+@@ -324,10 +432,17 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
      ): List<ResourceResult> {
          lastSpeed = -1
          if (checks.isEmpty() || isCancelled()) return emptyList()
@@ -6833,7 +6965,7 @@ index 6f3d2c2..3aa491d 100644
              CleanNetwork.bind(context)
              if (isCancelled()) return emptyList()
              return checks.map {
-@@ -356,11 +462,17 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
+@@ -356,11 +471,17 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
              }
              out
          } finally {
