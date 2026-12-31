@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..6a0f10a 100644
+index c3c7e7a..12ad448 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..6a0f10a 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 376
-+        versionName = "1.11.0-beta96"
++        versionCode = 377
++        versionName = "1.11.0-beta97"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -5256,10 +5256,10 @@ index 0000000..fa00ed9
 +}
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 0000000..8ffe9a6
+index 0000000..83dfeb3
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,659 @@
+@@ -0,0 +1,708 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -5384,13 +5384,24 @@ index 0000000..8ffe9a6
 +            // beta57: переподключение; beta63: очередь MASQUE-эджей с ротацией (2 круга по 4 эджа), пауза 3 с.
 +            var attempt = 0
 +            var level = ""
++            var deferredToWarp = false
 +            while (!myCancelled.get() && attempt < 8) {
-+                // beta96: WARP/AWG уже поднялся, пока шли попытки (контроллер ушёл в обычный WARP
-+                // после таймаута, человек нажал «Включить») — MASQUE-попытки прекращаем: новая
-+                // VPN-сессия отняла бы TUN у живого туннеля. Только для основного MASQUE
-+                // (reason=1): запасной так не живёт — у него WARP к этому моменту перебран.
++                // beta97: WARP/AWG уже поднялся (контроллер ушёл в обычный WARP после таймаута,
++                // человек нажал «Включить») — поднимать MASQUE-сессию нельзя: новая VPN-сессия
++                // отняла бы TUN у живого туннеля. Но без устройства MASQUE не поднимется никогда,
++                // а на фильтрующей сети регистрация проходит только через туннель (журнал 31.12:
++                // замкнутый круг — MASQUE-first стартует всегда ДО подъёма WARP). Регистрируем
++                // устройство через поднятый туннель прямо сейчас: следующее включение MASQUE
++                // будет полноценным.
 +                if (startReason == 1 && dev.warpscout.app.tunnel.TunnelState.up) {
-+                    logLine("MASQUE-TUN: WARP/AWG уже поднят — попытки MASQUE прекращаю, чтобы не отнимать TUN у живого туннеля")
++                    val ready = runCatching {
++                        dev.warpscout.core.net.MasqueProbe.ensureRegisteredDevice(deviceFile, tunnelUp = true) { line -> logLine(line) }
++                    }.getOrDefault(false)
++                    logLine(
++                        if (ready) "MASQUE-TUN: WARP/AWG уже поднят — сессию MASQUE не поднимаю (TUN не отнимаю), устройство зарегистрировано через туннель: следующее включение MASQUE будет полноценным"
++                        else "MASQUE-TUN: WARP/AWG уже поднят — сессию MASQUE не поднимаю, регистрацию устройства через туннель сделать не вышло"
++                    )
++                    deferredToWarp = true
 +                    break
 +                }
 +                attempt++
@@ -5405,6 +5416,10 @@ index 0000000..8ffe9a6
 +                        edgeSni = edge.second,
 +                        log = { line -> logLine(line) },
 +                        isCancelled = { myCancelled.get() },
++                        // beta97: если WARP-туннель поднят, регистрация устройства идёт через него
++                        // (сокеты и так в VPN); сама MASQUE-сессия в этом случае не поднимается —
++                        // см. проверку в начале цикла.
++                        tunnelUp = dev.warpscout.app.tunnel.TunnelState.up,
 +                        onSocketReady = { sock ->
 +                            // beta75: protect()=false — ФАТАЛЬНО (как в WarpVpnService): по
 +                            // незащищённому сокету трафик закольцевался бы в собственный TUN.
@@ -5431,6 +5446,13 @@ index 0000000..8ffe9a6
 +                    logLine("MASQUE-TUN: необработанная ошибка: ${e.javaClass.simpleName}: ${e.message}")
 +                    level = "CRASH"
 +                }
++                // beta97: устройства нет и зарегистрировать без туннеля не вышло — дальнейшие
++                // попытки бессмысленны (каждая горела бы мгновенно, как в журнале 31.12).
++                // Ниже — дождёмся подъёма WARP и зарегистрируем через него.
++                if (level == "NO_DEVICE") {
++                    logLine("MASQUE-TUN: попытки прекращаю — устройство не зарегистрировать без туннеля; как только WARP/AWG поднимется, зарегистрирую устройство через него")
++                    break
++                }
 +                if (mySeq == sessionSeq) closeTun() // beta91: устаревшая сессия TUN новой не закрывает
 +                if (myCancelled.get()) break // beta68: попыток — до 8 (2 круга по очереди), как в логе
 +                // beta96: на последней попытке раньше писали «перезапуск 9/8», хотя рестарта не будет.
@@ -5454,7 +5476,7 @@ index 0000000..8ffe9a6
 +                // ручной остановки не было. При включённом автопереключении отдаём выход AWG:
 +                // раньше туннель просто стоял, пока человек не нажмёт кнопку. Запасному MASQUE
 +                // (reason=2) возвращаться не к чему: AWG к этому моменту уже перебран.
-+                if (!myCancelled.get() && startReason == 1 &&
++                if (!myCancelled.get() && startReason == 1 && !deferredToWarp &&
 +                    runCatching { dev.warpscout.app.Prefs(applicationContext).masqueAutoFailover }.getOrDefault(true)
 +                ) {
 +                    // beta96: полная очередь без результата — авто-попытки MASQUE-first берут паузу
@@ -5471,6 +5493,33 @@ index 0000000..8ffe9a6
 +                        logLine("MASQUE-TUN: попытки исчерпаны — автопереключение: поднимаю WARP/AWG по последнему рабочему конфигу")
 +                        WarpVpnService.startWithText(applicationContext, lastText)
 +                    }
++                }
++                // beta97: устройство так и не зарегистрировано — дождаться подъёма WARP/AWG (до
++                // двух минут) и зарегистрировать устройство через него. На фильтрующей сети без
++                // туннеля регистрация не проходит вовсе (журнал 31.12: замкнутый круг «MASQUE-first
++                // стартует до WARP → регистрация падает → WARP поднялся → попытки уже остановлены»).
++                // Процесс живёт (WARP-сервис в нём же), поток-демон дождётся.
++                val deviceReadyNow = runCatching {
++                    dev.warpscout.core.net.MasqueProbe.loadSavedDevice(deviceFile)?.peerPubKeyB64 != null
++                }.getOrDefault(false)
++                if (!deviceReadyNow && startReason == 1 && !myCancelled.get()) {
++                    Thread({
++                        var waitedMs = 0
++                        while (waitedMs < 120_000 && !myCancelled.get()) {
++                            if (dev.warpscout.app.tunnel.TunnelState.up) {
++                                val ok = runCatching {
++                                    dev.warpscout.core.net.MasqueProbe.ensureRegisteredDevice(deviceFile, tunnelUp = true) { line -> logLine(line) }
++                                }.getOrDefault(false)
++                                logLine(
++                                    "MASQUE-TUN: регистрация устройства через туннель — " +
++                                        if (ok) "готово, следующее включение MASQUE будет полноценным" else "не вышло (попробуется при следующей проверке MASQUE)"
++                                )
++                                return@Thread
++                            }
++                            try { Thread.sleep(2000) } catch (e: InterruptedException) { return@Thread }
++                            waitedMs += 2000
++                        }
++                    }, "ws-masque-reg").apply { isDaemon = true }.start()
 +                }
 +                runCatching { stopSelf() }
 +            } else {
@@ -8010,10 +8059,10 @@ index 0000000..03d6e28
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..5adda44
+index 0000000..840236c
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1082 @@
+@@ -0,0 +1,1093 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -8128,9 +8177,28 @@ index 0000000..5adda44
 +     * нас в фон и в UI-журнал).
 +     */
 +    /**
++     * beta97: гарантирует наличие боевого устройства (с ключом эндпоинта): берёт сохранённое
++     * или регистрирует новое и сохраняет его. [tunnelUp] — можно ли регистрировать через
++     * поднятый туннель (на фильтрующей сети без туннеля регистрация не проходит, а под ним
++     * сокеты и так идут через VPN). false — устройства нет и зарегистрировать не вышло.
++     */
++    fun ensureRegisteredDevice(savedDeviceFile: java.io.File?, tunnelUp: Boolean, log: (String) -> Unit): Boolean {
++        if (savedDeviceFile == null) return false
++        synchronized(deviceFileLock) {
++            if (loadUsableDevice(savedDeviceFile, log) != null) return true
++            log("→ Сохранённого устройства нет — регистрирую одноразовое" + (if (tunnelUp) " (через поднятый туннель)" else " (нужен прямой путь к api.cloudflareclient.com)"))
++            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = tunnelUp) }.getOrNull()
++            if (enrolled == null) return false
++            saveDeviceAtomic(savedDeviceFile, enrolled)
++            log("→ Устройство сохранено (${savedDeviceFile.name})")
++            return true
++        }
++    }
++
++    /**
 +     * beta56: живой MASQUE-туннель для MasqueVpnService. Грузит/регистрирует устройство
-+     * (как [run]) и ведёт QUIC-сессию в живом насосе TUN<->DATAGRAM до отмены.
-+     * Возвращает финальный уровень сессии (CONNECT_200 и т.д.).
++     * (через [ensureRegisteredDevice], beta97: с [tunnelUp]) и ведёт QUIC-сессию в живом
++     * насосе TUN<->DATAGRAM до отмены. Возвращает финальный уровень сессии (CONNECT_200 и т.д.).
 +     */
 +    fun runLiveTunnel(
 +        savedDeviceFile: java.io.File?,
@@ -8141,26 +8209,18 @@ index 0000000..5adda44
 +        tunIn: () -> ByteArray?,
 +        tunOut: (ByteArray) -> Unit,
 +        edgeIp: String = DEFAULT_IP,
-+        edgeSni: String = "www.cloudflare.com"
++        edgeSni: String = "www.cloudflare.com",
++        tunnelUp: Boolean = false
 +    ): String {
 +        log("=== MASQUE-TUN: живой туннель (beta56) ===")
-+        var device: EnrolledDevice? = null
-+        synchronized(deviceFileLock) {
-+        device = savedDeviceFile?.let { loadUsableDevice(it, log) }
++        val deviceReady = ensureRegisteredDevice(savedDeviceFile, tunnelUp) { line -> log(line) }
++        val device = if (deviceReady && savedDeviceFile != null) loadSavedDevice(savedDeviceFile) else null
 +        if (device == null) {
-+            log("→ Сохранённое устройство не найдено — регистрирую одноразовое (нужен прямой путь к api.cloudflareclient.com)")
-+            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = false) }
-+            device = enrolled.getOrNull()
-+            if (device != null && savedDeviceFile != null) {
-+                saveDeviceAtomic(savedDeviceFile, device!!)
-+                log("→ Устройство сохранено (${savedDeviceFile.name})")
-+            }
-+            if (device == null) {
-+                log("→ Регистрация не удалась: ${enrolled.exceptionOrNull()?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "неизвестно"}")
-+            }
-+        } else {
-+            log("→ Использую сохранённое устройство")
-+        }
++            // beta97: без устройства рукопожатие обречено (сервер проверяет ключ из регистрации,
++            // у нас нет ни серта, ни пин-ключа) — раньше каждая из 8 попыток честно горела
++            // 200 мс в SERVER_AUTH_FAILED (журнал 31.12). Прекращаем сразу и честно.
++            log("→ MASQUE-TUN: устройства нет и зарегистрировать не вышло — подключение без него обречено, попытку прекращаю")
++            return "NO_DEVICE"
 +        }
 +        val outcome = QuicHandshakeProbe.run(
 +            edgeIp, DEFAULT_PORT, edgeSni, device, { line -> log(line) }, isCancelled,
