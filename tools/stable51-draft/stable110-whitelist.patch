@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a2..9ee626ae 100644
+index c3c7e7a..6a0f10a 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,13 +17,13 @@ index c3c7e7a2..9ee626ae 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 375
-+        versionName = "1.11.0-beta95"
++        versionCode = 376
++        versionName = "1.11.0-beta96"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
 diff --git a/app/src/main/kotlin/dev/warpscout/app/CleanNetwork.kt b/app/src/main/kotlin/dev/warpscout/app/CleanNetwork.kt
-index 528cbebb..86b87973 100644
+index 528cbeb..86b8797 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/CleanNetwork.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/CleanNetwork.kt
 @@ -42,9 +42,78 @@ object CleanNetwork {
@@ -191,7 +191,7 @@ index 528cbebb..86b87973 100644
          return udp to tcp
      }
 diff --git a/app/src/main/kotlin/dev/warpscout/app/ConfigShortlist.kt b/app/src/main/kotlin/dev/warpscout/app/ConfigShortlist.kt
-index 1a8f9687..268974f1 100644
+index 1a8f968..268974f 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/ConfigShortlist.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/ConfigShortlist.kt
 @@ -34,8 +34,14 @@ object ConfigShortlist {
@@ -240,7 +240,7 @@ index 1a8f9687..268974f1 100644
  
      /** Переписать список целиком (например, без испорченной записи). */
 diff --git a/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt b/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
-index 19548622..5e3f42a3 100644
+index 1954862..5e3f42a 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
 @@ -245,6 +245,19 @@ object EnStrings {
@@ -264,7 +264,7 @@ index 19548622..5e3f42a3 100644
          m["Удалить профиль шума?"] = "Remove the noise profile?"
          m["Удалить"] = "Remove"
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Engine.kt b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
-index 11929864..89b9bb22 100644
+index 1192986..89b9bb2 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Engine.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Engine.kt
 @@ -8,7 +8,10 @@ import dev.warpscout.core.config.WgConf
@@ -860,7 +860,7 @@ index 11929864..89b9bb22 100644
              } else {
                  val why = tunnel.lastError() ?: tunnel.status
 diff --git a/app/src/main/kotlin/dev/warpscout/app/KeyVault.kt b/app/src/main/kotlin/dev/warpscout/app/KeyVault.kt
-index 0c7a3e95..1a8b25ba 100644
+index 0c7a3e9..1a8b25b 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/KeyVault.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/KeyVault.kt
 @@ -160,7 +160,12 @@ class KeyVault(context: Context) {
@@ -878,7 +878,7 @@ index 0c7a3e95..1a8b25ba 100644
          }
      }
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d482..60a37a94 100644
+index fe14d48..936fbea 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -1312,7 +1312,32 @@ index fe14d482..60a37a94 100644
                  // Сайты выбраны не все (с 1.10.35): известные сервисы идут целиком по своим сетям, а о
                  // приложениях, чьих сетей мы не знаем, — предупреждаем: они идут только к выбранным
                  // сайтам (так решил человек 23.11).
-@@ -2702,6 +2893,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2639,8 +2830,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         // Именно второй выход (не «выходы вообще»): с одними своими профилями «второй выход по
+         // умолчанию» был бы инертным правилом-пустышкой.
+         if (!runCatching { secondExitAvailable() }.getOrDefault(false) || Build.VERSION.SDK_INT < 29) return
+-        // После явного сохранения панели «Туннели» правила больше не расставляем сами (beta4-10.3).
+-        if (prefs.tunnelPanelChosen) return
++        // beta96: раньше после явного сохранения панели «Туннели» правила не расставлялись никогда
++        // (beta4-10.3) — после переустановки приложения или очистки настроек логика «приложения,
++        // которым нужен не-RU выход, идут через второй выход» терялась безвозвратно (журнал 31.12:
++        // у ChatGPT/Claude в панели «Само», правила пришлось выставлять руками). План и так не
++        // трогает приложения с явным выбором человека (правило уже стоит, галочка снята руками,
++        // «всегда WARP») и помнит, кого уже рассмотрел (seen), — поэтому расставляем всегда.
+         val seenBefore = prefs.secondDefaultsSeen
+         val plan = SecondDefaults.plan(
+             installed = appEntries.map { it.pkg },
+@@ -2651,6 +2846,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             seen = seenBefore,
+         )
+         if (plan.seen != seenBefore) prefs.secondDefaultsSeen = plan.seen
++        // Нечего менять и некого нового рассматривать — выходим молча (этот вызов идёт при каждом
++        // возврате в приложение: «выбор человека не тронут» в журнале на каждом тике не нужен).
++        if (!plan.changed && plan.seen == seenBefore) return
+         val kept = plan.kept.map { pkg ->
+             labelOfPackage(pkg) + " — " + when (plan.exits[pkg]) {
+                 AppExit.SECOND -> "уже второй выход"
+@@ -2702,6 +2900,19 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * порцию (10.44).
       */
      private var appsBuildToken = 0
@@ -1332,7 +1357,7 @@ index fe14d482..60a37a94 100644
  
      /**
       * Сколько строк списка строим за один кадр.
-@@ -2714,6 +2918,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2714,6 +2925,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private val appsRowsPerFrame = 24
  
      private fun rebuildAppsList() {
@@ -1349,7 +1374,7 @@ index fe14d482..60a37a94 100644
          binding.appsBox.removeAllViews()
          appChecks.clear()
          appExitButtons.clear()
-@@ -2824,6 +3038,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2824,6 +3045,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          var index = 0
          fun buildChunk() {
              if (token != appsBuildToken) return
@@ -1361,7 +1386,7 @@ index fe14d482..60a37a94 100644
              val end = minOf(index + appsRowsPerFrame, matched.size)
              while (index < end) addRow(matched[index++])
              if (index < matched.size) {
-@@ -2836,6 +3055,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -2836,6 +3062,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      textSize = 12f
                  })
              }
@@ -1370,7 +1395,7 @@ index fe14d482..60a37a94 100644
              refreshAppExitStatusViews()
              updateAppsState()
          }
-@@ -3975,11 +4196,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3975,11 +4203,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
           * лимитом — до 60 точек и 3 минут суммарно (см. SiteSearch.Limits.CONTINUED).
           */
          continueSearch: Boolean = false,
@@ -1388,7 +1413,7 @@ index fe14d482..60a37a94 100644
          if (engine.running) {
              // Повторный запуск подбора поверх идущего: молчать нельзя, иначе выглядит как
              // «кнопка не работает».
-@@ -3997,7 +4224,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -3997,7 +4231,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              )
              if (foreignVpn != null) {
                  warnForeignVpn(foreignVpn) {
@@ -1397,7 +1422,7 @@ index fe14d482..60a37a94 100644
                  }
                  return
              }
-@@ -4005,7 +4232,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4005,7 +4239,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Разрешение запрашиваем до отключения текущего туннеля и до запуска сетевых проб.
          // После ответа Android автоматически продолжаем именно тот поиск, который попросил человек.
          if (requestVpnPermission && tunnel.supported && !tunnel.ensurePermission(this)) {
@@ -1406,7 +1431,7 @@ index fe14d482..60a37a94 100644
              banner(getString(R.string.vpn_permission_requesting))
              return
          }
-@@ -4021,7 +4248,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4021,7 +4255,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Туннель, который мы сейчас погасим ради замеров, вернём в конце подбора — чем бы тот ни
          // кончился (см. restoreTunnelAfterScan). Запоминаем до остановки: после неё isUp уже false.
          // «Держит» — тоже считается: туннель, который ждёт повтора, поднялся бы посреди замеров.
@@ -1416,7 +1441,7 @@ index fe14d482..60a37a94 100644
          // Важно: при поднятом туннеле замеры идут через сам туннель (и через WARP), поэтому
          // «живых 0 из 120» — это не сеть, а самообман. Перед подбором туннель гасим.
          if (tunnelWasUp) {
-@@ -4034,17 +4262,35 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4034,17 +4269,35 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              Thread({
                  tunnel.stop()
                  runCatching { tunnel.waitStopped(3000) }
@@ -1454,7 +1479,7 @@ index fe14d482..60a37a94 100644
      }
  
      /** Запуск подбора после всех проверок и остановки туннеля. Только на главном потоке. */
-@@ -4101,7 +4347,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4101,7 +4354,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  } else spec.siteLimits,
              )
          }
@@ -1463,7 +1488,7 @@ index fe14d482..60a37a94 100644
              autoConnectAfterScan = false
              // Итог — на тот экран, что сейчас на виду: подбор переживает поворот и возврат в
              // приложение, а экран, который его запускал, к этому времени мог быть уже закрыт.
-@@ -4265,7 +4511,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4265,7 +4518,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * точки нет, всё остаётся как было: подбор с проверкой обеих сетей.
       */
      private fun quickConnectKnownPoint(): Boolean {
@@ -1472,7 +1497,7 @@ index fe14d482..60a37a94 100644
          if (!tunnel.supported || tunnel.isUp || tunnel.active) return false
          val cfg = currentConfig() ?: return false
          if (!ensureVpnPermission()) return false
-@@ -4337,9 +4583,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4337,9 +4590,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.btnRun.setOnClickListener { startScan(autoConnect = true) }
          // Стратегия/автоматические переключатели хранятся в Prefs сразу; повторный полный подбор
          // пересчитывает точки с ними и подключает лучшую, чтобы выбор не оставался лишь в настройках.
@@ -1488,7 +1513,7 @@ index fe14d482..60a37a94 100644
              // Подбор показывается на «Главной»: перейдём туда до старта, затем startScan поднимет
              // страницу к индикатору, чтобы было видно, что кнопка сработала.
              showPage(TAB_START)
-@@ -4398,6 +4648,188 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4398,6 +4655,188 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              prefs.enableIpv6 = isChecked
              markSettingsDirty("IPv6")
          }
@@ -1677,7 +1702,7 @@ index fe14d482..60a37a94 100644
          binding.switchScanIpv6Endpoints.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.scanIpv6Endpoints) return@setOnCheckedChangeListener
              prefs.scanIpv6Endpoints = isChecked
-@@ -4451,6 +4883,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4451,6 +4890,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // «Сохранить» на каждой вкладке, где что-то меняется: применяем и только потом переподключаем.
          binding.switchSecondExit.setOnCheckedChangeListener { _, isChecked ->
              if (isChecked == prefs.secondExitOn) return@setOnCheckedChangeListener
@@ -1686,20 +1711,20 @@ index fe14d482..60a37a94 100644
              prefs.secondExitOn = isChecked
              updateSecondState()
              markSettingsDirty(getString(R.string.dirty_second_exit))
-@@ -4492,17 +4926,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4492,17 +4933,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              updateSecondState()
              markSettingsDirty(getString(R.string.dirty_second_exit))
          }
 -        binding.root.findViewWithTag<View>("btnSecondProtonProfile")?.setOnClickListener {
 -            selectSecondProfile(1)
+-        }
+-        binding.root.findViewWithTag<View>("btnSecondOwnProfile")?.setOnClickListener {
+-            if (isTvDevice() && prefs.secondOwnConf.isBlank()) openSecondConfPicker()
+-            else selectSecondProfile(0)
 +        // beta78: страховка как у панелей ниже — спиннеры не должны ронять остальные кнопки.
 +        runCatching { ensureExitSpinners() }.onFailure { t -> // beta65: спиннеры выходов
 +            TunnelDebug.error("кнопки: спиннеры выходов — " + SafeMode.describe(t))
          }
--        binding.root.findViewWithTag<View>("btnSecondOwnProfile")?.setOnClickListener {
--            if (isTvDevice() && prefs.secondOwnConf.isBlank()) openSecondConfPicker()
--            else selectSecondProfile(0)
--        }
 -        binding.root.findViewWithTag<View>("btnPrimaryWarp")?.setOnClickListener { setPrimaryProton(false) }
 -        binding.root.findViewWithTag<View>("btnPrimaryProton")?.setOnClickListener { setPrimaryProton(true) }
 -        binding.root.findViewWithTag<View>("btnPrimaryOwn")?.setOnClickListener { setPrimaryOwn() }
@@ -1707,7 +1732,7 @@ index fe14d482..60a37a94 100644
          // Конфиг второго выхода вставляют копипастом: пока он не разобран, включённый
          // переключатель ничего не значит. Поэтому состояние пересчитываем сразу, а не
          // после «Сохранить и применить».
-@@ -4524,16 +4951,33 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4524,16 +4958,33 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      return@doAfterTextChanged
                  }
              }
@@ -1745,7 +1770,7 @@ index fe14d482..60a37a94 100644
          }
          runCatching { setupSecondCountry() }.onFailure { t ->
              TunnelDebug.error("второй выход: выбор страны — " + SafeMode.describe(t))
-@@ -4582,6 +5026,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4582,6 +5033,18 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          binding.root.findViewWithTag<View>("btnJunkPresetLight")?.setOnClickListener {
              applyJunkPreset(dev.warpscout.core.junk.AwgJunk.LIGHT)
          }
@@ -1764,7 +1789,7 @@ index fe14d482..60a37a94 100644
          binding.cardBanner.setOnClickListener { hideBanner() }
  
          binding.btnPickServer.setOnClickListener { pickServerFromReport() }
-@@ -4865,82 +5321,117 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4865,82 +5328,117 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val app = applicationContext
          Thread({
              val now = java.util.Date()
@@ -1934,12 +1959,12 @@ index fe14d482..60a37a94 100644
 +                buildString {
 +                    appendLine("WilyScout ${BuildConfig.VERSION_NAME} · сборка ${BuildConfig.BUILD_REV} (beta72: минимальная выгрузка)")
 +                    appendLine("полная сборка журнала упала: " + CrashLog.describe(e))
++                    appendLine()
++                    appendLine("── журнал туннеля ──")
++                    appendLine(runCatching { TunnelDebug.fullDump() }.getOrDefault(""))
                      appendLine()
 -                    appendLine("── последний подбор ──")
 -                    appendLine(scanText)
-+                    appendLine("── журнал туннеля ──")
-+                    appendLine(runCatching { TunnelDebug.fullDump() }.getOrDefault(""))
-+                    appendLine()
 +                    appendLine(runCatching { CrashLog.describe(app) }.getOrDefault(""))
                  }
 -                appendLine()
@@ -1947,7 +1972,7 @@ index fe14d482..60a37a94 100644
              }
              val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(now)
              val name = "WilyScout-log-$stamp.txt"
-@@ -4953,14 +5444,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -4953,14 +5451,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  java.io.File(dir, name).apply { writeText(text) }
              }.getOrNull()
              val saved = runCatching { ConfigFiles.saveTextToDownloads(app, name, text) }.getOrNull()
@@ -1971,7 +1996,7 @@ index fe14d482..60a37a94 100644
                  }
              }
          }, "warpscout-log-export").apply { isDaemon = true }.start()
-@@ -5043,6 +5541,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5043,6 +5548,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          override fun isCancelled(): Boolean = cancelled.get()
  
          override fun log(message: String) = runOnUiThread {
@@ -1979,7 +2004,7 @@ index fe14d482..60a37a94 100644
              if (log.isNotEmpty()) log.append('\n')
              log.append(message)
              // Журнал подбора теперь накапливается между запусками (с 1.10.52.11) — подрезаем его
-@@ -5094,7 +5593,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5094,7 +5600,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // и запись итога. Назад кольцо идёт, только если подбор начался заново (быстрый старт не
          // подтвердился и пошёл полный поиск).
          val part = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
@@ -1991,7 +2016,7 @@ index fe14d482..60a37a94 100644
              current.startsWith("первичный") -> 0.03f + 0.32f * part
              current.startsWith("проверка на заморозку") -> 0.65f + 0.10f * part
              current.startsWith("проверка сайтов") -> 0.75f + 0.24f * part
-@@ -5162,6 +5665,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5162,6 +5672,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       */
      private fun syncScanUi(fresh: Boolean) {
          if (!::binding.isInitialized) return
@@ -2002,7 +2027,7 @@ index fe14d482..60a37a94 100644
          val running = engine.running
          binding.btnStop.visibility = if (running) View.VISIBLE else View.GONE
          if (!running) return
-@@ -5178,7 +5685,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5178,7 +5692,6 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.btnTunnel.isEnabled = false
              binding.btnTunnel.setText(R.string.btn_tunnel_searching)
          }
@@ -2010,7 +2035,7 @@ index fe14d482..60a37a94 100644
      }
  
      // ----------------------------------------------------------------- итог
-@@ -5670,7 +6176,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5670,7 +6183,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
              TunnelStatus.SECOND_FAILED -> {
                  secondWantReconnect = true
@@ -2019,7 +2044,7 @@ index fe14d482..60a37a94 100644
              }
              else -> {
                  // В этом подключении второго выхода нет (включили после подключения).
-@@ -5755,7 +6261,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5755,7 +6268,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val snap = runCatching { TunnelStatusBus.snapshot(this) }.getOrNull()
          if (snap?.second != TunnelStatus.SECOND_UP) {
              updateSecondState()
@@ -2028,7 +2053,7 @@ index fe14d482..60a37a94 100644
              return
          }
          secondCheckRunning = true
-@@ -5821,7 +6327,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5821,7 +6334,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      up && snap?.second == TunnelStatus.SECOND_UP -> runSecondCheck()
                      up && snap?.second == TunnelStatus.SECOND_FAILED -> {
                          updateSecondState()
@@ -2037,7 +2062,7 @@ index fe14d482..60a37a94 100644
                      }
                      attempt < 8 -> scheduleSecondCheck(attempt + 1)
                      else -> {
-@@ -5872,42 +6378,138 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5872,42 +6385,138 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      }
  
      /** Показать две отдельные сохранённые конфигурации и отметить активный выход. */
@@ -2145,11 +2170,7 @@ index fe14d482..60a37a94 100644
 +            prefs.primaryProton && prefs.primaryOwn -> 2
 +            prefs.primaryProton -> 1
 +            else -> 0
-         }
--        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryProton")?.let {
--            it.isEnabled = Build.VERSION.SDK_INT >= 29 && ProtonFree.isProton(prefs.secondProtonConf) &&
--                runCatching { WgConf.toWarpConfig("Proton", prefs.secondProtonConf) != null }.getOrDefault(false)
--            it.isChecked = prefs.primaryProton && !prefs.primaryOwn
++        }
 +        val primary = binding.root.findViewWithTag<android.widget.Spinner>("spinnerPrimaryExit")
 +        val second = binding.root.findViewWithTag<android.widget.Spinner>("spinnerSecondProfile")
 +        if (primary != null && primary.selectedItemPosition != pIdx) {
@@ -2157,20 +2178,24 @@ index fe14d482..60a37a94 100644
 +            primary.setSelection(pIdx)
 +            exitSpinnerSync = false
          }
--        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryOwn")?.let {
--            it.isEnabled = runCatching { WgConf.toWarpConfig("свой", prefs.secondOwnConf) != null }.getOrDefault(false)
--            it.isChecked = prefs.primaryProton && prefs.primaryOwn
+-        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryProton")?.let {
+-            it.isEnabled = Build.VERSION.SDK_INT >= 29 && ProtonFree.isProton(prefs.secondProtonConf) &&
+-                runCatching { WgConf.toWarpConfig("Proton", prefs.secondProtonConf) != null }.getOrDefault(false)
+-            it.isChecked = prefs.primaryProton && !prefs.primaryOwn
 +        val sIdx = when {
 +            !prefs.secondExitOn -> 0
 +            prefs.secondProfile == 2 -> 3
 +            prefs.secondProfile == 1 -> 2
 +            else -> 1
          }
+-        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("btnPrimaryOwn")?.let {
+-            it.isEnabled = runCatching { WgConf.toWarpConfig("свой", prefs.secondOwnConf) != null }.getOrDefault(false)
+-            it.isChecked = prefs.primaryProton && prefs.primaryOwn
 +        if (second != null && second.selectedItemPosition != sIdx) {
 +            exitSpinnerSync = true
 +            second.setSelection(sIdx)
 +            exitSpinnerSync = false
-+        }
+         }
 +    }
 +
 +    private fun refreshSecondProfileChoices() {
@@ -2203,7 +2228,7 @@ index fe14d482..60a37a94 100644
          binding.root.findViewWithTag<android.widget.TextView>("primaryExitNote")?.let { note ->
              note.visibility = if (prefs.primaryProton) View.VISIBLE else View.GONE
              if (prefs.primaryProton) {
-@@ -5915,13 +6517,30 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5915,13 +6524,30 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
          }
          binding.switchSecondViaWarp.visibility = if (prefs.primaryProton) View.GONE else View.VISIBLE
@@ -2235,7 +2260,7 @@ index fe14d482..60a37a94 100644
          if (enable && prefs.primaryProton) {
              // Уже Proton/свой: переключаем профиль, если человек нажал другую кнопку.
              if (enable && prefs.primaryOwn) {
-@@ -5931,12 +6550,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5931,12 +6557,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  binding.editSecondConf.setText(prefs.secondProtonConf)
                  refreshSecondProfileChoices(); refreshPrimaryExitControls(); updateSecondState()
                  markSettingsDirty(getString(R.string.dirty_second_exit))
@@ -2253,7 +2278,7 @@ index fe14d482..60a37a94 100644
                  toast(getString(R.string.primary_proton_need_config))
                  return
              }
-@@ -5960,12 +6584,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5960,12 +6591,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * напрямую: WARP в этом режиме не используется, а без своего конфига приложение трафик не пустит.
       */
      private fun setPrimaryOwn() {
@@ -2272,7 +2297,7 @@ index fe14d482..60a37a94 100644
          prefs.secondProfile = 0
          prefs.secondConf = own
          binding.editSecondConf.setText(own)
-@@ -5984,6 +6613,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5984,6 +6620,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * Второй выход = WARP: отдельного профиля нет, выбранные приложения идут как все — через
       * основной выход. Так же, как «WARP» в меню выхода приложения.
       */
@@ -2299,7 +2324,7 @@ index fe14d482..60a37a94 100644
      private fun selectSecondWarp() {
          if (!prefs.secondExitOn) {
              refreshSecondProfileChoices()
-@@ -5999,18 +6648,60 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -5999,18 +6655,60 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      /** Переключить активный маршрутный профиль; обе конфигурации остаются сохранены. */
      private fun selectSecondProfile(profile: Int) {
          val conf = if (profile == 1) prefs.secondProtonConf else prefs.secondOwnConf
@@ -2366,7 +2391,7 @@ index fe14d482..60a37a94 100644
      }
  
      private fun updateSecondState() {
-@@ -6034,10 +6725,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6034,10 +6732,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }.getOrNull()
              val up = tunnel.supported && tunnel.isUp
              val snap = if (up) runCatching { TunnelStatusBus.snapshot(this) }.getOrNull() else null
@@ -2387,7 +2412,7 @@ index fe14d482..60a37a94 100644
                      // Конфиг вставлен, но не разбирается — это единственная ошибка, которую человек
                      // не увидит сам: переключатель включён, а сервера фактически нет.
                      prefs.secondConf.isBlank() -> append(getString(R.string.second_need_conf))
-@@ -6045,10 +6746,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6045,10 +6753,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      prefs.primaryProton -> {
                          append(getString(R.string.primary_proton_status, server))
                          if (up) append("\n").append(
@@ -2400,7 +2425,7 @@ index fe14d482..60a37a94 100644
                                  else -> getString(R.string.second_apply_note)
                              }
                          )
-@@ -6056,7 +6757,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6056,7 +6764,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      prefs.secondCidrs.isBlank() -> append(getString(R.string.second_need_cidrs))
                      else -> {
                          val transport = getString(
@@ -2413,7 +2438,7 @@ index fe14d482..60a37a94 100644
                          ) + (dev.warpscout.core.tunnel.AwgChannel.paramsOf(prefs.secondConf)?.let { " · AmneziaWG ${it.version}" } ?: "")
                          append(
                              getString(
-@@ -6071,10 +6776,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6071,10 +6783,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                          // Что с ним в работающем туннеле — по снимку сервиса, а не по настройкам.
                          if (up) {
                              append("\n").append(
@@ -2426,7 +2451,7 @@ index fe14d482..60a37a94 100644
                                      else -> getString(R.string.second_apply_note)
                                  }
                              )
-@@ -6098,7 +6803,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6098,7 +6810,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                          if (prefs.secondSources.isEmpty()) {
                              append("\n").append(getString(R.string.second_lists_none))
                          }
@@ -2440,7 +2465,7 @@ index fe14d482..60a37a94 100644
                              append("\n").append(getString(R.string.second_apps_warn))
                          }
                      }
-@@ -6435,7 +7145,143 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6435,7 +7152,143 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              setOnClickListener { onClick() }
          }
  
@@ -2584,7 +2609,7 @@ index fe14d482..60a37a94 100644
              val entries = all.filter { ConfigShortlist.group(it.network) == group }.take(ConfigShortlist.MAX)
              val isCurrent = group == currentGroup
              val title = getString(if (group == ConfigShortlist.GROUP_MOBILE) R.string.sheet_group_mobile else R.string.sheet_group_wifi)
-@@ -6446,6 +7292,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6446,6 +7299,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      setPadding(0, dp(14), 0, dp(2))
                  }
              )
@@ -2594,7 +2619,7 @@ index fe14d482..60a37a94 100644
              val hint = when {
                  entries.isEmpty() -> getString(R.string.sheet_group_empty)
                  entries.any { it.handshakeOnly } -> getString(R.string.sheet_group_handshake) +
-@@ -6463,18 +7312,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6463,18 +7319,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              // если резервная ещё не задана и пользователь её явно не очищал.
              if (entries.size >= 2 && prefs.backupFor(group).isBlank() && !prefs.isBackupCleared(group)) {
                  val firstEp = entries.first().endpoint.trim()
@@ -2621,7 +2646,7 @@ index fe14d482..60a37a94 100644
                  // Метки дозора — про текущую сеть: у точек другой сети их не показываем.
                  val state = when {
                      isLive -> getString(R.string.mark_current)
-@@ -6499,12 +7352,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6499,12 +7359,15 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  }
                  if (entry.speedKbps > 0) line.append(" · ").append(SpeedTest.human(entry.speedKbps))
                  row.rowRadio.text = line
@@ -2640,7 +2665,7 @@ index fe14d482..60a37a94 100644
                          TunnelDebug.stage("резервная точка для сети «${groupName(group)}» выбрана: $ep (туннель не трогаю)")
                          banner(getString(R.string.backup_set_group, groupName(group), ep))
                          changed()
-@@ -6554,6 +7410,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6554,6 +7417,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              } else if (group == ConfigShortlist.GROUP_WIFI) {
                  container.addView(caption(getString(R.string.points_scan_wifi_later)))
              }
@@ -2649,7 +2674,7 @@ index fe14d482..60a37a94 100644
          }
  
          ensureCurrentOwnExitSaved()
-@@ -6602,7 +7460,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -6602,7 +7467,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              },
              wrap().apply { topMargin = dp(4) }
          )
@@ -2660,7 +2685,7 @@ index fe14d482..60a37a94 100644
      }
  
      /**
-@@ -7163,7 +8023,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7163,7 +8030,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  KeySource(
                      http = dev.warpscout.core.net.HttpClient(timeoutMs = 4000),
                      store = vault.accountStore(),
@@ -2669,7 +2694,7 @@ index fe14d482..60a37a94 100644
                  ).fetchFresh()
              }.getOrNull()
              runOnUiThread {
-@@ -7193,6 +8053,593 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7193,6 +8060,602 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * @param allowUnknownSites человек явно разрешил подключиться к точкам с неизвестной площадкой
       *   (строгий запрет, с 1.10.52.0): без такого решения их не используем.
       */
@@ -2932,12 +2957,17 @@ index fe14d482..60a37a94 100644
 +
 +    /**
 +     * beta95: первый запуск приложения — если для текущей сети у MASQUE ещё нет ни одной точки,
-+     * проверяем эджи сразу в фоне (до первого «Подключить»). На знакомой сети ничего не делает;
-+     * при поднятом туннеле тоже (проба сквозь чужой туннель — самообман, её делает обычный поток).
++     * проверяем эджи в фоне. beta96: ТОЛЬКО после первого успешного подключения (everConnected):
++     * сразу после установки никаких фоновых подборов быть не должно — ещё ни уведомлений не
++     * спросили, ни VPN-разрешение не взято, а кольцо уже крутилось «подбором» (замечание 31.12).
++     * Первые MASQUE-точки в любом случае появляются при первом подключении (beta82: фоновый скан
++     * эджей параллельно первому подбору WARP). На знакомой сети ничего не делает; при поднятом
++     * туннеле тоже (проба сквозь чужой туннель — самообман, её делает обычный поток).
 +     */
 +    private var firstRunMasqueStarted = false
 +    private fun maybeFirstRunMasqueScan() {
 +        if (firstRunMasqueStarted || masqueScanning || engine.running) return
++        if (!runCatching { prefs.everConnected }.getOrDefault(false)) return
 +        val group = runCatching { prefs.currentNetGroup() }.getOrDefault("")
 +        if (group.isBlank() || masqueEdgesKnown(group)) return
 +        if (tunnel.isUp || dev.warpscout.app.tunnel.MasqueVpnService.running ||
@@ -3076,6 +3106,8 @@ index fe14d482..60a37a94 100644
 +    /** Подбор MASQUE главным выходом (beta68): тот же экранный ход, что у подбора WARP. */
 +    private fun launchMasqueScan(autoConnect: Boolean, tunnelWasUp: Boolean, source: String) {
 +        masqueScanning = true
++        // beta96: человек запустил MASQUE сам — пауза авто-попыток после прошлой неудачи снята.
++        runCatching { prefs.masquePrimaryCoolUntil = 0L }
 +        // beta90: поколение этого подбора; досрочная попытка привязана к нему токеном.
 +        val scanGen = synchronized(masqueLock) {
 +            masqueGen++
@@ -3215,6 +3247,8 @@ index fe14d482..60a37a94 100644
 +            return
 +        }
 +        if (!ensureVpnPermission()) return
++        // beta96: человек переключается на эдж сам — пауза авто-попыток основного MASQUE снята.
++        runCatching { prefs.masquePrimaryCoolUntil = 0L }
 +        // beta93 (§3): эдж передаём сервису его IP, а не позицию (в ранжированном списке и в
 +        // EDGES позиции разные; сервис сам найдёт IP в своей очереди).
 +        val reason = if (runCatching { prefs.effectiveMasqueMode() }.getOrDefault(0) == 2) 1 else 2
@@ -3263,7 +3297,7 @@ index fe14d482..60a37a94 100644
      private fun connectWithFallback(base: WarpConfig, preferred: WarpConfig? = null, allowUnknownSites: Boolean = false) {
          if (connecting) {
              // Молча игнорировать нельзя: со стороны это выглядит как «кнопка не работает».
-@@ -7202,6 +8649,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7202,6 +8665,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Пока идёт подбор, подключаться нельзя: подбор перед замерами гасит туннель, и любая
          // попытка подъёма в это время обречена — плюс перегруженный процесс не успевает вызвать
          // startForeground() за отведённые пять секунд, за что система убивает приложение.
@@ -3275,7 +3309,7 @@ index fe14d482..60a37a94 100644
          if (engine.running) {
              banner(getString(R.string.connect_busy_scan))
              // И в журнал (с 1.10.52.11): без этой строки «мёртвый» клик по точке во время подбора
-@@ -7276,6 +8728,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7276,6 +8744,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val statusBefore: CharSequence = binding.textStatus.text
          startTunnelPolling()
          Thread {
@@ -3283,7 +3317,7 @@ index fe14d482..60a37a94 100644
              // Если туннель уже поднят (переподключение по «Сохранить и применить»), сначала гасим
              // текущую сессию: иначе сервис ответит «уже поднимается» и попытки пройдут впустую.
              val preStopped = tunnel.isUp || tunnel.active
-@@ -7302,6 +8755,49 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7302,6 +8771,49 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  }
                  return manualStop
              }
@@ -3333,7 +3367,7 @@ index fe14d482..60a37a94 100644
              var winner: WarpConfig? = null
              val failures = StringBuilder()
              var preferredWhy = ""
-@@ -7313,7 +8809,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7313,7 +8825,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              // Внимание: здесь НЕЛЬЗЯ проверять cancelled — это флаг отмены скана. Он остаётся true
              // после любого нажатия «Стоп» и раньше тихо обрывал подключение на первой же итерации.
              for ((i, cfg) in candidates.withIndex()) {
@@ -3342,7 +3376,7 @@ index fe14d482..60a37a94 100644
                  // Выключили во время перебора — следующую точку не стартуем. Раньше перебор шёл
                  // дальше, а новый старт снимал отметку «выключил сам»: туннель включался вопреки
                  // человеку, выключившему его плиткой или из уведомления.
-@@ -7354,7 +8850,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7354,7 +8866,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  runCatching { tunnel.waitStopped(2500) }
              }
              var cancelled = stopRequested(fresh = true)
@@ -3351,7 +3385,7 @@ index fe14d482..60a37a94 100644
                  // Ни одна точка не ответила. Если какая-то из очереди работала в последнюю минуту,
                  // это сильнее похоже на просадку сети после разбора туннеля, чем на её блокировку:
                  // ждём несколько секунд и даём ей контрольную попытку (журнал 10.12: «сетевая
-@@ -7408,6 +8904,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7408,6 +8920,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      TunnelDebug.stage("туннель выключен вручную во время перебора — следующие точки не пробую")
                  }
              }
@@ -3377,7 +3411,7 @@ index fe14d482..60a37a94 100644
              val used = if (cancelled) null else winner
              runOnUiThread {
                  connecting = false
-@@ -7458,6 +8973,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7458,6 +8989,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      // Второй выход: страна выхода — когда он поднимется; адреса — если устарели.
                      scheduleSecondCheck()
                      refreshSecondIfStale()
@@ -3391,7 +3425,7 @@ index fe14d482..60a37a94 100644
                  } else {
                      TunnelDebug.error(
                          getString(R.string.no_candidates_up, candidates.size),
-@@ -7507,6 +9029,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7507,6 +9045,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      showPage(TAB_START)
                  }
              }
@@ -3414,7 +3448,7 @@ index fe14d482..60a37a94 100644
          }.apply { isDaemon = true; name = "warpscout-connect" }.start()
      }
  
-@@ -7524,6 +9062,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7524,6 +9078,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      }
  
      private var dirtyLater: Runnable? = null
@@ -3422,7 +3456,7 @@ index fe14d482..60a37a94 100644
  
      /**
       * То же для полей со списками сайтов: отмечаем, когда человек перестал печатать. Иначе каждая
-@@ -7555,7 +9094,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7555,7 +9110,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          updateServerNote()
          refreshRoutesState()
          setConfigPreview(runCatching { exportConfig()?.let { currentConfigText(it) } }.getOrNull().orEmpty())
@@ -3432,7 +3466,7 @@ index fe14d482..60a37a94 100644
              val cfg = currentConfig()
              if (cfg == null) {
                  banner(getString(R.string.banner_saved_only))
-@@ -7563,6 +9103,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7563,6 +9119,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
              banner(upText ?: getString(R.string.banner_applying))
              Thread {
@@ -3441,7 +3475,7 @@ index fe14d482..60a37a94 100644
                  runCatching { tunnel.stop() }
                  runCatching { tunnel.waitStopped(3000) }
                  tunnelStartedAtLocal = 0L
-@@ -7584,11 +9126,46 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7584,11 +9142,46 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       */
      private fun saveAndSend() {
          persistUi()
@@ -3488,7 +3522,7 @@ index fe14d482..60a37a94 100644
          val text = currentConfigText(cfg)
          val name = runCatching { ConfigComposer.fileName(cfg, prefs) }.getOrDefault("warpscout.conf")
          val path = runCatching { ConfigFiles.saveToDownloads(this, cfg, text, name) }.getOrNull()
-@@ -7999,9 +9576,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7999,9 +9592,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // предупреждением про Telegram («Москва — Telegram может тормозить») человек попросил убрать
          // (23.11): площадка и что с Telegram — в журнале. Страна — по свежей проверке, иначе запомненная.
          val fresh = listOf(serviceExit, exitRegion).firstOrNull { dev.warpscout.core.net.CfTrace.countryOf(it).isNotBlank() }
@@ -3514,7 +3548,7 @@ index fe14d482..60a37a94 100644
          // Второй выход — третьей строкой, только когда он поднят (см. secondExitCountry).
          secondExitCountry(snap)?.let { country ->
              text.append('\n').append(
-@@ -8032,11 +9622,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8032,11 +9638,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * сервера (см. ExitCheck.secondCountry).
       */
      private fun secondExitCountry(snap: TunnelStatus?): String? = runCatching {
@@ -3540,7 +3574,7 @@ index fe14d482..60a37a94 100644
      }.getOrNull()
  
      /** Вопрос про Telegram, уже показанный окном на этом экране (по времени вопроса). */
-@@ -8113,6 +9712,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8113,6 +9728,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      /** Каким был признак «туннель работает» на прошлом тике — чтобы не перерисовывать список зря. */
      private var lastShortlistUp = false
  
@@ -3551,7 +3585,7 @@ index fe14d482..60a37a94 100644
      /** Журнал, для которого уже построены подсказки: чтобы не пересобирать их на каждом тике. */
      private var lastDiagDump: String? = null
  
-@@ -8121,7 +9724,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8121,7 +9740,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
  
      private val tunnelPollerTask = object : Runnable {
          override fun run() {
@@ -3562,7 +3596,21 @@ index fe14d482..60a37a94 100644
              if (!tunnel.supported) return
              runCatching { maybeAskTelegram() }
              // Отметка «сейчас подключён» в списке трёх должна появляться сразу после подъёма
-@@ -8141,6 +9746,27 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8136,11 +9757,40 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             if (upNow != lastShortlistUp) {
+                 lastShortlistUp = upNow
+                 renderShortlist()
+-                if (upNow) learnLiveEndpoint()
++                if (upNow) {
++                    learnLiveEndpoint()
++                    // beta96: первое успешное подключение — дальше разрешены фоновые проверки
++                    // MASQUE на новых сетях (см. maybeFirstRunMasqueScan). isUp включает и MASQUE.
++                    if (!runCatching { prefs.everConnected }.getOrDefault(false)) {
++                        prefs.everConnected = true
++                        TunnelDebug.stage("первое подключение состоялось — фоновые проверки MASQUE на новых сетях разрешены")
++                    }
++                }
+             } else if (marksNow != lastMarksRendered) {
                  // Дозор узнал новое о точках — отметки в списке должны это показать сразу.
                  renderShortlist()
              }
@@ -3590,7 +3638,7 @@ index fe14d482..60a37a94 100644
              // Второй выход поднимается через секунды после туннеля и может сменить сервер: строка
              // «Точка входа / Выход / Второй выход» (расширенный вид) обновляется, как только это случилось.
              runCatching {
-@@ -8420,6 +10046,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8420,6 +10070,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private var probing = false
  
      /** «проверено 40 из 120» — ход подбора для упрощённого экрана (там нет журнала и полосы). */
@@ -3602,7 +3650,7 @@ index fe14d482..60a37a94 100644
      private var scanProgressText = ""
  
      /**
-@@ -8598,6 +10229,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8598,6 +10253,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private fun applyUiMode() {
          runCatching {
              val simple = prefs.simpleUi()
@@ -3614,7 +3662,7 @@ index fe14d482..60a37a94 100644
              binding.simple.root.visibility = if (simple) View.VISIBLE else View.GONE
              binding.pagesFrame.visibility = if (simple) View.GONE else View.VISIBLE
              binding.navBar.visibility = if (simple) View.GONE else View.VISIBLE
-@@ -8618,6 +10254,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8618,6 +10278,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  startSimpleTick()
              } else {
                  tunnelHandler.removeCallbacks(simpleTick)
@@ -3622,7 +3670,7 @@ index fe14d482..60a37a94 100644
                  runCatching { renderShortlist() }
                  if (premium) {
                      runCatching { updateAdvOrb() }
-@@ -8644,6 +10281,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8644,6 +10305,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          if (!engine.running) {
              cancelled.set(true)
              engine.cancel()
@@ -3630,7 +3678,7 @@ index fe14d482..60a37a94 100644
              binding.btnStop.visibility = View.GONE
              binding.textStatus.setText(R.string.status_cancelled)
              return
-@@ -8693,6 +10331,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8693,6 +10355,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Повторное нажатие не повторяет остановку: одна строка в журнал — одна остановка.
          val already = cancelled.getAndSet(true)
          engine.cancel()
@@ -3638,7 +3686,7 @@ index fe14d482..60a37a94 100644
          if (!uiReady()) return
          if (engine.running) {
              // Подбор доделывает уже начатые пробы (секунда-две) и только потом сообщает итог —
-@@ -8753,7 +10392,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8753,7 +10416,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              getString(R.string.second_connect_state),
              getString(R.string.simple_tap_to_cancel)
          )
@@ -3647,7 +3695,7 @@ index fe14d482..60a37a94 100644
              // В кнопке — проценты кольца; что именно проверяется — строкой под кнопкой.
              val pct = (scanFraction * 100f).toInt()
              OrbFace(
-@@ -8828,11 +10467,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8828,11 +10491,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // и шаг подбора; пока подключаемся — светлая дуга бежит по кольцу, а под кнопкой видно,
          // к какой точке и что именно проверяется.
          runCatching {
@@ -3661,7 +3709,7 @@ index fe14d482..60a37a94 100644
                      .filter { it.isNotBlank() }.joinToString("\n")
                  connecting -> serviceActivity(snap).ifBlank { connectActivityText }
                  state == PowerOrbView.STATE_CONNECTING -> serviceActivity(snap)
-@@ -9205,9 +10844,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9205,9 +10868,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private fun appExitsAvailable(): Boolean {
          if (Build.VERSION.SDK_INT < 29) return false
          if (secondExitAvailable()) return true
@@ -3683,7 +3731,7 @@ index fe14d482..60a37a94 100644
      /** Имя своего профиля по uuid назначения; null — назначения нет. */
      private fun customNameOf(pkg: String): String? {
          val uuid = prefs.appExitsCustom[pkg] ?: return null
-@@ -9219,6 +10870,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9219,6 +10894,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          when (rule) {
              AppExit.WARP -> R.string.app_exit_warp
              AppExit.SECOND -> R.string.app_exit_second
@@ -3691,7 +3739,7 @@ index fe14d482..60a37a94 100644
              else -> R.string.app_exit_auto
          }
      )
-@@ -9251,7 +10903,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9251,7 +10927,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              .sortedBy { labelOfPackage(it.key).lowercase() }
              .joinToString(", ") { (pkg, rule) ->
                  val exit = customNameOf(pkg)
@@ -3706,7 +3754,7 @@ index fe14d482..60a37a94 100644
                  "${labelOfPackage(pkg)} — $exit"
              }
      }
-@@ -9302,7 +10960,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9302,7 +10984,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // «Второй выход» — только когда он настроен и включён (1.10.52.13): без него правило
          // сохранилось бы, но не действовало (см. Prefs.appExitsActive) — пункт-пустышка.
          menu.add(0, AppExit.AUTO + 1, 0, getString(R.string.app_exit_menu_auto))
@@ -3722,7 +3770,7 @@ index fe14d482..60a37a94 100644
          val secondOn = secondExitAvailable()
          if (secondOn) menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
          // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
-@@ -9314,6 +10979,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9314,6 +11003,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val currentUuid = stagedCustoms[pkg]
          profiles.forEachIndexed { i, entry -> menu.add(0, 100 + i, 3 + i, "«${entry.name}»") }
          var checkedId = current + 1
@@ -3731,7 +3779,7 @@ index fe14d482..60a37a94 100644
          if (currentUuid != null) {
              val idx = profiles.indexOfFirst { it.id == currentUuid }
              checkedId = if (idx >= 0) 100 + idx else {
-@@ -9328,7 +10995,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9328,7 +11019,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          popup.setOnMenuItemClickListener { item ->
              runCatching {
                  when {
@@ -3742,7 +3790,7 @@ index fe14d482..60a37a94 100644
                      item.itemId == 10_000 -> { /* строка-индикатор удалённого профиля: не выбирается */ }
                      else -> onPick(AppExit.CUSTOM_BASE, profiles.getOrNull(item.itemId - 100)?.id)
                  }
-@@ -11704,6 +13373,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11704,6 +13397,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.editSecondDomains.setText(now.secondSites)
              binding.spinnerRoutes.setSelection(routeSpinnerPosition(now.routes))
              binding.switchBrowserSites.isChecked = now.browserSites
@@ -3752,7 +3800,7 @@ index fe14d482..60a37a94 100644
              buildListsChecks()
              binding.tunnelKindGroup.check(
                  when (now.routes) {
-@@ -11804,6 +13476,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11804,6 +13500,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          banner(getString(R.string.reset_running))
          val app = applicationContext
          Thread {
@@ -3760,7 +3808,7 @@ index fe14d482..60a37a94 100644
              if (wasUp) runCatching { tunnel.waitStopped(5000) }
              val errors = mutableListOf<String>()
              fun step(name: String, block: () -> Unit) {
-@@ -11842,10 +13515,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11842,10 +13539,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  runCatching { scanLog.setLength(0) }
                  // Экран — заново, с настройками по умолчанию (как первый запуск после установки).
                  runCatching { recreate() }.onFailure { t ->
@@ -3784,7 +3832,7 @@ index fe14d482..60a37a94 100644
          }.apply { isDaemon = true; name = "warpscout-reset" }.start()
      }
  
-@@ -12074,7 +13760,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12074,7 +13784,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              Prefs.THEME_DARK -> AppCompatDelegate.MODE_NIGHT_YES
              else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
          }
@@ -3799,7 +3847,7 @@ index fe14d482..60a37a94 100644
      }
  
      private fun themeButtonId(mode: Int): Int = when (mode) {
-@@ -12129,6 +13821,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12129,6 +13845,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      else -> R.string.theme_system
                  }
              ).lowercase())
@@ -3809,7 +3857,7 @@ index fe14d482..60a37a94 100644
              applyThemeMode(mode)
          }
      }
-@@ -12221,21 +13916,63 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12221,21 +13940,63 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  android.view.ViewGroup.LayoutParams.WRAP_CONTENT
              )
          )
@@ -3886,7 +3934,7 @@ index fe14d482..60a37a94 100644
      }
  
      private fun openExcludedSitesManualDialog() {
-@@ -12594,6 +14331,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12594,6 +14355,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -3894,7 +3942,7 @@ index fe14d482..60a37a94 100644
              binding.root.findViewWithTag<LinearLayout>("routeAppsHead") to R.drawable.ic_cards,
              binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
              binding.listsAccordionHead to R.drawable.ic_nav_routes,
-@@ -12645,7 +14383,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12645,7 +14407,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val wasTicking = lastOrbState == PowerOrbView.STATE_ON || lastOrbState == PowerOrbView.STATE_ERROR
          lastOrbState = face.state
          binding.advOrbView.setState(face.state)
@@ -3903,7 +3951,7 @@ index fe14d482..60a37a94 100644
          binding.advPower.imageTintList = android.content.res.ColorStateList.valueOf(powerTint(face.state))
          if (binding.advState.text.toString() != face.title) binding.advState.text = face.title
          if (binding.advTimer.text.toString() != face.sub) binding.advTimer.text = face.sub
-@@ -12701,7 +14439,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12701,7 +14463,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  line2 = if (parts.isEmpty()) getString(R.string.route_exit_pending)
                  else emphasized(parts.joinToString(" · "), *values.toTypedArray())
              }
@@ -3912,7 +3960,7 @@ index fe14d482..60a37a94 100644
                  line1 = getString(R.string.route_line_scan, net)
                  line2 = scanProgressText
              }
-@@ -12786,7 +14524,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12786,7 +14548,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val stateText: String
          val stateColor: Int
          when {
@@ -3921,7 +3969,7 @@ index fe14d482..60a37a94 100644
              up && linkBad -> { stateText = getString(R.string.simple_state_no_link); stateColor = pal.error }
              up -> { stateText = getString(R.string.simple_state_on); stateColor = ContextCompat.getColor(this, R.color.check_ok) }
              connecting -> { stateText = getString(R.string.simple_state_connecting); stateColor = pal.warn }
-@@ -12905,6 +14643,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12905,6 +14667,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
           */
          @Volatile
          private var designOpenKeep: Set<String>? = null
@@ -3933,7 +3981,7 @@ index fe14d482..60a37a94 100644
           * Журнал подбора и флаг «Остановить» живут дольше экрана: подбор идёт в своём потоке и
           * переживает пересоздание активности (поворот, смена темы, возврат в приложение).
 diff --git a/app/src/main/kotlin/dev/warpscout/app/NetIdentity.kt b/app/src/main/kotlin/dev/warpscout/app/NetIdentity.kt
-index ba512921..383c4a9c 100644
+index ba51292..383c4a9 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/NetIdentity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/NetIdentity.kt
 @@ -82,6 +82,18 @@ object NetIdentity {
@@ -3956,10 +4004,10 @@ index ba512921..383c4a9c 100644
      fun kindPart(key: String): String = key.substringBefore(SEP).trim()
  
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-index 5b55a78e..c8f77aa6 100644
+index 5b55a78..a34843c 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-@@ -260,6 +260,188 @@ class Prefs(private val context: Context) {
+@@ -260,6 +260,198 @@ class Prefs(private val context: Context) {
          get() = sp.getBoolean("tunnel_verify", true)
          set(v) = sp.edit().putBoolean("tunnel_verify", v).apply()
  
@@ -3997,6 +4045,16 @@ index 5b55a78e..c8f77aa6 100644
 +    var appAutoGapMin: Int
 +        get() = runCatching { sp.getInt("appAutoGapMin", 5) }.getOrDefault(5)
 +        set(v) = sp.edit().putInt("appAutoGapMin", v.coerceIn(2, 60)).apply()
++
++    /** beta96: до какого времени авто-попытки основного MASQUE на паузе (после исчерпания очереди; ручные действия снимают). */
++    var masquePrimaryCoolUntil: Long
++        get() = runCatching { sp.getLong("masquePrimaryCoolUntil", 0L) }.getOrDefault(0L)
++        set(v) = sp.edit().putLong("masquePrimaryCoolUntil", v).apply()
++
++    /** beta96: было ли хотя бы одно успешное подключение туннеля — до него фоновых подборов не бывает. */
++    var everConnected: Boolean
++        get() = sp.getBoolean("everConnectedOn", false)
++        set(v) = sp.edit().putBoolean("everConnectedOn", v).apply()
 +
 +    /** beta65: прямая регистрация WARP-аккаунта (без туннеля) — первый метод получения аккаунта; выкл — только через туннель. */
 +    var warpDirectRegistration: Boolean
@@ -4148,7 +4206,7 @@ index 5b55a78e..c8f77aa6 100644
      /** Какие сервисы проверять (коды из Presets.SERVICE_CHECKS, с 1.10.30). По умолчанию — все. */
      var availServices: Set<String>
          get() = sp.getStringSet("availServices", null)?.toSet() ?: Presets.SERVICE_CHECKS.map { it.id }.toSet()
-@@ -438,8 +620,8 @@ class Prefs(private val context: Context) {
+@@ -438,8 +630,8 @@ class Prefs(private val context: Context) {
  
      /** 0 — «Свой», 1 — Proton; выбранный профиль задаёт содержимое [secondConf]. */
      var secondProfile: Int
@@ -4159,7 +4217,7 @@ index 5b55a78e..c8f77aa6 100644
  
      /** Домены, которые должны идти через второй выход (для человека и для повторного сбора IP). */
      var secondDomains: String
-@@ -658,7 +840,7 @@ class Prefs(private val context: Context) {
+@@ -658,7 +850,7 @@ class Prefs(private val context: Context) {
      /** 0 — пул генератора, 1 — только MASQUE, 2 — полный перебор. Выбирается кнопками в UI. */
      var poolMode: Int
          get() = sp.getInt("poolMode", POOL_DEFAULT)
@@ -4168,7 +4226,7 @@ index 5b55a78e..c8f77aa6 100644
  
      /** Поднимать/переподнимать собственный туннель сразу после подбора (сборка tunnel). */
      // ---- экспорт: под кого компилируем, какой сервер, какие каналы ----
-@@ -687,15 +869,15 @@ class Prefs(private val context: Context) {
+@@ -687,15 +879,15 @@ class Prefs(private val context: Context) {
      // туннель режется. Набор можно сменить в настройках, выбор человека миграция не трогает.
      var junkJc: Int
          get() = sp.getInt("junkJc", 6).coerceIn(0, 128)
@@ -4187,7 +4245,7 @@ index 5b55a78e..c8f77aa6 100644
  
      /**
       * Один раз переводим «мусор» со старых 4 / 40 / 70 на новый набор 6 / 10 / 50 (beta4-10.10).
-@@ -714,6 +896,14 @@ class Prefs(private val context: Context) {
+@@ -714,6 +906,14 @@ class Prefs(private val context: Context) {
      /** Текущий набор «мусорных» параметров AWG. */
      fun junkSet(): dev.warpscout.core.junk.AwgJunk.Set3 = dev.warpscout.core.junk.AwgJunk.of(junkJc, junkJmin, junkJmax)
  
@@ -4202,7 +4260,7 @@ index 5b55a78e..c8f77aa6 100644
      fun applyJunkSet(set: dev.warpscout.core.junk.AwgJunk.Set3) {
          junkJc = set.jc
          junkJmin = set.jmin
-@@ -1050,7 +1240,7 @@ class Prefs(private val context: Context) {
+@@ -1050,7 +1250,7 @@ class Prefs(private val context: Context) {
          }
  
      var lanProxyStrictTun: Boolean
@@ -4211,7 +4269,7 @@ index 5b55a78e..c8f77aa6 100644
          set(v) {
              sp.edit().putBoolean("lanProxyStrictTun", v).apply()
              pushToService()
-@@ -1182,9 +1372,18 @@ class Prefs(private val context: Context) {
+@@ -1182,9 +1382,18 @@ class Prefs(private val context: Context) {
       * Отметить резервную для группы сетей. Только запоминает: туннель не трогается — переход
       * сейчас делает отдельная кнопка «Перейти сейчас».
       */
@@ -4231,7 +4289,7 @@ index 5b55a78e..c8f77aa6 100644
          if (mobile) {
              backupMobile = trimmed
              sp.edit()
-@@ -1209,12 +1408,13 @@ class Prefs(private val context: Context) {
+@@ -1209,12 +1418,13 @@ class Prefs(private val context: Context) {
       * При [respectCleared] == true (подстановка из уже сохранённой очереди в UI) также уважает
       * явное «Убрать резервную»; новый подбор ([respectCleared] == false) ставит свежую пару.
       */
@@ -4246,7 +4304,7 @@ index 5b55a78e..c8f77aa6 100644
          if (mobile) {
              backupMobile = trimmed
              sp.edit().putBoolean("backupClearedMobile", false).apply()
-@@ -1345,6 +1545,18 @@ class Prefs(private val context: Context) {
+@@ -1345,6 +1555,18 @@ class Prefs(private val context: Context) {
              pushToService()
          }
  
@@ -4265,7 +4323,7 @@ index 5b55a78e..c8f77aa6 100644
      /**
       * Стратегия обхода DPI для всех сервисов (с 1.10.49-beta4): «auto» — по проверке этой сети,
       * «off» — не обходить, id встроенного приёма (DpiTrick) или «custom» — своя строка ByeDPI.
-@@ -1668,9 +1880,40 @@ class Prefs(private val context: Context) {
+@@ -1668,9 +1890,40 @@ class Prefs(private val context: Context) {
          }.sorted().joinToString(", ")
      }
  
@@ -4306,7 +4364,7 @@ index 5b55a78e..c8f77aa6 100644
      /**
       * Что реально попадёт в `AllowedIPs`.
       *
-@@ -1906,6 +2149,16 @@ class Prefs(private val context: Context) {
+@@ -1906,6 +2159,16 @@ class Prefs(private val context: Context) {
              .map { it.endpoint.trim() }
              .filter { it.isNotEmpty() }
              .distinct()
@@ -4323,7 +4381,7 @@ index 5b55a78e..c8f77aa6 100644
          return ServiceSettings(
              secondExitOn = secondExitOn || primaryProtonNow,
              secondConf = effectiveSecondConf,
-@@ -1986,6 +2239,11 @@ class Prefs(private val context: Context) {
+@@ -1986,6 +2249,11 @@ class Prefs(private val context: Context) {
              lanSecondIds = if (lanProxyEnabled) secondSources.sorted() else emptyList(),
              lanTunnelSites = if (lanProxyEnabled) tunnelSites else "",
              lanSecondDomains = if (lanProxyEnabled) secondDomains else "",
@@ -4336,7 +4394,7 @@ index 5b55a78e..c8f77aa6 100644
      }
  
 diff --git a/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt b/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt
-index d7f9a9a5..daecf8ca 100644
+index d7f9a9a..daecf8c 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt
 @@ -22,6 +22,9 @@ class SettingsAccordion(
@@ -4385,7 +4443,7 @@ index d7f9a9a5..daecf8ca 100644
              group.arrow.rotation = angle
          }
 diff --git a/app/src/main/kotlin/dev/warpscout/app/TgProxies.kt b/app/src/main/kotlin/dev/warpscout/app/TgProxies.kt
-index 4b5435f6..aedd8cae 100644
+index 4b5435f..aedd8ca 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/TgProxies.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/TgProxies.kt
 @@ -141,7 +141,11 @@ object TgProxies {
@@ -4412,7 +4470,7 @@ index 4b5435f6..aedd8cae 100644
              if (!text.isNullOrBlank()) return text
          }
 diff --git a/app/src/main/kotlin/dev/warpscout/app/TuneWorker.kt b/app/src/main/kotlin/dev/warpscout/app/TuneWorker.kt
-index 50d18fe3..cd673a54 100644
+index 50d18fe..cd673a5 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/TuneWorker.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/TuneWorker.kt
 @@ -94,8 +94,10 @@ class TuneWorker(appContext: Context, params: WorkerParameters) : Worker(appCont
@@ -4428,7 +4486,7 @@ index 50d18fe3..cd673a54 100644
          val best = result.best
          // Бекап и после фонового подбора: настройки меняются и без участия человека.
 diff --git a/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt b/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
-index 2dcc3950..23c97aa4 100644
+index 2dcc395..23c97aa 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/TunnelController.kt
 @@ -24,6 +24,9 @@ interface TunnelController {
@@ -4456,7 +4514,7 @@ index 2dcc3950..23c97aa4 100644
       * Поднять и дождаться реального handshake. Возвращает true только если туннель действительно
       * работает — «сервис запущен» и «туннель поднят» это разные вещи, и врать про второе нельзя.
 diff --git a/app/src/main/kotlin/dev/warpscout/app/TunnelDebug.kt b/app/src/main/kotlin/dev/warpscout/app/TunnelDebug.kt
-index 5aa71704..3d297323 100644
+index 5aa7170..3d29732 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/TunnelDebug.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/TunnelDebug.kt
 @@ -168,7 +168,28 @@ object TunnelDebug {
@@ -4491,7 +4549,7 @@ index 5aa71704..3d297323 100644
          synchronized(lock) {
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueSecondHost.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueSecondHost.kt
 new file mode 100644
-index 00000000..fa00ed9c
+index 0000000..fa00ed9
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueSecondHost.kt
 @@ -0,0 +1,701 @@
@@ -5198,10 +5256,10 @@ index 00000000..fa00ed9c
 +}
 diff --git a/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
 new file mode 100644
-index 00000000..f0136d94
+index 0000000..8ffe9a6
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/warpscout/app/tunnel/MasqueVpnService.kt
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,659 @@
 +package dev.warpscout.app.tunnel
 +
 +import android.app.NotificationChannel
@@ -5327,6 +5385,14 @@ index 00000000..f0136d94
 +            var attempt = 0
 +            var level = ""
 +            while (!myCancelled.get() && attempt < 8) {
++                // beta96: WARP/AWG уже поднялся, пока шли попытки (контроллер ушёл в обычный WARP
++                // после таймаута, человек нажал «Включить») — MASQUE-попытки прекращаем: новая
++                // VPN-сессия отняла бы TUN у живого туннеля. Только для основного MASQUE
++                // (reason=1): запасной так не живёт — у него WARP к этому моменту перебран.
++                if (startReason == 1 && dev.warpscout.app.tunnel.TunnelState.up) {
++                    logLine("MASQUE-TUN: WARP/AWG уже поднят — попытки MASQUE прекращаю, чтобы не отнимать TUN у живого туннеля")
++                    break
++                }
 +                attempt++
 +                val edge = rankedEdges[(startIx + attempt - 1) % rankedEdges.size]
 +                currentEdgeIp = edge.first // beta68
@@ -5367,7 +5433,11 @@ index 00000000..f0136d94
 +                }
 +                if (mySeq == sessionSeq) closeTun() // beta91: устаревшая сессия TUN новой не закрывает
 +                if (myCancelled.get()) break // beta68: попыток — до 8 (2 круга по очереди), как в логе
-+                logLine("MASQUE-TUN: сессия завершена ($level) — перезапуск ${attempt + 1}/8 через 3 с")
++                // beta96: на последней попытке раньше писали «перезапуск 9/8», хотя рестарта не будет.
++                logLine(
++                    "MASQUE-TUN: сессия завершена ($level)" +
++                        (if (attempt < 8) " — перезапуск ${attempt + 1}/8 через 3 с" else " — очередь исчерпана (8/8)")
++                )
 +                var waited = 0
 +                while (waited < 3000 && !myCancelled.get()) {
 +                    try { Thread.sleep(200) } catch (e: InterruptedException) { break }
@@ -5387,6 +5457,15 @@ index 00000000..f0136d94
 +                if (!myCancelled.get() && startReason == 1 &&
 +                    runCatching { dev.warpscout.app.Prefs(applicationContext).masqueAutoFailover }.getOrDefault(true)
 +                ) {
++                    // beta96: полная очередь без результата — авто-попытки MASQUE-first берут паузу
++                    // 10 минут: иначе каждый следующий подъём WARP снова пробовал MASQUE первым,
++                    // и выход циклически падал на ~30 секунд между попытками (журнал 31.12:
++                    // два полных круга 8 попыток подряд с постоянным SERVER_AUTH_FAILED).
++                    // Ручные действия человека (скан MASQUE, переход на эдж) паузу снимают.
++                    runCatching {
++                        dev.warpscout.app.Prefs(applicationContext).masquePrimaryCoolUntil =
++                            System.currentTimeMillis() + 10 * 60_000L
++                    }
 +                    val lastText = dev.warpscout.app.tunnel.TunnelLastConfig.load(applicationContext)
 +                    if (!lastText.isNullOrBlank() && !dev.warpscout.app.tunnel.TunnelState.up) {
 +                        logLine("MASQUE-TUN: попытки исчерпаны — автопереключение: поднимаю WARP/AWG по последнему рабочему конфигу")
@@ -5842,7 +5921,7 @@ index 00000000..f0136d94
 +}
 diff --git a/app/src/main/res/drawable/bg_exit_spinner.xml b/app/src/main/res/drawable/bg_exit_spinner.xml
 new file mode 100644
-index 00000000..3eb47b45
+index 0000000..3eb47b4
 --- /dev/null
 +++ b/app/src/main/res/drawable/bg_exit_spinner.xml
 @@ -0,0 +1,9 @@
@@ -5857,7 +5936,7 @@ index 00000000..3eb47b45
 +</shape>
 diff --git a/app/src/main/res/drawable/ic_experimental.xml b/app/src/main/res/drawable/ic_experimental.xml
 new file mode 100644
-index 00000000..8dcae673
+index 0000000..8dcae67
 --- /dev/null
 +++ b/app/src/main/res/drawable/ic_experimental.xml
 @@ -0,0 +1,15 @@
@@ -5877,7 +5956,7 @@ index 00000000..8dcae673
 +        android:strokeLineJoin="round" />
 +</vector>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d065679..38a48101 100644
+index 9d06567..38a4810 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
 @@ -371,8 +371,6 @@
@@ -6132,7 +6211,7 @@ index 9d065679..38a48101 100644
                          android:layout_width="match_parent"
                          android:layout_height="wrap_content"
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index bc169bfe..0529b995 100644
+index bc169bf..0529b99 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
 @@ -250,6 +250,9 @@
@@ -6235,7 +6314,7 @@ index bc169bfe..0529b995 100644
 +    <string name="top_masque_hint">Backup queue: if the live edge goes silent, the tunnel switches to the next one. Note: when the tunnel drops, app traffic is not blocked by itself — full leak protection requires Android settings "Always-on VPN" and "Block connections without VPN" (Lockdown) to be enabled.</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70c..d0d10c75 100644
+index ba3ef70..d0d10c7 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,34 @@
@@ -6417,7 +6496,7 @@ index ba3ef70c..d0d10c75 100644
      <string name="app_exit_menu_auto_tg">Само</string>
      <string name="app_exit_menu_warp">WARP</string>
 diff --git a/app/src/tunnel/AndroidManifest.xml b/app/src/tunnel/AndroidManifest.xml
-index cca8ab6f..fe375044 100644
+index cca8ab6..fe37504 100644
 --- a/app/src/tunnel/AndroidManifest.xml
 +++ b/app/src/tunnel/AndroidManifest.xml
 @@ -39,6 +39,21 @@
@@ -6443,7 +6522,7 @@ index cca8ab6f..fe375044 100644
               открыть приложение (через QS_TILE_PREFERENCES ниже). С 1.10.31 — лиса в щите и то же
               название, что у приложения. С 1.10.27 туннель есть в обеих
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt b/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
-index 6f3d2c20..4c6da938 100644
+index 6f3d2c2..0b7172b 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/VpnTunnelController.kt
 @@ -4,6 +4,7 @@ import android.app.Activity
@@ -6454,7 +6533,7 @@ index 6f3d2c20..4c6da938 100644
  import dev.warpscout.app.tunnel.WarpVpnService
  import dev.warpscout.core.model.ResourceCheck
  import dev.warpscout.core.model.ResourceResult
-@@ -14,6 +15,25 @@ import dev.warpscout.core.tune.TunnelVerifier
+@@ -14,6 +15,40 @@ import dev.warpscout.core.tune.TunnelVerifier
  
  class VpnTunnelController(private val context: Context) : TunnelController {
  
@@ -6464,15 +6543,30 @@ index 6f3d2c20..4c6da938 100644
 +    private fun tryMasquePrimaryOnce(): Boolean {
 +        if (masquePrimaryTried || MasqueVpnService.tunUp) return false
 +        if (runCatching { Prefs(context).effectiveMasqueMode() }.getOrDefault(0) != 2) return false // beta64
++        val mprefs = runCatching { Prefs(context) }.getOrNull()
++        // beta96: после исчерпания очереди MASQUE авто-попытки на паузе 10 минут (ставит сервис
++        // при финальной смерти, снимают ручные действия). Без паузы каждый следующий подъём
++        // снова пробовал MASQUE первым — цикл «8 попыток → обычный WARP» по кругу (журнал 31.12).
++        val coolUntil = mprefs?.masquePrimaryCoolUntil ?: 0L
++        if (System.currentTimeMillis() < coolUntil) {
++            TunnelDebug.stage("основной выход MASQUE: пауза после неудачи — подключаюсь обычным WARP")
++            masquePrimaryTried = true
++            return false
++        }
 +        masquePrimaryTried = true
 +        TunnelDebug.stage("основной выход MASQUE: пробую первым (Cloudflare CONNECT-IP)")
 +        // beta94: logSink здесь не ставим — MasqueVpnService.logLine теперь сам всегда
 +        // пишет строку в файловый журнал туннеля, а sink нужен только живому экрану.
 +        val ok = runCatching { MasqueVpnService.startAndAwaitUp(context, 20_000, reason = 1) }.getOrDefault(false) // beta64
 +        if (ok) {
++            if (mprefs != null) mprefs.masquePrimaryCoolUntil = 0L
 +            TunnelDebug.ok("туннель поднят через основной MASQUE-выход")
 +            return true
 +        }
++        // beta96: попытки в сервисе идут дольше ожидания контроллера (8 попыток × ~3 с против
++        // 20 с здесь) — гасит их сам сервис: перед каждой попыткой проверяет, не поднялся ли уже
++        // WARP/AWG (см. цикл попыток в MasqueVpnService). Пауза на авто-попытки — 10 минут.
++        if (mprefs != null) mprefs.masquePrimaryCoolUntil = System.currentTimeMillis() + 10 * 60_000L
 +        TunnelDebug.error("основной MASQUE-выход не поднялся — обычный WARP", "подробности — строки MASQUE-TUN в журнале")
 +        return false
 +    }
@@ -6480,7 +6574,7 @@ index 6f3d2c20..4c6da938 100644
      init {
          // Туннель живёт в отдельном процессе: подключаемся к его снимку состояния и держим
          // TunnelState зеркалом (один раз на процесс).
-@@ -21,7 +41,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -21,7 +56,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
      }
  
      override val supported: Boolean get() = true
@@ -6490,7 +6584,7 @@ index 6f3d2c20..4c6da938 100644
      override val active: Boolean get() = TunnelState.up || TunnelState.wanted
      override val recentlyClosing: Boolean
          get() {
-@@ -29,7 +50,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -29,7 +65,8 @@ class VpnTunnelController(private val context: Context) : TunnelController {
              val at = TunnelState.stoppedByUserAt
              return at > 0L && (System.currentTimeMillis() - at) in 0L..25_000L
          }
@@ -6500,7 +6594,7 @@ index 6f3d2c20..4c6da938 100644
  
      override fun ensurePermission(activity: Activity): Boolean {
          val request = runCatching { VpnService.prepare(activity) }.getOrNull()
-@@ -72,9 +94,10 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -72,9 +109,10 @@ class VpnTunnelController(private val context: Context) : TunnelController {
          requestedAt: Long,
          isCancelled: () -> Boolean
      ): Boolean {
@@ -6512,7 +6606,7 @@ index 6f3d2c20..4c6da938 100644
      }
  
      // MASQUE H2/TCP выключен в beta4-10.44. Здесь был подъём настоящего CONNECT-IP:
-@@ -132,7 +155,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -132,7 +170,7 @@ class VpnTunnelController(private val context: Context) : TunnelController {
  //        return awaitTunnelUp("Cloudflare MASQUE H2/TCP", waitMs.coerceAtLeast(15_000), isCancelled)
  //    }
  //
@@ -6521,7 +6615,7 @@ index 6f3d2c20..4c6da938 100644
          val startMark = System.currentTimeMillis()
          var deadline = startMark + waitMs.coerceAtLeast(3000)
          var announced = false
-@@ -146,16 +169,30 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -146,16 +184,30 @@ class VpnTunnelController(private val context: Context) : TunnelController {
                  lastRead = now
                  runCatching { dev.warpscout.app.status.TunnelStatusBus.refresh(context) }
              }
@@ -6556,7 +6650,7 @@ index 6f3d2c20..4c6da938 100644
              // С 1.10.29 «работает» объявляется после проверки данных (до 3,5 с после рукопожатия).
              // При переключении на MASQUE H2/TCP даём достаточное окно (до 15 с), чтобы startAndAwait
              // не убивал TCP-резерв посреди TLS/CONNECT-IP рукопожатия.
-@@ -172,7 +209,9 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -172,7 +224,9 @@ class VpnTunnelController(private val context: Context) : TunnelController {
                  // строкой «посмотри журнал» мы объясняли очевидное — человек и так в нём.
                  val reason = WarpVpnService.failureReason() ?: "сервис остановился без причины"
                  TunnelDebug.error(reason, hintFor(reason))
@@ -6567,7 +6661,7 @@ index 6f3d2c20..4c6da938 100644
              }
              Thread.sleep(150)
          }
-@@ -189,9 +228,26 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -189,9 +243,26 @@ class VpnTunnelController(private val context: Context) : TunnelController {
              "за ${waitMs} мс handshake не завершился (этап: ${stage.take(160)})",
              "обычно это endpoint, который не отвечает на инициацию: смени профиль шума или порт"
          )
@@ -6595,7 +6689,7 @@ index 6f3d2c20..4c6da938 100644
      /** Служебные отметки «мы остановились», в которых нет причины. */
      private fun String.isServiceNoise(): Boolean =
          startsWith("туннель остановлен") || startsWith("туннель закрыт") ||
-@@ -217,9 +273,23 @@ class VpnTunnelController(private val context: Context) : TunnelController {
+@@ -217,9 +288,23 @@ class VpnTunnelController(private val context: Context) : TunnelController {
          else -> "нажми «Включить туннель» ещё раз — перебор точек начнётся с другой пары адрес:порт"
      }
  
@@ -6605,14 +6699,14 @@ index 6f3d2c20..4c6da938 100644
 +        WarpVpnService.stop(context)
 +        if (MasqueVpnService.running) MasqueVpnService.stop(context)
 +    }
-+
+ 
+-    override fun stopByUser() = WarpVpnService.stop(context, byUser = true)
 +    override fun stopByUser() {
 +        masquePrimaryTried = false // beta63
 +        WarpVpnService.stop(context, byUser = true)
 +        if (MasqueVpnService.running) MasqueVpnService.stop(context)
 +    }
- 
--    override fun stopByUser() = WarpVpnService.stop(context, byUser = true)
++
 +    // beta91: только WARP-сессия с этой меткой; MASQUE и чужие сессии не трогаем.
 +    override fun stopIfSession(sessionMark: Long) {
 +        if (sessionMark == 0L) return
@@ -6621,7 +6715,7 @@ index 6f3d2c20..4c6da938 100644
  
      override fun waitStopped(timeoutMs: Int): Boolean = WarpVpnService.waitDown(timeoutMs)
  
-@@ -324,10 +394,17 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
+@@ -324,10 +409,17 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
      ): List<ResourceResult> {
          lastSpeed = -1
          if (checks.isEmpty() || isCancelled()) return emptyList()
@@ -6640,7 +6734,7 @@ index 6f3d2c20..4c6da938 100644
              CleanNetwork.bind(context)
              if (isCancelled()) return emptyList()
              return checks.map {
-@@ -356,11 +433,17 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
+@@ -356,11 +448,17 @@ class VpnTunnelVerifier(private val context: Context) : TunnelVerifier {
              }
              out
          } finally {
@@ -6660,7 +6754,7 @@ index 6f3d2c20..4c6da938 100644
  
      /** Весь трафик в туннеле: иначе адрес замера мог оказаться вне маршрутов и мерил бы не то. */
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/TunnelState.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/TunnelState.kt
-index 2eab018c..38e0371f 100644
+index 2eab018..38e0371 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/TunnelState.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/TunnelState.kt
 @@ -65,6 +65,8 @@ object TunnelState {
@@ -6747,7 +6841,7 @@ index 2eab018c..38e0371f 100644
          error = null
          gaveUp = false
 diff --git a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
-index 70e2e48e..d1afd81a 100644
+index 70e2e48..d1afd81 100644
 --- a/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 +++ b/app/src/tunnel/kotlin/dev/warpscout/app/tunnel/WarpVpnService.kt
 @@ -647,6 +647,12 @@ class WarpVpnService : VpnService() {
@@ -7273,7 +7367,7 @@ index 70e2e48e..d1afd81a 100644
          }
      }
 diff --git a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt b/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
-index 36ab5990..c4023dd7 100644
+index 36ab599..c4023dd 100644
 --- a/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
 +++ b/cli/src/main/kotlin/dev/warpscout/cli/Main.kt
 @@ -162,7 +162,11 @@ private fun tune(opts: Map<String, String?>) {
@@ -7290,7 +7384,7 @@ index 36ab5990..c4023dd7 100644
      )
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt b/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
-index 7392c17f..f938902c 100644
+index 7392c17..f938902 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/dpi/DpiRelay.kt
 @@ -5,6 +5,8 @@ import dev.warpscout.core.tunnel.PacketTap
@@ -7733,7 +7827,7 @@ index 7392c17f..f938902c 100644
          const val FAMILY_FAILS = 4
          const val SAY_LIMIT = 12
 diff --git a/core/src/main/kotlin/dev/warpscout/core/dpi/TcpPacket.kt b/core/src/main/kotlin/dev/warpscout/core/dpi/TcpPacket.kt
-index 9fce204b..52164584 100644
+index 9fce204..5216458 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/dpi/TcpPacket.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/dpi/TcpPacket.kt
 @@ -1,10 +1,13 @@
@@ -7784,7 +7878,7 @@ index 9fce204b..52164584 100644
          }
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt b/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt
-index 7ad0bb7f..3bf331e2 100644
+index 7ad0bb7..3bf331e 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/keys/KeySource.kt
 @@ -81,31 +81,62 @@ class KeySource(
@@ -7870,7 +7964,7 @@ index 7ad0bb7f..3bf331e2 100644
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueEdges.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueEdges.kt
 new file mode 100644
-index 00000000..03d6e28a
+index 0000000..03d6e28
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueEdges.kt
 @@ -0,0 +1,40 @@
@@ -7916,10 +8010,10 @@ index 00000000..03d6e28a
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 00000000..bbba7009
+index 0000000..6a51cb6
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1049 @@
+@@ -0,0 +1,1072 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -7966,7 +8060,16 @@ index 00000000..bbba7009
 +
 +    /** Прочитать сохранённое устройство под замком (см. [deviceFileLock]). */
 +    internal fun loadSavedDevice(file: java.io.File): EnrolledDevice? = synchronized(deviceFileLock) {
-+        runCatching { if (file.exists()) deserializeDevice(file.readText()) else null }.getOrNull()
++        val device = runCatching { if (file.exists()) deserializeDevice(file.readText()) else null }.getOrNull()
++        // beta96: устройство прежних версий без пин-ключа эндпоинта сервер не аутентифицирует
++        // (журнал 31.12: все попытки живого туннеля SERVER_AUTH_FAILED). Такой файл стираем:
++        // следующий вызов зарегистрирует устройство заново — уже с ключом (миграция как beta19
++        // с устройством v2). Регистрация требует доступного пути к API — как и раньше.
++        if (device != null && device.peerPubKeyB64 == null) {
++            runCatching { file.delete() }
++            return null
++        }
++        device
 +    }
 +
 +    /** Записать устройство целиком: временный файл + переименование (см. [deviceFileLock]). */
@@ -8515,12 +8618,18 @@ index 00000000..bbba7009
 +        val endpointIp: String? = null
 +    )
 +
-+    /** Сохраняемое устройство строками: id / серт DER / ключ PKCS8 (Base64) / IP эндпоинта (опц.). */
++    /**
++     * Сохраняемое устройство строками: id / серт DER / ключ PKCS8 (Base64) / IP эндпоинта (опц.) /
++     * пин-ключ эндпоинта (beta96, опц.) — public_key из enroll-ответа, по которому живой туннель
++     * проверяет сервер (ServerAuth.publicKeyMatchesPinned). Без него устройство старого формата:
++     * [loadSavedDevice] стирает такой файл, чтобы устройство перерегистрировалось с ключом.
++     */
 +    internal fun serializeDevice(device: EnrolledDevice): String = listOf(
 +        device.deviceId,
 +        Crypto.base64(device.cert.chain.first().encoded),
 +        Crypto.base64(device.cert.key.encoded),
-+        device.endpointIp ?: ""
++        device.endpointIp ?: "",
++        device.peerPubKeyB64 ?: ""
 +    ).joinToString("\n")
 +
 +    /** Обратная сборка устройства из [serializeDevice]; любая битость — null (зарегистрируем заново). */
@@ -8541,7 +8650,15 @@ index 00000000..bbba7009
 +        val endpointIp = parts.getOrNull(3)?.takeIf {
 +            Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(it)
 +        }
-+        return EnrolledDevice(ClientCert(arrayOf(cert), key), parts[0], null, endpointIp)
++        // beta96: пятая строка — пин-ключ эндпоинта (base64 SPKI DER). В файлах прежних версий её
++        // нет: peerPubKeyB64 остаётся null — устройство считается устаревшим и перерегистрируется
++        // (см. loadSavedDevice): без пина живой туннель не может аутентифицировать сервер.
++        val pinnedKey = parts.getOrNull(4)?.takeIf { raw ->
++            raw.isNotEmpty() && runCatching {
++                java.util.Base64.getDecoder().decode(raw).isNotEmpty()
++            }.getOrDefault(false)
++        }
++        return EnrolledDevice(ClientCert(arrayOf(cert), key), parts[0], pinnedKey, endpointIp)
 +    }
 +
 +    /**
@@ -8971,7 +9088,7 @@ index 00000000..bbba7009
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueQueueMerge.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueQueueMerge.kt
 new file mode 100644
-index 00000000..3e5d7f0f
+index 0000000..3e5d7f0
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueQueueMerge.kt
 @@ -0,0 +1,47 @@
@@ -9024,7 +9141,7 @@ index 00000000..3e5d7f0f
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/NetFingerprint.kt b/core/src/main/kotlin/dev/warpscout/core/net/NetFingerprint.kt
 new file mode 100644
-index 00000000..1799c56b
+index 0000000..1799c56
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/NetFingerprint.kt
 @@ -0,0 +1,78 @@
@@ -9108,7 +9225,7 @@ index 00000000..1799c56b
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/PerimeterProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/PerimeterProbe.kt
 new file mode 100644
-index 00000000..3ccf2d74
+index 0000000..3ccf2d7
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/PerimeterProbe.kt
 @@ -0,0 +1,218 @@
@@ -9331,7 +9448,7 @@ index 00000000..3ccf2d74
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/Probers.kt b/core/src/main/kotlin/dev/warpscout/core/net/Probers.kt
-index 9afd6964..66ee46aa 100644
+index 9afd696..66ee46a 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/net/Probers.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/Probers.kt
 @@ -258,6 +258,12 @@ class WgProber(private val settings: NetSettings) {
@@ -9362,10 +9479,10 @@ index 9afd6964..66ee46aa 100644
      fun probe(endpoint: Endpoint, sni: String = endpoint.host, alpn: List<String> = listOf("h3", "h2")): ProbeSample {
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
 new file mode 100644
-index 00000000..b4c186cc
+index 0000000..d93ea03
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/QuicHandshakeProbe.kt
-@@ -0,0 +1,2839 @@
+@@ -0,0 +1,2855 @@
 +package dev.warpscout.core.net
 +
 +import dev.warpscout.core.crypto.Crypto
@@ -11411,9 +11528,25 @@ index 00000000..b4c186cc
 +                                    ServerAuth.verifyChain(serverCertChain, ServerAuth.systemAnchors())
 +                                serverHostOk = serverCertChain.firstOrNull()
 +                                    ?.let { ServerAuth.hostnameMatches(it, sni) } == true
++                                // beta96: у живого эджа MASQUE нет публичного CA и SNI — это фронтинг:
++                                // серт подписан приватным CA Cloudflare (masque.cloudflareclient.com),
++                                // SNI — разрешённый домен. Проверка по системным якорям и по SNI здесь
++                                // всегда давала chainOk=false hostOk=false при НАСТОЯЩЕМ сервере
++                                // (журнал 31.12, все попытки SERVER_AUTH_FAILED). Для устройства с
++                                // enroll-ответом аутентификация — по pinned-ключу эндпоинта
++                                // (public_key из регистрации): только сервер, чей TLS-ключ привязан
++                                // к нашему устройству, проходит; владение ключом в сессии доказывает
++                                // проверенная выше подпись CertificateVerify (cvOk). Без устройства —
++                                // прежняя строгая проверка (якоря + SNI + CV), поведение не меняется.
++                                val pinnedKeyB64 = device?.peerPubKeyB64
++                                val pinnedOk = pinnedKeyB64 != null && serverCertChain.isNotEmpty() &&
++                                    ServerAuth.publicKeyMatchesPinned(serverCertChain.first(), pinnedKeyB64)
 +                                serverAuthChecked = true
-+                                serverAuthOk = serverChainOk && serverHostOk && serverCvVerified
-+                                log("← [$tag] аутентификация сервера: chainOk=$serverChainOk hostOk=$serverHostOk cvOk=$serverCvVerified -> ${if (serverAuthOk) "OK" else "ОТКАЗ"}")
++                                serverAuthOk = if (pinnedKeyB64 != null) pinnedOk && serverCvVerified
++                                    else serverChainOk && serverHostOk && serverCvVerified
++                                log("← [$tag] аутентификация сервера: chainOk=$serverChainOk hostOk=$serverHostOk cvOk=$serverCvVerified" +
++                                    (if (pinnedKeyB64 != null) " пин-ключ=" + (if (pinnedOk) "совпал" else "НЕ совпал") else "") +
++                                    " -> ${if (serverAuthOk) "OK" else "ОТКАЗ"}")
 +                                if (!serverAuthOk) level = "SERVER_AUTH_FAILED"
 +                            } else {
 +                                finishedMismatch = true
@@ -12207,7 +12340,7 @@ index 00000000..b4c186cc
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/ScanLeaseBook.kt b/core/src/main/kotlin/dev/warpscout/core/net/ScanLeaseBook.kt
 new file mode 100644
-index 00000000..d2a00c9c
+index 0000000..d2a00c9
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/ScanLeaseBook.kt
 @@ -0,0 +1,39 @@
@@ -12252,10 +12385,10 @@ index 00000000..d2a00c9c
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt b/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt
 new file mode 100644
-index 00000000..e7d03689
+index 0000000..000dac9
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/ServerAuth.kt
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,204 @@
 +package dev.warpscout.core.net
 +
 +import java.net.InetAddress
@@ -12323,6 +12456,28 @@ index 00000000..e7d03689
 +        val certPath = java.security.cert.CertificateFactory.getInstance("X.509").generateCertPath(path)
 +        CertPathValidator.getInstance("PKIX").validate(certPath, params)
 +        true
++    }.getOrDefault(false)
++
++    /**
++     * beta96: публичный ключ сертификата совпадает с ключом эндпоинта из ответа регистрации
++     * (enroll, config.peers[0].public_key, base64 от DER SubjectPublicKeyInfo). Так сервер MASQUE
++     * аутентифицирует себя открытый клиент usque: у эджа нет публичного CA и SNI — это фронтинг
++     * (серт подписан приватным CA Cloudflare на имя masque.cloudflareclient.com, SNI в ClientHello —
++     * разрешённый домен), поэтому проверка по системным якорям и по SNI здесь невозможна в
++     * принципе. Ключ эндпоинта привязывается к устройству при enroll: подменить сервер, не владея
++     * приватным ключом, нельзя, а владение ключом в текущей сессии доказывает CertificateVerify.
++     */
++    fun publicKeyMatchesPinned(cert: X509Certificate, pinnedB64: String): Boolean = runCatching {
++        val pinned = java.util.Base64.getDecoder().decode(pinnedB64.trim())
++        if (pinned.isEmpty()) return false
++        // Обычно пин — это SPKI того же кодирования: cert.publicKey.encoded тоже SPKI DER.
++        if (cert.publicKey.encoded.contentEquals(pinned)) return true
++        // Пин другого кодирования — сравниваем точки EC (RFC 5480): кривая и точка w.
++        val pinnedKey = java.security.KeyFactory.getInstance("EC")
++            .generatePublic(java.security.spec.X509EncodedKeySpec(pinned))
++            as? java.security.interfaces.ECPublicKey ?: return false
++        val certKey = cert.publicKey as? java.security.interfaces.ECPublicKey ?: return false
++        certKey.w == pinnedKey.w && certKey.params.curve == pinnedKey.params.curve
 +    }.getOrDefault(false)
 +
 +    /**
@@ -12439,7 +12594,7 @@ index 00000000..e7d03689
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
-index 7519c473..6ef8e65c 100644
+index 7519c47..6ef8e65 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/state/ServiceState.kt
 @@ -30,6 +30,13 @@ data class TunnelStatus(
@@ -12590,7 +12745,7 @@ index 7519c473..6ef8e65c 100644
          }
      }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
-index 0e9b0109..622c4287 100644
+index 0e9b010..622c428 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/DpiRelayChecks.kt
 @@ -52,6 +52,7 @@ class DpiRelayChecks(private val check: (String, Boolean, String) -> Unit) {
@@ -12869,7 +13024,7 @@ index 0e9b0109..622c4287 100644
          val tlsDpi = Srv { tlsEcho(it, dpi = true) }
          val tlsPlain = Srv { tlsEcho(it, dpi = false) }
 diff --git a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
-index e2d0ab17..33c1b980 100644
+index e2d0ab1..33c1b98 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/test/SelfCheck.kt
 @@ -11,6 +11,7 @@ import dev.warpscout.core.lists.AllowLists
@@ -14284,7 +14439,7 @@ index e2d0ab17..33c1b980 100644
              it[9] = 6
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AttemptFence.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AttemptFence.kt
 new file mode 100644
-index 00000000..d99ab5b7
+index 0000000..d99ab5b
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/tune/AttemptFence.kt
 @@ -0,0 +1,70 @@
@@ -14359,7 +14514,7 @@ index 00000000..d99ab5b7
 +    fun revokedUpTo(): Long = revokedUpTo
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
-index 20080e8d..aa5372c0 100644
+index 20080e8..aa5372c 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tune/AutoTuner.kt
 @@ -2,6 +2,7 @@ package dev.warpscout.core.tune
@@ -14843,7 +14998,7 @@ index 20080e8d..aa5372c0 100644
          // сервера к ней не применима.
          return finish(spec, started, notes, results, emptyList(), account, progress, endpoints.size, requireUsable = false)
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
-index 9e6914d5..6ac2c23d 100644
+index 9e6914d..6ac2c23 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/AppExits.kt
 @@ -27,6 +27,7 @@ object AppExit {
@@ -15360,7 +15515,7 @@ index 9e6914d5..6ac2c23d 100644
          const val SECOND_STRICT = 3
  
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
-index 84ec5f79..2926a12b 100644
+index 84ec5f7..2926a12 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/ExitRouting.kt
 @@ -16,6 +16,9 @@ import java.io.OutputStream
@@ -15583,7 +15738,7 @@ index 84ec5f79..2926a12b 100644
                  lanes[lane].offer(buf, n)
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/HonestStatus.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/HonestStatus.kt
 new file mode 100644
-index 00000000..ecda8a28
+index 0000000..ecda8a2
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/HonestStatus.kt
 @@ -0,0 +1,369 @@
@@ -15957,7 +16112,7 @@ index 00000000..ecda8a28
 +    }
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/tunnel/TcpChannel.kt b/core/src/main/kotlin/dev/warpscout/core/tunnel/TcpChannel.kt
-index 2b208790..0f5206f9 100644
+index 2b20879..0f5206f 100644
 --- a/core/src/main/kotlin/dev/warpscout/core/tunnel/TcpChannel.kt
 +++ b/core/src/main/kotlin/dev/warpscout/core/tunnel/TcpChannel.kt
 @@ -131,6 +131,10 @@ class TcpChannel(
