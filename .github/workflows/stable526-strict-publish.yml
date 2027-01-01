@@ -1,0 +1,71 @@
+name: Update 1.10.52.6 with strict split control
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download the verified build
+        uses: actions/download-artifact@v4
+        with:
+          name: stable526-strict-automation
+          run-id: 53161056467
+          github-token: ${{ github.token }}
+          path: new
+      - name: Check release and save current APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO/releases/506373159"
+          gh api "$api" > release.json
+          jq -e '.name == "WilyScout 1.10.52.6" and .tag_name == "v1.10.52.6" and .draft == false and .prerelease == false and (.assets | length == 2) and ([.assets[] | select(.id == 983637243 and .name == "WilyScout-1.10.52.6.apk" and .digest == "sha256:e2b1f41d808b62c65d444f2206e3a3f03d63a17c0bba190d052c1614621b7a2d")] | length == 1) and ([.assets[] | select(.id == 983637246 and .name == "SHA256SUMS.txt" and .digest == "sha256:0083c6a7c6e2fc13d012b0b78a0155a5c66ec0ada57a7e7f6da3f14d703f6a8e")] | length == 1)' release.json >/dev/null
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.10.52.6" --jq '.object.sha')" = 3b0c6a99648b3378b2287b140d6ff16b4c2a7337
+          (cd new && sha256sum -c SHA256SUMS.txt)
+          mkdir old
+          gh release download v1.10.52.6 --pattern WilyScout-1.10.52.6.apk --pattern SHA256SUMS.txt --dir old
+          (cd old && sha256sum -c SHA256SUMS.txt && echo 'e2b1f41d808b62c65d444f2206e3a3f03d63a17c0bba190d052c1614621b7a2d  WilyScout-1.10.52.6.apk' | sha256sum -c)
+      - name: Save previous release APK for rollback
+        uses: actions/upload-artifact@v4
+        with:
+          name: stable526-previous-release
+          path: old/*
+          if-no-files-found: error
+          retention-days: 90
+      - name: Replace the existing release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO/releases/506373159"
+          assets="repos/$GH_REPO/releases/assets"
+          # Refuse to touch release if anything changed since the backup.
+          gh api "$api" | jq -e '.name == "WilyScout 1.10.52.6" and .tag_name == "v1.10.52.6" and .draft == false and .prerelease == false and (.assets | length == 2) and ([.assets[] | select(.id == 983637243 and .digest == "sha256:e2b1f41d808b62c65d444f2206e3a3f03d63a17c0bba190d052c1614621b7a2d")] | length == 1) and ([.assets[] | select(.id == 983637246 and .digest == "sha256:0083c6a7c6e2fc13d012b0b78a0155a5c66ec0ada57a7e7f6da3f14d703f6a8e")] | length == 1)' >/dev/null
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.10.52.6" --jq '.object.sha')" = 3b0c6a99648b3378b2287b140d6ff16b4c2a7337
+          cp new/WilyScout-1.10.52.6.apk new/WilyScout-1.10.52.6-next.apk
+          cp new/SHA256SUMS.txt new/SHA256SUMS-next.txt
+          gh release upload v1.10.52.6 new/WilyScout-1.10.52.6-next.apk new/SHA256SUMS-next.txt
+          newsha=$(sha256sum new/WilyScout-1.10.52.6.apk | cut -d' ' -f1)
+          sumsha=$(sha256sum new/SHA256SUMS.txt | cut -d' ' -f1)
+          data=$(gh api "$api")
+          newapk=$(printf '%s' "$data" | jq -er --arg sha "sha256:$newsha" '.assets[] | select(.name == "WilyScout-1.10.52.6-next.apk" and .digest == $sha) | .id')
+          newsum=$(printf '%s' "$data" | jq -er --arg sha "sha256:$sumsha" '.assets[] | select(.name == "SHA256SUMS-next.txt" and .digest == $sha) | .id')
+          gh api --method PATCH "$assets/983637243" -f name=WilyScout-1.10.52.6-previous.apk >/dev/null
+          gh api --method PATCH "$assets/983637246" -f name=SHA256SUMS-previous.txt >/dev/null
+          gh api --method PATCH "$assets/$newapk" -f name=WilyScout-1.10.52.6.apk >/dev/null
+          gh api --method PATCH "$assets/$newsum" -f name=SHA256SUMS.txt >/dev/null
+          gh api "$api" | jq -e --arg sha "sha256:$newsha" --arg sum "sha256:$sumsha" '.draft == false and .prerelease == false and ([.assets[] | select(.name == "WilyScout-1.10.52.6.apk" and .digest == $sha)] | length == 1) and ([.assets[] | select(.name == "SHA256SUMS.txt" and .digest == $sum)] | length == 1)' >/dev/null
+          # Keep the public release tidy; rollback copies have already been uploaded as an Actions artifact.
+          gh api --method DELETE "$assets/983637243"
+          gh api --method DELETE "$assets/983637246"
+          gh api --method PATCH "repos/$GH_REPO/git/refs/tags/v1.10.52.6" -f sha=373c4e70998d055b3f8b7b20cf308fc4b61d7590 -F force=true >/dev/null
+          body=$(gh api "$api" --jq '.body')
+          body=$(printf '%s\n\n%s' "$body" 'Переключатель строгого раздельного туннелирования находится в разделе «Обход» → «Подбор туннеля и автоматика». После изменения нажмите «Применить строгое туннелирование».')
+          gh api --method PATCH "$api" -f tag_name=v1.10.52.6 -f body="$body" >/dev/null
+          gh api "$api" | jq -e --arg sha "sha256:$newsha" '.name == "WilyScout 1.10.52.6" and .draft == false and .prerelease == false and .tag_name == "v1.10.52.6" and (.assets | length == 2) and ([.assets[] | select(.name == "WilyScout-1.10.52.6.apk" and .digest == $sha)] | length == 1)' >/dev/null
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.10.52.6" --jq '.object.sha')" = 373c4e70998d055b3f8b7b20cf308fc4b61d7590
+          echo "Published APK SHA256: $newsha"
