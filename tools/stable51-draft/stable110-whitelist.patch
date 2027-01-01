@@ -13302,7 +13302,7 @@ index 0000000..593016c
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt
 new file mode 100644
-index 0000000..1f61f81
+index 0000000..4a406c5
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt
 @@ -0,0 +1,568 @@
@@ -13586,7 +13586,7 @@ index 0000000..1f61f81
 +     * до сервера (журнал 01.01 18:43 — рекорд 21/ALERT за 270 мс, остальные способы молчат) —
 +     * остаётся доказать, что по этому пути проходит полная регистрация. Разрез делаем на
 +     * JSSE-сокете: рукопожатие, сертификаты и шифрование доверяем системе, а наш OutputStream
-+     * ловит ПЕРВЫЙ TLS-рекорд, находит внутри SNI и посылает его в два куска (п-rightа 120 мс —
++     * ловит ПЕРВЫЙ TLS-рекорд, находит внутри SNI и посылает его в два куска (пауза 120 мс —
 +     * TCP-сегменты не склеиваются). Дальше JSSE договаривается сам, и мы шлём обычный POST.
 +     */
 +    private fun postViaFragment(ip: String, log: (String) -> Unit): Int {
@@ -13643,7 +13643,7 @@ index 0000000..1f61f81
 +     * одним вызовом или заголовок+тело отдельно — буферизуем, пока не соберём весь рекорд
 +     * (длина из заголовка b[3..4]), ищем SNI и шлём в два куска; дальнейшие записи — как есть.
 +     */
-+    private class FragmentingSocket(ip: InetAddress, sni: String, log: (String) -> Unit) : Socket() {
++    private class FragmentingSocket(ip: String, sni: String, log: (String) -> Unit) : Socket() {
 +        private val real = Socket()
 +        private val buf = java.io.ByteArrayOutputStream()
 +        private var firstRecordSent = false
