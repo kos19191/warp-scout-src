@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index c3c7e7a..4505da0 100644
+index c3c7e7a..9f9265d 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -4,7 +4,7 @@ plugins {
@@ -17,8 +17,8 @@ index c3c7e7a..4505da0 100644
          // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
 -        versionCode = 280
 -        versionName = "1.10.52.4"
-+        versionCode = 391
-+        versionName = "1.11.0-beta111"
++        versionCode = 392
++        versionName = "1.11.0-beta112"
          // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
          // сборка стоит на телефоне. Локально — «local».
          // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
@@ -261,8 +261,70 @@ index 1a8f968..268974f 100644
      }
  
      /** Переписать список целиком (например, без испорченной записи). */
+diff --git a/app/src/main/kotlin/dev/warpscout/app/Design.kt b/app/src/main/kotlin/dev/warpscout/app/Design.kt
+index 797d8a0..664cdaf 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/Design.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/Design.kt
+@@ -31,6 +31,20 @@ object Design {
+         Tone(R.string.tone_vanilla, R.style.Theme_WarpScout_Soft_Vanilla, R.style.Theme_WarpScout_Soft_Vanilla_Welcome, intArrayOf(0xFFF2DE9A.toInt())),
+     )
+ 
++    /**
++     * beta111: радуга «Премиума» — семь оттенков акцента, по умолчанию оранжевый (как было).
++     * Фон «Премиума» (тёплая бумага) остаётся общим: меняются только акцентные цвета.
++     */
++    val PREMIUM_TONES = listOf(
++        Tone(R.string.tone_red, R.style.Theme_WarpScout_Premium_Red, R.style.Theme_WarpScout_Premium_Red_Welcome, intArrayOf(0xFFDC2626.toInt())),
++        Tone(R.string.tone_orange, R.style.Theme_WarpScout_Premium_Orange, R.style.Theme_WarpScout_Premium_Orange_Welcome, intArrayOf(0xFFEA580C.toInt())),
++        Tone(R.string.tone_yellow, R.style.Theme_WarpScout_Premium_Yellow, R.style.Theme_WarpScout_Premium_Yellow_Welcome, intArrayOf(0xFFCA8A04.toInt())),
++        Tone(R.string.tone_green, R.style.Theme_WarpScout_Premium_Green, R.style.Theme_WarpScout_Premium_Green_Welcome, intArrayOf(0xFF16A34A.toInt())),
++        Tone(R.string.tone_cyan, R.style.Theme_WarpScout_Premium_Cyan, R.style.Theme_WarpScout_Premium_Cyan_Welcome, intArrayOf(0xFF0891B2.toInt())),
++        Tone(R.string.tone_blue, R.style.Theme_WarpScout_Premium_Blue, R.style.Theme_WarpScout_Premium_Blue_Welcome, intArrayOf(0xFF2563EB.toInt())),
++        Tone(R.string.tone_violet, R.style.Theme_WarpScout_Premium_Violet, R.style.Theme_WarpScout_Premium_Violet_Welcome, intArrayOf(0xFF7C3AED.toInt())),
++    )
++
+     val GLASS_TONES = listOf(
+         Tone(R.string.tone_cyber, R.style.Theme_WarpScout_Glass_Cyber, R.style.Theme_WarpScout_Glass_Cyber_Welcome, intArrayOf(0xFF22E1FF.toInt(), 0xFFFF3DF2.toInt())),
+         Tone(R.string.tone_aurora, R.style.Theme_WarpScout_Glass_Aurora, R.style.Theme_WarpScout_Glass_Aurora_Welcome, intArrayOf(0xFF3DFFB0.toInt(), 0xFF4D8DFF.toInt())),
+@@ -47,8 +61,9 @@ object Design {
+         else -> R.string.design_premium
+     }
+ 
+-    /** Оттенки дизайна; null — у дизайна выбора цвета нет («Премиум» только оранжевый, «Классический» как был). */
++    /** Оттенки дизайна; null — у дизайна выбора цвета нет («Классический» как был). beta111: у «Премиума» — радуга. */
+     fun tones(kind: Int): List<Tone>? = when (kind) {
++        Prefs.DESIGN_PREMIUM -> PREMIUM_TONES
+         Prefs.DESIGN_SOFT -> SOFT_TONES
+         Prefs.DESIGN_GLASS -> GLASS_TONES
+         else -> null
+@@ -56,6 +71,7 @@ object Design {
+ 
+     /** Выбранный оттенок дизайна [kind]. */
+     fun toneIndex(prefs: Prefs, kind: Int): Int = when (kind) {
++        Prefs.DESIGN_PREMIUM -> prefs.premiumTone
+         Prefs.DESIGN_SOFT -> prefs.softTone
+         Prefs.DESIGN_GLASS -> prefs.glassTone
+         else -> 0
+@@ -77,7 +93,7 @@ object Design {
+     fun theme(context: Context, kind: Int): Int {
+         val prefs = runCatching { Prefs(context) }.getOrNull()
+         return when (kind) {
+-            Prefs.DESIGN_PREMIUM -> R.style.Theme_WarpScout_Premium
++            Prefs.DESIGN_PREMIUM -> PREMIUM_TONES[(prefs?.premiumTone ?: 1).coerceIn(0, PREMIUM_TONES.size - 1)].theme
+             Prefs.DESIGN_SOFT -> SOFT_TONES[(prefs?.softTone ?: 0).coerceIn(0, SOFT_TONES.size - 1)].theme
+             Prefs.DESIGN_GLASS -> GLASS_TONES[(prefs?.glassTone ?: 0).coerceIn(0, GLASS_TONES.size - 1)].theme
+             else -> R.style.Theme_WarpScout
+@@ -89,7 +105,7 @@ object Design {
+         val kind = kind(context)
+         val prefs = runCatching { Prefs(context) }.getOrNull()
+         return when (kind) {
+-            Prefs.DESIGN_PREMIUM -> R.style.Theme_WarpScout_Premium_Welcome
++            Prefs.DESIGN_PREMIUM -> PREMIUM_TONES[(prefs?.premiumTone ?: 1).coerceIn(0, PREMIUM_TONES.size - 1)].welcome
+             Prefs.DESIGN_SOFT -> SOFT_TONES[(prefs?.softTone ?: 0).coerceIn(0, SOFT_TONES.size - 1)].welcome
+             Prefs.DESIGN_GLASS -> GLASS_TONES[(prefs?.glassTone ?: 0).coerceIn(0, GLASS_TONES.size - 1)].welcome
+             else -> R.style.Theme_WarpScout_Welcome
 diff --git a/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt b/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
-index 1954862..ec81f9d 100644
+index 1954862..1de66c8 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/EnStrings.kt
 @@ -124,10 +124,10 @@ object EnStrings {
@@ -298,7 +360,32 @@ index 1954862..ec81f9d 100644
          m["разрешение «без ограничений»: открываю настройки"] = "permission \"unrestricted\": opening settings"
          m["Удалить профиль шума?"] = "Remove the noise profile?"
          m["Удалить"] = "Remove"
-@@ -2829,7 +2842,7 @@ object EnStrings {
+@@ -477,6 +490,9 @@ object EnStrings {
+         m["＋ Создать конфиг"] = "＋ Create config"
+         m["Мои конфиги"] = "My configs"
+         m["Закрыть"] = "Close"
++        m["Ссылка warp://"] = "warp:// link"
++        m["＋ Профиль I1–I5"] = "＋ I1–I5 profile"
++        m["имя профиля"] = "profile name"
+         m["Создание профилей пока поддерживает только WARP, не сторонний сервер"] = "Profile creation currently supports only WARP, not a third-party server"
+         m["Ключ для нового конфига"] = "Key for the new config"
+         m["Отдельный ключ предпочтителен для другого устройства. Текущий ключ может конфликтовать при одновременном использовании. Новый ключ выдаёт сторонний генератор, который видит его приватную часть."] = "A separate key is preferable for another device. The current key can conflict when used simultaneously. The new key is issued by a third-party generator that sees its private part."
+@@ -1607,6 +1623,14 @@ object EnStrings {
+         arrayOf(
+             "", "", " будет убран из списка и из следующих подборов. Его можно вернуть кнопкой «Вернуть стандартные».", " will be removed from the list and from future scans. It can be brought back with \"Restore standard\".",
+         ),
++        // beta111: короткий вариант (свой QUIC-профиль — без предложения вернуть стандартные)
++        arrayOf(
++            "", "", " будет убран из списка и из следующих подборов.", " will be removed from the list and from future scans.",
++        ),
++        // beta111: контент-описание кнопки правки профиля I1–I5
++        arrayOf(
++            "Изменить профиль I1–I5 ", "Edit I1–I5 profile ", "", "",
++        ),
+         // #1214
+         arrayOf(
+             "", "", ": туннель выключен вручную — сам не включаю, пока не разрешён запуск после ручного выключения", ": tunnel off manually — not turning it on myself until start-after-manual-off is allowed",
+@@ -2829,7 +2853,7 @@ object EnStrings {
          ),
          // #52
          arrayOf(
@@ -922,7 +1009,7 @@ index 0c7a3e9..1a8b25b 100644
          }
      }
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..8acf4fb 100644
+index fe14d48..5088154 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -238,7 +238,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -1061,7 +1148,81 @@ index fe14d48..8acf4fb 100644
          bind(binding.switchFeatLink, getString(R.string.feat_link), { prefs.featLinkReconnect }, { prefs.featLinkReconnect = it })
          bind(binding.switchFeatProbe, getString(R.string.feat_probe), { prefs.featProbeBeforeSwitch }, { prefs.featProbeBeforeSwitch = it })
          bind(binding.switchFeatSpeed, getString(R.string.feat_speed), { prefs.featSpeedAuto }, { prefs.featSpeedAuto = it })
-@@ -1268,9 +1303,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -1191,7 +1226,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+             ).apply {
+                 text = "✎"
+-                contentDescription = "Изменить профиль I1–I5 ${profile.name}"
++                contentDescription = Lang.tr(this@MainActivity, "Изменить профиль I1–I5 ${profile.name}")
+                 minWidth = dp(40f)
+                 setOnClickListener {
+                     prefs.customJunkProfiles().firstOrNull { it.name == profile.name }
+@@ -1202,17 +1237,17 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+                 this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+             ).apply {
+                 text = "×"
+-                contentDescription = "Удалить шум ${profile.name} из списка"
++                contentDescription = Lang.tr(this@MainActivity, "Удалить шум ${profile.name} из списка")
+                 minWidth = dp(40f)
+                 setOnClickListener {
+                     android.app.AlertDialog.Builder(this@MainActivity)
+-                        .setTitle("Удалить профиль шума?")
++                        .setTitle(Lang.tr(this@MainActivity, "Удалить профиль шума?"))
+                         .setMessage(
+-                            if (isCustomI1I5) "${profile.name} будет убран из списка и из следующих подборов."
+-                            else "${profile.name} будет убран из списка и из следующих подборов. Его можно вернуть кнопкой «Вернуть стандартные»."
++                            Lang.tr(this@MainActivity, if (isCustomI1I5) "${profile.name} будет убран из списка и из следующих подборов."
++                            else "${profile.name} будет убран из списка и из следующих подборов. Его можно вернуть кнопкой «Вернуть стандартные».")
+                         )
+                         .setNegativeButton(android.R.string.cancel, null)
+-                        .setPositiveButton("Удалить") { _, _ ->
++                        .setPositiveButton(Lang.tr(this@MainActivity, "Удалить")) { _, _ ->
+                             if (isCustomI1I5) prefs.deleteCustomJunkProfile(profile.name)
+                             else prefs.deleteNoise(profile.name)
+                             buildJunkChecks()
+@@ -1230,20 +1265,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+         binding.junkBox.addView(com.google.android.material.button.MaterialButton(
+             this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+         ).apply {
+-            text = "＋ Добавить свой шум (SNI)"
++            text = Lang.tr(this@MainActivity, "＋ Добавить свой шум (SNI)")
+             setOnClickListener { addCustomNoiseDialog() }
+         })
+         // Именованный профиль I1–I5 рядом с настройкой своего SNI (с 1.10.52.0).
+         binding.junkBox.addView(com.google.android.material.button.MaterialButton(
+             this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+         ).apply {
+-            text = "＋ Профиль I1–I5"
++            text = Lang.tr(this@MainActivity, "＋ Профиль I1–I5")
+             setOnClickListener { junkProfileDialog(null) }
+         })
+         binding.junkBox.addView(com.google.android.material.button.MaterialButton(
+             this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+         ).apply {
+-            text = "Вернуть стандартные"
++            text = Lang.tr(this@MainActivity, "Вернуть стандартные")
+             setOnClickListener {
+                 prefs.restoreDefaultNoises()
+                 buildJunkChecks()
+@@ -1254,23 +1289,26 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+ 
+     private fun addCustomNoiseDialog() {
+         val input = com.google.android.material.textfield.TextInputEditText(this).apply {
+-            hint = "например, example.com"
++            hint = Lang.tr(this, "например, example.com")
+             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+             setSingleLine(true)
+             setPadding(dp(18f), dp(12f), dp(18f), dp(8f))
+         }
+         android.app.AlertDialog.Builder(this)
+-            .setTitle("Свой QUIC-шум")
+-            .setMessage("Укажи домен для SNI. Приложение создаст QUIC-профиль с этим именем.")
++            .setTitle(Lang.tr(this, "Свой QUIC-шум"))
++            .setMessage(Lang.tr(this, "Укажи домен для SNI. Приложение создаст QUIC-профиль с этим именем."))
+             .setView(input)
+             .setNegativeButton(android.R.string.cancel, null)
+-            .setPositiveButton("Добавить", null)
++            .setPositiveButton(Lang.tr(this, "Добавить"), null)
              .create().also { dialog ->
                  dialog.setOnShowListener {
                      dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -1075,6 +1236,15 @@ index fe14d48..8acf4fb 100644
                              dialog.dismiss()
                          } else {
                              input.error = "Проверь домен или профиль уже есть в списке"
+@@ -1290,7 +1328,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     private fun junkProfileDialog(existing: dev.warpscout.core.model.JunkProfile?) {
+         if (isFinishing || isDestroyed) return
+         val name = com.google.android.material.textfield.TextInputEditText(this).apply {
+-            hint = "имя профиля"
++            hint = Lang.tr(this, "имя профиля")
+             setText(existing?.name.orEmpty())
+             setSingleLine(true)
+         }
 @@ -1362,6 +1400,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                          markSettingsDirty(
                              if (existing == null) "добавлен профиль I1–I5" else "профиль I1–I5 изменён"
@@ -2099,6 +2269,15 @@ index fe14d48..8acf4fb 100644
      }
  
      // ----------------------------------------------------------------- итог
+@@ -5249,7 +5713,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+             )
+         }
+         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+-            .setTitle("Ссылка warp://")
++            .setTitle(Lang.tr(this, "Ссылка warp://"))
+             .setView(box)
+             .setPositiveButton(getString(R.string.btn_copy)) { _, _ ->
+                 ConfigFiles.copyToClipboard(this, link)
 @@ -5670,7 +6134,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
              TunnelStatus.SECOND_FAILED -> {
@@ -2763,7 +2942,7 @@ index fe14d48..8acf4fb 100644
                  ).fetchFresh()
              }.getOrNull()
              runOnUiThread {
-@@ -7193,52 +8016,959 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7193,52 +8016,960 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * @param allowUnknownSites человек явно разрешил подключиться к точкам с неизвестной площадкой
       *   (строгий запрет, с 1.10.52.0): без такого решения их не используем.
       */
@@ -3158,7 +3337,7 @@ index fe14d48..8acf4fb 100644
 +        if (engine.running) return wait("идёт подбор WARP")
 +        if (connecting) return wait("идёт подключение туннеля")
 +        if (!runCatching { dev.warpscout.app.tunnel.TunnelState.up }.getOrDefault(false)) {
-+            return wait("туннель не поднят (регистрация устройства MASQUE идёт только через него)")
++            return wait("туннель не поднят (на фильтрующей сети прямая регистрация обычно не проходит — жду туннель)")
 +        }
 +        val deviceReady = runCatching {
 +            dev.warpscout.core.net.MasqueProbe.hasUsableDevice(java.io.File(filesDir, "masque-device3.txt"))
@@ -3242,8 +3421,9 @@ index fe14d48..8acf4fb 100644
 +
 +    /**
 +     * beta102: скан MASQUE-точек сразу после ПЕРВОГО подключения (обычный сценарий уже поднял
-+     * AWG-туннель). На фильтрующей сети регистрация устройства проходит только через поднятый
-+     * туннель — поэтому скан идёт именно теперь, а не до подключения. Кольцо-прогресс не
++     * AWG-туннель). Регистрация устройства пробует сначала прямой путь (beta112), а на
++     * фильтрующей сети он обычно молчит и проходит уже через поднятый туннель — поэтому скан
++     * идёт именно теперь, а не до подключения. Кольцо-прогресс не
 +     * перезапускается: masqueTailRing продолжает ту же анимацию (90→99 %). Когда MASQUE —
 +     * основной выход и скан дал свежие точки — сам переключаем выход на MASQUE.
 +     */
@@ -3256,7 +3436,7 @@ index fe14d48..8acf4fb 100644
 +        masqueScanning = true
 +        val scannedAtBefore = runCatching { prefs.masqueEdgeScannedAtFor(group) }.getOrDefault(0L)
 +        masqueTailRing = true
-+        sink().log("MASQUE (следом): туннель поднят — регистрирую устройство MASQUE через него и ищу точки этой сети")
++        sink().log("MASQUE (следом): туннель поднят — регистрирую устройство MASQUE (сначала напрямую, затем через туннель) и ищу точки этой сети")
 +        Thread({
 +            // beta103: сначала регистрация устройства ЧЕРЕЗ ПОДНЯТЫЙ ТУННЕЛЬ. Журнал 01.01 15:05:
 +            // скан начинался с регистрации «напрямую» (пробы скана всегда идут в обход туннеля,
@@ -3765,7 +3945,7 @@ index fe14d48..8acf4fb 100644
          // Строгий запрет выключен: неизвестные площадки допускаются, но предупреждение обязательно —
          // точка может оказаться исключённой (например DME).
          if (preferred == null && prefs.excludedSites.isNotEmpty() && !prefs.strictExcludedSites) {
-@@ -7276,6 +9006,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7276,6 +9007,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val statusBefore: CharSequence = binding.textStatus.text
          startTunnelPolling()
          Thread {
@@ -3773,7 +3953,7 @@ index fe14d48..8acf4fb 100644
              // Если туннель уже поднят (переподключение по «Сохранить и применить»), сначала гасим
              // текущую сессию: иначе сервис ответит «уже поднимается» и попытки пройдут впустую.
              val preStopped = tunnel.isUp || tunnel.active
-@@ -7302,6 +9033,69 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7302,6 +9034,69 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  }
                  return manualStop
              }
@@ -3843,7 +4023,7 @@ index fe14d48..8acf4fb 100644
              var winner: WarpConfig? = null
              val failures = StringBuilder()
              var preferredWhy = ""
-@@ -7313,7 +9107,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7313,7 +9108,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              // Внимание: здесь НЕЛЬЗЯ проверять cancelled — это флаг отмены скана. Он остаётся true
              // после любого нажатия «Стоп» и раньше тихо обрывал подключение на первой же итерации.
              for ((i, cfg) in candidates.withIndex()) {
@@ -3852,7 +4032,7 @@ index fe14d48..8acf4fb 100644
                  // Выключили во время перебора — следующую точку не стартуем. Раньше перебор шёл
                  // дальше, а новый старт снимал отметку «выключил сам»: туннель включался вопреки
                  // человеку, выключившему его плиткой или из уведомления.
-@@ -7354,7 +9148,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7354,7 +9149,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  runCatching { tunnel.waitStopped(2500) }
              }
              var cancelled = stopRequested(fresh = true)
@@ -3861,7 +4041,7 @@ index fe14d48..8acf4fb 100644
                  // Ни одна точка не ответила. Если какая-то из очереди работала в последнюю минуту,
                  // это сильнее похоже на просадку сети после разбора туннеля, чем на её блокировку:
                  // ждём несколько секунд и даём ей контрольную попытку (журнал 10.12: «сетевая
-@@ -7408,6 +9202,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7408,6 +9203,25 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      TunnelDebug.stage("туннель выключен вручную во время перебора — следующие точки не пробую")
                  }
              }
@@ -3887,7 +4067,7 @@ index fe14d48..8acf4fb 100644
              val used = if (cancelled) null else winner
              runOnUiThread {
                  connecting = false
-@@ -7458,6 +9271,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7458,6 +9272,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      // Второй выход: страна выхода — когда он поднимется; адреса — если устарели.
                      scheduleSecondCheck()
                      refreshSecondIfStale()
@@ -3901,7 +4081,7 @@ index fe14d48..8acf4fb 100644
                  } else {
                      TunnelDebug.error(
                          getString(R.string.no_candidates_up, candidates.size),
-@@ -7507,15 +9327,40 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7507,15 +9328,40 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      showPage(TAB_START)
                  }
              }
@@ -3942,7 +4122,7 @@ index fe14d48..8acf4fb 100644
          TunnelDebug.stage("изменено: $why (не применено)")
          // Включили второй выход — бета тут же ставит «второй выход по умолчанию» (applySecondDefaults) и
          // говорит об этом плашкой: «есть несохранённые изменения» её не затирает, а дописывается.
-@@ -7524,6 +9369,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7524,6 +9370,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      }
  
      private var dirtyLater: Runnable? = null
@@ -3950,7 +4130,7 @@ index fe14d48..8acf4fb 100644
  
      /**
       * То же для полей со списками сайтов: отмечаем, когда человек перестал печатать. Иначе каждая
-@@ -7555,7 +9401,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7555,7 +9402,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          updateServerNote()
          refreshRoutesState()
          setConfigPreview(runCatching { exportConfig()?.let { currentConfigText(it) } }.getOrNull().orEmpty())
@@ -3960,7 +4140,7 @@ index fe14d48..8acf4fb 100644
              val cfg = currentConfig()
              if (cfg == null) {
                  banner(getString(R.string.banner_saved_only))
-@@ -7563,6 +9410,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7563,6 +9411,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              }
              banner(upText ?: getString(R.string.banner_applying))
              Thread {
@@ -3973,7 +4153,7 @@ index fe14d48..8acf4fb 100644
                  runCatching { tunnel.stop() }
                  runCatching { tunnel.waitStopped(3000) }
                  tunnelStartedAtLocal = 0L
-@@ -7584,11 +9437,46 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7584,11 +9438,46 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       */
      private fun saveAndSend() {
          persistUi()
@@ -4020,7 +4200,7 @@ index fe14d48..8acf4fb 100644
          val text = currentConfigText(cfg)
          val name = runCatching { ConfigComposer.fileName(cfg, prefs) }.getOrDefault("warpscout.conf")
          val path = runCatching { ConfigFiles.saveToDownloads(this, cfg, text, name) }.getOrNull()
-@@ -7728,6 +9616,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7728,6 +9617,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // «закрылось, а в журнале ничего».
          val crashed = runCatching { CrashLog.fullReport(this) }.getOrNull()
          val report = crashed ?: interrupted ?: return
@@ -4031,7 +4211,7 @@ index fe14d48..8acf4fb 100644
          val firstLine = report.lineSequence().drop(4).firstOrNull { it.isNotBlank() }.orEmpty()
          // Именно problem, а не error: строка должна остаться в журнале, но не становиться «последней
          // ошибкой туннеля» — иначе старый крах висел бы в строке состояния как сбой подключения.
-@@ -7999,9 +9891,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -7999,9 +9892,22 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // предупреждением про Telegram («Москва — Telegram может тормозить») человек попросил убрать
          // (23.11): площадка и что с Telegram — в журнале. Страна — по свежей проверке, иначе запомненная.
          val fresh = listOf(serviceExit, exitRegion).firstOrNull { dev.warpscout.core.net.CfTrace.countryOf(it).isNotBlank() }
@@ -4057,7 +4237,7 @@ index fe14d48..8acf4fb 100644
          // Второй выход — третьей строкой, только когда он поднят (см. secondExitCountry).
          secondExitCountry(snap)?.let { country ->
              text.append('\n').append(
-@@ -8032,11 +9937,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8032,11 +9938,20 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       * сервера (см. ExitCheck.secondCountry).
       */
      private fun secondExitCountry(snap: TunnelStatus?): String? = runCatching {
@@ -4083,7 +4263,7 @@ index fe14d48..8acf4fb 100644
      }.getOrNull()
  
      /** Вопрос про Telegram, уже показанный окном на этом экране (по времени вопроса). */
-@@ -8113,6 +10027,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8113,6 +10028,10 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      /** Каким был признак «туннель работает» на прошлом тике — чтобы не перерисовывать список зря. */
      private var lastShortlistUp = false
  
@@ -4094,7 +4274,7 @@ index fe14d48..8acf4fb 100644
      /** Журнал, для которого уже построены подсказки: чтобы не пересобирать их на каждом тике. */
      private var lastDiagDump: String? = null
  
-@@ -8121,7 +10039,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8121,7 +10040,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
  
      private val tunnelPollerTask = object : Runnable {
          override fun run() {
@@ -4105,7 +4285,7 @@ index fe14d48..8acf4fb 100644
              if (!tunnel.supported) return
              runCatching { maybeAskTelegram() }
              // Отметка «сейчас подключён» в списке трёх должна появляться сразу после подъёма
-@@ -8132,15 +10052,58 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8132,15 +10053,58 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              // Начальные экраны: «Настроить» второй выход ждёт подключения — потом выбор Proton.
              if (secondSetupUntil != 0L) runCatching { continueSecondSetup(upNow) }
              if (protonAutoSetupUntil != 0L) runCatching { continueAutomaticProtonSetup(upNow) }
@@ -4165,7 +4345,7 @@ index fe14d48..8acf4fb 100644
              // Второй выход поднимается через секунды после туннеля и может сменить сервер: строка
              // «Точка входа / Выход / Второй выход» (расширенный вид) обновляется, как только это случилось.
              runCatching {
-@@ -8420,6 +10383,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8420,6 +10384,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private var probing = false
  
      /** «проверено 40 из 120» — ход подбора для упрощённого экрана (там нет журнала и полосы). */
@@ -4177,7 +4357,7 @@ index fe14d48..8acf4fb 100644
      private var scanProgressText = ""
  
      /**
-@@ -8542,6 +10510,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8542,6 +10511,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          s.simpleCardBackup.setOnClickListener { showBackupSheet() }
          // В шапке есть быстрый вход в справку/поддержку рядом с проверкой обновлений.
          s.simpleHelp.setOnClickListener { AboutGuide.showHelpDialog(this, ::handleTroubleshoot) }
@@ -4185,7 +4365,7 @@ index fe14d48..8acf4fb 100644
          s.simpleUpdate.setOnClickListener { checkForUpdate() }
          s.simpleVersion.text = binding.textVersion.text
          // Один и тот же тумблер «Расширенный режим» в обоих видах (с 1.10.30): в упрощённом он
-@@ -8598,6 +10567,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8598,6 +10568,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private fun applyUiMode() {
          runCatching {
              val simple = prefs.simpleUi()
@@ -4197,7 +4377,7 @@ index fe14d48..8acf4fb 100644
              binding.simple.root.visibility = if (simple) View.VISIBLE else View.GONE
              binding.pagesFrame.visibility = if (simple) View.GONE else View.VISIBLE
              binding.navBar.visibility = if (simple) View.GONE else View.VISIBLE
-@@ -8618,6 +10592,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8618,6 +10593,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  startSimpleTick()
              } else {
                  tunnelHandler.removeCallbacks(simpleTick)
@@ -4205,7 +4385,7 @@ index fe14d48..8acf4fb 100644
                  runCatching { renderShortlist() }
                  if (premium) {
                      runCatching { updateAdvOrb() }
-@@ -8644,6 +10619,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8644,6 +10620,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          if (!engine.running) {
              cancelled.set(true)
              engine.cancel()
@@ -4213,7 +4393,7 @@ index fe14d48..8acf4fb 100644
              binding.btnStop.visibility = View.GONE
              binding.textStatus.setText(R.string.status_cancelled)
              return
-@@ -8693,6 +10669,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8693,6 +10670,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // Повторное нажатие не повторяет остановку: одна строка в журнал — одна остановка.
          val already = cancelled.getAndSet(true)
          engine.cancel()
@@ -4221,7 +4401,7 @@ index fe14d48..8acf4fb 100644
          if (!uiReady()) return
          if (engine.running) {
              // Подбор доделывает уже начатые пробы (секунда-две) и только потом сообщает итог —
-@@ -8753,7 +10730,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8753,7 +10731,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              getString(R.string.second_connect_state),
              getString(R.string.simple_tap_to_cancel)
          )
@@ -4230,7 +4410,7 @@ index fe14d48..8acf4fb 100644
              // В кнопке — проценты кольца; что именно проверяется — строкой под кнопкой.
              val pct = (scanFraction * 100f).toInt()
              OrbFace(
-@@ -8828,11 +10805,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -8828,11 +10806,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // и шаг подбора; пока подключаемся — светлая дуга бежит по кольцу, а под кнопкой видно,
          // к какой точке и что именно проверяется.
          runCatching {
@@ -4244,7 +4424,7 @@ index fe14d48..8acf4fb 100644
                      .filter { it.isNotBlank() }.joinToString("\n")
                  connecting -> serviceActivity(snap).ifBlank { connectActivityText }
                  state == PowerOrbView.STATE_CONNECTING -> serviceActivity(snap)
-@@ -9205,9 +11182,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9205,9 +11183,21 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      private fun appExitsAvailable(): Boolean {
          if (Build.VERSION.SDK_INT < 29) return false
          if (secondExitAvailable()) return true
@@ -4266,7 +4446,7 @@ index fe14d48..8acf4fb 100644
      /** Имя своего профиля по uuid назначения; null — назначения нет. */
      private fun customNameOf(pkg: String): String? {
          val uuid = prefs.appExitsCustom[pkg] ?: return null
-@@ -9219,6 +11208,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9219,6 +11209,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          when (rule) {
              AppExit.WARP -> R.string.app_exit_warp
              AppExit.SECOND -> R.string.app_exit_second
@@ -4274,7 +4454,7 @@ index fe14d48..8acf4fb 100644
              else -> R.string.app_exit_auto
          }
      )
-@@ -9251,7 +11241,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9251,7 +11242,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              .sortedBy { labelOfPackage(it.key).lowercase() }
              .joinToString(", ") { (pkg, rule) ->
                  val exit = customNameOf(pkg)
@@ -4289,7 +4469,7 @@ index fe14d48..8acf4fb 100644
                  "${labelOfPackage(pkg)} — $exit"
              }
      }
-@@ -9302,7 +11298,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9302,7 +11299,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // «Второй выход» — только когда он настроен и включён (1.10.52.13): без него правило
          // сохранилось бы, но не действовало (см. Prefs.appExitsActive) — пункт-пустышка.
          menu.add(0, AppExit.AUTO + 1, 0, getString(R.string.app_exit_menu_auto))
@@ -4305,7 +4485,7 @@ index fe14d48..8acf4fb 100644
          val secondOn = secondExitAvailable()
          if (secondOn) menu.add(0, AppExit.SECOND + 1, 2, getString(R.string.app_exit_menu_second))
          // Свои выходы (с 1.10.52.13): все профили «Моих конфигов», пункты ««имя»» с номерами
-@@ -9314,6 +11317,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9314,6 +11318,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val currentUuid = stagedCustoms[pkg]
          profiles.forEachIndexed { i, entry -> menu.add(0, 100 + i, 3 + i, "«${entry.name}»") }
          var checkedId = current + 1
@@ -4314,7 +4494,7 @@ index fe14d48..8acf4fb 100644
          if (currentUuid != null) {
              val idx = profiles.indexOfFirst { it.id == currentUuid }
              checkedId = if (idx >= 0) 100 + idx else {
-@@ -9328,7 +11333,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9328,7 +11334,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          popup.setOnMenuItemClickListener { item ->
              runCatching {
                  when {
@@ -4325,7 +4505,7 @@ index fe14d48..8acf4fb 100644
                      item.itemId == 10_000 -> { /* строка-индикатор удалённого профиля: не выбирается */ }
                      else -> onPick(AppExit.CUSTOM_BASE, profiles.getOrNull(item.itemId - 100)?.id)
                  }
-@@ -9567,6 +11574,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -9567,6 +11575,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
       */
      private fun applyProtonResult(r: ProtonConnect.Result) {
          if (isFinishing || isDestroyed) return
@@ -4333,7 +4513,7 @@ index fe14d48..8acf4fb 100644
          runCatching { stopProtonSetupUi() }
          if (r.servers.isNotEmpty() && runCatching { SecondProton.save(this, r.servers) }.getOrDefault(false)) {
              TunnelDebug.stage("Proton: список серверов обновлён — ${r.servers.size} от Proton")
-@@ -10246,11 +12254,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -10246,11 +12255,12 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      }
  
      private val welcomeHost = object : WelcomeScreens.Host {
@@ -4348,7 +4528,7 @@ index fe14d48..8acf4fb 100644
  
          override fun preset(apps: List<WelcomeScreens.App>): Set<String> = welcomePreset(apps)
  
-@@ -10379,6 +12388,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -10379,6 +12389,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
      /** Запрос автоматической настройки из первого экрана; новый WARP-поиск сам создаст туннель. */
      private fun beginAutomaticProtonSetup() {
          prefs.protonAutoSetupDisabled = false
@@ -4356,7 +4536,7 @@ index fe14d48..8acf4fb 100644
          protonAutoSetupRequested = true
          queueAutomaticProtonSetup(requested = true)
          if (!tunnel.isUp && !connecting && !engine.running && !tunnel.active) {
-@@ -10399,7 +12409,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -10399,7 +12410,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
  
      /** Вызывается после удачного пользовательского поиска; регистрацию не повторяем чаще раза в сутки. */
      private fun queueAutomaticProtonSetup(requested: Boolean = false) {
@@ -4366,7 +4546,7 @@ index fe14d48..8acf4fb 100644
          if (requested) protonAutoSetupRequested = true
          val conf = prefs.secondConf
          if (conf.isNotBlank()) {
-@@ -10433,6 +12444,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -10433,6 +12445,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
  
      /** Не вызываем Proton до устойчивого WARP: сам запрос ключа из мобильной сети может быть недоступен. */
      private fun continueAutomaticProtonSetup(upNow: Boolean) {
@@ -4383,7 +4563,7 @@ index fe14d48..8acf4fb 100644
          val now = System.currentTimeMillis()
          if (now > protonAutoSetupUntil) {
              protonAutoSetupUntil = 0L
-@@ -10502,7 +12523,29 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -10502,7 +12524,29 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      banner(getString(R.string.second_connect_cancelled))
                  }
              }, 5_000L)
@@ -4413,7 +4593,7 @@ index fe14d48..8acf4fb 100644
      }
  
      /**
-@@ -10571,11 +12614,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -10571,11 +12615,14 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val timeout = Runnable {
              if (!protonSetupOn) return@Runnable
              TunnelDebug.stage("Proton: ответа нет дольше $SECOND_CONNECT_MAX_MS мс — возвращаю обычный вид")
@@ -4429,7 +4609,7 @@ index fe14d48..8acf4fb 100644
          }
          protonSetupTimeout = timeout
          tunnelHandler.postDelayed(timeout, SECOND_CONNECT_MAX_MS)
-@@ -11129,7 +13175,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11129,7 +13176,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              val q = sheet.appsSearch.text?.toString()?.trim()?.lowercase().orEmpty()
              val showSystem = sheet.appsSystemCheck.isChecked
              return apps.filter { app ->
@@ -4439,7 +4619,7 @@ index fe14d48..8acf4fb 100644
                  allowedSystem && (q.isEmpty() || app.label.lowercase().contains(q) || app.pkg.lowercase().contains(q))
              }.sortedWith(
                  compareByDescending<AppEntry> {
-@@ -11167,7 +13214,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11167,7 +13215,11 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      }
                      row.appExit.nextFocusRightId = sheet.appsSave.id
                  }
@@ -4452,7 +4632,7 @@ index fe14d48..8acf4fb 100644
                  val joined = if (mode == Prefs.APPS_ONLY) {
                      dev.warpscout.core.lists.AppServices.serviceOf(app.pkg)?.companions.orEmpty()
                          .filter { it.pkg != app.pkg }.joinToString(", ") { it.title }
-@@ -11704,6 +13755,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11704,6 +13756,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.editSecondDomains.setText(now.secondSites)
              binding.spinnerRoutes.setSelection(routeSpinnerPosition(now.routes))
              binding.switchBrowserSites.isChecked = now.browserSites
@@ -4462,7 +4642,7 @@ index fe14d48..8acf4fb 100644
              buildListsChecks()
              binding.tunnelKindGroup.check(
                  when (now.routes) {
-@@ -11804,6 +13858,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11804,6 +13859,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          banner(getString(R.string.reset_running))
          val app = applicationContext
          Thread {
@@ -4470,7 +4650,7 @@ index fe14d48..8acf4fb 100644
              if (wasUp) runCatching { tunnel.waitStopped(5000) }
              val errors = mutableListOf<String>()
              fun step(name: String, block: () -> Unit) {
-@@ -11842,10 +13897,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -11842,10 +13898,23 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  runCatching { scanLog.setLength(0) }
                  // Экран — заново, с настройками по умолчанию (как первый запуск после установки).
                  runCatching { recreate() }.onFailure { t ->
@@ -4494,7 +4674,7 @@ index fe14d48..8acf4fb 100644
          }.apply { isDaemon = true; name = "warpscout-reset" }.start()
      }
  
-@@ -12074,7 +14142,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12074,7 +14143,13 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              Prefs.THEME_DARK -> AppCompatDelegate.MODE_NIGHT_YES
              else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
          }
@@ -4509,7 +4689,7 @@ index fe14d48..8acf4fb 100644
      }
  
      private fun themeButtonId(mode: Int): Int = when (mode) {
-@@ -12129,6 +14203,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12129,6 +14204,9 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                      else -> R.string.theme_system
                  }
              ).lowercase())
@@ -4519,7 +4699,7 @@ index fe14d48..8acf4fb 100644
              applyThemeMode(mode)
          }
      }
-@@ -12195,9 +14272,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12195,9 +14273,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          // в подписи: включён — точка с неизвестной площадкой не используется; выключен — такая
          // точка допускается с предупреждением (может оказаться DME). Точно известный исключённый
          // узел не используется в обоих режимах. Переключается сразу, без «Применить».
@@ -4531,7 +4711,7 @@ index fe14d48..8acf4fb 100644
          val pad = (16 * resources.displayMetrics.density).toInt()
          val strictBox = android.widget.FrameLayout(this).apply { setPadding(pad, 0, pad, pad / 2) }
          val strictSwitch = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
-@@ -12221,20 +14297,37 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12221,20 +14298,37 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  android.view.ViewGroup.LayoutParams.WRAP_CONTENT
              )
          )
@@ -4575,7 +4755,7 @@ index fe14d48..8acf4fb 100644
              .show()
      }
  
-@@ -12296,6 +14389,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12296,6 +14390,28 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              .show()
      }
  
@@ -4604,7 +4784,26 @@ index fe14d48..8acf4fb 100644
      private fun setupLanguage() {
          val spinner = binding.root.findViewWithTag<android.widget.Spinner>("langSpinner") ?: return
          val langs = listOf(Prefs.LANG_SYSTEM, Prefs.LANG_RU, Prefs.LANG_EN)
-@@ -12594,6 +14709,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12371,8 +14487,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     }
+ 
+     /**
+-     * Кружки цветов дизайна [design] (с 1.10.49-beta8): у «Нежного» — шесть пастельных, у «Стекла» — пять
+-     * переливов двух неонов. У «Премиума» и «Классического» строки нет.
++     * Кружки цветов дизайна [design] (с 1.10.49-beta8): у «Премиума» (beta111) — радуга из семи, у
++     * «Нежного» — шесть пастельных, у «Стекла» — пять переливов двух неонов. У «Классического» строки нет.
+      */
+     private fun renderTones(design: Int) {
+         val tones = Design.tones(design)
+@@ -12418,6 +14534,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+     private fun pickTone(design: Int, index: Int) {
+         if (Design.toneIndex(prefs, design) == index) return
+         when (design) {
++            Prefs.DESIGN_PREMIUM -> prefs.premiumTone = index
+             Prefs.DESIGN_SOFT -> prefs.softTone = index
+             Prefs.DESIGN_GLASS -> prefs.glassTone = index
+             else -> return
+@@ -12594,6 +14711,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
              binding.checksAccordionHead to R.drawable.ic_byp_avail,
              binding.root.findViewWithTag<LinearLayout>("scanModeHead") to R.drawable.ic_rescan,
              binding.root.findViewWithTag<LinearLayout>("tunnelPanelHead") to R.drawable.ic_route,
@@ -4612,7 +4811,7 @@ index fe14d48..8acf4fb 100644
              binding.root.findViewWithTag<LinearLayout>("routeAppsHead") to R.drawable.ic_cards,
              binding.root.findViewWithTag<LinearLayout>("sitesAccordionHead") to R.drawable.ic_route,
              binding.listsAccordionHead to R.drawable.ic_nav_routes,
-@@ -12645,7 +14761,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12645,7 +14763,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val wasTicking = lastOrbState == PowerOrbView.STATE_ON || lastOrbState == PowerOrbView.STATE_ERROR
          lastOrbState = face.state
          binding.advOrbView.setState(face.state)
@@ -4621,7 +4820,7 @@ index fe14d48..8acf4fb 100644
          binding.advPower.imageTintList = android.content.res.ColorStateList.valueOf(powerTint(face.state))
          if (binding.advState.text.toString() != face.title) binding.advState.text = face.title
          if (binding.advTimer.text.toString() != face.sub) binding.advTimer.text = face.sub
-@@ -12701,7 +14817,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12701,7 +14819,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
                  line2 = if (parts.isEmpty()) getString(R.string.route_exit_pending)
                  else emphasized(parts.joinToString(" · "), *values.toTypedArray())
              }
@@ -4630,7 +4829,7 @@ index fe14d48..8acf4fb 100644
                  line1 = getString(R.string.route_line_scan, net)
                  line2 = scanProgressText
              }
-@@ -12786,7 +14902,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12786,7 +14904,7 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
          val stateText: String
          val stateColor: Int
          when {
@@ -4639,7 +4838,7 @@ index fe14d48..8acf4fb 100644
              up && linkBad -> { stateText = getString(R.string.simple_state_no_link); stateColor = pal.error }
              up -> { stateText = getString(R.string.simple_state_on); stateColor = ContextCompat.getColor(this, R.color.check_ok) }
              connecting -> { stateText = getString(R.string.simple_state_connecting); stateColor = pal.warn }
-@@ -12905,6 +15021,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
+@@ -12905,6 +15023,16 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
           */
          @Volatile
          private var designOpenKeep: Set<String>? = null
@@ -4656,6 +4855,165 @@ index fe14d48..8acf4fb 100644
          /**
           * Журнал подбора и флаг «Остановить» живут дольше экрана: подбор идёт в своём потоке и
           * переживает пересоздание активности (поворот, смена темы, возврат в приложение).
+diff --git a/app/src/main/kotlin/dev/warpscout/app/MyConfigs.kt b/app/src/main/kotlin/dev/warpscout/app/MyConfigs.kt
+index bce98e9..5515bb5 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/MyConfigs.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MyConfigs.kt
+@@ -40,7 +40,7 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+     private fun save(data: JSONObject) {
+         check(vault.putStrict(alias, data.toString())) { "Не удалось зашифровать профили в Android Keystore" }
+     }
+-    private fun toast(text: String) = Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
++    private fun toast(text: String) = Toast.makeText(activity, Lang.tr(activity, text), Toast.LENGTH_LONG).show()
+     private fun reportError(t: Throwable) { toast("Ошибка: ${t.message ?: t.javaClass.simpleName}") }
+     private fun format(p: JSONObject): ConfTarget = runCatching { ConfTarget.valueOf(p.getString("target")) }.getOrDefault(ConfTarget.AMNEZIA)
+     private fun digest(a: WarpAccount): String = MessageDigest.getInstance("SHA-256").digest(Crypto.unBase64(a.privateB64)).joinToString("") { "%02x".format(it.toInt() and 255) }
+@@ -58,9 +58,9 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+             }
+             labels += "WARP${p.getInt("number")} · ${p.optString("label")} · $points"
+         }
+-        AlertDialog.Builder(activity).setTitle("Мои конфиги")
++        AlertDialog.Builder(activity).setTitle(Lang.tr(activity, "Мои конфиги"))
+             .setItems(labels.toTypedArray()) { _, which -> if (which == 0) create() else profileMenu(profiles.getJSONObject(which - 1)) }
+-            .setNegativeButton("Закрыть", null).show()
++            .setNegativeButton(Lang.tr(activity, "Закрыть"), null).show()
+     }
+ 
+     private fun create() {
+@@ -69,20 +69,20 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+         }
+         // Android's AlertDialog displays the message instead of the item list when both are set.
+         // Use buttons so the explanation and both choices are visible together.
+-        AlertDialog.Builder(activity).setTitle("Ключ для нового конфига")
+-            .setMessage("Отдельный ключ предпочтителен для другого устройства. Текущий ключ может конфликтовать при одновременном использовании. Новый ключ выдаёт сторонний генератор, который видит его приватную часть.")
+-            .setPositiveButton("Новый ключ") { _, _ -> chooseTarget(true) }
+-            .setNeutralButton("Ключ приложения") { _, _ -> chooseTarget(false) }
+-            .setNegativeButton("Отмена", null).show()
++        AlertDialog.Builder(activity).setTitle(Lang.tr(activity, "Ключ для нового конфига"))
++            .setMessage(Lang.tr(activity, "Отдельный ключ предпочтителен для другого устройства. Текущий ключ может конфликтовать при одновременном использовании. Новый ключ выдаёт сторонний генератор, который видит его приватную часть."))
++            .setPositiveButton(Lang.tr(activity, "Новый ключ")) { _, _ -> chooseTarget(true) }
++            .setNeutralButton(Lang.tr(activity, "Ключ приложения")) { _, _ -> chooseTarget(false) }
++            .setNegativeButton(Lang.tr(activity, "Отмена"), null).show()
+     }
+ 
+     private fun chooseTarget(fresh: Boolean) {
+         val targets = arrayOf(ConfTarget.AMNEZIA, ConfTarget.WIREGUARD, ConfTarget.CLASH)
+-        AlertDialog.Builder(activity).setTitle("Клиент")
++        AlertDialog.Builder(activity).setTitle(Lang.tr(activity, "Клиент"))
+             .setItems(targets.map { it.title }.toTypedArray()) { _, i ->
+                 chooseRoutes { allowed -> choosePoints(fresh, targets[i], allowed) }
+             }
+-            .setNegativeButton("Назад") { _, _ -> create() }.show()
++            .setNegativeButton(Lang.tr(activity, "Назад")) { _, _ -> create() }.show()
+     }
+ 
+     /** Choose a snapshot of routes without changing the application's tunnel or global export setting. */
+@@ -96,9 +96,9 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+             "Выбранные маршруты ($detail)",
+             "Весь трафик ($full)"
+         )
+-        AlertDialog.Builder(activity).setTitle("AllowedIPs для этого конфига")
++        AlertDialog.Builder(activity).setTitle(Lang.tr(activity, "AllowedIPs для этого конфига"))
+             .setItems(labels) { _, which -> onPick(if (which == 0) selected else full) }
+-            .setNegativeButton("Отмена", null).show()
++            .setNegativeButton(Lang.tr(activity, "Отмена"), null).show()
+     }
+ 
+     private fun withRoutes(cfg: WarpConfig, allowed: String): WarpConfig = cfg.copy(
+@@ -125,29 +125,29 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+         val choices = try { points(allowed) } catch (t: Throwable) { reportError(t); return }
+         val labels = choices.map { it.description } + "Свой Endpoint (шум текущего конфига)"
+         val selected = BooleanArray(labels.size); selected[0] = true
+-        AlertDialog.Builder(activity).setTitle("Точки для экспорта (несколько — ZIP)")
++        AlertDialog.Builder(activity).setTitle(Lang.tr(activity, "Точки для экспорта (несколько — ZIP)"))
+             .setMultiChoiceItems(labels.toTypedArray(), selected) { _, which, checked -> selected[which] = checked }
+-            .setPositiveButton("Далее") { _, _ ->
++            .setPositiveButton(Lang.tr(activity, "Далее")) { _, _ ->
+                 val chosen = choices.filterIndexed { i, _ -> selected[i] }.toMutableList()
+                 if (selected.last()) {
+                     val input = EditText(activity).apply { hint = "host:port"; setSingleLine() }
+-                    AlertDialog.Builder(activity).setTitle("Свой Endpoint").setView(input)
+-                        .setPositiveButton("Далее") { _, _ ->
++                    AlertDialog.Builder(activity).setTitle(Lang.tr(activity, "Свой Endpoint")).setView(input)
++                        .setPositiveButton(Lang.tr(activity, "Далее")) { _, _ ->
+                             try {
+                                 val ep = WgConf.parseEndpoint(input.text.toString().trim())
+                                 chosen += Point("own", withRoutes(current().copy(endpoint = ep), allowed), "Свой")
+                                 labelAndCreate(fresh, target, chosen)
+                             } catch (t: Throwable) { reportError(t) }
+-                        }.setNegativeButton("Отмена", null).show()
++                        }.setNegativeButton(Lang.tr(activity, "Отмена"), null).show()
+                 } else labelAndCreate(fresh, target, chosen)
+-            }.setNegativeButton("Отмена", null).show()
++            }.setNegativeButton(Lang.tr(activity, "Отмена"), null).show()
+     }
+ 
+     private fun labelAndCreate(fresh: Boolean, target: ConfTarget, chosen: List<Point>) {
+         if (chosen.isEmpty()) { toast("Выберите хотя бы одну точку"); return }
+-        val input = EditText(activity).apply { hint = "Например, мама (необязательно)"; setSingleLine() }
+-        AlertDialog.Builder(activity).setTitle("Название для списка").setView(input)
+-            .setPositiveButton("Создать") { _, _ ->
++        val input = EditText(activity).apply { hint = Lang.tr(activity, "Например, мама (необязательно)"); setSingleLine() }
++        AlertDialog.Builder(activity).setTitle(Lang.tr(activity, "Название для списка")).setView(input)
++            .setPositiveButton(Lang.tr(activity, "Создать")) { _, _ ->
+                 val label = input.text.toString().trim().take(60)
+                 if (!fresh) { createProfile(current().account, target, chosen, label, false); return@setPositiveButton }
+                 toast("Получаем отдельный аккаунт WARP…")
+@@ -161,7 +161,7 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+                     }
+                     activity.runOnUiThread { result.onSuccess { createProfile(it, target, chosen, label, true) }.onFailure { reportError(it) } }
+                 }.start()
+-            }.setNegativeButton("Отмена", null).show()
++            }.setNegativeButton(Lang.tr(activity, "Отмена"), null).show()
+     }
+ 
+     private fun createProfile(account: WarpAccount, target: ConfTarget, chosen: List<Point>, label: String, fresh: Boolean) {
+@@ -189,7 +189,7 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+ 
+     private fun profileMenu(p: JSONObject) {
+         val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(p.optLong("created")))
+-        AlertDialog.Builder(activity).setTitle("WARP${p.getInt("number")} · ${p.optString("label")}\n$date · ${format(p).title}\n" + if (p.optBoolean("fresh")) "Отдельный аккаунт" else "Ключ приложения")
++        AlertDialog.Builder(activity).setTitle("WARP${p.getInt("number")} · ${p.optString("label")}\n$date · ${format(p).title}\n" + Lang.tr(activity, if (p.optBoolean("fresh")) "Отдельный аккаунт" else "Ключ приложения"))
+             .setItems(arrayOf("Сохранить в Загрузки", "Поделиться файлом", "Маршруты AllowedIPs", "Обновить точки из подборов", "Проверить точки на текущей сети", "Удалить")) { _, which ->
+                 when (which) {
+                     0 -> export(p, false)
+@@ -197,10 +197,10 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+                     2 -> chooseRoutes { allowed -> updateRoutes(p, allowed) }
+                     3 -> updatePoints(p)
+                     4 -> testPoints(p)
+-                    5 -> AlertDialog.Builder(activity).setMessage("Удалить профиль из приложения? Уже отправленные файлы останутся действительными.")
+-                        .setPositiveButton("Удалить") { _, _ -> remove(p.getInt("number")) }.setNegativeButton("Отмена", null).show()
++                    5 -> AlertDialog.Builder(activity).setMessage(Lang.tr(activity, "Удалить профиль из приложения? Уже отправленные файлы останутся действительными."))
++                        .setPositiveButton(Lang.tr(activity, "Удалить")) { _, _ -> remove(p.getInt("number")) }.setNegativeButton(Lang.tr(activity, "Отмена"), null).show()
+                 }
+-            }.setNegativeButton("Назад") { _, _ -> show() }.show()
++            }.setNegativeButton(Lang.tr(activity, "Назад")) { _, _ -> show() }.show()
+     }
+ 
+     private fun replace(p: JSONObject?) {
+@@ -252,8 +252,8 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+ 
+     private fun testPoints(p: JSONObject) {
+         if (!p.optBoolean("fresh")) { toast("Проверка общего ключа отключена: она может нарушить активное подключение."); return }
+-        AlertDialog.Builder(activity).setMessage("Проверка создаёт рукопожатие с этим ключом и может мешать устройству, где профиль сейчас включён. Продолжить?")
+-            .setPositiveButton("Проверить") { _, _ ->
++        AlertDialog.Builder(activity).setMessage(Lang.tr(activity, "Проверка создаёт рукопожатие с этим ключом и может мешать устройству, где профиль сейчас включён. Продолжить?"))
++            .setPositiveButton(Lang.tr(activity, "Проверить")) { _, _ ->
+                 toast("Проверяем handshake через активную сеть (возможно, через VPN)…")
+                 Thread {
+                     val result = runCatching {
+@@ -265,9 +265,9 @@ class MyConfigs(private val activity: MainActivity, private val prefs: Prefs, pr
+                             "${v.getString("kind")}: " + if (probe.accepted) "handshake подтверждён" else "не подтверждён (${probe.stats.bestVerdict})"
+                         }
+                     }
+-                    activity.runOnUiThread { result.onSuccess { AlertDialog.Builder(activity).setTitle("Проверка: данные не проверялись").setMessage(it).setPositiveButton("OK", null).show() }.onFailure { reportError(it) } }
++                    activity.runOnUiThread { result.onSuccess { AlertDialog.Builder(activity).setTitle(Lang.tr(activity, "Проверка: данные не проверялись")).setMessage(it).setPositiveButton("OK", null).show() }.onFailure { reportError(it) } }
+                 }.start()
+-            }.setNegativeButton("Отмена", null).show()
++            }.setNegativeButton(Lang.tr(activity, "Отмена"), null).show()
+     }
+ 
+     private fun export(p: JSONObject, share: Boolean) {
 diff --git a/app/src/main/kotlin/dev/warpscout/app/NetIdentity.kt b/app/src/main/kotlin/dev/warpscout/app/NetIdentity.kt
 index ba51292..383c4a9 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/NetIdentity.kt
@@ -4680,7 +5038,7 @@ index ba51292..383c4a9 100644
      fun kindPart(key: String): String = key.substringBefore(SEP).trim()
  
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
-index 5b55a78..2dc00fc 100644
+index 5b55a78..21b7a4a 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Prefs.kt
 @@ -260,6 +260,208 @@ class Prefs(private val context: Context) {
@@ -5026,7 +5384,19 @@ index 5b55a78..2dc00fc 100644
      /**
       * Стратегия обхода DPI для всех сервисов (с 1.10.49-beta4): «auto» — по проверке этой сети,
       * «off» — не обходить, id встроенного приёма (DpiTrick) или «custom» — своя строка ByeDPI.
-@@ -1668,9 +1910,40 @@ class Prefs(private val context: Context) {
+@@ -1446,6 +1688,11 @@ class Prefs(private val context: Context) {
+         get() = sp.getInt("design", DESIGN_PREMIUM).let { if (it in DESIGN_CLASSIC..DESIGN_GLASS) it else DESIGN_PREMIUM }
+         set(v) = sp.edit().putInt("design", if (v in DESIGN_CLASSIC..DESIGN_GLASS) v else DESIGN_PREMIUM).apply()
+ 
++    /** beta111: цвет «Премиума» — номер из [Design.PREMIUM_TONES], по умолчанию оранжевый (индекс 1, как было). */
++    var premiumTone: Int
++        get() = sp.getInt("premiumTone", 1).coerceIn(0, PREMIUM_TONES - 1)
++        set(v) = sp.edit().putInt("premiumTone", v.coerceIn(0, PREMIUM_TONES - 1)).apply()
++
+     /** Цвет «Нежного» (с 1.10.49-beta8): номер из [Design.SOFT_TONES], по умолчанию лаванда. */
+     var softTone: Int
+         get() = sp.getInt("softTone", 0).coerceIn(0, SOFT_TONES - 1)
+@@ -1668,9 +1915,40 @@ class Prefs(private val context: Context) {
          }.sorted().joinToString(", ")
      }
  
@@ -5067,7 +5437,7 @@ index 5b55a78..2dc00fc 100644
      /**
       * Что реально попадёт в `AllowedIPs`.
       *
-@@ -1906,6 +2179,16 @@ class Prefs(private val context: Context) {
+@@ -1906,6 +2184,16 @@ class Prefs(private val context: Context) {
              .map { it.endpoint.trim() }
              .filter { it.isNotEmpty() }
              .distinct()
@@ -5084,7 +5454,7 @@ index 5b55a78..2dc00fc 100644
          return ServiceSettings(
              secondExitOn = secondExitOn || primaryProtonNow,
              secondConf = effectiveSecondConf,
-@@ -1986,6 +2269,11 @@ class Prefs(private val context: Context) {
+@@ -1986,6 +2274,11 @@ class Prefs(private val context: Context) {
              lanSecondIds = if (lanProxyEnabled) secondSources.sorted() else emptyList(),
              lanTunnelSites = if (lanProxyEnabled) tunnelSites else "",
              lanSecondDomains = if (lanProxyEnabled) secondDomains else "",
@@ -5096,6 +5466,47 @@ index 5b55a78..2dc00fc 100644
          )
      }
  
+@@ -2046,6 +2339,7 @@ class Prefs(private val context: Context) {
+         const val DESIGN_PREMIUM = 1
+         const val DESIGN_SOFT = 2
+         const val DESIGN_GLASS = 3
++        const val PREMIUM_TONES = 7
+         const val SOFT_TONES = 6
+         const val GLASS_TONES = 5
+         const val THEME_SYSTEM = 0
+diff --git a/app/src/main/kotlin/dev/warpscout/app/PremiumBackdrop.kt b/app/src/main/kotlin/dev/warpscout/app/PremiumBackdrop.kt
+index b6b56f1..d974bf1 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/PremiumBackdrop.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/PremiumBackdrop.kt
+@@ -29,7 +29,8 @@ class PremiumBackdrop(private val context: Context) : Drawable(), GlowBackdrop {
+     private fun c(res: Int) = ContextCompat.getColor(context, res)
+     private val bg0 = c(R.color.prem_bg0)
+     private val bg1 = c(R.color.prem_bg1)
+-    private val acc = c(R.color.prem_accent)
++    // beta111: акцент из темы (радуга тонов «Премиума»), фон — общий у всех тонов
++    private val acc = Design.look(context).accent
+     private val dark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+         Configuration.UI_MODE_NIGHT_YES
+     private val density = context.resources.displayMetrics.density
+diff --git a/app/src/main/kotlin/dev/warpscout/app/PremiumOrb.kt b/app/src/main/kotlin/dev/warpscout/app/PremiumOrb.kt
+index a7968e0..0254e7d 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/PremiumOrb.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/PremiumOrb.kt
+@@ -36,9 +36,11 @@ import kotlin.math.sin
+ internal class PremiumOrbPainter(private val context: Context) : OrbPainter {
+ 
+     private fun c(res: Int) = ContextCompat.getColor(context, res)
+-    private val acc = c(R.color.prem_accent)
+-    private val accDeep = c(R.color.prem_accent_deep)
+-    private val accLight = c(R.color.prem_accent_light)
++    // beta111: акцентные цвета из темы (радуга тонов «Премиума»)
++    private val look = Design.look(context)
++    private val acc = look.accent
++    private val accDeep = look.accentDeep
++    private val accLight = look.accentLight
+     private val err = c(R.color.prem_error)
+     private val discA = c(R.color.prem_disc_a)
+     private val discB = c(R.color.prem_disc_b)
 diff --git a/app/src/main/kotlin/dev/warpscout/app/ProtonConnect.kt b/app/src/main/kotlin/dev/warpscout/app/ProtonConnect.kt
 index c8c4ee4..820cb50 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/ProtonConnect.kt
@@ -5121,6 +5532,22 @@ index c8c4ee4..820cb50 100644
      }
  
      private fun chooseWay() {
+diff --git a/app/src/main/kotlin/dev/warpscout/app/RouteMapView.kt b/app/src/main/kotlin/dev/warpscout/app/RouteMapView.kt
+index 1b6d290..857262a 100644
+--- a/app/src/main/kotlin/dev/warpscout/app/RouteMapView.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/RouteMapView.kt
+@@ -115,8 +115,9 @@ class RouteMapView @JvmOverloads constructor(
+             routeCore = l.routeCore
+             labelBg = if (dark) withAlpha(l.bg0, 0.86f) else Color.argb(235, 255, 255, 255)
+         } else {
+-            acc = if (premium) c(R.color.prem_accent) else c(R.color.orb_accent)
+-            accLight = if (premium) c(R.color.prem_accent_light) else c(R.color.orb_accent)
++            val l = Design.look(context) // beta111: акцент из темы — у «Премиума» радуга тонов
++            acc = if (premium) l.accent else c(R.color.orb_accent)
++            accLight = if (premium) l.accentLight else c(R.color.orb_accent)
+             mapBg = c(R.color.prem_map_bg)
+             road = c(R.color.prem_map_road)
+             blue = c(R.color.prem_blue)
 diff --git a/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt b/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt
 index d7f9a9a..daecf8c 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/SettingsAccordion.kt
@@ -6876,6 +7303,78 @@ index 0000000..533face
 +        }
 +    }
 +}
+diff --git a/app/src/main/res/color/prem_blue_button_bg.xml b/app/src/main/res/color/prem_blue_button_bg.xml
+new file mode 100644
+index 0000000..0d68b93
+--- /dev/null
++++ b/app/src/main/res/color/prem_blue_button_bg.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- beta111: фон обычной кнопки в «Премиуме», оттенок blue — выключенная серая, как у Material. -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:alpha="0.12" android:color="@color/prem_on_surface" android:state_enabled="false" />
++    <item android:color="@color/prem_blue_accent_deep" />
++</selector>
+diff --git a/app/src/main/res/color/prem_cyan_button_bg.xml b/app/src/main/res/color/prem_cyan_button_bg.xml
+new file mode 100644
+index 0000000..6dcf348
+--- /dev/null
++++ b/app/src/main/res/color/prem_cyan_button_bg.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- beta111: фон обычной кнопки в «Премиуме», оттенок cyan — выключенная серая, как у Material. -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:alpha="0.12" android:color="@color/prem_on_surface" android:state_enabled="false" />
++    <item android:color="@color/prem_cyan_accent_deep" />
++</selector>
+diff --git a/app/src/main/res/color/prem_green_button_bg.xml b/app/src/main/res/color/prem_green_button_bg.xml
+new file mode 100644
+index 0000000..ca42c2d
+--- /dev/null
++++ b/app/src/main/res/color/prem_green_button_bg.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- beta111: фон обычной кнопки в «Премиуме», оттенок green — выключенная серая, как у Material. -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:alpha="0.12" android:color="@color/prem_on_surface" android:state_enabled="false" />
++    <item android:color="@color/prem_green_accent_deep" />
++</selector>
+diff --git a/app/src/main/res/color/prem_red_button_bg.xml b/app/src/main/res/color/prem_red_button_bg.xml
+new file mode 100644
+index 0000000..0c4cdf0
+--- /dev/null
++++ b/app/src/main/res/color/prem_red_button_bg.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- beta111: фон обычной кнопки в «Премиуме», оттенок red — выключенная серая, как у Material. -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:alpha="0.12" android:color="@color/prem_on_surface" android:state_enabled="false" />
++    <item android:color="@color/prem_red_accent_deep" />
++</selector>
+diff --git a/app/src/main/res/color/prem_violet_button_bg.xml b/app/src/main/res/color/prem_violet_button_bg.xml
+new file mode 100644
+index 0000000..a7872cb
+--- /dev/null
++++ b/app/src/main/res/color/prem_violet_button_bg.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- beta111: фон обычной кнопки в «Премиуме», оттенок violet — выключенная серая, как у Material. -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:alpha="0.12" android:color="@color/prem_on_surface" android:state_enabled="false" />
++    <item android:color="@color/prem_violet_accent_deep" />
++</selector>
+diff --git a/app/src/main/res/color/prem_yellow_button_bg.xml b/app/src/main/res/color/prem_yellow_button_bg.xml
+new file mode 100644
+index 0000000..1cfdbb5
+--- /dev/null
++++ b/app/src/main/res/color/prem_yellow_button_bg.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- beta111: фон обычной кнопки в «Премиуме», оттенок yellow — выключенная серая, как у Material. -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:alpha="0.12" android:color="@color/prem_on_surface" android:state_enabled="false" />
++    <item android:color="@color/prem_yellow_accent_deep" />
++</selector>
 diff --git a/app/src/main/res/drawable/bg_exit_spinner.xml b/app/src/main/res/drawable/bg_exit_spinner.xml
 new file mode 100644
 index 0000000..3eb47b4
@@ -6927,7 +7426,7 @@ index 0000000..80c60de
 +        android:pathData="M12,3a9,9 0,1 0,0 18a9,9 0,1 0,0 -18M3,12h18M12,3c2.5,2.4 3.7,5.5 3.7,9s-1.2,6.6 -3.7,9M12,3C9.5,5.4 8.3,8.5 8.3,12s1.2,6.6 3.7,9M4.8,7.5h14.4M4.8,16.5h14.4" />
 +</vector>
 diff --git a/app/src/main/res/layout/activity_main.xml b/app/src/main/res/layout/activity_main.xml
-index 9d06567..e0e82c5 100644
+index 9d06567..1c56e8a 100644
 --- a/app/src/main/res/layout/activity_main.xml
 +++ b/app/src/main/res/layout/activity_main.xml
 @@ -371,8 +371,6 @@
@@ -7055,6 +7554,15 @@ index 9d06567..e0e82c5 100644
 +
                      <TextView
                          android:id="@+id/textAppsState"
+                         android:layout_width="match_parent"
+@@ -1129,7 +1212,7 @@
+                             <TextView
+                                 android:layout_width="match_parent"
+                                 android:layout_height="wrap_content"
+-                                android:text="Пустой базовый адрес использует стандартный источник. Индивидуальный URL заменяет файл доменов; для подсетей можно задать id:v4 и id:v6."
++                                android:text="@string/base_addr_hint"
+                                 android:textAppearance="?attr/textAppearanceBodySmall" />
+                     <TextView
                          android:layout_width="match_parent"
 @@ -1264,41 +1347,22 @@
                          android:textAppearance="?attr/textAppearanceBodyMedium" />
@@ -7219,6 +7727,24 @@ index 9d06567..e0e82c5 100644
                  <!--
                    ── второй выход (вкладка «Маршруты») ──
                    Свой сервер в другой стране для сайтов и приложений, закрытых для России: Proton, свой
+@@ -2396,7 +2465,7 @@
+                         android:id="@+id/btnMyConfigs"
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+-                        android:text="Мои конфиги: создать и отправить" />
++                        android:text="@string/my_configs_send" />
+ 
+                     <com.google.android.material.button.MaterialButtonToggleGroup
+                         android:id="@+id/exportGroup"
+@@ -2453,7 +2522,7 @@
+                         android:layout_height="wrap_content"
+                         android:layout_marginTop="4dp"
+                         android:textSize="11sp"
+-                        android:text="QR-код warp:// — весь конфиг одной картинкой" />
++                        android:text="@string/qr_warp_hint" />
+ 
+                     <TextView
+                         android:id="@+id/textTargetNote"
 @@ -2545,6 +2614,40 @@
                              android:text="@string/btn_share" />
                      </LinearLayout>
@@ -7282,8 +7808,21 @@ index 643bb5b..a3f336c 100644
              <!-- Обновления (с 1.10.31; было «Отправить журнал» — он теперь только в расширенном виде):
                   по нажатию проверить последний релиз и скачать его в «Загрузки» (с 1.10.32 ставит
                   человек нажатием на файл — см. Updater). -->
+diff --git a/app/src/main/res/layout/screen_route.xml b/app/src/main/res/layout/screen_route.xml
+index 9c004ac..cf2082b 100644
+--- a/app/src/main/res/layout/screen_route.xml
++++ b/app/src/main/res/layout/screen_route.xml
+@@ -92,7 +92,7 @@
+                 android:layout_width="match_parent"
+                 android:layout_height="@dimen/button_secondary"
+                 android:layout_marginTop="@dimen/space_xs"
+-                android:text="Отключить второй выход" />
++                android:text="@string/second_disable" />
+ 
+             <com.google.android.material.card.MaterialCardView
+                 style="@style/Card.Section"
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index bc169bf..1ff1935 100644
+index bc169bf..c18c977 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
 @@ -61,6 +61,11 @@
@@ -7418,14 +7957,131 @@ index bc169bf..1ff1935 100644
      <string name="excluded_sites_apply">Apply</string>
      <string name="scan_only_excluded">Could not connect without excluded nodes. Found, but excluded: %1$s</string>
      <string name="report_only_excluded">Nothing found without excluded nodes. Working endpoints were found, but excluded: %1$s</string>
-@@ -1378,4 +1422,5 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
+@@ -1378,4 +1422,16 @@ The search strategy and switches: autostart at boot, autostart after a manual tu
      <string name="unknown_site_declined">Not connected: endpoint with an unknown site. You can continue searching for allowed endpoints.</string>
      <string name="connect_unknown_warning">Strict ban is off: %1$d endpoints have an unknown site — it may turn out to be DME.</string>
      <string name="connect_failed_unknown">None of the %1$d endpoints came up; another %2$d were skipped by the strict ban — site unknown.</string>
+-</resources>
 +    <string name="top_masque_hint">Backup queue: if the live edge goes silent, the tunnel switches to the next one. Note: when the tunnel drops, app traffic is not blocked by itself — full leak protection requires Android settings "Always-on VPN" and "Block connections without VPN" (Lockdown) to be enabled.</string>
++    <string name="base_addr_hint">An empty base address uses the standard source. A custom URL replaces the domains file; for subnets you can set id:v4 and id:v6.</string>
++    <string name="my_configs_send">My configs: create and share</string>
++    <string name="qr_warp_hint">warp:// QR code — the whole config as one picture</string>
++    <string name="second_disable">Disable the second exit</string>
++    <string name="tone_red">Red</string>
++    <string name="tone_orange">Orange</string>
++    <string name="tone_yellow">Yellow</string>
++    <string name="tone_green">Green</string>
++    <string name="tone_cyan">Cyan</string>
++    <string name="tone_blue">Blue</string>
++    <string name="tone_violet">Violet</string>
++</resources>
+\ No newline at end of file
+diff --git a/app/src/main/res/values-night/colors.xml b/app/src/main/res/values-night/colors.xml
+index 36d3a2b..fb53cf7 100644
+--- a/app/src/main/res/values-night/colors.xml
++++ b/app/src/main/res/values-night/colors.xml
+@@ -79,4 +79,47 @@
+     <color name="prem_map_bg">#0D0A08</color>
+     <color name="prem_map_road">#38786455</color>
+     <color name="prem_blue">#59C3F0</color>
++    <!-- beta111: радуга «Премиума» — тёмная палитра -->
++    <color name="prem_red_accent">#F87171</color>
++    <color name="prem_red_accent_deep">#DC2626</color>
++    <color name="prem_red_accent_light">#FCA5A5</color>
++    <color name="prem_red_accent_container">#450A0A</color>
++    <color name="prem_red_on_accent_container">#FECACA</color>
++    <color name="prem_red_tonal">#2C0B0B</color>
++    <color name="prem_red_on_tonal">#FCA5A5</color>
++    <color name="prem_yellow_accent">#FDE047</color>
++    <color name="prem_yellow_accent_deep">#EAB308</color>
++    <color name="prem_yellow_accent_light">#FEF08A</color>
++    <color name="prem_yellow_accent_container">#422006</color>
++    <color name="prem_yellow_on_accent_container">#FEF08A</color>
++    <color name="prem_yellow_tonal">#372505</color>
++    <color name="prem_yellow_on_tonal">#FDE047</color>
++    <color name="prem_green_accent">#4ADE80</color>
++    <color name="prem_green_accent_deep">#22C55E</color>
++    <color name="prem_green_accent_light">#86EFAC</color>
++    <color name="prem_green_accent_container">#052E16</color>
++    <color name="prem_green_on_accent_container">#BBF7D0</color>
++    <color name="prem_green_tonal">#0B2912</color>
++    <color name="prem_green_on_tonal">#86EFAC</color>
++    <color name="prem_cyan_accent">#22D3EE</color>
++    <color name="prem_cyan_accent_deep">#06B6D4</color>
++    <color name="prem_cyan_accent_light">#67E8F9</color>
++    <color name="prem_cyan_accent_container">#083344</color>
++    <color name="prem_cyan_on_accent_container">#A5F3FC</color>
++    <color name="prem_cyan_tonal">#0A2E3A</color>
++    <color name="prem_cyan_on_tonal">#67E8F9</color>
++    <color name="prem_blue_accent">#60A5FA</color>
++    <color name="prem_blue_accent_deep">#3B82F6</color>
++    <color name="prem_blue_accent_light">#93C5FD</color>
++    <color name="prem_blue_accent_container">#172554</color>
++    <color name="prem_blue_on_accent_container">#BFDBFE</color>
++    <color name="prem_blue_tonal">#15234E</color>
++    <color name="prem_blue_on_tonal">#93C5FD</color>
++    <color name="prem_violet_accent">#A78BFA</color>
++    <color name="prem_violet_accent_deep">#8B5CF6</color>
++    <color name="prem_violet_accent_light">#C4B5FD</color>
++    <color name="prem_violet_accent_container">#2E1065</color>
++    <color name="prem_violet_on_accent_container">#DDD6FE</color>
++    <color name="prem_violet_tonal">#2A1058</color>
++    <color name="prem_violet_on_tonal">#C4B5FD</color>
+ </resources>
+diff --git a/app/src/main/res/values/colors.xml b/app/src/main/res/values/colors.xml
+index 045e9b5..99539a5 100644
+--- a/app/src/main/res/values/colors.xml
++++ b/app/src/main/res/values/colors.xml
+@@ -89,4 +89,47 @@
+     <color name="prem_map_bg">#EFE6DC</color>
+     <color name="prem_map_road">#FFFFFFFF</color>
+     <color name="prem_blue">#1F8FD0</color>
++    <!-- beta111: радуга «Премиума» — светлая палитра -->
++    <color name="prem_red_accent">#DC2626</color>
++    <color name="prem_red_accent_deep">#B91C1C</color>
++    <color name="prem_red_accent_light">#F87171</color>
++    <color name="prem_red_accent_container">#FECACA</color>
++    <color name="prem_red_on_accent_container">#7F1D1D</color>
++    <color name="prem_red_tonal">#FEE2E2</color>
++    <color name="prem_red_on_tonal">#991B1B</color>
++    <color name="prem_yellow_accent">#CA8A04</color>
++    <color name="prem_yellow_accent_deep">#A16207</color>
++    <color name="prem_yellow_accent_light">#FACC15</color>
++    <color name="prem_yellow_accent_container">#FEF08A</color>
++    <color name="prem_yellow_on_accent_container">#713F12</color>
++    <color name="prem_yellow_tonal">#FEF9C3</color>
++    <color name="prem_yellow_on_tonal">#854D0E</color>
++    <color name="prem_green_accent">#16A34A</color>
++    <color name="prem_green_accent_deep">#15803D</color>
++    <color name="prem_green_accent_light">#4ADE80</color>
++    <color name="prem_green_accent_container">#BBF7D0</color>
++    <color name="prem_green_on_accent_container">#14532D</color>
++    <color name="prem_green_tonal">#DCFCE7</color>
++    <color name="prem_green_on_tonal">#166534</color>
++    <color name="prem_cyan_accent">#0891B2</color>
++    <color name="prem_cyan_accent_deep">#0E7490</color>
++    <color name="prem_cyan_accent_light">#22D3EE</color>
++    <color name="prem_cyan_accent_container">#A5F3FC</color>
++    <color name="prem_cyan_on_accent_container">#164E63</color>
++    <color name="prem_cyan_tonal">#CFFAFE</color>
++    <color name="prem_cyan_on_tonal">#155E75</color>
++    <color name="prem_blue_accent">#2563EB</color>
++    <color name="prem_blue_accent_deep">#1D4ED8</color>
++    <color name="prem_blue_accent_light">#60A5FA</color>
++    <color name="prem_blue_accent_container">#BFDBFE</color>
++    <color name="prem_blue_on_accent_container">#1E3A8A</color>
++    <color name="prem_blue_tonal">#DBEAFE</color>
++    <color name="prem_blue_on_tonal">#1E40AF</color>
++    <color name="prem_violet_accent">#7C3AED</color>
++    <color name="prem_violet_accent_deep">#6D28D9</color>
++    <color name="prem_violet_accent_light">#A78BFA</color>
++    <color name="prem_violet_accent_container">#DDD6FE</color>
++    <color name="prem_violet_on_accent_container">#4C1D95</color>
++    <color name="prem_violet_tonal">#EDE9FE</color>
++    <color name="prem_violet_on_tonal">#5B21B6</color>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..1dcdfd4 100644
+index ba3ef70..652915a 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,38 @@
@@ -7637,6 +8293,241 @@ index ba3ef70..1dcdfd4 100644
      <string name="excluded_sites_apply">Применить</string>
      <string name="scan_only_excluded">Не удалось подключиться без исключённых узлов. Найдены, но исключены: %1$s</string>
      <string name="report_only_excluded">Без исключённых узлов ничего не нашлось. Найдены рабочие точки, но они исключены: %1$s</string>
+@@ -1502,4 +1600,15 @@ TELEGRAM
+     <string name="lan_ago_min">%1$d мин назад</string>
+     <string name="lan_ago_hr">%1$d ч назад</string>
+     <string name="lan_share_footer_hint">Оба устройства должны быть в одной сети Wi-Fi или подключены к вашей точке доступа. Поддерживается только TCP (без UDP/QUIC). Обычный Wi-Fi QR в Android не умеет передавать настройки прокси — настройте прокси вручную, через PAC или отсканируйте QR выше. Счётчики клиентов хранятся только в ОЗУ и очищаются при остановке туннеля.</string>
+-</resources>
++    <string name="base_addr_hint">Пустой базовый адрес использует стандартный источник. Индивидуальный URL заменяет файл доменов; для подсетей можно задать id:v4 и id:v6.</string>
++    <string name="my_configs_send">Мои конфиги: создать и отправить</string>
++    <string name="qr_warp_hint">QR-код warp:// — весь конфиг одной картинкой</string>
++    <string name="second_disable">Отключить второй выход</string>
++    <string name="tone_red">Красный</string>
++    <string name="tone_orange">Оранжевый</string>
++    <string name="tone_yellow">Жёлтый</string>
++    <string name="tone_green">Зелёный</string>
++    <string name="tone_cyan">Голубой</string>
++    <string name="tone_blue">Синий</string>
++    <string name="tone_violet">Фиолетовый</string>
++</resources>
+\ No newline at end of file
+diff --git a/app/src/main/res/values/styles.xml b/app/src/main/res/values/styles.xml
+index 683d2c6..bb1cd83 100644
+--- a/app/src/main/res/values/styles.xml
++++ b/app/src/main/res/values/styles.xml
+@@ -80,9 +80,10 @@
+     </style>
+ 
+     <style name="Widget.WarpScout.Premium.Button" parent="Widget.Material3.Button">
+-        <item name="backgroundTint">@color/prem_button_bg</item>
+-        <item name="android:textColor">@color/prem_button_text</item>
+-        <item name="iconTint">@color/prem_button_text</item>
++        <!-- beta111: цвет из темы (wsButtonBg), а не фиксированный ресурс — у «Премиума» с 1.11.0-beta112 радуга оттенков -->
++        <item name="backgroundTint">?attr/wsButtonBg</item>
++        <item name="android:textColor">?attr/wsButtonText</item>
++        <item name="iconTint">?attr/wsButtonText</item>
+     </style>
+ 
+     <!--
+diff --git a/app/src/main/res/values/themes.xml b/app/src/main/res/values/themes.xml
+index fe1a010..9b5e28b 100644
+--- a/app/src/main/res/values/themes.xml
++++ b/app/src/main/res/values/themes.xml
+@@ -135,8 +135,8 @@
+         <item name="wsSectionHeaderAppearance">@style/TextAppearance.WarpScout.SectionHeader.Premium</item>
+ 
+         <!-- Цвета, которые код рисует сам (с 1.10.49-beta8 — из темы), — те же премиум-цвета. -->
+-        <item name="wsButtonBg">@color/prem_accent_deep</item>
+-        <item name="wsButtonText">@color/prem_on_accent</item>
++        <item name="wsButtonBg">@color/prem_button_bg</item>
++        <item name="wsButtonText">@color/prem_button_text</item>
+         <item name="wsAccent">@color/prem_accent</item>
+         <item name="wsAccentDeep">@color/prem_accent_deep</item>
+         <item name="wsAccentLight">@color/prem_accent_light</item>
+diff --git a/app/src/main/res/values/themes_designs.xml b/app/src/main/res/values/themes_designs.xml
+index de42b31..9ef4a95 100644
+--- a/app/src/main/res/values/themes_designs.xml
++++ b/app/src/main/res/values/themes_designs.xml
+@@ -650,4 +650,179 @@
+         <item name="android:windowSoftInputMode">adjustResize</item>
+         <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
+     </style>
++
++    <!-- beta111: Премиум · Оранжевый (радуга на выбор) -->
++    <style name="Theme.WarpScout.Premium.Оранжевый" parent="Theme.WarpScout.Premium">
++        <item name="colorPrimary">@color/prem_accent</item>
++        <item name="colorOnPrimary">@color/prem_on_accent</item>
++        <item name="colorPrimaryContainer">@color/prem_accent_container</item>
++        <item name="colorOnPrimaryContainer">@color/prem_on_accent_container</item>
++        <item name="colorSecondary">@color/prem_accent_light</item>
++        <item name="colorSecondaryContainer">@color/prem_tonal</item>
++        <item name="colorOnSecondaryContainer">@color/prem_on_tonal</item>
++        <item name="wsAccent">@color/prem_accent</item>
++        <item name="wsAccentDeep">@color/prem_accent_deep</item>
++        <item name="wsAccentLight">@color/prem_accent_light</item>
++        <item name="wsPartner">@color/prem_accent_light</item>
++        <item name="wsNeonA">@color/prem_accent</item>
++        <item name="wsNeonB">@color/prem_accent_light</item>
++        <item name="wsButtonBg">@color/prem_button_bg</item>
++    </style>
++
++    <style name="Theme.WarpScout.Premium.Оранжевый.Welcome" parent="Theme.WarpScout.Premium.Оранжевый">
++        <item name="android:windowIsFloating">false</item>
++        <item name="android:windowBackground">@color/prem_bg0</item>
++        <item name="android:windowSoftInputMode">adjustResize</item>
++        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
++    </style>
++
++    <!-- beta111: Премиум · Красный (радуга на выбор) -->
++    <style name="Theme.WarpScout.Premium.Красный" parent="Theme.WarpScout.Premium">
++        <item name="colorPrimary">@color/prem_red_accent</item>
++        <item name="colorOnPrimary">#FFFFFF</item>
++        <item name="colorPrimaryContainer">@color/prem_red_accent_container</item>
++        <item name="colorOnPrimaryContainer">@color/prem_red_on_accent_container</item>
++        <item name="colorSecondary">@color/prem_red_accent_light</item>
++        <item name="colorSecondaryContainer">@color/prem_red_tonal</item>
++        <item name="colorOnSecondaryContainer">@color/prem_red_on_tonal</item>
++        <item name="wsAccent">@color/prem_red_accent</item>
++        <item name="wsAccentDeep">@color/prem_red_accent_deep</item>
++        <item name="wsAccentLight">@color/prem_red_accent_light</item>
++        <item name="wsPartner">@color/prem_red_accent_light</item>
++        <item name="wsNeonA">@color/prem_red_accent</item>
++        <item name="wsNeonB">@color/prem_red_accent_light</item>
++        <item name="wsButtonBg">@color/prem_red_button_bg</item>
++    </style>
++
++    <style name="Theme.WarpScout.Premium.Красный.Welcome" parent="Theme.WarpScout.Premium.Красный">
++        <item name="android:windowIsFloating">false</item>
++        <item name="android:windowBackground">@color/prem_bg0</item>
++        <item name="android:windowSoftInputMode">adjustResize</item>
++        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
++    </style>
++
++    <!-- beta111: Премиум · Жёлтый (радуга на выбор) -->
++    <style name="Theme.WarpScout.Premium.Жёлтый" parent="Theme.WarpScout.Premium">
++        <item name="colorPrimary">@color/prem_yellow_accent</item>
++        <item name="colorOnPrimary">#FFFFFF</item>
++        <item name="colorPrimaryContainer">@color/prem_yellow_accent_container</item>
++        <item name="colorOnPrimaryContainer">@color/prem_yellow_on_accent_container</item>
++        <item name="colorSecondary">@color/prem_yellow_accent_light</item>
++        <item name="colorSecondaryContainer">@color/prem_yellow_tonal</item>
++        <item name="colorOnSecondaryContainer">@color/prem_yellow_on_tonal</item>
++        <item name="wsAccent">@color/prem_yellow_accent</item>
++        <item name="wsAccentDeep">@color/prem_yellow_accent_deep</item>
++        <item name="wsAccentLight">@color/prem_yellow_accent_light</item>
++        <item name="wsPartner">@color/prem_yellow_accent_light</item>
++        <item name="wsNeonA">@color/prem_yellow_accent</item>
++        <item name="wsNeonB">@color/prem_yellow_accent_light</item>
++        <item name="wsButtonBg">@color/prem_yellow_button_bg</item>
++    </style>
++
++    <style name="Theme.WarpScout.Premium.Жёлтый.Welcome" parent="Theme.WarpScout.Premium.Жёлтый">
++        <item name="android:windowIsFloating">false</item>
++        <item name="android:windowBackground">@color/prem_bg0</item>
++        <item name="android:windowSoftInputMode">adjustResize</item>
++        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
++    </style>
++
++    <!-- beta111: Премиум · Зелёный (радуга на выбор) -->
++    <style name="Theme.WarpScout.Premium.Зелёный" parent="Theme.WarpScout.Premium">
++        <item name="colorPrimary">@color/prem_green_accent</item>
++        <item name="colorOnPrimary">#FFFFFF</item>
++        <item name="colorPrimaryContainer">@color/prem_green_accent_container</item>
++        <item name="colorOnPrimaryContainer">@color/prem_green_on_accent_container</item>
++        <item name="colorSecondary">@color/prem_green_accent_light</item>
++        <item name="colorSecondaryContainer">@color/prem_green_tonal</item>
++        <item name="colorOnSecondaryContainer">@color/prem_green_on_tonal</item>
++        <item name="wsAccent">@color/prem_green_accent</item>
++        <item name="wsAccentDeep">@color/prem_green_accent_deep</item>
++        <item name="wsAccentLight">@color/prem_green_accent_light</item>
++        <item name="wsPartner">@color/prem_green_accent_light</item>
++        <item name="wsNeonA">@color/prem_green_accent</item>
++        <item name="wsNeonB">@color/prem_green_accent_light</item>
++        <item name="wsButtonBg">@color/prem_green_button_bg</item>
++    </style>
++
++    <style name="Theme.WarpScout.Premium.Зелёный.Welcome" parent="Theme.WarpScout.Premium.Зелёный">
++        <item name="android:windowIsFloating">false</item>
++        <item name="android:windowBackground">@color/prem_bg0</item>
++        <item name="android:windowSoftInputMode">adjustResize</item>
++        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
++    </style>
++
++    <!-- beta111: Премиум · Голубой (радуга на выбор) -->
++    <style name="Theme.WarpScout.Premium.Голубой" parent="Theme.WarpScout.Premium">
++        <item name="colorPrimary">@color/prem_cyan_accent</item>
++        <item name="colorOnPrimary">#FFFFFF</item>
++        <item name="colorPrimaryContainer">@color/prem_cyan_accent_container</item>
++        <item name="colorOnPrimaryContainer">@color/prem_cyan_on_accent_container</item>
++        <item name="colorSecondary">@color/prem_cyan_accent_light</item>
++        <item name="colorSecondaryContainer">@color/prem_cyan_tonal</item>
++        <item name="colorOnSecondaryContainer">@color/prem_cyan_on_tonal</item>
++        <item name="wsAccent">@color/prem_cyan_accent</item>
++        <item name="wsAccentDeep">@color/prem_cyan_accent_deep</item>
++        <item name="wsAccentLight">@color/prem_cyan_accent_light</item>
++        <item name="wsPartner">@color/prem_cyan_accent_light</item>
++        <item name="wsNeonA">@color/prem_cyan_accent</item>
++        <item name="wsNeonB">@color/prem_cyan_accent_light</item>
++        <item name="wsButtonBg">@color/prem_cyan_button_bg</item>
++    </style>
++
++    <style name="Theme.WarpScout.Premium.Голубой.Welcome" parent="Theme.WarpScout.Premium.Голубой">
++        <item name="android:windowIsFloating">false</item>
++        <item name="android:windowBackground">@color/prem_bg0</item>
++        <item name="android:windowSoftInputMode">adjustResize</item>
++        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
++    </style>
++
++    <!-- beta111: Премиум · Синий (радуга на выбор) -->
++    <style name="Theme.WarpScout.Premium.Синий" parent="Theme.WarpScout.Premium">
++        <item name="colorPrimary">@color/prem_blue_accent</item>
++        <item name="colorOnPrimary">#FFFFFF</item>
++        <item name="colorPrimaryContainer">@color/prem_blue_accent_container</item>
++        <item name="colorOnPrimaryContainer">@color/prem_blue_on_accent_container</item>
++        <item name="colorSecondary">@color/prem_blue_accent_light</item>
++        <item name="colorSecondaryContainer">@color/prem_blue_tonal</item>
++        <item name="colorOnSecondaryContainer">@color/prem_blue_on_tonal</item>
++        <item name="wsAccent">@color/prem_blue_accent</item>
++        <item name="wsAccentDeep">@color/prem_blue_accent_deep</item>
++        <item name="wsAccentLight">@color/prem_blue_accent_light</item>
++        <item name="wsPartner">@color/prem_blue_accent_light</item>
++        <item name="wsNeonA">@color/prem_blue_accent</item>
++        <item name="wsNeonB">@color/prem_blue_accent_light</item>
++        <item name="wsButtonBg">@color/prem_blue_button_bg</item>
++    </style>
++
++    <style name="Theme.WarpScout.Premium.Синий.Welcome" parent="Theme.WarpScout.Premium.Синий">
++        <item name="android:windowIsFloating">false</item>
++        <item name="android:windowBackground">@color/prem_bg0</item>
++        <item name="android:windowSoftInputMode">adjustResize</item>
++        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
++    </style>
++
++    <!-- beta111: Премиум · Фиолетовый (радуга на выбор) -->
++    <style name="Theme.WarpScout.Premium.Фиолетовый" parent="Theme.WarpScout.Premium">
++        <item name="colorPrimary">@color/prem_violet_accent</item>
++        <item name="colorOnPrimary">#FFFFFF</item>
++        <item name="colorPrimaryContainer">@color/prem_violet_accent_container</item>
++        <item name="colorOnPrimaryContainer">@color/prem_violet_on_accent_container</item>
++        <item name="colorSecondary">@color/prem_violet_accent_light</item>
++        <item name="colorSecondaryContainer">@color/prem_violet_tonal</item>
++        <item name="colorOnSecondaryContainer">@color/prem_violet_on_tonal</item>
++        <item name="wsAccent">@color/prem_violet_accent</item>
++        <item name="wsAccentDeep">@color/prem_violet_accent_deep</item>
++        <item name="wsAccentLight">@color/prem_violet_accent_light</item>
++        <item name="wsPartner">@color/prem_violet_accent_light</item>
++        <item name="wsNeonA">@color/prem_violet_accent</item>
++        <item name="wsNeonB">@color/prem_violet_accent_light</item>
++        <item name="wsButtonBg">@color/prem_violet_button_bg</item>
++    </style>
++
++    <style name="Theme.WarpScout.Premium.Фиолетовый.Welcome" parent="Theme.WarpScout.Premium.Фиолетовый">
++        <item name="android:windowIsFloating">false</item>
++        <item name="android:windowBackground">@color/prem_bg0</item>
++        <item name="android:windowSoftInputMode">adjustResize</item>
++        <item name="android:windowAnimationStyle">@android:style/Animation.Dialog</item>
++    </style>
+ </resources>
 diff --git a/app/src/tunnel/AndroidManifest.xml b/app/src/tunnel/AndroidManifest.xml
 index cca8ab6..fe37504 100644
 --- a/app/src/tunnel/AndroidManifest.xml
@@ -9232,10 +10123,10 @@ index 0000000..03d6e28
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
 new file mode 100644
-index 0000000..856ba71
+index 0000000..c19936c
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/MasqueProbe.kt
-@@ -0,0 +1,1145 @@
+@@ -0,0 +1,1150 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -9370,7 +10261,7 @@ index 0000000..856ba71
 +        if (savedDeviceFile == null) return false
 +        synchronized(deviceFileLock) {
 +            if (loadUsableDevice(savedDeviceFile, log) != null) return true
-+            log("→ Сохранённого устройства нет — регистрирую одноразовое" + (if (tunnelUp) " (через поднятый туннель" + (if (bindSocket != null) ", сокеты привязаны к сети VPN" else "") + ")" else " (нужен прямой путь к api.cloudflareclient.com)"))
++            log("→ Сохранённого устройства нет — регистрирую одноразовое" + (if (tunnelUp) " (сначала напрямую, если сеть пустит, затем через поднятый туннель" + (if (bindSocket != null) ", сокеты к нему привязаны" else "") + ")" else " (нужен прямой путь к api.cloudflareclient.com)"))
 +            val enrolled = runCatching { registerThrowawayDevice({ line -> log(line) }, tunnelUp = tunnelUp, bindSocket = bindSocket) }.getOrNull()
 +            if (enrolled == null) return false
 +            saveDeviceAtomic(savedDeviceFile, enrolled)
@@ -9946,6 +10837,18 @@ index 0000000..856ba71
 +        bindSocket: ((java.net.Socket) -> Unit)? = null
 +    ): EnrolledDevice {
 +        var lastError: Exception? = null
++        // beta112: прямой путь — ПЕРВЫМ (журнал 02.01 00:33: человек ожидал «напрямую», а код
++        // начинал с пути через туннель). На сетях, где API не фильтруется, регистрация теперь
++        // не тратит туннель; на фильтрующих сетях прямой путь молчит — но недолго: таймаут
++        // укорочен вдвое, дальше идут пути через туннель и фронтинг (beta103: на фильтрующем
++        // Wi-Fi прямой путь умирает — это норма, а не поломка).
++        try {
++            return registerOnce(log, minOf(timeoutMs, 5000), transport = null, bindSocket = null)
++        } catch (e: Exception) {
++            lastError = e
++            log("→ Прямая регистрация не прошла (${e.javaClass.simpleName}: ${e.message});" +
++                if (tunnelUp) " туннель поднят — пробую сквозь него." else "")
++        }
 +        // beta110: привязка к сети VPN — регистрация СКВОЗЬ туннель с РОДНЫМ SNI. Раньше
 +        // привязка объявлялась, но HttpsURLConnection соединял сокет сам ДО нашей фабрики —
 +        // bind соединённого сокета невозможен, запрос уходил напрямую и молчал (журнал 01.01
@@ -9962,13 +10865,6 @@ index 0000000..856ba71
 +                    log("→ Через туннель ${ip.hostAddress} не прошёл (${e.javaClass.simpleName}: ${e.message?.take(140)})")
 +                }
 +            }
-+        }
-+        try {
-+            return registerOnce(log, timeoutMs, transport = null, bindSocket = null)
-+        } catch (e: Exception) {
-+            lastError = e
-+            log("→ Прямая регистрация не прошла (${e.javaClass.simpleName}: ${e.message});" +
-+                if (tunnelUp) " хотя туннель поднят — пробую фронтинг тем же путём." else "")
 +        }
 +        // Фронтинг-кандидаты по очереди (полевой журнал beta14: единственный кандидат
 +        // «IP API + SNI ivi.ru» получил handshake failure — такой SNI на том IP не обслуживается).

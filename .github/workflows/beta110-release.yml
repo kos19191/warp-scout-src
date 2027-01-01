@@ -118,14 +118,14 @@ jobs:
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '391' ]
+          [ "$(ver "$APK")" = '392' ]
           signature=$(cert "$APK")
           # Пин сертификата (тот же, что в android.yml): сверка с релизом-черновиком хрупкая —
           # черновики GitHub может показывать как untagged-*, и download по тегу их не видит.
           [ -n "$signature" ] && [ "$signature" = '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' ]
-          info "$APK" | grep -F "versionName='1.11.0-beta111'"
-          cp "$APK" out/WilyScout-1.11.0-beta111.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta111.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta112'"
+          cp "$APK" out/WilyScout-1.11.0-beta112.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta112.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -141,16 +141,24 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta111
+      - name: Create draft release v1.11.0-beta112
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta111.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta112.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta111.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 391). Ставится поверх beta104.
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta112.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 392). Ставится поверх beta104.
+
+          ## beta112: перевод доведён до конца; «Премиум» — радуга цветов; регистрация MASQUE — сначала напрямую
+
+          1. **Перевод на английский.** Диалоги и плашки «Моих конфигов» (создание ключа, AllowedIPs, экспорт, проверка handshake), диалоги своих QUIC-профилей шума, подсказки полей и подписи разметки — всё теперь идёт через переводчик (Lang.tr + карта EnStrings, шаблоны для строк с подстановками). Раньше эти места были захардкожены по-русски и на английском оставались русскими.
+
+          2. **Цвет темы.** «Настройки» → «Оформление»: у «Премиума» (по умолчанию) появилась строка «Цвет» с семью оттенками радуги — красный, оранжевый (как было, по умолчанию), жёлтый, зелёный, голубой, синий, фиолетовый. Меняется весь акцент: кнопка, кольцо-кнопка, свечение фона, маршрут на карте, кружки-оттенки. Фон «Премиума» остаётся общим. «Нежный» и «Стекло» — как были.
+
+          3. **Регистрация MASQUE — прямой путь первым.** По журналу 02.01 00:33: код начинал регистрацию с пути через туннель, и это выглядело как «MASQUE опять через туннель». Теперь порядок: сначала напрямую (обычный путь сети, укороченный таймаут 5 с) → затем через поднятый туннель (сокеты привязаны к сети VPN) → затем фронтинг. Строки журнала переформулированы честно («сначала напрямую, если сеть пустит, затем через поднятый туннель»). В журнале 00:33 прямой путь и так пробовался и молчал (сеть режет TLS/QUIC с SNI api.cloudflareclient.com: таймауты, ALERT 47, QUIC без ответа — все пробы видны в журнале), а через туннель Cloudflare ответил 404 — регистрация не прошла ни одним путём, поэтому выход остался на WARP.
 
           ## beta111: приложения — предустановленные и системные раздельно; выход на MASQUE доезжает сам
 
@@ -259,9 +267,9 @@ jobs:
           - После исчерпания попыток MASQUE — пауза авто-попыток 10 минут; при поднятом WARP MASQUE-сессия не отнимает TUN; честный лог «очередь исчерпана (8/8)».
           - Второй выход по приложениям (TikTok, ChatGPT, Claude, Gemini, Grok) восстанавливается сам после переустановки/очистки настроек.
 
-          SHA256 WilyScout-1.11.0-beta111.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta112.apk: PLACEHOLDER_SHA
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta111 >/dev/null 2>&1 && gh release delete v1.11.0-beta111 --yes || true
-          gh release create v1.11.0-beta111 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta111.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta111 SHA256 $SHA"
+          gh release view v1.11.0-beta112 >/dev/null 2>&1 && gh release delete v1.11.0-beta112 --yes || true
+          gh release create v1.11.0-beta112 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta112.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta112 SHA256 $SHA"
