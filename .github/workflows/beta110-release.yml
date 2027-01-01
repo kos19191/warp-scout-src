@@ -118,14 +118,14 @@ jobs:
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '392' ]
+          [ "$(ver "$APK")" = '393' ]
           signature=$(cert "$APK")
           # Пин сертификата (тот же, что в android.yml): сверка с релизом-черновиком хрупкая —
           # черновики GitHub может показывать как untagged-*, и download по тегу их не видит.
           [ -n "$signature" ] && [ "$signature" = '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' ]
-          info "$APK" | grep -F "versionName='1.11.0-beta112'"
-          cp "$APK" out/WilyScout-1.11.0-beta112.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta112.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta113'"
+          cp "$APK" out/WilyScout-1.11.0-beta113.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta113.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -141,16 +141,20 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta112
+      - name: Create draft release v1.11.0-beta113
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta112.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta113.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta112.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 392). Ставится поверх beta104.
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta113.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 393). Ставится поверх beta104.
+
+          ## beta113: набор для туннелирования откат к «как раньше» + уборка лишнего
+
+          По журналу 01.02 01:23. beta111 отмечала в туннель ВСЕ предустановленные с иконкой (ещё 36 приложений), а браузеры автоматически отмечались и раньше. Вернулось «как раньше»: набор по умолчанию — только сервисы (Telegram, Instagram, YouTube, Facebook, X и их клиенты/дубликаты). Одноразовая уборка при первом запуске: из «только выбранные» убраны браузеры (Chrome, DuckDuckGo, Fennec, Samsung Browser, Tor, Яндекс Браузер…), все Яндекс-производные и предустановленное сверх набора — по журналу видно, что убрано; вручную отмеченные вами СВОИ приложения (не предустановленные) остаются. Убранное автоматически больше не возвращается; отметить руками можно всегда.
 
           ## beta112: перевод доведён до конца; «Премиум» — радуга цветов; регистрация MASQUE — сначала напрямую
 
@@ -267,9 +271,9 @@ jobs:
           - После исчерпания попыток MASQUE — пауза авто-попыток 10 минут; при поднятом WARP MASQUE-сессия не отнимает TUN; честный лог «очередь исчерпана (8/8)».
           - Второй выход по приложениям (TikTok, ChatGPT, Claude, Gemini, Grok) восстанавливается сам после переустановки/очистки настроек.
 
-          SHA256 WilyScout-1.11.0-beta112.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta113.apk: PLACEHOLDER_SHA
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta112 >/dev/null 2>&1 && gh release delete v1.11.0-beta112 --yes || true
-          gh release create v1.11.0-beta112 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta112.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta112 SHA256 $SHA"
+          gh release view v1.11.0-beta113 >/dev/null 2>&1 && gh release delete v1.11.0-beta113 --yes || true
+          gh release create v1.11.0-beta113 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta113.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta113 SHA256 $SHA"
