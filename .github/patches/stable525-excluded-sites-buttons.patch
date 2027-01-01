@@ -1,0 +1,71 @@
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -12266,13 +12266,30 @@
+                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+             )
+         )
++        // Один собственный контент вместо setView + setMultiChoiceItems: список ограничен
++        // высотой и прокручивается, а стандартная панель действий остаётся вне списка и видна.
++        val list = android.widget.ListView(this).apply {
++            choiceMode = android.widget.ListView.CHOICE_MODE_MULTIPLE
++            adapter = android.widget.ArrayAdapter(
++                this@MainActivity, android.R.layout.simple_list_item_multiple_choice, labels
++            )
++            for (i in checked.indices) setItemChecked(i, checked[i])
++            setOnItemClickListener { _, _, position, _ ->
++                if (position in checked.indices) checked[position] = isItemChecked(position)
++            }
++        }
++        val content = android.widget.LinearLayout(this).apply {
++            orientation = android.widget.LinearLayout.VERTICAL
++            addView(strictBox)
++            addView(list, android.widget.LinearLayout.LayoutParams(
++                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
++                (resources.displayMetrics.heightPixels * 0.45f).toInt()
++            ))
++        }
+         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+             .setTitle(R.string.excluded_sites_dialog_title)
+-            .setView(strictBox)
+-            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+-                if (which in checked.indices) checked[which] = isChecked
+-            }
+-            .setPositiveButton(R.string.excluded_sites_apply) { _, _ ->
++            .setView(content)
++            .setPositiveButton(R.string.excluded_sites_save) { _, _ ->
+                 val chosen = ArrayList<String>()
+                 for (i in options.indices) {
+                     if (checked[i]) chosen.add(options[i].code)
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1412,6 +1412,7 @@
+     <string name="excluded_sites_manual_hint">Через запятую или пробел: например RU, DME, LED, HEL</string>
+     <string name="excluded_sites_done">Готово</string>
+     <string name="excluded_sites_cancel">Отмена</string>
++    <string name="excluded_sites_save">Сохранить</string>
+     <string name="excluded_sites_apply">Применить</string>
+     <string name="scan_only_excluded">Не удалось подключиться без исключённых узлов. Найдены, но исключены: %1$s</string>
+     <string name="report_only_excluded">Без исключённых узлов ничего не нашлось. Найдены рабочие точки, но они исключены: %1$s</string>
+--- a/app/src/main/res/values-en/strings.xml
++++ b/app/src/main/res/values-en/strings.xml
+@@ -1364,6 +1364,7 @@
+     <string name="excluded_sites_manual_hint">Comma- or space-separated, e.g. RU, DME, LED, HEL</string>
+     <string name="excluded_sites_done">Done</string>
+     <string name="excluded_sites_cancel">Cancel</string>
++    <string name="excluded_sites_save">Save</string>
+     <string name="excluded_sites_apply">Apply</string>
+     <string name="scan_only_excluded">Could not connect without excluded nodes. Found, but excluded: %1$s</string>
+     <string name="report_only_excluded">Nothing found without excluded nodes. Working endpoints were found, but excluded: %1$s</string>
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,8 +16,8 @@
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 289
+-        versionName = "1.10.52.5"
++        versionCode = 290
++        versionName = "1.10.52.6"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
+         // С 1.10.41 каждая сборка для телефона получает НОВЫЙ номер версии. Пересборку с тем же
