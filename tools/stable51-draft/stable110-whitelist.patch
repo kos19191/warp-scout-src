@@ -1009,7 +1009,7 @@ index 0c7a3e9..1a8b25b 100644
          }
      }
 diff --git a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
-index fe14d48..5088154 100644
+index fe14d48..7e7536d 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
 @@ -238,7 +238,8 @@ class MainActivity : AppCompatActivity(), UpdateFlow.Ui {
@@ -1209,7 +1209,7 @@ index fe14d48..5088154 100644
      private fun addCustomNoiseDialog() {
          val input = com.google.android.material.textfield.TextInputEditText(this).apply {
 -            hint = "например, example.com"
-+            hint = Lang.tr(this, "например, example.com")
++            hint = Lang.tr(this@MainActivity, "например, example.com")
              inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
              setSingleLine(true)
              setPadding(dp(18f), dp(12f), dp(18f), dp(8f))
@@ -1241,7 +1241,7 @@ index fe14d48..5088154 100644
          if (isFinishing || isDestroyed) return
          val name = com.google.android.material.textfield.TextInputEditText(this).apply {
 -            hint = "имя профиля"
-+            hint = Lang.tr(this, "имя профиля")
++            hint = Lang.tr(this@MainActivity, "имя профиля")
              setText(existing?.name.orEmpty())
              setSingleLine(true)
          }
