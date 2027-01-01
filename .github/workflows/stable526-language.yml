@@ -2,12 +2,6 @@ name: Build 1.10.52.6 with language picker (draft)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - arena/bcd7c42b-warp-scout-src
-    paths:
-      - .github/workflows/stable526-language.yml
-      - .github/patches/stable526-language-picker.patch
 
 permissions:
   contents: write
@@ -109,6 +103,6 @@ jobs:
 
           Необходимо проверить на устройстве видимость кнопок, выбор и сохранение языка, крупный шрифт и TV. Пока релиз — черновик, он не предлагается пользователям автоматически.
           EOF
-          gh api --method PATCH "$api" -f target_commitish="$GITHUB_SHA" -F draft=true -F prerelease=false -f body="$(cat out/notes.md)" >/dev/null
+          gh api --method PATCH "$api" -f tag_name=v1.10.52.6 -f target_commitish="$GITHUB_SHA" -F draft=true -F prerelease=false -f body="$(cat out/notes.md)" >/dev/null
           test "$(gh api "$api" --jq '.draft')" = true
           test "$(gh api "$api" --jq '[.assets[] | select(.name == "WilyScout-1.10.52.6.apk")] | length')" = 1
