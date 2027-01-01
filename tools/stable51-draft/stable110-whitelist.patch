@@ -262,7 +262,7 @@ index 1a8f968..268974f 100644
  
      /** Переписать список целиком (например, без испорченной записи). */
 diff --git a/app/src/main/kotlin/dev/warpscout/app/Design.kt b/app/src/main/kotlin/dev/warpscout/app/Design.kt
-index 797d8a0..664cdaf 100644
+index 797d8a0..fe2b808 100644
 --- a/app/src/main/kotlin/dev/warpscout/app/Design.kt
 +++ b/app/src/main/kotlin/dev/warpscout/app/Design.kt
 @@ -31,6 +31,20 @@ object Design {
@@ -280,7 +280,7 @@ index 797d8a0..664cdaf 100644
 +        Tone(R.string.tone_green, R.style.Theme_WarpScout_Premium_Green, R.style.Theme_WarpScout_Premium_Green_Welcome, intArrayOf(0xFF16A34A.toInt())),
 +        Tone(R.string.tone_cyan, R.style.Theme_WarpScout_Premium_Cyan, R.style.Theme_WarpScout_Premium_Cyan_Welcome, intArrayOf(0xFF0891B2.toInt())),
 +        Tone(R.string.tone_blue, R.style.Theme_WarpScout_Premium_Blue, R.style.Theme_WarpScout_Premium_Blue_Welcome, intArrayOf(0xFF2563EB.toInt())),
-+        Tone(R.string.tone_violet, R.style.Theme_WarpScout_Premium_Violet, R.style.Theme_WarpScout_Premium_Violet_Welcome, intArrayOf(0xFF7C3AED.toInt())),
++        Tone(R.string.tone_violet_premium, R.style.Theme_WarpScout_Premium_Violet, R.style.Theme_WarpScout_Premium_Violet_Welcome, intArrayOf(0xFF7C3AED.toInt())),
 +    )
 +
      val GLASS_TONES = listOf(
@@ -7822,7 +7822,7 @@ index 9c004ac..cf2082b 100644
              <com.google.android.material.card.MaterialCardView
                  style="@style/Card.Section"
 diff --git a/app/src/main/res/values-en/strings.xml b/app/src/main/res/values-en/strings.xml
-index bc169bf..c18c977 100644
+index bc169bf..a73b103 100644
 --- a/app/src/main/res/values-en/strings.xml
 +++ b/app/src/main/res/values-en/strings.xml
 @@ -61,6 +61,11 @@
@@ -7961,7 +7961,6 @@ index bc169bf..c18c977 100644
      <string name="unknown_site_declined">Not connected: endpoint with an unknown site. You can continue searching for allowed endpoints.</string>
      <string name="connect_unknown_warning">Strict ban is off: %1$d endpoints have an unknown site — it may turn out to be DME.</string>
      <string name="connect_failed_unknown">None of the %1$d endpoints came up; another %2$d were skipped by the strict ban — site unknown.</string>
--</resources>
 +    <string name="top_masque_hint">Backup queue: if the live edge goes silent, the tunnel switches to the next one. Note: when the tunnel drops, app traffic is not blocked by itself — full leak protection requires Android settings "Always-on VPN" and "Block connections without VPN" (Lockdown) to be enabled.</string>
 +    <string name="base_addr_hint">An empty base address uses the standard source. A custom URL replaces the domains file; for subnets you can set id:v4 and id:v6.</string>
 +    <string name="my_configs_send">My configs: create and share</string>
@@ -7973,9 +7972,8 @@ index bc169bf..c18c977 100644
 +    <string name="tone_green">Green</string>
 +    <string name="tone_cyan">Cyan</string>
 +    <string name="tone_blue">Blue</string>
-+    <string name="tone_violet">Violet</string>
-+</resources>
-\ No newline at end of file
++    <string name="tone_violet_premium">Violet</string>
+ </resources>
 diff --git a/app/src/main/res/values-night/colors.xml b/app/src/main/res/values-night/colors.xml
 index 36d3a2b..fb53cf7 100644
 --- a/app/src/main/res/values-night/colors.xml
@@ -8081,7 +8079,7 @@ index 045e9b5..99539a5 100644
 +    <color name="prem_violet_on_tonal">#5B21B6</color>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index ba3ef70..652915a 100644
+index ba3ef70..34679af 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -57,6 +57,38 @@
@@ -8297,7 +8295,6 @@ index ba3ef70..652915a 100644
      <string name="lan_ago_min">%1$d мин назад</string>
      <string name="lan_ago_hr">%1$d ч назад</string>
      <string name="lan_share_footer_hint">Оба устройства должны быть в одной сети Wi-Fi или подключены к вашей точке доступа. Поддерживается только TCP (без UDP/QUIC). Обычный Wi-Fi QR в Android не умеет передавать настройки прокси — настройте прокси вручную, через PAC или отсканируйте QR выше. Счётчики клиентов хранятся только в ОЗУ и очищаются при остановке туннеля.</string>
--</resources>
 +    <string name="base_addr_hint">Пустой базовый адрес использует стандартный источник. Индивидуальный URL заменяет файл доменов; для подсетей можно задать id:v4 и id:v6.</string>
 +    <string name="my_configs_send">Мои конфиги: создать и отправить</string>
 +    <string name="qr_warp_hint">QR-код warp:// — весь конфиг одной картинкой</string>
@@ -8308,9 +8305,8 @@ index ba3ef70..652915a 100644
 +    <string name="tone_green">Зелёный</string>
 +    <string name="tone_cyan">Голубой</string>
 +    <string name="tone_blue">Синий</string>
-+    <string name="tone_violet">Фиолетовый</string>
-+</resources>
-\ No newline at end of file
++    <string name="tone_violet_premium">Фиолетовый</string>
+ </resources>
 diff --git a/app/src/main/res/values/styles.xml b/app/src/main/res/values/styles.xml
 index 683d2c6..bb1cd83 100644
 --- a/app/src/main/res/values/styles.xml
