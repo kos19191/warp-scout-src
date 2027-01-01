@@ -8341,7 +8341,7 @@ index fe1a010..9b5e28b 100644
          <item name="wsAccentDeep">@color/prem_accent_deep</item>
          <item name="wsAccentLight">@color/prem_accent_light</item>
 diff --git a/app/src/main/res/values/themes_designs.xml b/app/src/main/res/values/themes_designs.xml
-index de42b31..9ef4a95 100644
+index de42b31..3252013 100644
 --- a/app/src/main/res/values/themes_designs.xml
 +++ b/app/src/main/res/values/themes_designs.xml
 @@ -650,4 +650,179 @@
@@ -8350,7 +8350,7 @@ index de42b31..9ef4a95 100644
      </style>
 +
 +    <!-- beta111: Премиум · Оранжевый (радуга на выбор) -->
-+    <style name="Theme.WarpScout.Premium.Оранжевый" parent="Theme.WarpScout.Premium">
++    <style name="Theme.WarpScout.Premium.Orange" parent="Theme.WarpScout.Premium">
 +        <item name="colorPrimary">@color/prem_accent</item>
 +        <item name="colorOnPrimary">@color/prem_on_accent</item>
 +        <item name="colorPrimaryContainer">@color/prem_accent_container</item>
@@ -8367,7 +8367,7 @@ index de42b31..9ef4a95 100644
 +        <item name="wsButtonBg">@color/prem_button_bg</item>
 +    </style>
 +
-+    <style name="Theme.WarpScout.Premium.Оранжевый.Welcome" parent="Theme.WarpScout.Premium.Оранжевый">
++    <style name="Theme.WarpScout.Premium.Orange.Welcome" parent="Theme.WarpScout.Premium.Orange">
 +        <item name="android:windowIsFloating">false</item>
 +        <item name="android:windowBackground">@color/prem_bg0</item>
 +        <item name="android:windowSoftInputMode">adjustResize</item>
@@ -8375,7 +8375,7 @@ index de42b31..9ef4a95 100644
 +    </style>
 +
 +    <!-- beta111: Премиум · Красный (радуга на выбор) -->
-+    <style name="Theme.WarpScout.Premium.Красный" parent="Theme.WarpScout.Premium">
++    <style name="Theme.WarpScout.Premium.Red" parent="Theme.WarpScout.Premium">
 +        <item name="colorPrimary">@color/prem_red_accent</item>
 +        <item name="colorOnPrimary">#FFFFFF</item>
 +        <item name="colorPrimaryContainer">@color/prem_red_accent_container</item>
@@ -8392,7 +8392,7 @@ index de42b31..9ef4a95 100644
 +        <item name="wsButtonBg">@color/prem_red_button_bg</item>
 +    </style>
 +
-+    <style name="Theme.WarpScout.Premium.Красный.Welcome" parent="Theme.WarpScout.Premium.Красный">
++    <style name="Theme.WarpScout.Premium.Red.Welcome" parent="Theme.WarpScout.Premium.Red">
 +        <item name="android:windowIsFloating">false</item>
 +        <item name="android:windowBackground">@color/prem_bg0</item>
 +        <item name="android:windowSoftInputMode">adjustResize</item>
@@ -8400,7 +8400,7 @@ index de42b31..9ef4a95 100644
 +    </style>
 +
 +    <!-- beta111: Премиум · Жёлтый (радуга на выбор) -->
-+    <style name="Theme.WarpScout.Premium.Жёлтый" parent="Theme.WarpScout.Premium">
++    <style name="Theme.WarpScout.Premium.Yellow" parent="Theme.WarpScout.Premium">
 +        <item name="colorPrimary">@color/prem_yellow_accent</item>
 +        <item name="colorOnPrimary">#FFFFFF</item>
 +        <item name="colorPrimaryContainer">@color/prem_yellow_accent_container</item>
@@ -8417,7 +8417,7 @@ index de42b31..9ef4a95 100644
 +        <item name="wsButtonBg">@color/prem_yellow_button_bg</item>
 +    </style>
 +
-+    <style name="Theme.WarpScout.Premium.Жёлтый.Welcome" parent="Theme.WarpScout.Premium.Жёлтый">
++    <style name="Theme.WarpScout.Premium.Yellow.Welcome" parent="Theme.WarpScout.Premium.Yellow">
 +        <item name="android:windowIsFloating">false</item>
 +        <item name="android:windowBackground">@color/prem_bg0</item>
 +        <item name="android:windowSoftInputMode">adjustResize</item>
@@ -8425,7 +8425,7 @@ index de42b31..9ef4a95 100644
 +    </style>
 +
 +    <!-- beta111: Премиум · Зелёный (радуга на выбор) -->
-+    <style name="Theme.WarpScout.Premium.Зелёный" parent="Theme.WarpScout.Premium">
++    <style name="Theme.WarpScout.Premium.Green" parent="Theme.WarpScout.Premium">
 +        <item name="colorPrimary">@color/prem_green_accent</item>
 +        <item name="colorOnPrimary">#FFFFFF</item>
 +        <item name="colorPrimaryContainer">@color/prem_green_accent_container</item>
@@ -8442,7 +8442,7 @@ index de42b31..9ef4a95 100644
 +        <item name="wsButtonBg">@color/prem_green_button_bg</item>
 +    </style>
 +
-+    <style name="Theme.WarpScout.Premium.Зелёный.Welcome" parent="Theme.WarpScout.Premium.Зелёный">
++    <style name="Theme.WarpScout.Premium.Green.Welcome" parent="Theme.WarpScout.Premium.Green">
 +        <item name="android:windowIsFloating">false</item>
 +        <item name="android:windowBackground">@color/prem_bg0</item>
 +        <item name="android:windowSoftInputMode">adjustResize</item>
@@ -8450,7 +8450,7 @@ index de42b31..9ef4a95 100644
 +    </style>
 +
 +    <!-- beta111: Премиум · Голубой (радуга на выбор) -->
-+    <style name="Theme.WarpScout.Premium.Голубой" parent="Theme.WarpScout.Premium">
++    <style name="Theme.WarpScout.Premium.Cyan" parent="Theme.WarpScout.Premium">
 +        <item name="colorPrimary">@color/prem_cyan_accent</item>
 +        <item name="colorOnPrimary">#FFFFFF</item>
 +        <item name="colorPrimaryContainer">@color/prem_cyan_accent_container</item>
@@ -8467,7 +8467,7 @@ index de42b31..9ef4a95 100644
 +        <item name="wsButtonBg">@color/prem_cyan_button_bg</item>
 +    </style>
 +
-+    <style name="Theme.WarpScout.Premium.Голубой.Welcome" parent="Theme.WarpScout.Premium.Голубой">
++    <style name="Theme.WarpScout.Premium.Cyan.Welcome" parent="Theme.WarpScout.Premium.Cyan">
 +        <item name="android:windowIsFloating">false</item>
 +        <item name="android:windowBackground">@color/prem_bg0</item>
 +        <item name="android:windowSoftInputMode">adjustResize</item>
@@ -8475,7 +8475,7 @@ index de42b31..9ef4a95 100644
 +    </style>
 +
 +    <!-- beta111: Премиум · Синий (радуга на выбор) -->
-+    <style name="Theme.WarpScout.Premium.Синий" parent="Theme.WarpScout.Premium">
++    <style name="Theme.WarpScout.Premium.Blue" parent="Theme.WarpScout.Premium">
 +        <item name="colorPrimary">@color/prem_blue_accent</item>
 +        <item name="colorOnPrimary">#FFFFFF</item>
 +        <item name="colorPrimaryContainer">@color/prem_blue_accent_container</item>
@@ -8492,7 +8492,7 @@ index de42b31..9ef4a95 100644
 +        <item name="wsButtonBg">@color/prem_blue_button_bg</item>
 +    </style>
 +
-+    <style name="Theme.WarpScout.Premium.Синий.Welcome" parent="Theme.WarpScout.Premium.Синий">
++    <style name="Theme.WarpScout.Premium.Blue.Welcome" parent="Theme.WarpScout.Premium.Blue">
 +        <item name="android:windowIsFloating">false</item>
 +        <item name="android:windowBackground">@color/prem_bg0</item>
 +        <item name="android:windowSoftInputMode">adjustResize</item>
@@ -8500,7 +8500,7 @@ index de42b31..9ef4a95 100644
 +    </style>
 +
 +    <!-- beta111: Премиум · Фиолетовый (радуга на выбор) -->
-+    <style name="Theme.WarpScout.Premium.Фиолетовый" parent="Theme.WarpScout.Premium">
++    <style name="Theme.WarpScout.Premium.Violet" parent="Theme.WarpScout.Premium">
 +        <item name="colorPrimary">@color/prem_violet_accent</item>
 +        <item name="colorOnPrimary">#FFFFFF</item>
 +        <item name="colorPrimaryContainer">@color/prem_violet_accent_container</item>
@@ -8517,7 +8517,7 @@ index de42b31..9ef4a95 100644
 +        <item name="wsButtonBg">@color/prem_violet_button_bg</item>
 +    </style>
 +
-+    <style name="Theme.WarpScout.Premium.Фиолетовый.Welcome" parent="Theme.WarpScout.Premium.Фиолетовый">
++    <style name="Theme.WarpScout.Premium.Violet.Welcome" parent="Theme.WarpScout.Premium.Violet">
 +        <item name="android:windowIsFloating">false</item>
 +        <item name="android:windowBackground">@color/prem_bg0</item>
 +        <item name="android:windowSoftInputMode">adjustResize</item>
