@@ -12878,7 +12878,7 @@ index 0000000..593016c
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt
 new file mode 100644
-index 0000000..1bda791
+index 0000000..d6a137f
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt
 @@ -0,0 +1,303 @@
@@ -12956,9 +12956,9 @@ index 0000000..1bda791
 +                else sysIps.joinToString { it.hostAddress ?: "?" }) +
 +                " (${System.currentTimeMillis() - sysT0} мс)"
 +        )
-+        val doh1 = doh("1.1.1.1", "/dns-query", API_HOST, v6 = false, log = line)
-+        val doh2 = doh("8.8.8.8", "/resolve", API_HOST, v6 = false, log = line)
-+        val doh6 = doh("1.1.1.1", "/dns-query", API_HOST, v6 = true, log = line)
++        val doh1 = doh("1.1.1.1", "/dns-query", API_HOST, v6 = false, log = { s -> line(s) })
++        val doh2 = doh("8.8.8.8", "/resolve", API_HOST, v6 = false, log = { s -> line(s) })
++        val doh6 = doh("1.1.1.1", "/dns-query", API_HOST, v6 = true, log = { s -> line(s) })
 +        val aIps = (doh1 + doh2).distinct()
 +        val candidates = (aIps + HARDCODED_IPS).distinct()
 +        line("Кандидаты IP для проб: ${candidates.joinToString()}")
@@ -12976,10 +12976,10 @@ index 0000000..1bda791
 +        // ── 3. TLS/HTTP ─────────────────────────────────────────────────────────────────
 +        var tlsApiOk = false
 +        for (ip in tcpAlive.take(3)) {
-+            var ok = tlsHandshake(ip, API_HOST, log = line)
++            var ok = tlsHandshake(ip, API_HOST, log = { s -> line(s) })
 +            if (!ok) { // beta104: каждый способ — можно несколько раз (пауза 1 с, как просили)
 +                Thread.sleep(1000)
-+                ok = tlsHandshake(ip, API_HOST, log = line)
++                ok = tlsHandshake(ip, API_HOST, log = { s -> line(s) })
 +            }
 +            if (ok) tlsApiOk = true
 +        }
