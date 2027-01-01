@@ -118,14 +118,14 @@ jobs:
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '389' ]
+          [ "$(ver "$APK")" = '390' ]
           signature=$(cert "$APK")
           # Пин сертификата (тот же, что в android.yml): сверка с релизом-черновиком хрупкая —
           # черновики GitHub может показывать как untagged-*, и download по тегу их не видит.
           [ -n "$signature" ] && [ "$signature" = '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' ]
-          info "$APK" | grep -F "versionName='1.11.0-beta109'"
-          cp "$APK" out/WilyScout-1.11.0-beta109.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta109.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta110'"
+          cp "$APK" out/WilyScout-1.11.0-beta110.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta110.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -141,16 +141,28 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta109
+      - name: Create draft release v1.11.0-beta110
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta109.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta110.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta109.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 389). Ставится поверх beta104.
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta110.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 390). Ставится поверх beta104.
+
+          ## beta110: регистрация MASQUE — по-настоящему сквозь туннель; ClientHello пробы починен; план в журнале
+
+          По журналам 01.01 22:54 и 23:09 (beta109 в поле). Четыре темы:
+
+          1. **Регистрация устройства MASQUE теперь идёт сквозь туннель ПО-НАСТОЯЩЕМУ.** В beta109 привязка к сети VPN объявлялась, но HttpsURLConnection сам создаёт и соединяет сокет ДО того, как его можно привязать — bind соединённого сокета невозможен, запрос уходил напрямую в сеть и молчал (журнал 23:08: туннель жив, Telegram ✓, а POST /reg — таймаут). Теперь TLS строится руками на явно привязанном несоединённом сокете (та же механика, что у фронтинга): родное имя API, проверка серта, кандидаты — DNS плюс два стабильных anycast-адреса API из журналов.
+
+          2. **Маршрут-гарантия.** Второй слой той же проблемы: в раздельных маршрутах (1150 подсетей) адресов api.cloudflareclient.com нет — даже правильно привязанный сокет утонул бы. Пока боевого устройства MASQUE нет и режим MASQUE выбран, адреса API добавляются в tun точечными /32 (в журнале: «MASQUE-REG-маршрут»). Устройство сохраняется один раз — маршруты больше не нужны.
+
+          3. **Пробник: причина ALERT найдена точно.** Расшифровка по RFC 8446 дала «2/47 illegal_parameter». Разбор сборщика ClientHello: с beta104 в нём не было поля «длина расширений» (2 байта) — сервер после «null-сжатие» читал «0 расширений» и дальше мусор. Исправлено; разрез по-прежнему доходит до сервера (~280 мс — фильтр обойдён). Системный ClientHello с разрезом фильтр глушит (молчание) — путь регистрации без туннеля откроется, когда самодельный рукопожатие дойдёт до SERVER_HELLO_OK.
+
+          4. **Журнал по шагам проверки (просьба 01.01):** при включении прямого MASQUE в журнале появляется план («регистрация устройства → точки → выход переключится сам»), итог регистрации пишется честно и по каждой попытке; пробы, подбор и MASQUE не затирают друг друга.
 
           ## beta109: дизайн 52.6 — планета-языки и исключённые узлы; регистрация MASQUE сквозь туннель
 
@@ -237,9 +249,9 @@ jobs:
           - После исчерпания попыток MASQUE — пауза авто-попыток 10 минут; при поднятом WARP MASQUE-сессия не отнимает TUN; честный лог «очередь исчерпана (8/8)».
           - Второй выход по приложениям (TikTok, ChatGPT, Claude, Gemini, Grok) восстанавливается сам после переустановки/очистки настроек.
 
-          SHA256 WilyScout-1.11.0-beta109.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta110.apk: PLACEHOLDER_SHA
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta109 >/dev/null 2>&1 && gh release delete v1.11.0-beta109 --yes || true
-          gh release create v1.11.0-beta109 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta109.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta109 SHA256 $SHA"
+          gh release view v1.11.0-beta110 >/dev/null 2>&1 && gh release delete v1.11.0-beta110 --yes || true
+          gh release create v1.11.0-beta110 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta110.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta110 SHA256 $SHA"
