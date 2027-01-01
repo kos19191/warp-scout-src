@@ -118,14 +118,14 @@ jobs:
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '382' ]
+          [ "$(ver "$APK")" = '383' ]
           signature=$(cert "$APK")
           # Пин сертификата (тот же, что в android.yml): сверка с релизом-черновиком хрупкая —
           # черновики GitHub может показывать как untagged-*, и download по тегу их не видит.
           [ -n "$signature" ] && [ "$signature" = '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' ]
-          info "$APK" | grep -F "versionName='1.11.0-beta102'"
-          cp "$APK" out/WilyScout-1.11.0-beta102.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta102.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta103'"
+          cp "$APK" out/WilyScout-1.11.0-beta103.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta103.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -141,16 +141,22 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta102
+      - name: Create draft release v1.11.0-beta103
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta102.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta103.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta102.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 382). Ставится поверх beta101.
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta103.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 383). Ставится поверх beta102.
+
+          ## beta103: MASQUE при первом включении — регистрация через туннель, без мёртвых проб
+
+          По журналу 01.01, 15:05: хвостовой скан MASQUE (тот, что идёт следом за AWG-подключением) начинал с регистрации устройства «напрямую» — пробы скана всегда идут в обход туннеля, чтобы не мерить сквозь него, и регистрация внутри скана тоже шла напрямую. На фильтрующем Wi-Fi она умерла (таймаут/403/404), скан остановился с «регистрация устройства не проходит» — ни устройства, ни точек, MASQUE не подключился. Регистрация через поднятый туннель прошла только к 15:11 (от сторожа сервиса), но очередь эджей к тому моменту осталась несвежей — автоматический довод ждал её и застрял. Теперь хвостовой скан сначала регистрирует устройство через туннель и только потом ищет точки; а если устройство уже зарегистрировано, а очередь этой сети старше 10 минут — досканирываю в фоне, чтобы довод сервиса дождался свежей очереди и сам переключил выход на MASQUE.
+
+          Про двойной проход кольца (до 100 %, затем заново и до ~75 %): это штатное поведение «первого подбора» — он сканирует и Wi-Fi, и мобильную сеть, у каждой сети свой проход кольца. Второй проход оборвался на ~75 %, потому что мобильная фаза завершилась раньше полного кольца. Это не сбой.
 
           ## beta102: порядок первого включения — как договорились
 
@@ -182,9 +188,9 @@ jobs:
           - После исчерпания попыток MASQUE — пауза авто-попыток 10 минут; при поднятом WARP MASQUE-сессия не отнимает TUN; честный лог «очередь исчерпана (8/8)».
           - Второй выход по приложениям (TikTok, ChatGPT, Claude, Gemini, Grok) восстанавливается сам после переустановки/очистки настроек.
 
-          SHA256 WilyScout-1.11.0-beta102.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta103.apk: PLACEHOLDER_SHA
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta102 >/dev/null 2>&1 && gh release delete v1.11.0-beta102 --yes || true
-          gh release create v1.11.0-beta102 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta102.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta102 SHA256 $SHA"
+          gh release view v1.11.0-beta103 >/dev/null 2>&1 && gh release delete v1.11.0-beta103 --yes || true
+          gh release create v1.11.0-beta103 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta103.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta103 SHA256 $SHA"
