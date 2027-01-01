@@ -13302,7 +13302,7 @@ index 0000000..593016c
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt
 new file mode 100644
-index 0000000..4a406c5
+index 0000000..a4d2504
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt
 @@ -0,0 +1,568 @@
@@ -13643,7 +13643,7 @@ index 0000000..4a406c5
 +     * одним вызовом или заголовок+тело отдельно — буферизуем, пока не соберём весь рекорд
 +     * (длина из заголовка b[3..4]), ищем SNI и шлём в два куска; дальнейшие записи — как есть.
 +     */
-+    private class FragmentingSocket(ip: String, sni: String, log: (String) -> Unit) : Socket() {
++    private class FragmentingSocket(ip: String, private val sni: String, private val log: (String) -> Unit) : Socket() {
 +        private val real = Socket()
 +        private val buf = java.io.ByteArrayOutputStream()
 +        private var firstRecordSent = false
