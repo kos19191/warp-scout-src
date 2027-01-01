@@ -453,9 +453,9 @@ jobs:
       actions: read
     uses: ./.github/workflows/stable524-release.yml
 
-  beta110_release:
+  beta111_release:
     name: "Build and draft-publish WilyScout 1.11.0 (beta)"
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag == 'beta110-draft'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag == 'beta111-draft'
     permissions:
       contents: write
       actions: read
