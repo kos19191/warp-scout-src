@@ -1,6 +1,11 @@
 name: Update 1.10.52.6 with strict split control
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - arena/bcd7c42b-warp-scout-src
+    paths:
+      - .github/workflows/stable526-strict-publish.yml
 permissions:
   actions: read
   contents: write
