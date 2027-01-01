@@ -1,0 +1,101 @@
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -8584,6 +8584,7 @@
+         s.simpleCardBackup.setOnClickListener { showBackupSheet() }
+         // В шапке есть быстрый вход в справку/поддержку рядом с проверкой обновлений.
+         s.simpleHelp.setOnClickListener { AboutGuide.showHelpDialog(this, ::handleTroubleshoot) }
++        s.simpleLanguage.setOnClickListener { showLanguagePicker() }
+         s.simpleUpdate.setOnClickListener { checkForUpdate() }
+         s.simpleVersion.text = binding.textVersion.text
+         // Один и тот же тумблер «Расширенный режим» в обоих видах (с 1.10.30): в упрощённом он
+@@ -12358,6 +12359,28 @@
+             .show()
+     }
+ 
++    /** Быстрый выбор языка на главном экране использует ту же настройку, что и «Оформление». */
++    private fun showLanguagePicker() {
++        if (isFinishing || isDestroyed) return
++        val langs = listOf(Prefs.LANG_RU, Prefs.LANG_EN)
++        val names = arrayOf("Русский", "English")
++        // При системном языке отмечаем фактически отображаемый, не меняя настройку до нажатия.
++        val current = if (Lang.isEnglish(this)) Prefs.LANG_EN else Prefs.LANG_RU
++        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
++            .setTitle(R.string.lang_label)
++            .setSingleChoiceItems(names, langs.indexOf(current)) { dialog, which ->
++                val lang = langs.getOrNull(which) ?: return@setSingleChoiceItems
++                dialog.dismiss()
++                if (lang != prefs.appLanguage) {
++                    prefs.appLanguage = lang
++                    runCatching { dev.warpscout.app.status.ServiceSettingsStore.syncFromPrefs(this@MainActivity) }
++                    Lang.applyFromPrefs(this@MainActivity)
++                }
++            }
++            .setNegativeButton(android.R.string.cancel, null)
++            .show()
++    }
++
+     private fun setupLanguage() {
+         val spinner = binding.root.findViewWithTag<android.widget.Spinner>("langSpinner") ?: return
+         val langs = listOf(Prefs.LANG_SYSTEM, Prefs.LANG_RU, Prefs.LANG_EN)
+--- a/app/src/main/res/layout/layout_simple.xml
++++ b/app/src/main/res/layout/layout_simple.xml
+@@ -63,6 +63,17 @@
+                 android:src="@drawable/ic_help_outline"
+                 android:tint="?attr/colorOnSurfaceVariant" />
+ 
++            <ImageButton
++                android:id="@+id/simpleLanguage"
++                android:layout_width="44dp"
++                android:layout_height="44dp"
++                android:background="?attr/selectableItemBackgroundBorderless"
++                android:contentDescription="@string/simple_language_desc"
++                android:padding="10dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_language_globe"
++                android:tint="?attr/colorOnSurfaceVariant" />
++
+             <!-- Обновления (с 1.10.31; было «Отправить журнал» — он теперь только в расширенном виде):
+                  по нажатию проверить последний релиз и скачать его в «Загрузки» (с 1.10.32 ставит
+                  человек нажатием на файл — см. Updater). -->
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1395,6 +1395,7 @@
+     <string name="all_apps_partial">Все приложения · ограничения маршрутов включены: адреса вне маршрутов могут идти напрямую.</string>
+     <string name="clone_app_hint">Если клон работает внутри Clone App, в режиме выбранных приложений может понадобиться отметить сам Clone App. Другой профиль Android может не использовать этот VPN.</string>
+     <string name="sites_auto_loading">Обновляем подсети и сайты…</string>
++    <string name="simple_language_desc">Выбрать язык</string>
+     <string name="lang_label">Язык</string>
+     <string name="lang_note">Системный — как в телефоне. Выбор применяется сразу.</string>
+     <string name="lang_system">Системный</string>
+--- a/app/src/main/res/values-en/strings.xml
++++ b/app/src/main/res/values-en/strings.xml
+@@ -90,6 +90,7 @@
+     <string name="netmem_delete_confirm">Forget the network \"%1$s\"? The remembered endpoint and the noise notes for it will be erased.</string>
+     <string name="netmem_any">any</string>
+ 
++    <string name="simple_language_desc">Choose language</string>
+     <string name="lang_label">Language</string>
+     <string name="lang_note">System — same as the phone. Applies immediately.</string>
+     <string name="lang_system">System</string>
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_language_globe.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp" android:height="24dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF"
++        android:strokeWidth="1.8" android:strokeLineCap="round"
++        android:pathData="M12,3a9,9 0,1 0,0 18a9,9 0,1 0,0 -18M3,12h18M12,3c2.5,2.4 3.7,5.5 3.7,9s-1.2,6.6 -3.7,9M12,3C9.5,5.4 8.3,8.5 8.3,12s1.2,6.6 3.7,9M4.8,7.5h14.4M4.8,16.5h14.4" />
++</vector>
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,7 +16,7 @@
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 290
++        versionCode = 291
+         versionName = "1.10.52.6"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».

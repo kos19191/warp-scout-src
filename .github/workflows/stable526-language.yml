@@ -1,0 +1,114 @@
+name: Build 1.10.52.6 with language picker (draft)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - arena/bcd7c42b-warp-scout-src
+    paths:
+      - .github/workflows/stable526-language.yml
+      - .github/patches/stable526-language-picker.patch
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this fix
+        uses: actions/checkout@v5
+        with:
+          path: fix
+      - name: Checkout exact 52.5 patch set
+        uses: actions/checkout@v5
+        with:
+          ref: eac1052261a8deec8ead9fb32a2295b3b817b9e6
+          path: patches
+      - name: Checkout 52.5 base
+        uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Reconstruct 52.5 and apply the dialog-only fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch stable525-routing-hardening.patch stable525-second-ui.patch stable525-strict-separation.patch; do
+            git -C stable apply "../patches/tools/stable51-draft/$patch"
+          done
+          git -C stable apply --check ../fix/.github/patches/stable525-excluded-sites-buttons.patch
+          git -C stable apply ../fix/.github/patches/stable525-excluded-sites-buttons.patch
+          git -C stable apply --check ../fix/.github/patches/stable526-language-picker.patch
+          git -C stable apply ../fix/.github/patches/stable526-language-picker.patch
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test core
+        working-directory: stable
+        run: ./gradlew --no-daemon --max-workers=2 :core:test
+      - name: Build release APK
+        working-directory: stable
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleTunnelRelease
+      - name: Verify package, version and original signing certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p before out
+          gh release download v1.10.51.4 --pattern WilyScout-1.10.51.4.apk --dir before
+          APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' -print -quit)
+          test -n "$APK"
+          TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          info() { "$TOOLS/aapt" dump badging "$1" | grep '^package:'; }
+          cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
+          info "$APK" | grep -F "name='dev.warpscout.app.tunnel'"
+          info "$APK" | grep -F "versionCode='291'"
+          info "$APK" | grep -F "versionName='1.10.52.6'"
+          signature=$(cert "$APK")
+          test -n "$signature"
+          test "$signature" = "$(cert before/WilyScout-1.10.51.4.apk)"
+          cp "$APK" out/WilyScout-1.10.52.6.apk
+          (cd out && sha256sum WilyScout-1.10.52.6.apk > SHA256SUMS.txt)
+      - name: Upload APK for manual testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: stable526-language
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Update only the existing 52.6 draft after successful verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=506373159
+          api="repos/$GH_REPO/releases/$release"
+          # Refuse to modify any published or changed release or unexpected assets.
+          test "$(gh api "$api" --jq '.draft')" = true
+          test "$(gh api "$api" --jq '.tag_name')" = v1.10.52.6
+          test "$(gh api "$api" --jq '[.assets[] | select(.name == "WilyScout-1.10.52.6.apk" and .digest == "sha256:a352bad623a872c7ab3ca1e80bd14fd0e7e30ff541947d987cc05e05f3cd927a")] | length')" = 1
+          test "$(gh api "$api" --jq '[.assets[] | select(.name == "SHA256SUMS.txt" and .digest == "sha256:7385e6af4a518a05827739eb74b759e90b749dd38936ac05c8a998c7c09d17dd")] | length')" = 1
+          test "$(gh api "$api" --jq '[.assets[] | select(.name == "WilyScout-1.10.52.6-before-language.apk" or .name == "SHA256SUMS-before-language.txt")] | length')" = 0
+          # Preserve the previous draft files as rollback copies before replacing the names.
+          gh api --method PATCH "repos/$GH_REPO/releases/assets/983217171" -f name=WilyScout-1.10.52.6-before-language.apk >/dev/null
+          gh api --method PATCH "repos/$GH_REPO/releases/assets/983217172" -f name=SHA256SUMS-before-language.txt >/dev/null
+          gh release upload v1.10.52.6 out/WilyScout-1.10.52.6.apk out/SHA256SUMS.txt
+          cat > out/notes.md <<'EOF'
+          Черновик WilyScout 1.10.52.6 для ручной проверки. Основа — 1.10.52.5. В диалоге «Не использовать узлы» список прокручивается, кнопки «Отмена» и «Сохранить» доступны внизу.
+
+          Рядом с кнопкой справки на главном экране добавлен значок планеты: выбор русского или английского языка. Системный режим по-прежнему доступен в настройках оформления.
+
+          Основной APK — WilyScout-1.10.52.6.apk, versionCode 291; пакет и подпись совместимы с обычной версией. Файлы с пометкой before-language — сохранённые копии предыдущего черновика с кодом 290.
+
+          Необходимо проверить на устройстве видимость кнопок, выбор и сохранение языка, крупный шрифт и TV. Пока релиз — черновик, он не предлагается пользователям автоматически.
+          EOF
+          gh api --method PATCH "$api" -f target_commitish="$GITHUB_SHA" -F draft=true -F prerelease=false -f body="$(cat out/notes.md)" >/dev/null
+          test "$(gh api "$api" --jq '.draft')" = true
+          test "$(gh api "$api" --jq '[.assets[] | select(.name == "WilyScout-1.10.52.6.apk")] | length')" = 1
