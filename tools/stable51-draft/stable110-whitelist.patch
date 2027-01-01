@@ -12878,10 +12878,10 @@ index 0000000..593016c
 +}
 diff --git a/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt b/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt
 new file mode 100644
-index 0000000..34fe349
+index 0000000..53f1573
 --- /dev/null
 +++ b/core/src/main/kotlin/dev/warpscout/core/net/RegMethodsProbe.kt
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,304 @@
 +package dev.warpscout.core.net
 +
 +import java.io.ByteArrayOutputStream
@@ -12985,8 +12985,8 @@ index 0000000..34fe349
 +        }
 +        val frontIp1111 = runCatching { InetAddress.getAllByName("one.one.one.one").firstOrNull() }.getOrNull()
 +        val frontIpIvi = runCatching { InetAddress.getAllByName("ivi.ru").firstOrNull() }.getOrNull()
-+        val code1111 = frontIp1111?.let { httpFronted(it, "one.one.one.one", line) } ?: -1
-+        val codeIvi = frontIpIvi?.let { httpFronted(it, "ivi.ru", line) } ?: -1
++        val code1111 = frontIp1111?.let { httpFronted(it, "one.one.one.one") { s -> line(s) } } ?: -1
++        val codeIvi = frontIpIvi?.let { httpFronted(it, "ivi.ru") { s -> line(s) } } ?: -1
 +
 +        // ── 4. QUIC/H3 (по первому живому IP; разрез Initial — главная проба) ───────────
 +        var quicNative = "не запускался"
@@ -13011,7 +13011,7 @@ index 0000000..34fe349
 +        }
 +
 +        // ── 5. IPv6 ─────────────────────────────────────────────────────────────────────
-+        val v6verdict = ipv6Probe(doh6, line)
++        val v6verdict = ipv6Probe(doh6) { s -> line(s) }
 +
 +        val spent = System.currentTimeMillis() - t0
 +        val verdict = buildString {
@@ -13074,7 +13074,8 @@ index 0000000..34fe349
 +            ssl.sslParameters = params
 +            ssl.soTimeout = TIMEOUT
 +            ssl.startHandshake()
-+            val subject = ssl.session.peerCertificates.firstOrNull()?.subjectX500Principal?.name?.take(90) ?: "?"
++            val subject = (ssl.session.peerCertificates.firstOrNull() as? java.security.cert.X509Certificate)
++                ?.subjectX500Principal?.name?.take(90) ?: "?"
 +            runCatching { ssl.close() }
 +            log("СПОСОБ TLS SNI=$sni на $ip: ПРОШЁЛ, сертификат: $subject (${System.currentTimeMillis() - t0} мс)")
 +            true
