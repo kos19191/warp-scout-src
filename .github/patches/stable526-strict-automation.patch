@@ -1,0 +1,126 @@
+--- a/app/src/main/res/layout/activity_main.xml
++++ b/app/src/main/res/layout/activity_main.xml
+@@ -873,26 +873,6 @@
+                         android:text="@string/browser_sites_note"
+                         android:textAppearance="?attr/textAppearanceBodySmall" />
+ 
+-                    <!--
+-                      1.10.52.5: строгое раздельное туннелирование — приложение вне туннеля не сможет
+-                      отправить пакет через VPN-интерфейс и узнать внешний IP выхода: пакеты таких
+-                      приложений блокируются в туннеле. Применяется при сохранении (переподключение).
+-                      Без android:id (только tag): у сгенерированного binding предел параметров
+-                      конструктора почти исчерпан, +2 id его превышали («too many parameters»).
+-                    -->
+-                    <com.google.android.material.materialswitch.MaterialSwitch
+-                        android:tag="switchStrictSeparation"
+-                        android:layout_width="match_parent"
+-                        android:layout_height="wrap_content"
+-                        android:layout_marginTop="8dp"
+-                        android:text="@string/strict_separation_switch" />
+-
+-                    <TextView
+-                        android:layout_width="match_parent"
+-                        android:layout_height="wrap_content"
+-                        android:text="@string/strict_separation_note"
+-                        android:textAppearance="?attr/textAppearanceBodySmall" />
+-
+                     <TextView
+                         android:id="@+id/textAppsState"
+                         android:layout_width="match_parent"
+@@ -2079,6 +2059,27 @@
+ 
+ 
+ 
++                    <!-- Строгое разделение применяется отдельно от полного подбора. -->
++                    <com.google.android.material.materialswitch.MaterialSwitch
++                        android:tag="switchStrictSeparation"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="8dp"
++                        android:text="@string/strict_separation_switch" />
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/strict_separation_note"
++                        android:textAppearance="?attr/textAppearanceBodySmall" />
++
++                    <com.google.android.material.button.MaterialButton
++                        android:tag="applyStrictSeparation"
++                        style="@style/Widget.Material3.Button.OutlinedButton"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/strict_separation_apply" />
++
+                     <com.google.android.material.button.MaterialButton
+                         android:tag="applyAutomationScan"
+                         style="@style/Widget.Material3.Button"
+--- a/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
++++ b/app/src/main/kotlin/dev/warpscout/app/MainActivity.kt
+@@ -2085,9 +2085,10 @@
+         // Строгое раздельное туннелирование (1.10.52.5): применяется при сохранении (переподключение
+         // туннеля) — Android не умеет менять это на лету, и плашка «не применено» об этом говорит.
+         // Свитч без android:id (tag): у binding почти исчерпан предел параметров конструктора.
+-        binding.panelApps.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>(
++        binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>(
+             "switchStrictSeparation"
+         )?.let { strictSwitch ->
++            strictSwitch.isEnabled = android.os.Build.VERSION.SDK_INT >= 29
+             strictSwitch.isChecked = prefs.featStrictSeparation
+             strictSwitch.setOnCheckedChangeListener { _, isChecked ->
+                 if (isChecked == prefs.featStrictSeparation) return@setOnCheckedChangeListener
+@@ -2098,6 +2099,10 @@
+                 markSettingsDirty(getString(R.string.dirty_strict_separation))
+             }
+         }
++        binding.root.findViewWithTag<com.google.android.material.button.MaterialButton>("applyStrictSeparation")?.let { button ->
++            button.isEnabled = android.os.Build.VERSION.SDK_INT >= 29
++            button.setOnClickListener { applyWithRoutes(getString(R.string.dirty_strict_separation)) }
++        }
+         updateSitesState()
+         updateTunnelSummary()
+     }
+@@ -11747,7 +11752,7 @@
+             binding.editSecondDomains.setText(now.secondSites)
+             binding.spinnerRoutes.setSelection(routeSpinnerPosition(now.routes))
+             binding.switchBrowserSites.isChecked = now.browserSites
+-            binding.panelApps.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>(
++            binding.root.findViewWithTag<com.google.android.material.materialswitch.MaterialSwitch>(
+                 "switchStrictSeparation"
+             )?.isChecked = prefs.featStrictSeparation
+             buildListsChecks()
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -864,7 +864,8 @@
+     <string name="browser_sites_switch">Браузеры: применять правила сайтов и списков</string>
+     <string name="browser_sites_note">Браузер идёт через туннель только к выбранным сайтам.</string>
+     <string name="strict_separation_switch">Строгое раздельное туннелирование: приложения вне туннеля не смогут ходить через VPN</string>
+-    <string name="strict_separation_note">Пакеты приложений, не допущенных в туннель правилами выше, блокируются в туннеле: ни во WARP, ни во второй выход они не уйдут, даже если приложение специально выберет сеть VPN. Исключения: DNS от системных служб и с неизвестным владельцем на порт 53 (без этого не работает разрешение имён) — известное исключённое приложение блокируется и на 53-м. Фрагменты пакетов без заголовка с портами блокируются. Приложения с общим UID не делятся. На Android ниже 10 режим не работает. Применяется после «Сохранить и применить» (туннель перезапустится).</string>
++    <string name="strict_separation_note">Пакеты приложений, не допущенных в туннель правилами выше, блокируются в туннеле: ни во WARP, ни во второй выход они не уйдут, даже если приложение специально выберет сеть VPN. Исключения: DNS от системных служб и с неизвестным владельцем на порт 53 (без этого не работает разрешение имён) — известное исключённое приложение блокируется и на 53-м. Фрагменты пакетов без заголовка с портами блокируются. Приложения с общим UID не делятся. На Android ниже 10 режим не работает. Нажмите «Применить строгое туннелирование»: действующий туннель перезапустится.</string>
++    <string name="strict_separation_apply">Применить строгое туннелирование</string>
+     <string name="strict_separation_old_android">Строгое раздельное туннелирование на Android ниже 10 не работает — защита будет выключена</string>
+     <string name="browser_rules_lists">По спискам</string>
+     <string name="browser_rules_sites">По моим сайтам</string>
+--- a/app/src/main/res/values-en/strings.xml
++++ b/app/src/main/res/values-en/strings.xml
+@@ -849,7 +849,8 @@
+     <string name="browser_sites_switch">Browsers: apply site and list rules</string>
+     <string name="browser_sites_note">The browser goes through the tunnel only to selected sites.</string>
+     <string name="strict_separation_switch">Strict split tunneling: apps outside the tunnel can\'t go through the VPN</string>
+-    <string name="strict_separation_note">Packets from apps not admitted to the tunnel by the rules above are blocked inside the tunnel: they won\'t go to WARP, the second exit, or the browser relay, even if the app deliberately selects the VPN network. Exceptions: DNS from system services and DNS with unknown owner on port 53 (name resolution breaks without it) — a known excluded app is blocked on port 53 too. Headerless packet fragments are blocked. Apps sharing a UID share the verdict. Doesn\'t work on Android below 10. Applied after Save and apply (tunnel restarts).</string>
++    <string name="strict_separation_note">Packets from apps not admitted to the tunnel by the rules above are blocked inside the tunnel: they won\'t go to WARP, the second exit, or the browser relay, even if the app deliberately selects the VPN network. Exceptions: DNS from system services and DNS with unknown owner on port 53 (name resolution breaks without it) — a known excluded app is blocked on port 53 too. Headerless packet fragments are blocked. Apps sharing a UID share the verdict. Doesn\'t work on Android below 10. Press Apply strict split tunneling to apply (the tunnel restarts if active).</string>
++    <string name="strict_separation_apply">Apply strict split tunneling</string>
+     <string name="strict_separation_old_android">Strict split tunneling doesn\'t work on Android below 10 — protection will be off</string>
+     <string name="browser_rules_lists">By lists</string>
+     <string name="browser_rules_sites">By my sites</string>
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -16,7 +16,7 @@
+         targetSdk = 35
+         // 1.10.52.9: P0 — release-сборка в CI, P1 — кадры анимаций по Choreographer, P2 — снимок
+         // состояния без чтения диска на главном потоке, подготовка подбора в фоне.
+-        versionCode = 291
++        versionCode = 292
+         versionName = "1.10.52.6"
+         // Номер сборки (короткий хеш коммита из CI): по этой метке в журнале видно, какая именно
+         // сборка стоит на телефоне. Локально — «local».
