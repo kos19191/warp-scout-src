@@ -1,0 +1,88 @@
+name: Android 9 owner diagnostic draft
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/bcd7c42b-warp-scout-src]
+    paths:
+      - .github/workflows/stable526-android9-diagnostic.yml
+      - .github/patches/stable526-android9-diagnostic.patch
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: fix
+      - uses: actions/checkout@v5
+        with:
+          ref: eac1052261a8deec8ead9fb32a2295b3b817b9e6
+          path: patches
+      - uses: actions/checkout@v5
+        with:
+          ref: 5e8949e576e27c10a7b5c7a2427b9fdd124dec01
+          path: stable
+      - name: Reconstruct published 52.6 and add diagnostic only
+        shell: bash
+        run: |
+          set -euo pipefail
+          for patch in stable51.2.patch system-language.patch excluded-nodes-513.patch proton-cancel-514.patch font-accessibility-514.patch apps-tv-514.patch tv-config-in-progress.patch noise-retry-in-progress.patch stable52-features.patch stable521-stage1.patch stable522-stage2.patch stable523-stage3.patch stable524-stage4.patch stable525-browser-warning.patch stable525-routing-hardening.patch stable525-second-ui.patch stable525-strict-separation.patch; do
+            git -C stable apply "../patches/tools/stable51-draft/$patch"
+          done
+          for patch in stable525-excluded-sites-buttons.patch stable526-language-picker.patch stable526-strict-automation.patch stable526-android9-diagnostic.patch; do
+            git -C stable apply --check "../fix/.github/patches/$patch"
+            git -C stable apply "../fix/.github/patches/$patch"
+          done
+          python3 fix/.github/scripts/check-stable526-strict-ui.py stable
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test core and build
+        working-directory: stable
+        run: ./gradlew --no-daemon --max-workers=2 :core:test :app:assembleTunnelRelease
+      - name: Verify package, version and certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p before out
+          gh release download v1.10.51.4 --pattern WilyScout-1.10.51.4.apk --dir before
+          APK=$(find stable/app/build/outputs/apk -name '*tunnel*.apk' -print -quit)
+          test -n "$APK"
+          TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          "$TOOLS/aapt" dump badging "$APK" | grep -F "name='dev.warpscout.app.tunnel'" | grep -F "versionCode='292'" | grep -F "versionName='1.10.52.6'"
+          cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
+          signature=$(cert "$APK")
+          test -n "$signature"
+          test "$signature" = "$(cert before/WilyScout-1.10.51.4.apk)"
+          cp "$APK" out/WilyScout-1.10.52.6-android9-diagnostic.apk
+          (cd out && sha256sum *.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android9-owner-diagnostic
+          path: out/*
+          retention-days: 14
+      - name: Create new unpublished draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v1.10.52.6-android9-diagnostic
+          if gh api "repos/$GH_REPO/releases/tags/$tag" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite" >&2
+            exit 1
+          fi
+          cat > out/notes.md <<'NOTES'
+          Диагностическая сборка на основе стабильной 1.10.52.6. Это не исправление выбора выхода: кнопки для отдельных приложений на Android 9 пока не включены. После подключения туннеля сборка проверяет доступ к системным таблицам TCP/UDP из процесса VPN и записывает только итоги в журнал, без адресов и портов.
+
+          Установка поверх обычной версии: тот же пакет, подпись и versionCode 292. Для проверки включите туннель, откройте несколько приложений, переподключите туннель и отправьте журнал. Строгое раздельное туннелирование на Android 9 остаётся выключенным. Стабильный релиз не изменён.
+          NOTES
+          gh release create "$tag" out/WilyScout-1.10.52.6-android9-diagnostic.apk out/SHA256SUMS.txt --draft --prerelease --target "$GITHUB_SHA" --title '1.10.52.6 — диагностика Android 9' --notes-file out/notes.md
+          test "$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq '.draft')" = true
