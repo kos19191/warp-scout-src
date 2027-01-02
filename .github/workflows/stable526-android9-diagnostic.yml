@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           tag=v1.10.52.6-android9-diagnostic
-          if gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == "$tag") | .id" | grep -q .; then
+          if gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name' | grep -Fx -- "$tag" >/dev/null; then
             echo "Release already exists; refusing to overwrite" >&2
             exit 1
           fi
@@ -80,4 +80,4 @@ jobs:
           Установка поверх обычной версии: тот же пакет, подпись и versionCode 292. Для проверки включите туннель, откройте несколько приложений, переподключите туннель и отправьте журнал. Строгое раздельное туннелирование на Android 9 остаётся выключенным. Стабильный релиз не изменён.
           NOTES
           gh release create "$tag" out/WilyScout-1.10.52.6-android9-diagnostic.apk out/SHA256SUMS.txt --draft --prerelease --target "$GITHUB_SHA" --title '1.10.52.6 — диагностика Android 9' --notes-file out/notes.md
-          test "$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == "$tag") | .draft")" = true
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | [.tag_name, (.draft | tostring)] | @tsv' | grep -Fx -- "$(printf '%s\ttrue' "$tag")" >/dev/null
