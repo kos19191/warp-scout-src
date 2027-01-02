@@ -99,6 +99,11 @@ jobs:
             grep -E '^e: |FAILED|error:|Caused by:' build.log | head -40 | while IFS= read -r line; do
               echo "::error title=build::${line:0:190}"
             done
+            # beta121: причина под «What went wrong» в аннотации — blob-логи прогона из этого
+            # окружения не читаются, а grep выше её не ловит.
+            grep -A4 "What went wrong" build.log | head -30 | while IFS= read -r line; do
+              echo "::error title=why::${line:0:190}"
+            done
             tail -n 40 build.log
             exit 1
           }
