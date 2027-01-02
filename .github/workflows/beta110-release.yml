@@ -118,14 +118,14 @@ jobs:
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '397' ]
+          [ "$(ver "$APK")" = '398' ]
           signature=$(cert "$APK")
           # Пин сертификата (тот же, что в android.yml): сверка с релизом-черновиком хрупкая —
           # черновики GitHub может показывать как untagged-*, и download по тегу их не видит.
           [ -n "$signature" ] && [ "$signature" = '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' ]
-          info "$APK" | grep -F "versionName='1.11.0-beta117'"
-          cp "$APK" out/WilyScout-1.11.0-beta117.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta117.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta118'"
+          cp "$APK" out/WilyScout-1.11.0-beta118.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta118.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -141,16 +141,20 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta117
+      - name: Create draft release v1.11.0-beta118
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta117.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta118.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta117.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 397). Ставится поверх beta104.
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta118.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 398). Ставится поверх beta104.
+
+          ## beta118: «Сохранить и применить» при поднятом MASQUE больше не уводит выход на WARP молча; регистрация и все решения подключения видны в выгрузке журнала
+
+          По журналу 02.01 15:33 (beta117, свежая установка): MASQUE встал за 4 с и работал 40 минут (55 тыс. пакетов вверх / 122 тыс. вниз), пережив три убийства процесса приложения системой. Но в 15:26 человек изменил список приложений второго выхода и применил: MASQUE остановился, ~30 секунд в журнале не появилось НИ ОДНОЙ строки, и туннель молча пересобрался на WARP, хотя основным выходом остался выбранный MASQUE. Причина: подключение считало очередь эджей «протухшей» уже через 5 минут и сначала полминуты пересканировала точки, а попытку MASQUE-первым начинала, не дождавшись полной остановки прошлой MASQUE-сессии (её насос закрывался до ~25 с). beta118: (1) непустая очередь эджей годна для подключения на любом возрасте — подключение идёт сразу по ней, доскан делают фоновые проверки; (2) перед попыткой MASQUE-первым приложение дожидается полной остановки прошлой MASQUE-сессии (до 10 с, с записью в журнал); (3) регистрация устройства (ретрай, «следом», «первый запуск») и все решения подключения MASQUE пишутся в файловый журнал — в выгрузке видно каждое решение, а не только экранный буфер (в журнале 14:45 регистрация прошла за 3 с полностью невидимо).
 
           ## beta117: кнопка не рисует «подбор» на живом соединении; шапка журнала видит MASQUE; отложенное сканом подключение начинается само
 
@@ -296,9 +300,9 @@ jobs:
           - После исчерпания попыток MASQUE — пауза авто-попыток 10 минут; при поднятом WARP MASQUE-сессия не отнимает TUN; честный лог «очередь исчерпана (8/8)».
           - Второй выход по приложениям (TikTok, ChatGPT, Claude, Gemini, Grok) восстанавливается сам после переустановки/очистки настроек.
 
-          SHA256 WilyScout-1.11.0-beta117.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta118.apk: PLACEHOLDER_SHA
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta117 >/dev/null 2>&1 && gh release delete v1.11.0-beta117 --yes || true
-          gh release create v1.11.0-beta117 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta117.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta117 SHA256 $SHA"
+          gh release view v1.11.0-beta118 >/dev/null 2>&1 && gh release delete v1.11.0-beta118 --yes || true
+          gh release create v1.11.0-beta118 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta118.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta118 SHA256 $SHA"
