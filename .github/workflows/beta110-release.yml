@@ -118,14 +118,14 @@ jobs:
           cert() { "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]'; }
           # Бета — отдельное приложение (betaChannel): dev.warpscout.app.tunnel.beta рядом с основным.
           [ "$(pkg "$APK")" = 'dev.warpscout.app.tunnel.beta' ]
-          [ "$(ver "$APK")" = '400' ]
+          [ "$(ver "$APK")" = '401' ]
           signature=$(cert "$APK")
           # Пин сертификата (тот же, что в android.yml): сверка с релизом-черновиком хрупкая —
           # черновики GitHub может показывать как untagged-*, и download по тегу их не видит.
           [ -n "$signature" ] && [ "$signature" = '76b0e9eb5436d15108a044d8ee4b87b1ea80a5c059acdf59dd5a2dae6428dfb0' ]
-          info "$APK" | grep -F "versionName='1.11.0-beta120'"
-          cp "$APK" out/WilyScout-1.11.0-beta120.apk
-          (cd out && sha256sum WilyScout-1.11.0-beta120.apk > SHA256SUMS.txt)
+          info "$APK" | grep -F "versionName='1.11.0-beta121'"
+          cp "$APK" out/WilyScout-1.11.0-beta121.apk
+          (cd out && sha256sum WilyScout-1.11.0-beta121.apk > SHA256SUMS.txt)
       - name: Keep candidate for verification
         uses: actions/upload-artifact@v4
         with:
@@ -141,16 +141,20 @@ jobs:
         with:
           name: beta110-candidate
           path: out
-      - name: Create draft release v1.11.0-beta120
+      - name: Create draft release v1.11.0-beta121
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd out
-          SHA=$(sha256sum WilyScout-1.11.0-beta120.apk | cut -d' ' -f1)
+          SHA=$(sha256sum WilyScout-1.11.0-beta121.apk | cut -d' ' -f1)
           cat > notes.md <<'EOF'
-          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta120.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 400). Ставится поверх beta104.
+          Черновик для проверки. Установка — ручная: скачать WilyScout-1.11.0-beta121.apk и открыть на устройстве (ставится отдельным приложением «WilyScout β» рядом с основным — основное приложение не трогает; тот же ключ подписи, versionCode 401). Ставится поверх beta120.
+
+          ## beta121: переключение на MASQUE — сразу, без минуты ожидания; «только выбранные» работает и при MASQUE-основном; надпись «выход» — по фактическому рукаву
+
+          По журналу 02.01 22:02 (beta120, мобильная сеть, режим «только выбранные (14)») — три жалобы. (1) Медленное ручное переключение: человек выбрал выход MASQUE в 21:59:50, а MASQUE поднялся только в 22:00:32 — «Сохранить и применить» запустило 40-секундный фон-доскан точек MASQUE, подключение отложилось до его конца («подключение отложено: идёт подбор MASQUE»), и всё это время не было никакого туннеля. Нелепость в том, что MASQUE за тот вечер четыре раза (21:37, 21:49, 21:52, 21:56) поднимался по очереди эджей 248–254 минут давности за ~0,7 с — ждать доскана незачем. beta121: при MASQUE-основном и непустой очереди подключение начинается сразу, доскан догоняет в фоне. (2) Медленные «мимо-туннельные» приложения: режим «только выбранные» действовал только на WARP-туннель — основной MASQUE его игнорировал (настройка beta90 «весь трафик через MASQUE») и поднимал TUN без ограничений, поэтому ВК, Озон и билетное приложение шли ЧЕРЕЗ MASQUE, а не мимо. beta121: основной MASQUE применяет выбор приложений, как WARP-туннель: «только выбранные» — выбранные + приложения со своим выходом + спутники + само приложение в туннеле, остальные мимо туннеля напрямую; «все, кроме выбранных» — исключённые мимо. (3) Надпись «регион выхода через WARP» при работающем MASQUE: выход у обоих рукавов общий — Cloudflare (trace отвечает warp=on в обоих случаях) — и проверка подписывала результат как WARP (21:02:51, 21:37:18, 21:56:15). beta121: рукав определяется по факту — «регион выхода через MASQUE». Отдельно: в этом сеансе beta120-возврат после отзыва VPN сработал дважды (22:00:35 и 22:00:43) — MASQUE вернулся сам за 3–5 с в обоих случаях.
 
           ## beta120: после отзыва VPN системой MASQUE возвращается сам; туннель поднимается и после разморозки приложения
 
@@ -308,9 +312,9 @@ jobs:
           - После исчерпания попыток MASQUE — пауза авто-попыток 10 минут; при поднятом WARP MASQUE-сессия не отнимает TUN; честный лог «очередь исчерпана (8/8)».
           - Второй выход по приложениям (TikTok, ChatGPT, Claude, Gemini, Grok) восстанавливается сам после переустановки/очистки настроек.
 
-          SHA256 WilyScout-1.11.0-beta120.apk: PLACEHOLDER_SHA
+          SHA256 WilyScout-1.11.0-beta121.apk: PLACEHOLDER_SHA
           EOF
           python3 -c "from pathlib import Path; p=Path('notes.md'); p.write_text(p.read_text().replace('PLACEHOLDER_SHA', '$SHA'))"
-          gh release view v1.11.0-beta120 >/dev/null 2>&1 && gh release delete v1.11.0-beta120 --yes || true
-          gh release create v1.11.0-beta120 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta120.apk SHA256SUMS.txt
-          echo "::notice title=Draft release created::v1.11.0-beta120 SHA256 $SHA"
+          gh release view v1.11.0-beta121 >/dev/null 2>&1 && gh release delete v1.11.0-beta121 --yes || true
+          gh release create v1.11.0-beta121 --draft --prerelease --title "WilyScout 1.11.0 (бета)" --notes-file notes.md WilyScout-1.11.0-beta121.apk SHA256SUMS.txt
+          echo "::notice title=Draft release created::v1.11.0-beta121 SHA256 $SHA"
